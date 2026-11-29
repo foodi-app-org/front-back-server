@@ -10,6 +10,7 @@ import {
   type PreparedPayment
 } from '../../payments/application/use-cases/register-sale-payment'
 import type { SalePaymentInput } from '../../payments/domain/entities/sale-payment.entity'
+import type { SaleSettlement } from 'exact-cart-totals'
 
 export type FinancialSaleRequest = {
   pCodeRef: string
@@ -96,8 +97,9 @@ export class SalePaymentRegistration {
   }
 
   async record(prepared: Awaited<ReturnType<SalePaymentRegistration['prepare']>>,
-    saleId: string | null | undefined, checkoutTotal: unknown, headerChange: unknown): Promise<void> {
+    saleId: string | null | undefined, checkoutTotal: unknown, headerChange: unknown,
+    settlement: SaleSettlement): Promise<void> {
     requireRule(saleId, 'SALE_ID_REQUIRED', 'No se encontró el identificador de la venta')
-    await recordPayment(prepared.tx, prepared.payment, saleId, checkoutTotal, headerChange)
+    await recordPayment(prepared.tx, prepared.payment, saleId, checkoutTotal, headerChange, settlement)
   }
 }

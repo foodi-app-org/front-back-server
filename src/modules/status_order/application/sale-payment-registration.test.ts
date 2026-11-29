@@ -17,6 +17,7 @@ const request: FinancialSaleRequest & { input: Array<{ pId: string }> } = {
   pCodeRef: identity.pCodeRef, payId: 'mastercard', cashSessionId: 'session-1', input: [{ pId: 'product-1' }],
   paymentInput: { methodId: 'mastercard', amountApplied: '5000.00', idempotencyKey: 'payment:T-123', confirmed: true }
 }
+const settlement = { classification: 'UNKNOWN', checkoutTotal: '5000.00' } as unknown as import('exact-cart-totals').SaleSettlement
 const prepared = { session: { id: 'session-1' }, method: { payId: 'mastercard' } }
 const evidence = { direction: 'COLLECTION', actorId: actor.id, sessionId: request.cashSessionId, payId: request.payId }
 
@@ -56,23 +57,23 @@ describe('SalePaymentRegistration', () => {
     const { flow, repository, transaction, tx } = fixture()
     const payment = { ...prepared, token: 'prepared' }
     ;(preparePayment as jest.Mock).mockResolvedValue(payment)
-    await flow.record(await flow.prepare(transaction), 'sale-1', '5000.00', 0)
+    await flow.record(await flow.prepare(transaction), 'sale-1', '5000.00', 0, settlement)
     expect(repository.bind).toHaveBeenCalledWith(transaction)
     expect(preparePayment).toHaveBeenCalledWith(tx, actor, request.cashSessionId, request.payId, request.paymentInput, request)
-    expect(recordPayment).toHaveBeenCalledWith(tx, payment, 'sale-1', '5000.00', 0)
+    expect(recordPayment).toHaveBeenCalledWith(tx, payment, 'sale-1', '5000.00', 0, settlement)
   })
 
   it('propagates persistence failure so the outer transaction can roll back', async () => {
     const { flow, transaction } = fixture()
     ;(preparePayment as jest.Mock).mockResolvedValue(prepared)
     ;(recordPayment as jest.Mock).mockRejectedValue(new Error('insert failed'))
-    await expect(flow.record(await flow.prepare(transaction), 'sale-1', '5000.00', 0)).rejects.toThrow('insert failed')
+    await expect(flow.record(await flow.prepare(transaction), 'sale-1', '5000.00', 0, settlement)).rejects.toThrow('insert failed')
   })
 
   it('does not persist payment before the sale has an identifier', async () => {
     const { flow, transaction } = fixture()
     ;(preparePayment as jest.Mock).mockResolvedValue(prepared)
-    await expect(flow.record(await flow.prepare(transaction), undefined, '5000.00', 0)).rejects.toThrow('identificador')
+    await expect(flow.record(await flow.prepare(transaction), undefined, '5000.00', 0, settlement)).rejects.toThrow('identificador')
     expect(recordPayment).not.toHaveBeenCalled()
   })
 

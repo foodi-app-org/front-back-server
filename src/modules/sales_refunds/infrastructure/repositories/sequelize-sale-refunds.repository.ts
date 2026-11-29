@@ -5,6 +5,7 @@ import { find, insert, lockSession, now, postMovement, fingerprint, normalize } 
 import { assertOpen, policyOf } from '../../../cash_management/domain/services/cash-state'
 import { asMinor, decimalMinor, nonnegative, text } from '../../../cash_management/domain/services/cash-money'
 import type { SalePayment } from '../../../payments/domain/entities/sale-payment.entity'
+import { recordRefundPayment } from '../../../accounting/application/record-operations'
 import type { SaleRefund, SaleRefundItem } from '../../domain/refund.entity'
 import { asSafeInt, ensure, extraDelta } from '../../domain/refund-math'
 import type { RefundSaleSnapshot, RefundOriginalPayment, SoldRefundLine, StoredRefund, RefundWork, SaleRefundsRepository } from '../../domain/repositories/sale-refunds.repository'
@@ -161,6 +162,8 @@ class SqlRefundUnit implements RefundWork {
       actorId, confirmedAt: now(), createdAt: now(), policySnapshot
     }
     await insert(this.tx, 'sale_payments', payment as unknown as Record<string, unknown>)
+    // Same transaction as the refund: money, stock and accounting commit together.
+    await recordRefundPayment(this.tx, this.store, payment)
     return paymentId
   }
 

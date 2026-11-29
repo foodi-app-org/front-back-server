@@ -34,6 +34,7 @@ import { appConfigurationResolvers } from '@modules/app_configurations/interface
 import { deliveryResolvers } from '@modules/delivery/interfaces/graphql/resolvers/delivery.resolver'
 import {  salesReconciliationResolvers } from '@modules/sales_reconciliation/interfaces/graphql/reconciliation.resolver'
 import { cashManagementResolvers } from '@modules/cash_management/interfaces/graphql/resolvers/cash.resolver'
+import { accountingResolvers } from '@modules/accounting/interfaces/graphql/resolvers/accounting.resolver'
 import { paymentsResolvers } from '@modules/payments/interfaces/graphql/resolvers/payments.resolver'
 import { sessionPaymentPolicyResolvers } from '@modules/cash_management/interfaces/graphql/resolvers/session-payment-policy.resolver'
 import { saleRefundResolvers } from '@modules/sales_refunds/interfaces/graphql/resolvers/sale-refunds.resolver'
@@ -90,6 +91,7 @@ export default {
         ...deliveryResolvers.Query,
         ...salesReconciliationResolvers.Query,
         ...cashManagementResolvers.Query,
+        ...accountingResolvers.Query,
         ...paymentsResolvers.Query,
         ...sessionPaymentPolicyResolvers.Query,
         ...saleRefundResolvers.Query,

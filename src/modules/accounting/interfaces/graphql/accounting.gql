@@ -1,0 +1,108 @@
+# Operational double-entry accounting. Every amount is an exact decimal string
+# ("12345.67"), never a float. Dates are YYYY-MM-DD in the store's timezone.
+
+type AccountingAccount {
+  id: ID!
+  code: String!
+  name: String!
+  "ASSET | LIABILITY | EQUITY | INCOME | COST | EXPENSE"
+  type: String!
+  "DEBIT | CREDIT: the side on which the account grows."
+  normalSide: String!
+  systemKey: String
+  active: Boolean!
+  "Business concepts posted to this account (e.g. COLLECTION_CASH)."
+  concepts: [String!]!
+}
+
+type JournalEntryLine {
+  lineNo: Int!
+  accountId: ID!
+  accountCode: String!
+  accountName: String!
+  debit: String!
+  credit: String!
+  memo: String
+  sessionId: ID
+  paymentId: ID
+  movementId: ID
+  saleId: ID
+}
+
+type JournalEntry {
+  id: ID!
+  "Consecutive number per store."
+  number: Int!
+  "SALE_PAYMENT | REFUND_PAYMENT | CASH_MOVEMENT | CASH_OPENING | CASH_CLOSING_VARIANCE | REVERSAL"
+  sourceType: String!
+  sourceId: String!
+  accountingDate: String!
+  description: String!
+  currency: String!
+  status: String!
+  "Entry this one reverses."
+  reversalOf: ID
+  "Entry that reversed this one."
+  reversedBy: ID
+  createdBy: String!
+  postedAt: String!
+  totalDebit: String!
+  totalCredit: String!
+  lines: [JournalEntryLine!]!
+}
+
+type TrialBalanceRow {
+  accountId: ID!
+  code: String!
+  name: String!
+  type: String!
+  debit: String!
+  credit: String!
+  debitBalance: String!
+  creditBalance: String!
+}
+
+type TrialBalance {
+  from: String!
+  to: String!
+  rows: [TrialBalanceRow!]!
+  totalDebit: String!
+  totalCredit: String!
+  "True when total debits equal total credits."
+  balanced: Boolean!
+}
+
+type GeneralLedgerMovement {
+  entryId: ID!
+  number: Int!
+  accountingDate: String!
+  description: String!
+  debit: String!
+  credit: String!
+  "Running balance on the account's normal side."
+  balance: String!
+}
+
+type GeneralLedger {
+  accountId: ID!
+  code: String!
+  name: String!
+  normalSide: String!
+  from: String!
+  to: String!
+  openingBalance: String!
+  movements: [GeneralLedgerMovement!]!
+  closingBalance: String!
+}
+
+extend type Query {
+  "Chart of accounts with the concepts mapped to each account."
+  accountingAccounts: [AccountingAccount!]!
+  "Journal (libro diario), newest first. Paginate with before = last number received."
+  journalEntries(from: String, to: String, before: Int, limit: Int, sourceId: String): [JournalEntry!]!
+  journalEntry(id: ID!): JournalEntry
+  "Trial balance (balance de comprobación) for a date range."
+  trialBalance(from: String, to: String): TrialBalance!
+  "General ledger (libro mayor) of one account."
+  generalLedger(accountId: ID!, from: String, to: String, limit: Int): GeneralLedger!
+}

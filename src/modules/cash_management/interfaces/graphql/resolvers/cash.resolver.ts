@@ -1,3 +1,4 @@
+import {AccountingError} from '../../../../accounting/domain/journal'
 import {GraphQLError} from 'graphql'
 import type {GraphQLContext} from '@shared/types/context'
 import {CashServicesTenantFactory} from '../../../main/factories/cash-services.factory'
@@ -10,7 +11,7 @@ import type {CashOperations} from '../../../application/use-cases/cash-operation
 export async function resolveCash<T>(fn:()=>Promise<T>|T,operation='CashManagement'):Promise<T>{
   try{return await fn()}catch(e){
     if(e instanceof GraphQLError)throw e
-    if(e instanceof CashError)throw new GraphQLError(e.message,{extensions:{code:e.code}})
+    if(e instanceof CashError||e instanceof AccountingError)throw new GraphQLError(e.message,{extensions:{code:e.code}})
     const details=describeCashDbError(e)
     console.error(`[CashManagement] ${operation}`,{name:e instanceof Error?e.name:'unknown',...details})
     // Opt-in local diagnostics: raw driver errors can contain SQL/data. Never sent to the client.

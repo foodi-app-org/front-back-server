@@ -816,7 +816,7 @@ export const orderResolvers = {
           if (paymentRegistration && preparedPayment) {
             // The authoritative checkout total is in decimal COP, not minor units.
             await paymentRegistration.record(preparedPayment, result.data.stPId,
-              pricing.totals.settlement.checkoutTotal, header.change)
+              pricing.totals.settlement.checkoutTotal, header.change, pricing.totals.settlement)
           }
           return result
         })
