@@ -14,6 +14,7 @@ import type { RoleUseCase } from '../../../application/use-cases/roles.usecase'
 import { RoleError } from '../../../domain/errors/roles.error'
 import { RoleServicesTenantFactory } from '../../../infrastructure/services'
 import type { GraphQLContext } from '@shared/types/context'
+import { notifyRoleMembers } from '@modules/employees/infrastructure/realtime/notify-role-members'
 import { getTenantName } from '@shared/utils/tenant.utils'
 
 /**
@@ -395,6 +396,9 @@ export const rolesResolvers = {
             args.input
           )
 
+          // Members reload their permissions in real time.
+          await notifyRoleMembers(context.pubsub, context.restaurant, [args.idRole], 'CHANGED', 'PERMISSIONS_CHANGED')
+
           return {
             success: true,
             message: 'Rol actualizado correctamente.',
@@ -450,6 +454,11 @@ export const rolesResolvers = {
         async service => {
           const affectedCount =
             await service.removeMany(args.roleIds)
+
+          // A deactivated role grants nothing: end its members' sessions now.
+          if (affectedCount > 0) {
+            await notifyRoleMembers(context.pubsub, context.restaurant, args.roleIds, 'REVOKED', 'ROLE_DISABLED')
+          }
 
           return {
             success: true,

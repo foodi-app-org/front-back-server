@@ -9,7 +9,7 @@ import type { PubSub } from 'graphql-subscriptions'
 
 import { cashSignals } from '../../../infrastructure/realtime/cash-stream'
 
-import { authorizeCashSocket } from '@modules/cash_management/infrastructure/validators/cash-access'
+import { authorizeCashSubscriber } from '@modules/cash_management/infrastructure/validators/cash-access'
 
 import type { CashSignal } from '../../../domain/events/cash-management-changed.event'
 
@@ -82,8 +82,8 @@ export const cashManagementChanged = {
     const { storeId } = args
     const { connectionParams, pubsub } = ctx
 
-    // Validate authentication before allocating resources.
-    authorizeCashSocket(connectionParams, storeId)
+    // Validate session + membership/permission before allocating resources.
+    await authorizeCashSubscriber(connectionParams, storeId)
 
     const source = await cashSignals(pubsub, storeId)
 
@@ -105,7 +105,9 @@ export const cashManagementChanged = {
             }
           }
 
-          const actorId = authorizeCashSocket(
+          // Re-checked per event: suspension, removal, role or password
+          // changes cut an already-open socket on the next signal.
+          const actorId = await authorizeCashSubscriber(
             connectionParams,
             storeId
           )

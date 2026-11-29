@@ -17,7 +17,7 @@ export interface RefreshTokenProps {
   userAgent?: string | null
 }
 
-export type RevokeReason = 'rotated' | 'logout' | 'reuse' | 'expired'
+export type RevokeReason = 'rotated' | 'logout' | 'reuse' | 'expired' | 'password_change' | 'account_link' | 'auth_version'
 
 /**
  * Immutable-ish domain representation of a refresh token row.

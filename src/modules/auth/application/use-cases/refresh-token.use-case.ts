@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 
 import { RefreshTokenRepository } from '../../domain/repositories/refresh-token.repository'
+import { currentAuthVersion, tokenAuthVersion } from '../../infrastructure/services/auth-version.service'
 import { JwtTokenService } from '../../infrastructure/services/jwt-token.service'
 
 export interface RefreshResult {
@@ -45,6 +46,7 @@ interface RefreshTokenPayload {
   name?: string
   familyId?: string
   absExp?: number
+  av?: number
 }
 
 /**
@@ -108,6 +110,13 @@ export class RefreshTokenUseCase {
     }
 
     // 5. Rotate within the same family, preserving the absolute cap.
+    // Password change / account link invalidated every session of the user.
+    const authVersion = await currentAuthVersion(userId)
+    if (tokenAuthVersion(payload) !== authVersion) {
+      await this.refreshTokenRepository.revokeFamily(stored.familyId, 'auth_version')
+      throw new RefreshTokenError('REVOKED', 'Session revoked')
+    }
+
     const familyId = stored.familyId
     const absoluteExpiresAt = stored.absoluteExpiresAt
 
@@ -133,6 +142,14 @@ export class RefreshTokenUseCase {
     }
 
     // Persist the new token first, then revoke the old one pointing to it.
+    // Consume first and atomically: two concurrent refreshes with the same
+    // token cannot both obtain descendants (the loser is treated as reuse).
+    const consumed = await this.refreshTokenRepository.consume(tokenHash, 'rotated', newRefreshHash)
+    if (!consumed) {
+      await this.refreshTokenRepository.revokeFamily(familyId, 'reuse')
+      throw new RefreshTokenError('REUSED', 'Refresh token reuse detected')
+    }
+
     await this.refreshTokenRepository.create({
       userId,
       familyId,
@@ -141,7 +158,6 @@ export class RefreshTokenUseCase {
       absoluteExpiresAt,
       userAgent: userAgent ?? null
     })
-    await this.refreshTokenRepository.revoke(tokenHash, 'rotated', newRefreshHash)
 
     return {
       accessToken,
@@ -170,6 +186,8 @@ export const issueRefreshTokenForLogin = async (params: {
   userAgent?: string | null
   /** Absolute session lifetime in seconds (hard cap). Default 30 days. */
   absoluteLifetimeSeconds?: number
+  /** Current auth version of the user (defaults to the stored one). */
+  authVersion?: number
 }): Promise<{ refreshToken: string; refreshExpiresInSeconds: number }> => {
   const {
     refreshTokenRepository,
@@ -181,12 +199,14 @@ export const issueRefreshTokenForLogin = async (params: {
     absoluteLifetimeSeconds = 60 * 60 * 24 * 30
   } = params
 
+  const authVersion = params.authVersion ?? await currentAuthVersion(userId)
   const familyId = randomUUID()
   const refreshToken = tokenService.generateRefreshToken({
     sub: userId,
     email,
     name,
-    familyId
+    familyId,
+    av: authVersion
   })
   const refreshExpiresInSeconds = tokenService.getRefreshExpiresInSeconds()
   const now = new Date()

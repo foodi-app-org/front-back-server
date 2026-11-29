@@ -26,3 +26,23 @@ describe('getLocalIpv4', () => {
     expect(getLocalIpv4({ lo: [ipv4('127.0.0.1', true)] })).toBeNull()
   })
 })
+
+describe('lanHostname / isDevLanOrigin', () => {
+  const { lanHostname, isDevLanOrigin } = jest.requireActual('./network.utils')
+
+  it('convierte IPs privadas en un host con dominio (enlazable en WhatsApp)', () => {
+    expect(lanHostname('192.168.40.7', 'nip.io')).toBe('192-168-40-7.nip.io')
+    expect(lanHostname('10.0.0.5', 'nip.io')).toBe('10-0-0-5.nip.io')
+    expect(lanHostname('8.8.8.8', 'nip.io')).toBe('8.8.8.8')
+    expect(lanHostname('192.168.40.7', 'off')).toBe('192.168.40.7')
+  })
+
+  it('solo acepta orígenes LAN privados por IP o nip.io', () => {
+    expect(isDevLanOrigin('http://192.168.40.7:3000')).toBe(true)
+    expect(isDevLanOrigin('http://192-168-40-7.nip.io:3000')).toBe(true)
+    expect(isDevLanOrigin('http://8-8-8-8.nip.io:3000')).toBe(false)
+    expect(isDevLanOrigin('http://evil.com')).toBe(false)
+    expect(isDevLanOrigin('http://192-168-40-7.nip.io.evil.com')).toBe(false)
+    expect(isDevLanOrigin('https://192.168.40.7')).toBe(false)
+  })
+})

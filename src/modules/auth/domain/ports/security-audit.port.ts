@@ -1,0 +1,32 @@
+export type SecurityEventType =
+  | 'EMPLOYEE_QR_GENERATED'
+  | 'EMPLOYEE_QR_REDEEMED'
+  | 'EMPLOYEE_QR_EXPIRED'
+  | 'EMPLOYEE_QR_REVOKED'
+  | 'EMPLOYEE_QR_CHALLENGE_SENT'
+  | 'EMPLOYEE_QR_REDEEM_FAILED'
+  | 'TEMPORARY_SESSION_CREATED'
+  | 'TEMPORARY_SESSION_REVOKED'
+  | 'PASSWORD_CREATED'
+  | 'PASSWORD_CHANGED'
+  | 'PASSWORD_RESET_REQUESTED'
+  | 'ACCOUNT_LINKED'
+  | 'ACCOUNT_UNLINKED'
+  | 'ACCOUNT_SWITCHED'
+
+export interface SecurityEventInput {
+  type: SecurityEventType
+  userId?: string | null
+  actorId?: string | null
+  idStore?: string | null
+  ip?: string | null
+  /** Never tokens, links, codes or passwords. */
+  metadata?: Record<string, string | number | boolean | null>
+}
+
+/** Append-only audit trail. Implementations must never throw. */
+export interface SecurityAuditPort {
+  record (event: SecurityEventInput): Promise<void>
+}
+
+export const noopAudit: SecurityAuditPort = { record: async () => undefined }

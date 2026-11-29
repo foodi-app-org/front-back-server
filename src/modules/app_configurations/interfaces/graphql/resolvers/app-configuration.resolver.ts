@@ -1,4 +1,5 @@
 
+import { requirePermission } from '@shared/infrastructure/authorization/authorize'
 import { GraphQLResolveInfo } from 'graphql'
 
 
@@ -88,6 +89,30 @@ const assertCanManageAppConfiguration = (
   throw new Error(
     'No tienes permisos para modificar las configuraciones globales'
   )
+}
+
+/**
+ * STORE-scoped configuration changes the whole store: owner (SUPERADMIN) only.
+ * USER scope is the caller's own preferences (owner resolved from the session),
+ * so every employee keeps an isolated copy.
+ */
+const assertCanWriteScope = (
+  scope: ConfigurationScope,
+  context: GraphQLContext
+): void => {
+  if (scope === ConfigurationScope.APP) {
+    assertCanManageAppConfiguration(context)
+  }
+
+  if (scope === ConfigurationScope.STORE) {
+    requirePermission(context, 'settings', 'update')
+
+    if (!context.access?.isOwner) {
+      throw new Error(
+        'Solo el propietario del comercio puede modificar la configuración general'
+      )
+    }
+  }
 }
 
 /**
@@ -241,9 +266,7 @@ export const appConfigurationResolvers = {
         const services = getServices(context)
         const input = args.input
 
-        if (input.scope === ConfigurationScope.APP) {
-          assertCanManageAppConfiguration(context)
-        }
+        assertCanWriteScope(input.scope, context)
 
         const ownerId = resolveOwner(input.scope, context)
 
@@ -284,9 +307,7 @@ export const appConfigurationResolvers = {
         const actorId = getAuthenticatedUserId(context)
 
         const inputs = args.inputs.map((input) => {
-          if (input.scope === ConfigurationScope.APP) {
-            assertCanManageAppConfiguration(context)
-          }
+          assertCanWriteScope(input.scope, context)
 
           return {
             ...input,
@@ -324,9 +345,7 @@ export const appConfigurationResolvers = {
       try {
         const services = getServices(context)
 
-        if (args.scope === ConfigurationScope.APP) {
-          assertCanManageAppConfiguration(context)
-        }
+        assertCanWriteScope(args.scope, context)
 
         const deleted = await services.reset.execute(
           {

@@ -171,3 +171,32 @@ export const listUserStores = async (
 
   return [...result.values()]
 }
+
+/**
+ * Membership state of a user in a store, even when it grants nothing
+ * (lets the client tell "suspended" apart from "never belonged").
+ */
+export const accessStatusOf = async (
+  userId: string,
+  idStore: string
+): Promise<'OWNER' | 'ACTIVE' | 'INVITED' | 'SUSPENDED' | 'REVOKED' | 'NONE'> => {
+  const store = await models.Store.schema('public').findOne({
+    attributes: ['id'], where: { idStore }, raw: true
+  }) as { id: string | null } | null
+
+  if (!store) return 'NONE'
+  if (store.id === userId) return 'OWNER'
+
+  const employee = await SequelizeEmployeeModel.schema(getTenantName(idStore)).findOne({
+    attributes: ['status', 'eState'],
+    where: { idUser: userId, idStore },
+    order: [['updatedAt', 'DESC']],
+    raw: true
+  }).catch(() => null) as { status: string, eState: number } | null
+
+  if (!employee) return 'NONE'
+  if (Number(employee.eState) !== 1) return 'REVOKED'
+
+  const status = employee.status as 'ACTIVE' | 'INVITED' | 'SUSPENDED' | 'REVOKED'
+  return ['ACTIVE', 'INVITED', 'SUSPENDED', 'REVOKED'].includes(status) ? status : 'NONE'
+}

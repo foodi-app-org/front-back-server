@@ -1,4 +1,5 @@
 import { cashManagementChanged } from '@modules/cash_management/interfaces/graphql/subscriptions/cash.subscription'
+import { accessChanged } from '@shared/infrastructure/realtime/access-changed.subscription'
 import { SocketEvents } from '@shared/constants/socket-events'
 import {
   GraphQLObjectType,
@@ -35,6 +36,8 @@ export const wsSchema = new GraphQLSchema({
     name: 'Subscription',
     fields: {
       cashManagementChanged,
+      // Membership revoked/changed for the socket user (RBAC, real time).
+      accessChanged,
       greetings: {
         type: GraphQLString,
         subscribe: async function* () {

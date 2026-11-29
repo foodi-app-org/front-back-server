@@ -40,6 +40,13 @@ export interface RefreshTokenRepository {
    * on refresh-token reuse detection (token theft mitigation).
    */
   revokeFamily(familyId: string, reason: RevokeReason): Promise<void>
+  /** Revokes every active refresh token of the user (all devices). */
+  revokeAllForUser(userId: string, reason: RevokeReason): Promise<number>
+  /**
+   * Atomically revokes an ACTIVE token. Returns false when it was already
+   * revoked (lost a concurrent rotation): the caller must not issue tokens.
+   */
+  consume(tokenHash: string, reason: RevokeReason, replacedByHash?: string | null): Promise<boolean>
 
   /**
    * Updates the lastUsedAt timestamp for auditing.

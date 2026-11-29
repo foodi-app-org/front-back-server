@@ -16,7 +16,7 @@ export interface TokenGenerator {
    * @param payload - Payload to encode.
    * @returns JWT token string.
    */
-  generate(payload: TokenPayload): string
+  generate(payload: TokenPayload, overrides?: { expiresInSeconds?: number }): string
 
   /**
    * Verifies and decodes a JWT.

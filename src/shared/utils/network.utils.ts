@@ -27,3 +27,34 @@ export const getLocalIpv4 = (
   const preferred = candidates.find(candidate => PREFERRED_INTERFACE.test(candidate.name))
   return (preferred ?? candidates[0])?.address ?? null
 }
+
+const PRIVATE_IPV4 = /^(10\.\d{1,3}|192\.168|172\.(1[6-9]|2\d|3[01]))\.\d{1,3}\.\d{1,3}$/
+
+export const isPrivateIpv4 = (ip: string): boolean => PRIVATE_IPV4.test(ip)
+
+/**
+ * Hostname that resolves to a LAN IP through wildcard DNS (nip.io):
+ * 192.168.40.7 → 192-168-40-7.nip.io. Chat apps (WhatsApp) do not linkify
+ * URLs whose host is a bare IP, but they do linkify real domain names.
+ * Opt-in (INVITATION_LAN_DNS=nip.io): browsers auto-upgrade domain names to
+ * https, which this http-only POS does not serve, so bare IPs are the default.
+ * Only private IPs are mapped.
+ */
+export const lanHostname = (ip: string, suffix = process.env.INVITATION_LAN_DNS ?? 'off'): string => {
+  const domain = suffix.trim().toLowerCase()
+  if (!isPrivateIpv4(ip) || !domain || domain === 'off' || !/^[a-z0-9.-]+$/.test(domain)) return ip
+  return `${ip.replace(/\./g, '-')}.${domain}`
+}
+
+const DEV_LAN_ORIGIN = /^http:\/\/((?:\d{1,3}\.){3}\d{1,3}|((?:\d{1,3}-){3}\d{1,3})\.nip\.io)(:\d{2,5})?$/
+
+/**
+ * Development only: pages served from this machine on the LAN (by IP or by
+ * its nip.io name). Restricted to private ranges.
+ */
+export const isDevLanOrigin = (origin: string): boolean => {
+  const match = DEV_LAN_ORIGIN.exec(origin)
+  if (!match) return false
+  const ip = match[2] ? match[2].replace(/-/g, '.') : match[1]
+  return isPrivateIpv4(ip)
+}

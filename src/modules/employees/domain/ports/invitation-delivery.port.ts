@@ -6,6 +6,4 @@ export interface InvitationMessage {
   expiresAt: Date
 }
 
-export interface EmailSenderPort {
-  send (input: { to: string, subject: string, html: string }): Promise<void>
-}
+export type { EmailSenderPort } from '../../../../shared/infrastructure/mail/email-sender.port'

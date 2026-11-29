@@ -40,16 +40,13 @@ describe('CreateUserUseCase', () => {
     jest.clearAllMocks()
   })
 
-  it('should return error response if user already exists', async () => {
-    mockUserRepo.findByEmail.mockResolvedValueOnce({} as User)
+  it('never issues a session for an existing email (account takeover)', async () => {
+    mockUserRepo.findByEmail.mockResolvedValueOnce({ id: 'victim', email } as User)
 
-    const result = await useCase.execute(name, email, password)
+    await expect(useCase.execute(name, email, password)).rejects.toThrow('No fue posible crear la cuenta')
 
-    expect(result.success).toBe(false)
-    expect(result.message).toBe(`Bienvenido ${result?.user?.name ?? result?.user?.email}`)
-    expect(mockUserRepo.findByEmail).toHaveBeenCalledWith(email)
     expect(mockUserRepo.create).not.toHaveBeenCalled()
-    expect(mockTokenService.generate).toHaveBeenCalled()
+    expect(mockTokenService.generate).not.toHaveBeenCalled()
   })
 
   it('should throw if hashing fails', async () => {

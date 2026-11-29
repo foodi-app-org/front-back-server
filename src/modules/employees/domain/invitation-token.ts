@@ -1,6 +1,6 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 
-import { getLocalIpv4 } from '../../../shared/utils/network.utils'
+import { getLocalIpv4, lanHostname } from '../../../shared/utils/network.utils'
 
 /**
  * Invitation token: `<idStore>.<secret>`.
@@ -53,7 +53,8 @@ export const invitationBaseUrl = (): string => {
 
   if (process.env.NODE_ENV !== 'production') {
     const port = process.env.ADMIN_APP_PORT ?? '3000'
-    return `http://${getLocalIpv4() ?? 'localhost'}:${port}`
+    const ip = getLocalIpv4()
+    return `http://${ip ? lanHostname(ip) : 'localhost'}:${port}`
   }
 
   return (process.env.ADMIN_APP_URL ?? process.env.FRONT_URL ?? 'http://localhost:3000').replace(/\/+$/, '')

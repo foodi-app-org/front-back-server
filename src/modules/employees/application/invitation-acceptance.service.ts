@@ -2,15 +2,19 @@ import { v4 as uuidv4 } from 'uuid'
 
 import { models } from '../../../shared/infrastructure/db/sequelize/orm/models'
 import { getTenantName } from '../../../shared/utils/tenant.utils'
+import type { UserSecurityRepository } from '../../auth/domain/repositories/user-security.repository'
 import { EmployeeError } from '../domain/errors/employee.error'
 import { parseInvitationToken } from '../domain/invitation-token'
 import {
   EmployeeStatus,
+  InvitationChannel,
   InvitationStatus,
   SequelizeEmployeeInvitationModel,
   SequelizeEmployeeModel
 } from '../infrastructure/db/sequelize/models/sequelize-employee.model'
 import { SequelizeStoreMembershipModel } from '../infrastructure/db/sequelize/models/sequelize-store-membership.model'
+import { SequelizePendingInvitationModel } from '../infrastructure/db/sequelize/models/sequelize-pending-invitation.model'
+import { unindexPendingInvitation } from './pending-invitation-index'
 
 export interface PasswordHasher {
   hash (value: string): Promise<string>
@@ -30,8 +34,17 @@ const invalid = (): never => {
 export class InvitationAcceptanceService {
   constructor (
     private readonly hasher: PasswordHasher,
-    private readonly now: () => Date = () => new Date()
+    private readonly now: () => Date = () => new Date(),
+    /** Global credential state (optional for legacy callers/tests). */
+    private readonly security?: UserSecurityRepository
   ) {}
+
+  /** Only passwords the user chose prove ownership (not legacy Google hashes). */
+  private async passwordMatches (account: UserRow, password: string): Promise<boolean> {
+    if (!password || !account.password) return false
+    if (this.security && !(await this.security.get(account.id)).passwordSetAt) return false
+    return await this.hasher.compare(password, account.password)
+  }
 
   private async load (token: unknown) {
     const parsed = parseInvitationToken(token)
@@ -128,11 +141,12 @@ export class InvitationAcceptanceService {
       const owner = await this.findUser(email)
       const sameAccount = Boolean(owner && owner.id === employee.idUser && (
         owner.id === sessionUserId ||
-        (password && owner.password && await this.hasher.compare(password, owner.password))
+        await this.passwordMatches(owner, password)
       ))
 
       if (sameAccount) {
         await this.syncIndex(employee.idUser, store.idStore, employee.eId)
+        await unindexPendingInvitation(store.idStore, employee.eId)
         return { success: true, email, idStore: store.idStore, storeName: store.storeName }
       }
     }
@@ -148,7 +162,7 @@ export class InvitationAcceptanceService {
     }
 
     if (user && !provenBySession) {
-      if (!user.password || !(await this.hasher.compare(password, user.password))) {
+      if (!(await this.passwordMatches(user, password))) {
         throw new EmployeeError('ACCOUNT_EXISTS_WRONG_PASSWORD', 'La contraseña no coincide. Inicia sesión con tu cuenta para aceptar la invitación.')
       }
     } else if (!user) {
@@ -158,7 +172,141 @@ export class InvitationAcceptanceService {
 
       await models.User.schema('public').create({ id, name, email, password: hashed, createdAt: now, updatedAt: now })
       user = { id, name, email, password: hashed }
+
+      // The password was chosen by the invitee. The email is proven only when
+      // the link travelled by email (WhatsApp proves the phone, not the email).
+      await this.security?.markPasswordSet(id, now)
+      if (invitation.channel === InvitationChannel.EMAIL) await this.security?.markEmailVerified(id, now)
     }
+
+    await this.activate({ store, tenant, invitation, employee, user, now })
+
+    return { success: true, email, idStore: store.idStore, storeName: store.storeName }
+  }
+
+  /**
+   * Invitations addressed to the signed-in account, found without the link
+   * (e.g. /merchant lets the person join a store instead of creating one).
+   *
+   * Only for accounts whose email is verified: otherwise anyone could sign
+   * up with someone else's email and pick up their invitations. Every entry is
+   * re-validated in the tenant; stale index rows are skipped.
+   */
+  async listForAccount (userId?: string | null) {
+    const account = await this.verifiedAccount(userId)
+    if (!account) return []
+
+    const rows = await SequelizePendingInvitationModel.schema('public').findAll({
+      where: { email: account.email.toLowerCase() },
+      order: [['createdAt', 'DESC']],
+      limit: 20
+    }).catch(() => [])
+
+    const result: Array<{
+      idStore: string
+      eId: string
+      storeName: string
+      roleName: string
+      employeeName: string
+      expiresAt: Date
+    }> = []
+
+    for (const row of rows) {
+      const loaded = await this.loadForAccount(account, row.idStore, row.eId).catch(() => null)
+      if (!loaded) continue
+      const { store, invitation, employee, role } = loaded
+      result.push({
+        idStore: store.idStore,
+        eId: employee.eId,
+        storeName: store.storeName,
+        roleName: role?.name ?? '',
+        employeeName: employee.name ?? '',
+        expiresAt: invitation.expiresAt
+      })
+    }
+
+    return result
+  }
+
+  /**
+   * Accepts an invitation addressed to the signed-in, email-verified account.
+   * The session proves the account; the verified email proves the invitee.
+   */
+  async acceptForAccount (userId: string | null | undefined, idStore: unknown, eId: unknown) {
+    const account = await this.verifiedAccount(userId)
+    if (!account) {
+      throw new EmployeeError('EMAIL_NOT_VERIFIED', 'Verifica tu correo o abre el enlace de la invitación para aceptarla.')
+    }
+    if (typeof idStore !== 'string' || typeof eId !== 'string' || !idStore || !eId) return invalid()
+
+    const loaded = await this.loadForAccount(account, idStore, eId, true)
+    if (!loaded) return invalid()
+
+    const { store, tenant, invitation, employee } = loaded
+    this.assertUsable(invitation, employee)
+
+    await this.activate({ store, tenant, invitation, employee, user: account, now: this.now() })
+
+    return { success: true, email: account.email, idStore: store.idStore, storeName: store.storeName }
+  }
+
+  private async verifiedAccount (userId?: string | null): Promise<UserRow | null> {
+    if (!userId) return null
+    const account = await models.User.schema('public').findOne({ where: { id: userId }, raw: true }) as UserRow | null
+    if (!account?.email) return null
+    // Without the security repository the email cannot be proven: deny.
+    if (!this.security || !(await this.security.get(account.id)).emailVerifiedAt) return null
+    return account
+  }
+
+  /**
+   * Loads the newest usable invitation of an employee addressed to `account`.
+   * Returns null (or, with `strict`, the last invitation so assertUsable can
+   * report EXPIRED/ALREADY_USED) when it is not for this account.
+   */
+  private async loadForAccount (account: UserRow, idStore: string, eId: string, strict = false) {
+    const store = await models.Store.schema('public').findOne({
+      attributes: ['idStore', 'storeName', 'id'], where: { idStore }, raw: true
+    }) as { idStore: string, storeName: string, id: string } | null
+    if (!store) return null
+    // Owners already have full access to their own store.
+    if (store.id === account.id) return null
+
+    const tenant = getTenantName(store.idStore)
+    const employee = await SequelizeEmployeeModel.schema(tenant).findOne({ where: { eId, idStore: store.idStore } })
+    if (!employee || (employee.eEmail ?? '').trim().toLowerCase() !== account.email.trim().toLowerCase()) return null
+
+    const invitation = await SequelizeEmployeeInvitationModel.schema(tenant).findOne({
+      where: { eId: employee.eId, idStore: store.idStore },
+      order: [['createdAt', 'DESC']]
+    })
+    if (!invitation) return null
+
+    if (!strict) {
+      try {
+        this.assertUsable(invitation, employee)
+      } catch {
+        return null
+      }
+    }
+
+    const role = employee.idRole
+      ? await models.Role.schema(tenant).findOne({ where: { idRole: employee.idRole }, raw: true }) as { name: string } | null
+      : null
+
+    return { store, tenant, invitation, employee, role }
+  }
+
+  /** Shared activation: consumes the token once and activates the employee. */
+  private async activate (input: {
+    store: { idStore: string }
+    tenant: string
+    invitation: SequelizeEmployeeInvitationModel
+    employee: SequelizeEmployeeModel
+    user: UserRow
+    now: Date
+  }): Promise<void> {
+    const { store, tenant, invitation, employee, user, now } = input
 
     // Tenant copy used by tenant-scoped user queries (getUser).
     const tenantUsers = models.User.schema(tenant)
@@ -181,7 +329,7 @@ export class InvitationAcceptanceService {
 
     await this.syncIndex(user.id, store.idStore, employee.eId)
 
-    return { success: true, email, idStore: store.idStore, storeName: store.storeName }
+    await unindexPendingInvitation(store.idStore, employee.eId)
   }
 
   /**

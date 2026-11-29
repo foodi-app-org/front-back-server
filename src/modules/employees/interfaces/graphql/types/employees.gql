@@ -152,6 +152,16 @@ type MyAccess {
   permissions: JSON!
 }
 
+"Invitación dirigida a la cuenta en sesión (correo verificado)."
+type MyPendingInvitation {
+  idStore: ID!
+  eId: ID!
+  storeName: String!
+  roleName: String!
+  employeeName: String!
+  expiresAt: DateTime!
+}
+
 type MyStore {
   idStore: ID!
   storeName: String!
@@ -159,10 +169,16 @@ type MyStore {
 }
 
 type Query {
+  employeeAccessPreview(token: String!): EmployeeAccessPreview!
+  employeeAccessStatus(codeId: ID!): EmployeeAccessState!
   "Permisos efectivos en el comercio activo (null si no hay comercio activo)."
   myAccess: MyAccess
   "Comercios a los que el usuario puede ingresar."
   myStores: [MyStore!]!
+  "Estado del usuario en el comercio activo: OWNER | ACTIVE | INVITED | SUSPENDED | REVOKED | NONE."
+  myAccessStatus: String!
+  "Invitaciones pendientes para el correo verificado de la sesión (sin necesidad del enlace)."
+  myPendingInvitations: [MyPendingInvitation!]!
   "Catálogo de vistas y acciones configurables en los roles."
   permissionCatalog: PermissionCatalog!
 
@@ -173,6 +189,12 @@ type Query {
 }
 
 type Mutation {
+  generateEmployeeAccess(eId: ID!): GeneratedEmployeeAccess!
+  revokeEmployeeAccess(codeId: ID!): EmployeeAccessState!
+  startEmployeeAccessChallenge(token: String!, claim: String): EmployeeAccessChallenge!
+  redeemEmployeeAccess(input: RedeemEmployeeAccessInput!): RedeemEmployeeAccessResponse!
+  "Envía al correo propio un enlace para crear o cambiar la contraseña."
+  requestPasswordSetupLink: PasswordSetupLinkResponse!
   inviteEmployee(input: InviteEmployeeInput!): InviteEmployeeResponse!
   "Reenvía la invitación; `phone` corrige el número de WhatsApp antes de enviar."
   resendEmployeeInvitation(eId: ID!, channel: InvitationChannel!, sender: InvitationSender, phone: String): InvitationDelivery!
@@ -183,4 +205,112 @@ type Mutation {
   removeEmployees(eIds: [ID!]!): EmployeesAffected!
   "Acepta una invitación: crea la cuenta (o valida la existente) y activa el acceso."
   acceptEmployeeInvitation(token: String!, password: String, name: String): AcceptInvitationResponse!
+  "Acepta una invitación de myPendingInvitations con la sesión actual (correo verificado)."
+  acceptMyInvitation(idStore: ID!, eId: ID!): AcceptInvitationResponse!
+}
+
+# ---------------------------------------------------------------
+# Temporary access by QR
+# ---------------------------------------------------------------
+
+"GENERATED | REDEEMED | EXPIRED | REVOKED"
+enum EmployeeAccessStatus {
+  GENERATED
+  REDEEMED
+  EXPIRED
+  REVOKED
+}
+
+type EmployeeAccessState {
+  codeId: ID!
+  status: EmployeeAccessStatus!
+  expiresAt: DateTime!
+  ttlSeconds: Int!
+  "Alguien inició la verificación por correo con este QR."
+  claimed: Boolean!
+  redeemedAt: DateTime
+  revokedAt: DateTime
+  sessionActive: Boolean!
+  sessionExpiresAt: DateTime
+}
+
+type GeneratedEmployeeAccess {
+  codeId: ID!
+  status: EmployeeAccessStatus!
+  expiresAt: DateTime!
+  ttlSeconds: Int!
+  claimed: Boolean!
+  redeemedAt: DateTime
+  revokedAt: DateTime
+  sessionActive: Boolean!
+  sessionExpiresAt: DateTime
+  "Enlace de un solo uso codificado en el QR (solo se devuelve al generarlo)."
+  url: String!
+  employeeName: String!
+  roleName: String!
+  storeName: String!
+}
+
+type EmployeeAccessMethods {
+  session: Boolean!
+  password: Boolean!
+  emailCode: Boolean!
+}
+
+type EmployeeAccessPreview {
+  "GENERATED | REDEEMED | EXPIRED | REVOKED | INVALID"
+  status: String!
+  storeName: String!
+  roleName: String!
+  employeeName: String!
+  expiresAt: DateTime
+  sessionMatches: Boolean!
+  sessionMismatch: Boolean!
+  methods: EmployeeAccessMethods!
+  maskedEmail: String
+  claimed: Boolean!
+}
+
+type EmployeeAccessChallenge {
+  "Secreto del dispositivo que inició la verificación (no compartir)."
+  claim: String!
+  destination: String!
+  expiresAt: DateTime!
+}
+
+enum EmployeeAccessMethod {
+  SESSION
+  PASSWORD
+  EMAIL_CODE
+}
+
+input RedeemEmployeeAccessInput {
+  token: String!
+  method: EmployeeAccessMethod!
+  password: String
+  claim: String
+  code: String
+}
+
+type EmployeeAccessUser {
+  id: ID!
+  email: String!
+  name: String!
+}
+
+type RedeemEmployeeAccessResponse {
+  "Token de la sesión temporal (sin refresh token)."
+  token: String!
+  expiresAt: DateTime!
+  idStore: ID!
+  storeName: String!
+  user: EmployeeAccessUser!
+  hasPassword: Boolean!
+  "Solo tras verificar el correo y si la cuenta aún no tiene contraseña."
+  passwordSetupToken: String
+}
+
+type PasswordSetupLinkResponse {
+  success: Boolean!
+  message: String!
 }

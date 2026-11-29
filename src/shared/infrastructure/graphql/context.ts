@@ -3,9 +3,11 @@
 import { Request, Response } from 'express'
 import { GraphQLError } from 'graphql'
 
+import { currentAuthVersion, tokenAuthVersion } from '../../../modules/auth/infrastructure/services/auth-version.service'
 import { JwtTokenService } from '../../../modules/user/infrastructure/services/jwt-token.service'
 import { GraphQLContext } from '../../types/context'
 import { getUserFromToken } from '../../utils/jwt.utils'
+import { checkTemporarySession } from '../../../modules/auth/infrastructure/services/temporary-session.guard'
 import { PubSub } from 'graphql-subscriptions'
 
 interface IContextParams {
@@ -61,7 +63,7 @@ export const context = async ({ req, res, pubsub }: IContextParams): Promise<Gra
         restaurant: restaurant as string
       }
     }
-    const decoded = tokenService.verify(token)
+    const decoded = tokenService.verify<{ sub?: string, av?: unknown, sid?: unknown, tid?: unknown }>(token)
 
     if (!decoded?.sub) {
       // Invalid credentials are an authentication failure (401). FORBIDDEN is
@@ -72,6 +74,45 @@ export const context = async ({ req, res, pubsub }: IContextParams): Promise<Gra
           http: { status: 401 }
         }
       })
+    }
+
+    // Password changes / account links bump the auth version: every token
+    // issued before is rejected right away (not only at expiration).
+    if (tokenAuthVersion(decoded) !== await currentAuthVersion(String(decoded.sub))) {
+      throw new GraphQLError('Session revoked', {
+        extensions: {
+          code: 'UNAUTHENTICATED',
+          http: { status: 401 },
+          message: 'Session revoked'
+        }
+      })
+    }
+
+    // Temporary (store-bound) session: validated against the store on every
+    // request so revocation is immediate; it can never switch stores.
+    let temporarySession: GraphQLContext['temporarySession'] = null
+    let activeStore = restaurant as string
+    if (decoded.sid !== undefined) {
+      const check = await checkTemporarySession(decoded)
+      if (!check.ok) {
+        throw new GraphQLError(check.reason === 'EXPIRED' ? 'Temporary session expired' : 'Session revoked', {
+          extensions: { code: 'UNAUTHENTICATED', http: { status: 401 }, message: 'Temporary session ' + check.reason.toLowerCase() }
+        })
+      }
+      if (activeStore && activeStore !== check.session.idStore) {
+        throw new GraphQLError('Esta sesión temporal solo es válida en su comercio.', {
+          extensions: { code: 'TENANT_ACCESS_DENIED' }
+        })
+      }
+      activeStore = check.session.idStore
+      temporarySession = {
+        id: check.session.id,
+        idStore: check.session.idStore,
+        employeeId: check.session.employeeId,
+        purpose: check.session.purpose,
+        method: check.session.method,
+        expiresAt: check.session.expiresAt
+      }
     }
 
     const userAgent = req.headers['user-agent']
@@ -85,7 +126,8 @@ export const context = async ({ req, res, pubsub }: IContextParams): Promise<Gra
         id: decoded.sub
       },
       pubsub,
-      restaurant: restaurant as string
+      restaurant: activeStore,
+      temporarySession
     }
   } catch (err: unknown) {
     if (err instanceof GraphQLError) {

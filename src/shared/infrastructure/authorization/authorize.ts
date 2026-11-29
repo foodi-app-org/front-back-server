@@ -1,6 +1,10 @@
 import { GraphQLError } from 'graphql'
 
 import type { GraphQLContext } from '../../types/context'
+import {
+  TEMPORARY_SESSION_ACCOUNT_ALLOWLIST,
+  TEMPORARY_SESSION_DENYLIST
+} from '../../../modules/auth/infrastructure/services/temporary-session.guard'
 
 import {
   getMembership,
@@ -304,9 +308,30 @@ export const enforcePolicy = async (
 /**
  * Wraps a resolver with its authorization policy.
  */
+/**
+ * A temporary store session only reaches store operations: no account-level
+ * changes (identity, password, store creation) and no store switching.
+ */
+export const enforceTemporaryScope = (
+  name: string,
+  policy: OperationPolicy | undefined,
+  context: GraphQLContext
+): void => {
+  if (!context?.temporarySession) return
+
+  if (TEMPORARY_SESSION_DENYLIST.has(name)) {
+    return fail('FORBIDDEN', 'No disponible en una sesión temporal.')
+  }
+
+  if (policy?.kind === 'account' && !TEMPORARY_SESSION_ACCOUNT_ALLOWLIST.has(name)) {
+    return fail('FORBIDDEN', 'No disponible en una sesión temporal.')
+  }
+}
+
 const wrapField = (
   resolver: Resolver,
-  policy: OperationPolicy | undefined
+  policy: OperationPolicy | undefined,
+  name = ''
 ): Resolver => {
   return async (
     parent,
@@ -314,6 +339,8 @@ const wrapField = (
     context,
     info
   ) => {
+    enforceTemporaryScope(name, policy, context)
+
     await enforcePolicy(
       policy,
       context
@@ -352,7 +379,8 @@ const wrapRoot = (
 
           wrapField(
             resolver as Resolver,
-            policies[name]
+            policies[name],
+            name
           )
         ]
       }

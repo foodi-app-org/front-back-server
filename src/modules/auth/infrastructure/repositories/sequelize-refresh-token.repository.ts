@@ -83,6 +83,22 @@ export class SequelizeRefreshTokenRepository implements RefreshTokenRepository {
     )
   }
 
+  async revokeAllForUser(userId: string, reason: RevokeReason): Promise<number> {
+    const [affected] = await this.model().update(
+      { revokedAt: new Date(), revokedReason: reason },
+      { where: { userId, revokedAt: null } }
+    )
+    return affected
+  }
+
+  async consume(tokenHash: string, reason: RevokeReason, replacedByHash?: string | null): Promise<boolean> {
+    const [affected] = await this.model().update(
+      { revokedAt: new Date(), revokedReason: reason, replacedByHash: replacedByHash ?? null },
+      { where: { tokenHash, revokedAt: null } }
+    )
+    return affected === 1
+  }
+
   async touch(tokenHash: string, when: Date): Promise<void> {
     await this.model().update(
       { lastUsedAt: when },

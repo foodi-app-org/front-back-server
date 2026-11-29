@@ -3,7 +3,7 @@
  * @description JWT token implementation of the TokenGenerator interface.
  */
 
-import { randomUUID } from 'node:crypto'
+import { createHmac, randomUUID } from 'node:crypto'
 
 import jwt, { Secret, SignOptions } from 'jsonwebtoken'
 
@@ -15,6 +15,21 @@ import { TokenGenerator, TokenPayload } from '../../domain/interfaces/token-gene
  */
 export type TokenType = 'access' | 'refresh'
 
+const ALGORITHM = 'HS256' as const
+
+/**
+ * The signing secret is mandatory in production: a predictable fallback
+ * would let anyone forge sessions.
+ */
+const resolveSecret = (): string => {
+  const secret = process.env.JWT_SECRET
+  if (secret && secret.length >= 16) return secret
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error('JWT_SECRET must be set (>= 16 chars) in production.')
+  }
+  return secret || 'dev-only-insecure-jwt-secret'
+}
+
 export class JwtTokenService implements TokenGenerator {
   private readonly secret: Secret
   private readonly refreshSecret: Secret
@@ -22,10 +37,11 @@ export class JwtTokenService implements TokenGenerator {
   private readonly refreshExpiresInSeconds: number
 
   constructor() {
-    this.secret = process.env.JWT_SECRET ?? 'default_secret'
-    // Separate secret for refresh tokens. Falls back to JWT_SECRET so existing
-    // dev environments keep working; the `type` claim still isolates purposes.
-    this.refreshSecret = process.env.JWT_REFRESH_SECRET ?? this.secret
+    this.secret = resolveSecret()
+    // Never share the access secret with refresh tokens: a refresh token must
+    // not verify as an access token (and vice versa), even without `type`.
+    this.refreshSecret = process.env.JWT_REFRESH_SECRET ||
+      createHmac('sha256', String(this.secret)).update('venty:refresh-token').digest('hex')
     this.expiresIn = '1d'
     this.refreshExpiresInSeconds = Number(process.env.REFRESH_TOKEN_EXPIRY ?? 60 * 60 * 24 * 7)
   }
@@ -36,9 +52,10 @@ export class JwtTokenService implements TokenGenerator {
    * @returns A signed JWT token.
    * @throws Error if the token generation fails.
    */
-  generate(payload: TokenPayload): string {
+  generate(payload: TokenPayload, overrides?: { expiresInSeconds?: number }): string {
     try {
-      const options: SignOptions = { expiresIn: this.expiresIn as unknown as number }
+      const expiresIn = overrides?.expiresInSeconds ?? (this.expiresIn as unknown as number)
+      const options: SignOptions = { expiresIn, algorithm: ALGORITHM }
       return jwt.sign({ ...payload, type: 'access' as TokenType }, this.secret, options)
     } catch (error) {
       throw new Error('Token generation failed: ' + (error as Error).message)
@@ -53,11 +70,17 @@ export class JwtTokenService implements TokenGenerator {
    */
   verify<T = TokenPayload>(token: string): T {
     if (!token) throw new Error('Token must be provided.')
+    let decoded: TokenPayload & { type?: TokenType }
     try {
-      return jwt.verify(token, this.secret) as T
+      decoded = jwt.verify(token, this.secret, { algorithms: [ALGORITHM] }) as TokenPayload & { type?: TokenType }
     } catch {
       throw new Error('Invalid or expired token.')
     }
+    // Only access tokens authenticate requests (legacy tokens had no type).
+    if (decoded?.type !== undefined && decoded.type !== 'access') {
+      throw new Error('Invalid token type.')
+    }
+    return decoded as T
   }
   /**
    * Generates a refresh token with a longer expiration time, signed with the
@@ -67,7 +90,7 @@ export class JwtTokenService implements TokenGenerator {
    */
   generateRefreshToken(payload: TokenPayload): string {
     try {
-      const options: SignOptions = { expiresIn: this.refreshExpiresInSeconds }
+      const options: SignOptions = { expiresIn: this.refreshExpiresInSeconds, algorithm: ALGORITHM }
       // `jti` makes every refresh token unique even when generated within the
       // same second with an identical payload, so rotation always yields a new
       // token (and its hash differs), which reuse detection relies on.
@@ -90,7 +113,7 @@ export class JwtTokenService implements TokenGenerator {
    */
   verifyRefresh<T = TokenPayload>(token: string): T {
     if (!token) throw new Error('Refresh token must be provided.')
-    const decoded = jwt.verify(token, this.refreshSecret) as TokenPayload & { type?: TokenType }
+    const decoded = jwt.verify(token, this.refreshSecret, { algorithms: [ALGORITHM] }) as TokenPayload & { type?: TokenType }
     if (decoded?.type !== 'refresh') {
       throw new Error('Invalid token type.')
     }

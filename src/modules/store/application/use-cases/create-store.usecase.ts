@@ -52,20 +52,24 @@ export class CreateStoreUseCase {
   /**
    * Executes the use case to create a new Store
    * @param input - store data
+   * @param ownerId - id of the signed-in account. The owner is ALWAYS the
+   *   session user: `input.emailStore` used to pick the owner, which let any
+   *   signed-in user register a store on someone else's account (and
+   *   overwrite their idStore). The email sent by the client is ignored.
    * @returns The newly created Store or null if it already exists
    */
-  async execute(input: CreateStoreDTO): Promise<AuthPayload | null> {
+  async execute(input: CreateStoreDTO, ownerId?: string | null): Promise<AuthPayload | null> {
     try {
-      this.logger.info(`Executing CreateStoreUseCase with input: ${JSON.stringify(input)}`)
+      this.logger.info(`Executing CreateStoreUseCase for owner ${ownerId ?? 'none'} (store: ${input?.storeName ?? ''})`)
       const {
         storeName,
-        emailStore,
         catStore,
         storePhone
       } = input
 
-      const existing = await this.storeRepository.findByEmail(emailStore)
-      const user = await this.userRepository.findByEmail(emailStore)
+      const user = ownerId ? await this.userRepository.findById(ownerId) : null
+      const emailStore = user?.email ?? ''
+      const existing = emailStore ? await this.storeRepository.findByEmail(emailStore) : null
       if (!user) {
         this.logger.info(`User with email ${emailStore} not found; cannot register store.`)
         return {
@@ -102,7 +106,7 @@ export class CreateStoreUseCase {
           refreshToken: '',
           newRefreshToken: ''
         }
-        this.logger.info(`Returning response for existing store with email ${emailStore}: ${JSON.stringify(response)}`)
+        this.logger.info(`Returning response for existing store with email ${emailStore} (code: ${response.code})`)
         // IMPORTANT: return here. Previously execution fell through and tried to
         // create the store AGAIN, which hit a DB constraint and surfaced a
         // generic "Validation error" (the mutation returned null). Returning the
@@ -137,7 +141,7 @@ export class CreateStoreUseCase {
           refreshToken: '',
           newRefreshToken: ''
         }
-        this.logger.info(`Returning response for failed store creation with email ${emailStore}: ${JSON.stringify(response)}`)
+        this.logger.info(`Returning response for failed store creation with email ${emailStore} (code: ${response.code})`)
         return response
       }
       if (created.idStore && user.id) {

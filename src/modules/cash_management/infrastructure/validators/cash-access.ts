@@ -4,6 +4,10 @@ import { requireRule, id } from '../../domain/services/cash-money'
 import type { Actor } from '../../application/use-cases/cash-operations'
 import { GraphQLError } from 'graphql'
 import { JwtTokenService } from '@modules/auth/infrastructure/services/jwt-token.service'
+import { currentAuthVersion, tokenAuthVersion } from '@modules/auth/infrastructure/services/auth-version.service'
+import { checkTemporarySession } from '@modules/auth/infrastructure/services/temporary-session.guard'
+import { enforcePolicy } from '@shared/infrastructure/authorization/authorize'
+import { QUERY_POLICIES } from '@shared/infrastructure/authorization/operation-policies'
 
 
 export type CashPermission = 'read'|'manage'|'open'|'collect'|'move'|'close'|'approve'|'audit'
@@ -24,7 +28,22 @@ export function cashEnabled(store:string):boolean {
   const stores=jsonEnv('VENTY_CASH_STORES')
   return Array.isArray(stores)&&stores.includes(store)
 }
+/** Cash permission → RBAC grants (any of). Single source of truth: roles. */
+const CASH_RBAC:Record<CashPermission,ReadonlyArray<readonly [string,string]>>={
+  read:[['finance','read'],['orders','create']],
+  audit:[['finance','read']],
+  manage:[['finance','update']],
+  open:[['finance','create']],
+  collect:[['orders','create'],['finance','create']],
+  move:[['finance','create']],
+  close:[['finance','update']],
+  approve:[['finance','approve']]
+}
 export function permission(actor:Actor,perm:CashPermission):boolean {
+  if(actor.rbac){
+    if(actor.rbac.isOwner)return true
+    return CASH_RBAC[perm].some(([view,action])=>actor.rbac!.permissions[view]?.includes(action))
+  }
   if(!CASH_ACCESS_CONFIG.validatePermissions)return true
   const config=jsonEnv('VENTY_CASH_GRANTS')
   return Array.isArray(config)&&config.some(g=>g&&g.store===actor.storeId&&g.user===actor.id&&Array.isArray(g.permissions)&&g.permissions.includes(perm))
@@ -33,7 +52,8 @@ export function sessionActor(context:GraphQLContext):Actor {
   const storeId=new ContextValidator(context).validateUserSession()
   requireRule(typeof storeId==='string'&&/^[a-zA-Z0-9_-]{1,36}$/.test(storeId)&&!storeId.startsWith('tenant_'),'INVALID_TENANT','La sesión no identifica un comercio válido (usa idStore sin prefijo tenant_)')
   requireRule(typeof context.User?.id==='string'&&context.User.id.trim().length>0,'CASH_ACTOR_REQUIRED','No se pudo identificar el operador. Verifica la sesión autenticada.')
-  return {storeId,id:id(context.User.id)}
+  const access=context.access
+  return {storeId,id:id(context.User.id),...(access&&access.idStore===storeId?{rbac:{isOwner:access.isOwner,permissions:access.permissions as Record<string,string[]>}}:{})}
 }
 export function authorizedCash(context:GraphQLContext,perm:CashPermission):Actor {
   const actor=sessionActor(context)
@@ -52,6 +72,9 @@ interface CashSocketParams {
 interface TokenClaims {
   sub?: string
   type?: string
+  av?: unknown
+  sid?: unknown
+  tid?: unknown
 }
 
 export function authorizeCashSocket(
@@ -107,4 +130,47 @@ export function authorizeCashSocket(
   }
 
   return claims.sub
+}
+
+/**
+ * Full authorization for the cash realtime socket, equivalent to an HTTP
+ * request: valid token, current session version (password change / logout
+ * everywhere), temporary-session binding and, above all, membership +
+ * permission in `requestedStore`.
+ *
+ * authorizeCashSocket alone only proved "some valid token": any signed-in
+ * account (an ex-employee, the owner of another store) could keep listening
+ * to another store's cash events by sending its id.
+ */
+export async function authorizeCashSubscriber (
+  params: unknown,
+  requestedStore: string
+): Promise<string> {
+  const userId = authorizeCashSocket(params, requestedStore)
+  const connection = params as CashSocketParams | undefined
+  const token = connection?.authorization?.replace(/^Bearer\s+/i, '').trim() ?? ''
+  const claims = new JwtTokenService().verify<TokenClaims>(token)
+
+  const denied = (message: string, code = 'FORBIDDEN'): never => {
+    throw new GraphQLError(message, { extensions: { code } })
+  }
+
+  if (tokenAuthVersion(claims) !== await currentAuthVersion(userId)) {
+    denied('Session revoked', 'UNAUTHENTICATED')
+  }
+
+  if (claims.sid !== undefined) {
+    const check = await checkTemporarySession(claims)
+    if (!check.ok) denied('Session revoked', 'UNAUTHENTICATED')
+    if (check.ok && check.session.idStore !== requestedStore) {
+      denied('Esta sesión temporal solo es válida en su comercio.', 'TENANT_ACCESS_DENIED')
+    }
+  }
+
+  await enforcePolicy(QUERY_POLICIES.cashManagementContext, {
+    User: { id: userId },
+    restaurant: requestedStore
+  } as GraphQLContext)
+
+  return userId
 }

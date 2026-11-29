@@ -5,7 +5,7 @@
  * token repository so rotation semantics are exercised end-to-end.
  */
 
-import { RefreshTokenEntity } from '../../domain/entities/refresh-token.entity'
+import { RefreshTokenEntity, type RevokeReason } from '../../domain/entities/refresh-token.entity'
 import {
   CreateRefreshTokenInput,
   RefreshTokenRepository
@@ -18,6 +18,13 @@ import {
   RefreshTokenError,
   RefreshTokenUseCase
 } from './refresh-token.use-case'
+
+// The auth version lives in the database; the unit test controls it.
+let mockAuthVersion = 0
+jest.mock('../../infrastructure/services/auth-version.service', () => ({
+  currentAuthVersion: async () => mockAuthVersion,
+  tokenAuthVersion: (claims: { av?: unknown }) => Number(claims?.av ?? 0)
+}))
 
 /**
  * Minimal in-memory implementation of the refresh-token repository with the
@@ -63,7 +70,28 @@ class InMemoryRefreshTokenRepository implements RefreshTokenRepository {
     return row ? new RefreshTokenEntity(row) : null
   }
 
-  async revoke(tokenHash: string, reason: 'rotated' | 'logout' | 'reuse' | 'expired', replacedByHash?: string | null): Promise<void> {
+  async revokeAllForUser(userId: string, reason: RevokeReason): Promise<number> {
+    let affected = 0
+    for (const row of this.rows) {
+      if (row.userId === userId && !row.revokedAt) {
+        row.revokedAt = new Date()
+        row.revokedReason = reason
+        affected++
+      }
+    }
+    return affected
+  }
+
+  async consume(tokenHash: string, reason: RevokeReason, replacedByHash?: string | null): Promise<boolean> {
+    const row = this.rows.find((r) => r.tokenHash === tokenHash && !r.revokedAt)
+    if (!row) return false
+    row.revokedAt = new Date()
+    row.revokedReason = reason
+    row.replacedByHash = replacedByHash ?? null
+    return true
+  }
+
+  async revoke(tokenHash: string, reason: RevokeReason, replacedByHash?: string | null): Promise<void> {
     const row = this.rows.find((r) => r.tokenHash === tokenHash && !r.revokedAt)
     if (row) {
       row.revokedAt = new Date()
@@ -72,7 +100,7 @@ class InMemoryRefreshTokenRepository implements RefreshTokenRepository {
     }
   }
 
-  async revokeFamily(familyId: string, reason: 'rotated' | 'logout' | 'reuse' | 'expired'): Promise<void> {
+  async revokeFamily(familyId: string, reason: RevokeReason): Promise<void> {
     for (const row of this.rows) {
       if (row.familyId === familyId && !row.revokedAt) {
         row.revokedAt = new Date()
@@ -242,5 +270,32 @@ describe('RevokeTokenUseCase (logout)', () => {
   it('is a no-op for a missing token (logout never throws)', async () => {
     await expect(revoke.execute(null)).resolves.toBeUndefined()
     await expect(revoke.execute('not-a-real-token')).resolves.toBeUndefined()
+  })
+
+  it('rejects refresh tokens issued before a password change (auth version)', async () => {
+    const { refreshToken } = await issueRefreshTokenForLogin({
+      refreshTokenRepository: repo,
+      tokenService,
+      userId: USER.id,
+      email: USER.email,
+      name: USER.name,
+      authVersion: 0
+    })
+
+    const useCase = new RefreshTokenUseCase(repo, tokenService)
+    mockAuthVersion = 1
+    try {
+      await expect(useCase.execute(refreshToken)).rejects.toMatchObject({ code: 'REVOKED' })
+      expect(repo.rows.every(row => row.revokedAt)).toBe(true)
+    } finally {
+      mockAuthVersion = 0
+    }
+  })
+
+  it('a refresh token is never accepted as an access token', async () => {
+    const { refreshToken } = await issueRefreshTokenForLogin({
+      refreshTokenRepository: repo, tokenService, userId: USER.id, email: USER.email, name: USER.name, authVersion: 0
+    })
+    expect(() => tokenService.verify(refreshToken)).toThrow()
   })
 })

@@ -3,6 +3,7 @@ import { makeExecutableSchema } from '@graphql-tools/schema'
 import { ApolloServerPluginLandingPageGraphQLPlayground } from 'apollo-server-core'
 import { ApolloServer } from 'apollo-server-express'
 import cors from 'cors'
+import { isDevLanOrigin } from './shared/utils/network.utils'
 import dotenv from 'dotenv'
 import express from 'express'
 import {
@@ -66,7 +67,7 @@ const GRAPHQL_PORT = process.env.NODE_ENV === 'production' ? process.env.PORT : 
     app.use(
       cors({
         origin: (origin, callback) => {
-          if (!origin || allowedOrigins.includes(origin)) {
+          if (!origin || allowedOrigins.includes(origin) || (process.env.NODE_ENV !== 'production' && isDevLanOrigin(origin))) {
             callback(null, true)
           } else {
             callback(new Error('Not allowed by CORS'))

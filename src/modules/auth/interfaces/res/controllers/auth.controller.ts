@@ -1,9 +1,13 @@
 import { Request, Response } from 'express'
 
+import { InvalidResetTokenError, PasswordPolicyError, assertPasswordPolicy } from '../../../application/use-cases/password-reset.use-case'
+import { GoogleVerificationError } from '../../../domain/interfaces/google-id-token-verifier.interface'
 import { listUserStores } from '../../../../../shared/infrastructure/authorization/access-resolver'
 import { StoreServicesPublic } from '../../../../store/infrastructure/services'
 import { issueRefreshTokenForLogin, RefreshTokenError } from '../../../application/use-cases/refresh-token.use-case'
 import { AuthCollaborators, AuthServices } from '../../../infrastructure/services'
+import { AccountLinkError } from '../../../application/use-cases/account-link.use-case'
+import { currentAuthVersion, tokenAuthVersion } from '../../../infrastructure/services/auth-version.service'
 import {
   clearRefreshCookie,
   REFRESH_COOKIE_NAME,
@@ -21,7 +25,150 @@ const readRefreshToken = (req: Request): string | null => {
   return fromBody ?? null
 }
 
+const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1'])
+
+const PROXY_HEADERS = ['x-forwarded-for', 'x-real-ip', 'forwarded']
+
+/**
+ * Default (no ALLOW_DEV_LOGIN): only a local dev server (`npm run dev` or
+ * NODE_ENV=development) answering a request from this same machine that did
+ * not go through a proxy.
+ */
+export const isDevLoginAllowed = (
+  req: Pick<Request, 'ip' | 'socket' | 'headers'>,
+  env: NodeJS.ProcessEnv = process.env
+): boolean => {
+  if (env.NODE_ENV === 'production') return false
+  if (env.ALLOW_DEV_LOGIN === 'true') return true
+  if (env.ALLOW_DEV_LOGIN === 'false') return false
+
+  const devServer = env.NODE_ENV === 'development' || env.npm_lifecycle_event === 'dev'
+  const proxied = PROXY_HEADERS.some(header => req.headers?.[header] !== undefined)
+  const ip = String(req.ip || req.socket?.remoteAddress || '')
+  return devServer && !proxied && LOOPBACK.has(ip)
+}
+
+/**
+ * Authenticates a REST call with the caller's access token, with the same
+ * rules as GraphQL: valid signature, access (not refresh) token and current
+ * auth version. Temporary (QR) sessions are store-bound and are rejected:
+ * they must never link accounts or switch to another account.
+ */
+const requireAccountSession = async (req: Request): Promise<string> => {
+  const token = String(req.headers.authorization ?? '').replace(/^Bearer\s+/i, '').trim()
+  if (!token) throw new AccountLinkError('NOT_LINKED', 'Debes iniciar sesión.', 401)
+
+  let claims: { sub?: unknown, av?: unknown, sid?: unknown, type?: unknown }
+  try {
+    claims = AuthCollaborators.tokenService.verify(token)
+  } catch {
+    throw new AccountLinkError('NOT_LINKED', 'Sesión inválida o vencida.', 401)
+  }
+
+  const userId = typeof claims?.sub === 'string' ? claims.sub : ''
+  if (!userId || claims.type === 'refresh') throw new AccountLinkError('NOT_LINKED', 'Sesión inválida.', 401)
+  if (claims.sid !== undefined) {
+    throw new AccountLinkError('NOT_LINKED', 'Las sesiones temporales no pueden vincular ni cambiar de cuenta.', 403)
+  }
+  if (tokenAuthVersion(claims) !== await currentAuthVersion(userId)) {
+    throw new AccountLinkError('NOT_LINKED', 'Tu sesión fue cerrada. Inicia sesión de nuevo.', 401)
+  }
+  return userId
+}
+
+const sendLinkError = (res: Response, error: unknown): void => {
+  if (error instanceof AccountLinkError) {
+    res.status(error.status).json({ success: false, code: error.code, error: error.message })
+    return
+  }
+  if (error instanceof GoogleVerificationError) {
+    res.status(error.code === 'GOOGLE_NOT_CONFIGURED' ? 503 : 401).json({ success: false, code: error.code, error: error.message })
+    return
+  }
+  res.status(400).json({ success: false, error: 'No fue posible completar la operación.' })
+}
+
 export class AuthController {
+  /** GET /api/auth/links → accounts linked to the caller and their stores. */
+  listLinks = async (req: Request, res: Response): Promise<void> => {
+    try {
+      const userId = await requireAccountSession(req)
+      res.status(200).json({ success: true, data: await AuthServices.accountLinks.list(userId) })
+    } catch (error) {
+      sendLinkError(res, error)
+    }
+  }
+
+  /** POST /api/auth/links/google { idToken } → proves the other account with Google. */
+  linkWithGoogle = async (req: Request, res: Response): Promise<void> => {
+    try {
+      const userId = await requireAccountSession(req)
+      const { idToken } = (req.body ?? {}) as Record<string, unknown>
+      if (typeof idToken !== 'string' || !idToken) {
+        res.status(400).json({ success: false, error: 'Credencial de Google requerida.' })
+        return
+      }
+      const linked = await AuthServices.accountLinks.linkWithGoogle(userId, idToken, req.ip ?? null)
+      res.status(200).json({ success: true, data: linked })
+    } catch (error) {
+      sendLinkError(res, error)
+    }
+  }
+
+  /** POST /api/auth/links/password { email, password } → proves the other account with its password. */
+  linkWithPassword = async (req: Request, res: Response): Promise<void> => {
+    try {
+      const userId = await requireAccountSession(req)
+      const { email, password } = (req.body ?? {}) as Record<string, unknown>
+      if (typeof email !== 'string' || typeof password !== 'string' || !email.trim() || !password) {
+        res.status(400).json({ success: false, error: 'Correo y contraseña son obligatorios.' })
+        return
+      }
+      const linked = await AuthServices.accountLinks.linkWithPassword(userId, email, password, req.ip ?? null)
+      res.status(200).json({ success: true, data: linked })
+    } catch (error) {
+      sendLinkError(res, error)
+    }
+  }
+
+  /** POST /api/auth/links/unlink { userId } */
+  unlinkAccount = async (req: Request, res: Response): Promise<void> => {
+    try {
+      const userId = await requireAccountSession(req)
+      const other = String(((req.body ?? {}) as Record<string, unknown>).userId ?? '')
+      res.status(200).json({ success: true, data: { removed: await AuthServices.accountLinks.unlink(userId, other, req.ip ?? null) } })
+    } catch (error) {
+      sendLinkError(res, error)
+    }
+  }
+
+  /**
+   * POST /api/auth/switch { userId, idStore? }
+   * Continues as a linked account: revokes the caller's refresh token and
+   * issues a regular session of the other account (its own permissions).
+   */
+  switchAccount = async (req: Request, res: Response): Promise<void> => {
+    try {
+      const userId = await requireAccountSession(req)
+      const body = (req.body ?? {}) as Record<string, unknown>
+      const other = await AuthServices.accountLinks.assertLinked(userId, String(body.userId ?? ''))
+
+      // One account per browser session: the previous refresh family ends.
+      await AuthServices.revokeToken.execute(readRefreshToken(req)).catch(() => undefined)
+      await AuthCollaborators.audit.record({
+        type: 'ACCOUNT_SWITCHED',
+        userId: other.id,
+        actorId: userId,
+        idStore: typeof body.idStore === 'string' ? body.idStore : null,
+        ip: req.ip ?? null
+      })
+
+      await this.respondWithSession(req, res, other, body.idStore)
+    } catch (error) {
+      sendLinkError(res, error)
+    }
+  }
+
   /**
    * POST /api/auth
    * Authenticates the user, sets the refresh token as an HttpOnly cookie and
@@ -31,24 +178,29 @@ export class AuthController {
   /**
    * Builds the session response shared by every login method: resolves the
    * stores the user can open (owner or ACTIVE employee), honours the
-   * preferred store when the user belongs to it, and issues the refresh
-   * token cookie.
+   * preferred store when the user belongs to it, and issues the access token
+   * (with the current auth version) plus the refresh token cookie.
    */
   private respondWithSession = async (
     req: Request,
     res: Response,
-    user: { id?: unknown, email?: unknown, name?: unknown } | null | undefined,
-    token: string,
-    preferredStore: unknown
+    user: { id?: unknown, email?: unknown, name?: unknown },
+    preferredStore: unknown,
+    authVersion?: number
   ): Promise<void> => {
     const userId = user?.id ? String(user.id) : ''
+    if (!userId) throw new Error('Login failed')
 
-    const stores = userId ? await listUserStores(userId) : []
+    const av = authVersion ?? (await AuthCollaborators.userSecurityRepository.get(userId)).authVersion
+    const email = String(user?.email ?? '')
+    const name = String(user?.name ?? '')
+
+    const stores = await listUserStores(userId)
     const preferred = typeof preferredStore === 'string'
       ? stores.find(item => item.idStore === preferredStore)
       : undefined
 
-    let store = userId ? await StoreServicesPublic.findByUserId.execute(userId) : null
+    let store = await StoreServicesPublic.findByUserId.execute(userId)
 
     if (preferred) {
       store = await StoreServicesPublic.findById.execute(preferred.idStore)
@@ -56,60 +208,107 @@ export class AuthController {
       store = await StoreServicesPublic.findById.execute(stores[0].idStore)
     }
 
-    let refreshExpiresInSeconds = 0
-    if (userId) {
-      const issued = await issueRefreshTokenForLogin({
-        refreshTokenRepository: AuthCollaborators.refreshTokenRepository,
-        tokenService: AuthCollaborators.tokenService,
-        userId,
-        email: String(user?.email ?? ''),
-        name: String(user?.name ?? ''),
-        userAgent: req.headers['user-agent'] ?? null
-      })
-      setRefreshCookie(res, issued.refreshToken, issued.refreshExpiresInSeconds)
-      refreshExpiresInSeconds = issued.refreshExpiresInSeconds
-    }
+    const token = AuthCollaborators.tokenService.generate({ sub: userId, email, name, av })
+
+    const issued = await issueRefreshTokenForLogin({
+      refreshTokenRepository: AuthCollaborators.refreshTokenRepository,
+      tokenService: AuthCollaborators.tokenService,
+      userId,
+      email,
+      name,
+      userAgent: req.headers['user-agent'] ?? null,
+      authVersion: av
+    })
+    setRefreshCookie(res, issued.refreshToken, issued.refreshExpiresInSeconds)
 
     res.status(200).json({
       success: true,
       message: 'Login successful',
       data: {
-        user,
+        // Only public profile fields: never the password hash.
+        user: { id: userId, email, name },
         token,
         store,
         stores,
         // Hint only; the actual refresh token lives in the HttpOnly cookie.
-        refreshExpiresInSeconds
+        refreshExpiresInSeconds: issued.refreshExpiresInSeconds
       }
     })
   }
 
-  private loginError = (res: Response, error: unknown, fallback = 'Login failed'): void => {
-    res.status(400).json({
+  /**
+   * POST /api/auth  (legacy)
+   * Used to trust an email/id sent by the client (account takeover).
+   * Disabled: use /google (verified ID token) or /password.
+   */
+  login = async (_req: Request, res: Response): Promise<void> => {
+    res.status(410).json({
       success: false,
-      error: typeof error === 'object' && error !== null && 'message' in error ? (error as { message?: string }).message : fallback
+      error: 'Este método de inicio de sesión ya no está disponible. Actualiza la aplicación.'
     })
   }
 
   /**
-   * POST /api/auth
-   * Legacy/social login. NOTE: `createUser` does not verify the password of an
-   * existing account; kept unchanged for the current Google flow.
+   * POST /api/auth/google  { idToken, idStore? }
+   * The ID token is verified server side (signature, aud, iss, exp,
+   * email_verified); the identity is keyed by Google's stable `sub`.
    */
-  login = async (req: Request, res: Response): Promise<void> => {
+  loginWithGoogle = async (req: Request, res: Response): Promise<void> => {
     try {
-      const { email, password, idStore } = req.body
-      const result = await AuthServices.createUser.execute(email, email, password)
-      await this.respondWithSession(req, res, result.user, result.token, idStore)
+      const { idToken, idStore } = (req.body ?? {}) as Record<string, unknown>
+      if (typeof idToken !== 'string' || !idToken) {
+        res.status(400).json({ success: false, error: 'Credencial de Google requerida.' })
+        return
+      }
+
+      const result = await AuthServices.googleLogin.execute(idToken)
+      await this.respondWithSession(req, res, result.account, idStore, result.authVersion)
     } catch (error) {
-      this.loginError(res, error)
+      if (error instanceof GoogleVerificationError) {
+        const status = error.code === 'GOOGLE_NOT_CONFIGURED' ? 503 : 401
+        res.status(status).json({ success: false, code: error.code, error: error.message })
+        return
+      }
+      res.status(401).json({ success: false, error: 'No fue posible iniciar sesión con Google.' })
+    }
+  }
+
+  /**
+   * POST /api/auth/dev  (development only)
+   * Quick login without credentials. Never in production; enabled with
+   * NODE_ENV=development (only from this same machine) or ALLOW_DEV_LOGIN=true.
+   * Otherwise it is indistinguishable from a 404.
+   */
+  loginDev = async (req: Request, res: Response): Promise<void> => {
+    if (!isDevLoginAllowed(req)) {
+      res.status(404).json({ success: false, error: 'Not found' })
+      return
+    }
+
+    const body = (req.body ?? {}) as Record<string, unknown>
+    const email = (process.env.DEV_LOGIN_EMAIL ?? (typeof body.email === 'string' ? body.email : ''))
+      .trim().toLowerCase()
+
+    if (!email) {
+      res.status(400).json({ success: false, error: 'Define DEV_LOGIN_EMAIL (backend) o NEXT_PUBLIC_DEV_LOGIN_EMAIL (front).' })
+      return
+    }
+
+    try {
+      const account = await AuthCollaborators.accountRepository.findByEmail(email)
+      if (!account) {
+        res.status(404).json({ success: false, error: `La cuenta de desarrollo ${email} no existe.` })
+        return
+      }
+      await this.respondWithSession(req, res, account, body.idStore)
+    } catch {
+      res.status(400).json({ success: false, error: 'Login failed' })
     }
   }
 
   /**
    * POST /api/auth/password
-   * Email + password login that verifies the password hash (employees
-   * activated by invitation).
+   * Email + password login. Only passwords chosen by the user are valid.
    */
   loginWithPassword = async (req: Request, res: Response): Promise<void> => {
     try {
@@ -121,10 +320,47 @@ export class AuthController {
       }
 
       const result = await AuthServices.loginUser.execute(email.trim().toLowerCase(), password)
-      await this.respondWithSession(req, res, result.user, result.token, idStore)
+      await this.respondWithSession(req, res, result.user, idStore)
     } catch {
-      // Same message for unknown email and wrong password (no enumeration).
+      // Same message for unknown email, wrong or never-set password.
       res.status(401).json({ success: false, error: 'Correo o contraseña incorrectos.' })
+    }
+  }
+
+  /**
+   * POST /api/auth/password/forgot  { email, next? }
+   * Always 202 with the same body (no account enumeration).
+   */
+  forgotPassword = async (req: Request, res: Response): Promise<void> => {
+    const { email, next } = (req.body ?? {}) as Record<string, unknown>
+    await AuthServices.requestPasswordReset.execute({ email, next, ip: req.ip ?? null }).catch(() => undefined)
+    res.status(202).json({
+      success: true,
+      message: 'Si el correo está registrado, te enviamos un enlace para crear o restablecer tu contraseña.'
+    })
+  }
+
+  /** POST /api/auth/password/reset/check  { token } → { valid } (does not consume). */
+  checkResetToken = async (req: Request, res: Response): Promise<void> => {
+    const valid = await AuthServices.resetPassword.check((req.body ?? {}).token).catch(() => false)
+    res.status(200).json({ success: true, valid })
+  }
+
+  /**
+   * POST /api/auth/password/reset  { token, password }
+   * Single use. Revokes every session; the user signs in again afterwards.
+   */
+  resetPassword = async (req: Request, res: Response): Promise<void> => {
+    try {
+      const { token, password } = (req.body ?? {}) as Record<string, unknown>
+      await AuthServices.resetPassword.execute({ token, password })
+      clearRefreshCookie(res)
+      res.status(200).json({ success: true, message: 'Contraseña actualizada. Inicia sesión con tu nueva contraseña.' })
+    } catch (error) {
+      const message = error instanceof PasswordPolicyError || error instanceof InvalidResetTokenError
+        ? error.message
+        : 'No fue posible actualizar la contraseña.'
+      res.status(400).json({ success: false, error: message })
     }
   }
 
@@ -143,11 +379,18 @@ export class AuthController {
         return
       }
 
-      const result = await AuthServices.createUser.execute(email, password, name)
+      const normalizedEmail = String(email).trim().toLowerCase()
+      assertPasswordPolicy(password, normalizedEmail)
+      // Argument order is (name, email, password).
+      const result = await AuthServices.createUser.execute(String(name), normalizedEmail, String(password))
+      if (result.user?.id) {
+        await AuthCollaborators.userSecurityRepository.markPasswordSet(String(result.user.id), new Date())
+      }
 
+      // Registration does not open a session: the user signs in afterwards.
       res.status(201).json({
         success: true,
-        data: result
+        data: { user: { id: result.user?.id, email: result.user?.email, name: result.user?.name } }
       })
     } catch (error: unknown) {
       res.status(400).json({

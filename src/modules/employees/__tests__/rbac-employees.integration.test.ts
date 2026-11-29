@@ -229,6 +229,24 @@ describe('Autorización por operación', () => {
   })
 })
 
+describe('Configuraciones por alcance', () => {
+  it('un cajero guarda sus preferencias (USER) pero no las de la tienda (STORE)', async () => {
+    const { appConfigurationResolvers } = require('@modules/app_configurations/interfaces/graphql/resolvers/app-configuration.resolver')
+    const c = ctx('cashier-1', STORE_A)
+    await app.enforcePolicy(app.M.upsertConfiguration, c)
+
+    const mine = await appConfigurationResolvers.Mutation.upsertConfiguration({}, {
+      input: { scope: 'USER', componentName: 'AppShell', key: 'theme', value: 'dark' }
+    }, c)
+    expect(mine.success).toBe(true)
+
+    const store = await appConfigurationResolvers.Mutation.upsertConfiguration({}, {
+      input: { scope: 'STORE', componentName: 'AppShell', key: 'theme', value: 'dark' }
+    }, c)
+    expect(store.success).toBe(false)
+  })
+})
+
 describe('Menú lateral desde el backend', () => {
   const menuFor = async (userId: string) => {
     const c = ctx(userId, STORE_A)
@@ -380,10 +398,10 @@ describe('Ciclo de vida de invitaciones', () => {
     await expect(app.enforcePolicy(app.M.createOrder, ctx('google-1', STORE_A))).resolves.toBeUndefined()
   })
 
-  it('el enlace usa http y la IP de la red local en desarrollo', async () => {
+  it('el enlace usa http y un host enlazable (IP LAN vía nip.io) en desarrollo', async () => {
     const service = await employeesService(OWNER_A, STORE_A)
     const { delivery } = await service.invite({ name: 'Iván', email: 'ivan@example.com', idRole: roleCashier, channel: 'EMAIL' })
-    expect(delivery.inviteUrl).toMatch(/^http:\/\/(\d{1,3}(\.\d{1,3}){3}|localhost):3000\/invitation\//)
+    expect(delivery.inviteUrl).toMatch(/^http:\/\/(\d{1,3}(-\d{1,3}){3}\.nip\.io|\d{1,3}(\.\d{1,3}){3}|localhost):3000\/invitation\//)
   })
 
   it('revocar una invitación impide aceptarla', async () => {
@@ -495,5 +513,242 @@ describe('Sesiones de WhatsApp multi-tenant', () => {
       manager.invite({ name: 'Hugo', email: 'hugo@example.com', phone: '3007654321', idRole: roleCashier, channel: 'WHATSAPP', sender: 'USER' }),
       'SENDER_NOT_AVAILABLE'
     )
+  })
+})
+
+describe('Revocación en tiempo real', () => {
+  const published: Array<{ userId: string, idStore: string, kind: string, reason: string }> = []
+  const events = { publish: async (event: any) => { published.push(event) } }
+
+  const serviceWithEvents = async (userId: string) => {
+    const access = await app.loadAccess(ctx(userId, STORE_A))
+    return new app.EmployeesService({
+      access, gateway: fakeGateway, whatsapp: new app.WhatsappSessionsService(access, fakeGateway), email: fakeEmail, events
+    })
+  }
+
+  it('suspender, reactivar, cambiar rol y quitar publican el evento al empleado', async () => {
+    const role = await createRole(STORE_A, 'MESERO', { orders: ['read'] })
+    const member = await createActiveEmployee(STORE_A, 'waiter-1', role)
+    const owner = await serviceWithEvents(OWNER_A)
+
+    await owner.setStatus([member.eId], 'SUSPENDED')
+    await owner.setStatus([member.eId], 'ACTIVE')
+    await owner.updateRole(member.eId, roleCashier)
+    await owner.remove([member.eId])
+
+    expect(published.filter(e => e.userId === 'waiter-1').map(e => `${e.kind}:${e.reason}`)).toEqual([
+      'REVOKED:SUSPENDED', 'CHANGED:PERMISSIONS_CHANGED', 'CHANGED:ROLE_CHANGED', 'REVOKED:REMOVED'
+    ])
+    expect(published.every(e => e.idStore === STORE_A)).toBe(true)
+  })
+
+  it('desactivar un rol revoca a sus miembros activos', async () => {
+    const { PubSub } = require('graphql-subscriptions')
+    const { notifyRoleMembers } = require('@modules/employees/infrastructure/realtime/notify-role-members')
+    const { accessTopic } = require('@shared/infrastructure/realtime/access-events')
+    const pubsub = new PubSub()
+    const role = await createRole(STORE_A, 'TEMPORADA', { orders: ['read'] })
+    await createActiveEmployee(STORE_A, 'season-1', role)
+
+    const received: any[] = []
+    await pubsub.subscribe(accessTopic('season-1'), (payload: any) => received.push(payload.accessChanged))
+
+    await notifyRoleMembers(pubsub, STORE_A, [role], 'REVOKED', 'ROLE_DISABLED')
+    expect(received).toEqual([expect.objectContaining({ idStore: STORE_A, kind: 'REVOKED', reason: 'ROLE_DISABLED' })])
+  })
+
+  it('la suscripción exige token y solo entrega eventos propios de esa tienda', async () => {
+    const { PubSub } = require('graphql-subscriptions')
+    const { accessChanged } = require('@shared/infrastructure/realtime/access-changed.subscription')
+    const { pubsubAccessEvents } = require('@shared/infrastructure/realtime/access-events')
+    const { JwtTokenService } = require('@modules/auth/infrastructure/services/jwt-token.service')
+    const pubsub = new PubSub()
+
+    expect(() => accessChanged.subscribe({}, { storeId: STORE_A }, { pubsub, connectionParams: {} }))
+      .toThrow()
+
+    const token = new JwtTokenService().generate({ sub: 'cashier-1', email: 'c@test.local', name: 'c' })
+    const iterator = await accessChanged.subscribe({}, { storeId: STORE_A }, { pubsub, connectionParams: { authorization: `Bearer ${token}` } })
+    const next = iterator.next()
+
+    const publisher = pubsubAccessEvents(pubsub)
+    await publisher.publish({ userId: 'manager-1', idStore: STORE_A, kind: 'REVOKED', reason: 'SUSPENDED' }) // otro usuario
+    await publisher.publish({ userId: 'cashier-1', idStore: STORE_B, kind: 'REVOKED', reason: 'SUSPENDED' }) // otra tienda
+    await publisher.publish({ userId: 'cashier-1', idStore: STORE_A, kind: 'REVOKED', reason: 'SUSPENDED' })
+
+    const { value } = await next
+    expect(value.accessChanged).toMatchObject({ idStore: STORE_A, kind: 'REVOKED', reason: 'SUSPENDED' })
+    await iterator.return?.()
+  })
+
+  it('myAccessStatus distingue suspendido, retirado, dueño y ajeno', async () => {
+    const { accessStatusOf } = require('@shared/infrastructure/authorization/access-resolver')
+    expect(await accessStatusOf(OWNER_A, STORE_A)).toBe('OWNER')
+    expect(await accessStatusOf('suspended-1', STORE_A)).toBe('SUSPENDED')
+    expect(await accessStatusOf('waiter-1', STORE_A)).toBe('REVOKED')
+    expect(await accessStatusOf('cashier-1', STORE_B)).toBe('NONE')
+  })
+})
+
+describe('Invitaciones sin enlace: unirse a un comercio o crear el propio (/merchant)', () => {
+  const verified = new Set<string>()
+  const fakeSecurity = {
+    get: async (id: string) => ({ authVersion: 0, passwordSetAt: null, emailVerifiedAt: verified.has(id) ? new Date() : null }),
+    markPasswordSet: async () => undefined,
+    markEmailVerified: async (id: string) => { verified.add(id) }
+  }
+  const acceptance = (now?: () => Date) => new app.InvitationAcceptanceService(fakeHasher, now, fakeSecurity)
+  const PendingIndex = () => require('@modules/employees/infrastructure/db/sequelize/models/sequelize-pending-invitation.model').SequelizePendingInvitationModel.schema('public')
+
+  const googleAccount = async (id: string, email: string, isVerified = true) => {
+    await app.models.User.schema('public').create({ id, email, name: id, password: 'h:random' })
+    if (isVerified) verified.add(id)
+  }
+
+  it('el invitado que entra con Google (sin enlace) ve la invitación y la acepta desde la sesión', async () => {
+    const service = await employeesService(OWNER_A, STORE_A)
+    const { eId } = await service.invite({ name: 'Leo', email: 'Leo@Example.com', idRole: roleCashier, channel: 'EMAIL' })
+    expect(await PendingIndex().count({ where: { email: 'leo@example.com' } })).toBe(1)
+
+    await googleAccount('leo-google', 'leo@example.com')
+
+    const list = await acceptance().listForAccount('leo-google')
+    expect(list).toEqual([expect.objectContaining({ idStore: STORE_A, eId, storeName: 'Tienda de prueba', roleName: 'CAJERO' })])
+
+    await expect(acceptance().acceptForAccount('leo-google', STORE_A, eId)).resolves.toMatchObject({ success: true, idStore: STORE_A })
+    await expect(app.enforcePolicy(app.M.createOrder, ctx('leo-google', STORE_A))).resolves.toBeUndefined()
+
+    // Consumida: desaparece del índice y el enlace ya no sirve.
+    expect(await PendingIndex().count({ where: { email: 'leo@example.com' } })).toBe(0)
+    expect(await acceptance().listForAccount('leo-google')).toEqual([])
+    await expectCode(acceptance().acceptForAccount('leo-google', STORE_A, eId), 'INVITATION_ALREADY_USED')
+  })
+
+  it('sin correo verificado no se listan ni se aceptan invitaciones sin el enlace', async () => {
+    const service = await employeesService(OWNER_A, STORE_A)
+    const { eId } = await service.invite({ name: 'Uma', email: 'uma@example.com', idRole: roleCashier, channel: 'EMAIL' })
+    await googleAccount('uma-unverified', 'uma@example.com', false)
+
+    expect(await acceptance().listForAccount('uma-unverified')).toEqual([])
+    await expectCode(acceptance().acceptForAccount('uma-unverified', STORE_A, eId), 'EMAIL_NOT_VERIFIED')
+    // Sin repositorio de seguridad tampoco (no se puede probar el correo).
+    expect(await new app.InvitationAcceptanceService(fakeHasher).listForAccount('uma-unverified')).toEqual([])
+  })
+
+  it('otra cuenta no puede aceptar una invitación ajena aunque conozca idStore y eId', async () => {
+    const service = await employeesService(OWNER_A, STORE_A)
+    const { eId } = await service.invite({ name: 'Ivo', email: 'ivo@example.com', idRole: roleCashier, channel: 'EMAIL' })
+    await googleAccount('mallory', 'mallory@example.com')
+
+    expect(await acceptance().listForAccount('mallory')).toEqual([])
+    await expectCode(acceptance().acceptForAccount('mallory', STORE_A, eId), 'INVITATION_INVALID')
+    await expectCode(acceptance().acceptForAccount('mallory', STORE_B, eId), 'INVITATION_INVALID')
+    await expectCode(acceptance().acceptForAccount(null, STORE_A, eId), 'EMAIL_NOT_VERIFIED')
+  })
+
+  it('revocadas y vencidas no se listan; revocar limpia el índice', async () => {
+    const service = await employeesService(OWNER_A, STORE_A)
+    const revoked = await service.invite({ name: 'Rita', email: 'rita@example.com', idRole: roleCashier, channel: 'EMAIL' })
+    await googleAccount('rita-google', 'rita@example.com')
+    await service.revokeInvitation(revoked.eId)
+    expect(await PendingIndex().count({ where: { email: 'rita@example.com' } })).toBe(0)
+    expect(await acceptance().listForAccount('rita-google')).toEqual([])
+
+    const expiring = await service.invite({ name: 'Eva', email: 'eva@example.com', idRole: roleCashier, channel: 'EMAIL' })
+    await googleAccount('eva-google', 'eva@example.com')
+    const later = () => new Date(Date.now() + 30 * 24 * 3600_000)
+    expect(await acceptance(later).listForAccount('eva-google')).toEqual([])
+    await expectCode(acceptance(later).acceptForAccount('eva-google', STORE_A, expiring.eId), 'INVITATION_EXPIRED')
+  })
+
+  it('quien ya creó su comercio puede aceptar después y queda con ambos comercios', async () => {
+    const service = await employeesService(OWNER_A, STORE_A)
+    const { eId } = await service.invite({ name: 'Owen', email: 'owen@example.com', idRole: roleCashier, channel: 'EMAIL' })
+    await googleAccount('owen-google', 'owen@example.com')
+    await app.models.Store.schema('public').create({
+      idStore: 'owen-store', id: 'owen-google', storeName: 'Tienda Owen', deliveryTimeMinutes: 0,
+      emailStore: 'owen@example.com', storePhone: '3000000002'
+    })
+
+    await acceptance().acceptForAccount('owen-google', STORE_A, eId)
+
+    const { listUserStores } = require('@shared/infrastructure/authorization/access-resolver')
+    const stores = await listUserStores('owen-google')
+    expect(stores).toEqual(expect.arrayContaining([
+      expect.objectContaining({ idStore: 'owen-store', isOwner: true }),
+      expect.objectContaining({ idStore: STORE_A, isOwner: false })
+    ]))
+  })
+
+  it('el propietario no puede invitarse a su propio comercio', async () => {
+    const owner = await app.models.User.schema('public').findOne({ where: { id: OWNER_A }, raw: true })
+    const service = await employeesService(OWNER_A, STORE_A)
+    await expectCode(service.invite({ name: 'Yo', email: owner.email, idRole: roleCashier, channel: 'EMAIL' }), 'BAD_USER_INPUT')
+  })
+
+  it('las nuevas operaciones exigen sesión de cuenta y no aplican a sesiones temporales', async () => {
+    await expectCode(app.enforcePolicy(app.Q.myPendingInvitations, ctx(null, null)), 'UNAUTHENTICATED')
+    await expectCode(app.enforcePolicy(app.M.acceptMyInvitation, ctx(null, null)), 'UNAUTHENTICATED')
+    await expect(app.enforcePolicy(app.Q.myPendingInvitations, ctx('cashier-1', null))).resolves.toBeUndefined()
+    const guard = require('@modules/auth/infrastructure/services/temporary-session.guard')
+    expect(guard.TEMPORARY_SESSION_DENYLIST.has('myPendingInvitations')).toBe(true)
+    expect(guard.TEMPORARY_SESSION_DENYLIST.has('acceptMyInvitation')).toBe(true)
+  })
+})
+
+describe('Registro de comercio', () => {
+  it('el dueño es siempre la cuenta en sesión, nunca el correo enviado por el cliente', async () => {
+    await app.models.User.schema('public').create({ id: 'victim-1', email: 'victim@example.com', name: 'Victim' })
+    const { StoreServicesPublic } = require('@modules/store/infrastructure/services')
+
+    // Sin sesión no se crea nada aunque el correo exista.
+    const anonymous = await StoreServicesPublic.create.execute(
+      { storeName: 'Robada', emailStore: 'victim@example.com', storePhone: '3000000003', catStore: '' }, null
+    )
+    expect(anonymous).toMatchObject({ success: false, code: 'USER_NOT_FOUND' })
+    expect(await app.models.Store.schema('public').count({ where: { id: 'victim-1' } })).toBe(0)
+    const victim = await app.models.User.schema('public').findOne({ where: { id: 'victim-1' }, raw: true })
+    expect(victim.idStore ?? null).toBeNull()
+  })
+})
+
+describe('Tiempo real de caja: membresía en cada evento', () => {
+  const tokenFor = (sub: string) => {
+    const { JwtTokenService } = require('@modules/auth/infrastructure/services/jwt-token.service')
+    return `Bearer ${new JwtTokenService().generate({ sub, email: `${sub}@test.local`, name: sub })}`
+  }
+  const subscribeCash = async (sub: string, storeId: string, pubsub: unknown) => {
+    const { cashManagementChanged } = require('@modules/cash_management/interfaces/graphql/subscriptions/cash.subscription')
+    return await cashManagementChanged.subscribe({}, { storeId }, {
+      pubsub, connectionParams: { authorization: tokenFor(sub), restaurant: storeId }
+    })
+  }
+
+  it('el dueño de otro comercio (o un exempleado) no puede escuchar la caja ajena', async () => {
+    const { PubSub } = require('graphql-subscriptions')
+    const pubsub = new PubSub()
+    await expect(subscribeCash(OWNER_B, STORE_A, pubsub)).rejects.toBeTruthy()
+    await expect(subscribeCash('suspended-1', STORE_A, pubsub)).rejects.toBeTruthy()
+    // Su propio comercio sí.
+    const own = await subscribeCash(OWNER_B, STORE_B, pubsub)
+    expect((await own.next()).value.cashManagementChanged.kind).toBe('READY')
+    await own.return?.()
+  })
+
+  it('un socket abierto se corta en el siguiente evento si suspenden al empleado', async () => {
+    const { PubSub } = require('graphql-subscriptions')
+    const { cashTopic } = require('@modules/cash_management/infrastructure/realtime/cash-topic')
+    const pubsub = new PubSub()
+    const role = await createRole(STORE_A, 'CAJA-RT', { finance: ['read'], orders: ['read', 'create'] })
+    const employee = await createActiveEmployee(STORE_A, 'cash-rt-1', role)
+
+    const iterator = await subscribeCash('cash-rt-1', STORE_A, pubsub)
+    expect((await iterator.next()).value.cashManagementChanged.kind).toBe('READY')
+
+    await employee.update({ status: 'SUSPENDED' })
+    await pubsub.publish(cashTopic(STORE_A), { eventId: 'e1', storeId: STORE_A, topics: ['sessions'], kind: 'CHANGED' })
+
+    await expect(iterator.next()).rejects.toBeTruthy()
   })
 })

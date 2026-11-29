@@ -20,38 +20,13 @@ export class CreateUserUseCase {
     password: CreateUserDto['password']
   ): Promise<CreateUserResponse> {
 
+    // SECURITY: never authenticate an existing account from a registration
+    // request (it used to return a token for any known email).
     const existing = await this.userRepository.findByEmail(email)
     if (existing) {
-      const token = this.tokenService.generate({
-        sub: String(existing?.id),
-        email: String(existing?.email),
-        name: String(existing?.name)
-      })
-      // generate refreshToken 
-      const refreshToken = this.tokenService.generateRefreshToken({
-        sub: String(existing?.id),
-        email: String(existing?.email),
-        name: String(existing?.name)
-      })
-
-      return {
-        token,
-        message: `Bienvenido ${existing.name ?? existing.email}`, 
-        user: new User(
-          existing.id,
-          existing.name,
-          existing.email,
-          '',
-          existing.createdAt
-        ),
-        success: false,
-        admin: false,
-        isVerifyEmail: false,
-        refreshToken
-      }
+      throw new Error('No fue posible crear la cuenta con este correo. Si ya tienes una, inicia sesión o recupera tu contraseña.')
     }
 
-    // const encrypterService = new EncrypterService()
     const hashedPassword = await this.encrypter.hash(password)
 
     const user = new User(

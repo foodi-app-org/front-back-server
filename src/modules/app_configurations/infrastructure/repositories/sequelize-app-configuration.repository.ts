@@ -38,6 +38,24 @@ type InternalUpsertInput = UpsertConfigurationDTO & {
   correlationId?: string
 }
 
+/**
+ * Raw reads of the JSON column return top-level strings still encoded
+ * ('"dark"' instead of 'dark') on this dialect. Decode so reads match writes.
+ */
+const decodeValue = (value: unknown): unknown => {
+  if (typeof value !== 'string') return value
+  try {
+    return JSON.parse(value)
+  } catch {
+    return value
+  }
+}
+
+const decodeRow = <T extends { value: unknown }>(row: T): T => ({
+  ...row,
+  value: decodeValue(row.value)
+})
+
 export class SequelizeAppConfigurationRepository
   implements ConfigurationRepository {
 
@@ -75,7 +93,7 @@ export class SequelizeAppConfigurationRepository
     })
 
     return record
-      ? record as AppConfiguration
+      ? decodeRow(record as AppConfiguration)
       : null
   }
 
@@ -114,7 +132,7 @@ export class SequelizeAppConfigurationRepository
       raw: true
     })
 
-    return rows as AppConfiguration[]
+    return (rows as AppConfiguration[]).map(decodeRow)
   }
 
   /**
@@ -172,7 +190,7 @@ export class SequelizeAppConfigurationRepository
           return {
             componentName: configuration.componentName,
             key: configuration.key,
-            value: configuration.value,
+            value: decodeValue(configuration.value),
             sourceScope: configuration.scope,
             version: configuration.version,
             updatedAt: configuration.updatedAt

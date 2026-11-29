@@ -1,10 +1,11 @@
 import type { InvitationMessage } from '../../domain/ports/invitation-delivery.port'
 
+// es-CO ends with "p. m."; trailing dots are trimmed so sentences can follow.
 const formatDate = (date: Date): string => new Intl.DateTimeFormat('es-CO', {
   dateStyle: 'long',
   timeStyle: 'short',
   timeZone: 'America/Bogota'
-}).format(date)
+}).format(date).replace(/\.+$/, '')
 
 const escapeHtml = (value: string): string => value
   .replace(/&/g, '&amp;')
@@ -17,10 +18,11 @@ export const whatsappInvitationText = (message: InvitationMessage): string => [
   `Hola ${message.employeeName} 👋`,
   `${message.storeName} te invitó a unirte como *${message.roleName}* en Venty.`,
   '',
-  'Activa tu acceso aquí:',
+  '👉 *Activa tu acceso aquí:*',
   message.url,
   '',
-  `El enlace vence el ${formatDate(message.expiresAt)}. Si no esperabas esta invitación, ignora este mensaje.`
+  `⏳ El enlace es de un solo uso y vence el ${formatDate(message.expiresAt)}.`,
+  'Si no esperabas esta invitación, ignora este mensaje.'
 ].join('\n')
 
 export const emailInvitationSubject = (message: InvitationMessage): string =>

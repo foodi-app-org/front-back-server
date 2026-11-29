@@ -10,7 +10,8 @@ import type {CashRegister,CashSession,CashCount,CashMovement,CashPolicy} from '.
 import {recordCashMovement,recordCashOpening,recordCashClosing} from '../../../accounting/application/record-operations'
 import {asMinor, balance,countCash,decimalMinor,id,integer,nonnegative,requireRule,signedMinor,text,ZERO,DEFAULT_POLICY,type Denomination} from '../../domain/services/cash-money'
 import {assertOpen,assertVersion,needsApproval,nextBalance,policyOf} from '../../domain/services/cash-state'
-export type Actor={id:string;storeId:string}
+/** `rbac`: effective permissions of the session (RBAC). Absent for sockets/tests. */
+export type Actor={id:string;storeId:string;rbac?:{isOwner:boolean;permissions:Record<string,string[]>}}
 export const now=()=>new Date().toISOString()
 export const canonical=(x:unknown):unknown=>Array.isArray(x)?x.map(canonical):x&&typeof x==='object'?Object.fromEntries(Object.entries(x).filter(([,v])=>v!==undefined).sort(([a],[b])=>a.localeCompare(b)).map(([k,v])=>[k,canonical(v)])):x
 export const fingerprint=(x:unknown)=>createHash('sha256').update(JSON.stringify(canonical(x))).digest('hex')

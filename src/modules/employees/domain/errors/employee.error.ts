@@ -9,8 +9,19 @@ export type EmployeeErrorCode =
   | 'INVITATION_INVALID'
   | 'INVITATION_EXPIRED'
   | 'INVITATION_ALREADY_USED'
+  | 'EMAIL_NOT_VERIFIED'
   | 'ACCOUNT_EXISTS_WRONG_PASSWORD'
   | 'SENDER_NOT_AVAILABLE'
+  | 'EMPLOYEE_NOT_ACTIVE'
+  | 'ACCESS_CODE_INVALID'
+  | 'ACCESS_CODE_EXPIRED'
+  | 'ACCESS_CODE_USED'
+  | 'ACCESS_CODE_REVOKED'
+  | 'ACCESS_CODE_IN_USE'
+  | 'IDENTITY_NOT_VERIFIED'
+  | 'IDENTITY_MISMATCH'
+  | 'CHALLENGE_UNAVAILABLE'
+  | 'RATE_LIMITED'
 
 export class EmployeeError extends GraphQLError {
   constructor (code: EmployeeErrorCode, message: string) {

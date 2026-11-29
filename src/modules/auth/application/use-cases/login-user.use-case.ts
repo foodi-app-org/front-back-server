@@ -4,6 +4,7 @@
  */
 
 import { User } from '../../../user'
+import type { UserSecurityRepository } from '../../domain/repositories/user-security.repository'
 import { UserRepository } from '../../../user/domain/repositories/user.repository'
 import { Encrypter } from '../../domain/interfaces/encrypter.interface'
 import { TokenGenerator } from '../../domain/interfaces/token-generator.interface'
@@ -15,7 +16,9 @@ export class LoginUserUseCase {
   constructor(
     private readonly userRepository: UserRepository,
     private readonly tokenService: TokenGenerator,
-    private readonly encrypter: Encrypter
+    private readonly encrypter: Encrypter,
+    /** When provided, only passwords chosen by the user are accepted. */
+    private readonly security?: UserSecurityRepository
   ) { }
 
   /**
@@ -40,10 +43,17 @@ export class LoginUserUseCase {
       if (!isPasswordValid) {
         throw new Error('Invalid credentials.')
       }
+      // Legacy Google accounts store a hash of their Google id as password:
+      // it was never chosen by the user and must not open a session.
+      const state = this.security ? await this.security.get(String(user.id)) : null
+      if (state && !state.passwordSetAt) {
+        throw new Error('Invalid credentials.')
+      }
       const token = this.tokenService.generate({
         sub: user.id,
         email: user.email,
-        name: user.name
+        name: user.name,
+        av: state?.authVersion ?? 0
       })
       // Exclude password from user object
       // Repositories may return a Sequelize instance: spreading it copies the

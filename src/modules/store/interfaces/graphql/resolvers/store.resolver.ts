@@ -135,9 +135,11 @@ export const storeResolvers = {
      */
     newRegisterStore: (
       _: unknown,
-      { input }: NewRegisterStoreArgs
+      { input }: NewRegisterStoreArgs,
+      context: GraphQLContext
     ) => {
-      return StoreServicesPublic.create.execute(input)
+      // The owner is the session account, never the email sent by the client.
+      return StoreServicesPublic.create.execute(input, context.User?.id ?? null)
     },
 
     /**

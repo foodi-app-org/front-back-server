@@ -1,25 +1,45 @@
+import { createHash } from 'node:crypto'
+
+import { SequelizeUserSecurityRepository } from '../../../../auth/infrastructure/repositories/sequelize-user-security.repository'
 import { BcryptEncrypterService } from '../../../../auth/infrastructure/services/encrypter.service'
-import { listUserStores } from '../../../../../shared/infrastructure/authorization/access-resolver'
+import { authRateLimiter } from '../../../../../shared/infrastructure/security/rate-limiter'
+import { EmployeeError } from '../../../domain/errors/employee.error'
+import { accessStatusOf, isValidStoreId, listUserStores } from '../../../../../shared/infrastructure/authorization/access-resolver'
 import { loadAccess, requirePermission } from '../../../../../shared/infrastructure/authorization/authorize'
 import { MUTATION_POLICIES, QUERY_POLICIES, type OperationPolicy } from '../../../../../shared/infrastructure/authorization/operation-policies'
 import { ACTION_LABELS, PERMISSION_ACTIONS, PERMISSION_VIEWS } from '../../../../../shared/infrastructure/authorization/permission-catalog'
+import { pubsubAccessEvents } from '../../../../../shared/infrastructure/realtime/access-events'
 import type { GraphQLContext } from '../../../../../shared/types/context'
 import { WhatsappSessionsService } from '../../../../whatsapp_sessions/application/whatsapp-sessions.service'
 import { getWhatsappGateway } from '../../../../whatsapp_sessions/infrastructure/gateway'
 import { EmployeesService, type InvitationSender, type InviteEmployeeInput } from '../../../application/employees.service'
 import { InvitationAcceptanceService } from '../../../application/invitation-acceptance.service'
+import {
+  GenerateEmployeeAccessQRUseCase,
+  GetEmployeeAccessQRStatusUseCase,
+  maskEmail,
+  RedeemEmployeeAccessQRUseCase,
+  RevokeEmployeeAccessQRUseCase
+} from '../../../application/employee-access.use-cases'
+import { invitationBaseUrl } from '../../../domain/invitation-token'
+import { AuthCollaborators, AuthServices } from '../../../../auth/infrastructure/services/index'
+import { clearRefreshCookie } from '../../../../auth/interfaces/res/cookies/refresh-token.cookie'
 import type { EmailSenderPort } from '../../../domain/ports/invitation-delivery.port'
-import { LegacyEmailSender } from '../../../infrastructure/delivery/legacy-email.sender'
+import { getEmailSender } from '../../../../../shared/infrastructure/mail/email-sender.factory'
 import { EmployeeStatus, type InvitationChannel } from '../../../infrastructure/db/sequelize/models/sequelize-employee.model'
 
-let emailSender: EmailSenderPort = new LegacyEmailSender()
+let emailSender: EmailSenderPort = getEmailSender()
 
 /** Test seam for the email transport. */
 export const setInvitationEmailSender = (sender: EmailSenderPort): void => {
   emailSender = sender
 }
 
-const acceptance = new InvitationAcceptanceService(new BcryptEncrypterService())
+const acceptance = new InvitationAcceptanceService(
+  new BcryptEncrypterService(),
+  () => new Date(),
+  new SequelizeUserSecurityRepository()
+)
 
 const toView = (type: 'QUERY' | 'MUTATION') => ([name, policy]: [string, OperationPolicy]) => ({
   name,
@@ -43,11 +63,53 @@ const service = (context: GraphQLContext): EmployeesService => {
     access,
     gateway,
     whatsapp: new WhatsappSessionsService(access, gateway),
-    email: emailSender
+    email: emailSender,
+    events: pubsubAccessEvents(context.pubsub)
   })
 }
 
 const affected = (affectedCount: number) => ({ success: true, affectedCount })
+
+/* ---------------- temporary access by QR ---------------- */
+
+const clientIp = (context?: GraphQLContext): string => String(context?.req?.ip ?? 'unknown')
+
+const throttle = (bucket: string, key: string, limit: number, windowMinutes = 15): void => {
+  const result = authRateLimiter.consume(`${bucket}:${key}`, limit, windowMinutes * 60_000)
+  if (!result.allowed) {
+    throw new EmployeeError('RATE_LIMITED', 'Demasiados intentos. Espera unos minutos e inténtalo de nuevo.')
+  }
+}
+
+/** Per-token bucket without keeping the raw token in memory. */
+const tokenKey = (token: unknown): string => createHash('sha256').update(String(token ?? '')).digest('hex').slice(0, 32)
+
+/** Only a GLOBAL session proves identity (never another temporary one). */
+const globalSessionUser = (context?: GraphQLContext): string | null =>
+  context?.temporarySession ? null : context?.User?.id ?? null
+
+const accessAdminDeps = (context: GraphQLContext) => {
+  const access = context.access ?? requirePermission(context, 'employees', 'update')
+  return {
+    access,
+    employees: service(context),
+    audit: AuthCollaborators.audit,
+    sessions: AuthCollaborators.temporarySessionRepository,
+    revokeSessions: AuthServices.revokeTemporarySession,
+    events: pubsubAccessEvents(context.pubsub),
+    baseUrl: invitationBaseUrl
+  }
+}
+
+const redemption = new RedeemEmployeeAccessQRUseCase({
+  accounts: AuthCollaborators.accountRepository,
+  security: AuthCollaborators.userSecurityRepository,
+  hasher: AuthCollaborators.encrypter,
+  mailer: AuthCollaborators.mailer,
+  audit: AuthCollaborators.audit,
+  createSession: AuthServices.createTemporarySession,
+  resets: AuthCollaborators.passwordResetRepository
+})
 
 export const employeesResolvers = {
   Query: {
@@ -65,6 +127,15 @@ export const employeesResolvers = {
     myStores: async (_: unknown, __: unknown, context: GraphQLContext) =>
       await listUserStores(context.User!.id),
 
+    myPendingInvitations: async (_: unknown, __: unknown, context: GraphQLContext) =>
+      await acceptance.listForAccount(context.User?.id ?? null),
+
+    myAccessStatus: async (_: unknown, __: unknown, context: GraphQLContext) => {
+      const idStore = typeof context.restaurant === 'string' ? context.restaurant.trim() : ''
+      if (!idStore || !isValidStoreId(idStore) || !context.User?.id) return 'NONE'
+      return await accessStatusOf(context.User.id, idStore)
+    },
+
     permissionCatalog: () => ({
       actions: [...PERMISSION_ACTIONS],
       actionLabels: ACTION_LABELS,
@@ -81,11 +152,72 @@ export const employeesResolvers = {
     employeeInvitations: async (_: unknown, { eId }: { eId?: string }, context: GraphQLContext) =>
       await service(context).history(eId),
 
+    employeeAccessPreview: async (_: unknown, { token }: { token: string }, context: GraphQLContext) => {
+      throttle('qr-preview:ip', clientIp(context), 60)
+      return await redemption.preview(token, globalSessionUser(context))
+    },
+
+    employeeAccessStatus: async (_: unknown, { codeId }: { codeId: string }, context: GraphQLContext) =>
+      await new GetEmployeeAccessQRStatusUseCase(accessAdminDeps(context)).execute(codeId),
+
     employeeInvitationPreview: async (_: unknown, { token }: { token: string }, context: GraphQLContext) =>
       await acceptance.preview(token, context?.User?.id ?? null)
   },
 
   Mutation: {
+    generateEmployeeAccess: async (_: unknown, { eId }: { eId: string }, context: GraphQLContext) =>
+      await new GenerateEmployeeAccessQRUseCase(accessAdminDeps(context)).execute(eId),
+
+    revokeEmployeeAccess: async (_: unknown, { codeId }: { codeId: string }, context: GraphQLContext) =>
+      await new RevokeEmployeeAccessQRUseCase(accessAdminDeps(context)).execute(codeId),
+
+    startEmployeeAccessChallenge: async (
+      _: unknown,
+      { token, claim }: { token: string, claim?: string | null },
+      context: GraphQLContext
+    ) => {
+      throttle('qr-challenge:ip', clientIp(context), 10)
+      throttle('qr-challenge:token', tokenKey(token), 3)
+      return await redemption.startChallenge(token, claim, clientIp(context))
+    },
+
+    redeemEmployeeAccess: async (
+      _: unknown,
+      { input }: { input: { token: string, method: 'SESSION' | 'PASSWORD' | 'EMAIL_CODE', password?: string | null, claim?: string | null, code?: string | null } },
+      context: GraphQLContext
+    ) => {
+      throttle('qr-redeem:ip', clientIp(context), 20)
+      throttle('qr-redeem:token', tokenKey(input?.token), 8)
+
+      const proof = input.method === 'PASSWORD'
+        ? { method: 'PASSWORD' as const, password: String(input.password ?? '') }
+        : input.method === 'EMAIL_CODE'
+          ? { method: 'EMAIL_CODE' as const, claim: String(input.claim ?? ''), code: String(input.code ?? '') }
+          : { method: 'SESSION' as const }
+
+      const result = await redemption.execute(input.token, proof, { sessionUserId: globalSessionUser(context), ip: clientIp(context) })
+
+      // A temporary session never rides on a previous refresh cookie of this
+      // device (it could belong to another person on a shared POS).
+      if (context.res) clearRefreshCookie(context.res)
+      return result
+    },
+
+    requestPasswordSetupLink: async (_: unknown, __: unknown, context: GraphQLContext) => {
+      const userId = context.User!.id
+      throttle('password-setup:user', userId, 3, 60)
+      const account = await AuthCollaborators.accountRepository.findById(userId)
+      if (account) {
+        await AuthServices.requestPasswordReset.deliver(account.email, null, clientIp(context)).catch(() => false)
+      }
+      return {
+        success: true,
+        message: account
+          ? `Te enviamos un enlace a ${maskEmail(account.email)} para crear o cambiar tu contraseña.`
+          : 'Te enviamos un enlace a tu correo.'
+      }
+    },
+
     inviteEmployee: async (_: unknown, { input }: { input: InviteEmployeeInput }, context: GraphQLContext) => {
       const result = await service(context).invite(input)
       return {
@@ -125,6 +257,19 @@ export const employeesResolvers = {
       _: unknown,
       { token, password, name }: { token: string, password?: string | null, name?: string },
       context: GraphQLContext
-    ) => await acceptance.accept(token, { password, name }, context?.User?.id ?? null)
+    ) => {
+      // Password checks behind a public mutation: throttle per IP.
+      const limit = authRateLimiter.consume(`accept:ip:${String(context?.req?.ip ?? 'unknown')}`, 20, 15 * 60_000)
+      if (!limit.allowed) {
+        throw new EmployeeError('BAD_USER_INPUT', 'Demasiados intentos. Espera unos minutos e inténtalo de nuevo.')
+      }
+      return await acceptance.accept(token, { password, name }, context?.User?.id ?? null)
+    },
+
+    acceptMyInvitation: async (
+      _: unknown,
+      { idStore, eId }: { idStore: string, eId: string },
+      context: GraphQLContext
+    ) => await acceptance.acceptForAccount(context.User?.id ?? null, idStore, eId)
   }
 }

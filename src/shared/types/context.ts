@@ -21,6 +21,15 @@ export interface GraphQLContext {
   User?: User | null
   restaurant?: string | null
   pubsub: PubSub
+  /** Present when the request uses a store-bound temporary session. */
+  temporarySession?: {
+    id: string
+    idStore: string
+    employeeId: string | null
+    purpose: string
+    method: string
+    expiresAt: Date
+  } | null
   /** Effective membership in the active store, resolved by the authorization layer. */
   access?: StoreMembership | null
 }

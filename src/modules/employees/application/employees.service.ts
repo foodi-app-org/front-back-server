@@ -1,3 +1,4 @@
+import type { AccessEventKind, AccessEventReason, AccessEventsPort } from '../../../shared/infrastructure/realtime/access-events'
 import { Op, type WhereOptions } from 'sequelize'
 
 import { SUPERADMIN_ROLE, type StoreMembership } from '../../../shared/infrastructure/authorization/access-resolver'
@@ -19,6 +20,7 @@ import {
   SequelizeEmployeeModel
 } from '../infrastructure/db/sequelize/models/sequelize-employee.model'
 import { SequelizeStoreMembershipModel } from '../infrastructure/db/sequelize/models/sequelize-store-membership.model'
+import { indexPendingInvitation, unindexPendingInvitation } from './pending-invitation-index'
 import {
   emailInvitationHtml,
   emailInvitationSubject,
@@ -54,6 +56,8 @@ export interface EmployeesDeps {
   whatsapp: WhatsappSessionsService
   gateway: WhatsappGatewayPort
   email: EmailSenderPort
+  /** Real-time access events (optional: tests and scripts run without it). */
+  events?: AccessEventsPort
   now?: () => Date
 }
 
@@ -144,6 +148,13 @@ export class EmployeesService {
     return employee
   }
 
+  /** Employee of this store the actor may administer (same guards as edits). */
+  async manageableEmployee (eId: string): Promise<SequelizeEmployeeModel> {
+    const employee = await this.findEmployee(eId)
+    await this.assertManageable(employee)
+    return employee
+  }
+
   /** Owner membership and the actor's own membership are immutable here. */
   private async assertManageable (employee: SequelizeEmployeeModel): Promise<void> {
     if (employee.idUser && employee.idUser === this.access.userId) {
@@ -164,6 +175,16 @@ export class EmployeesService {
         throw new EmployeeError('FORBIDDEN', 'No puedes administrar a un empleado con más permisos que los tuyos.')
       }
     }
+  }
+
+  /** Pushes the change to the employee's open sessions (best effort). */
+  private async notify (
+    employee: SequelizeEmployeeModel,
+    kind: AccessEventKind,
+    reason: AccessEventReason
+  ): Promise<void> {
+    if (!employee.idUser) return
+    await this.deps.events?.publish({ userId: employee.idUser, idStore: this.access.idStore, kind, reason })
   }
 
   private async syncIndex (employee: SequelizeEmployeeModel): Promise<void> {
@@ -292,6 +313,8 @@ export class EmployeesService {
       throw new EmployeeError('BAD_USER_INPUT', 'Para invitar por WhatsApp ingresa el número del empleado.')
     }
 
+    await this.assertNotStoreOwner(email)
+
     let employee = await this.employees.findOne({
       where: { idStore: this.access.idStore, eEmail: email, eState: { [Op.gt]: 0 } }
     })
@@ -354,6 +377,7 @@ export class EmployeesService {
 
     await this.revokePending(employee.eId)
     await employee.update({ status: EmployeeStatus.REVOKED })
+    await unindexPendingInvitation(this.access.idStore, employee.eId)
     return true
   }
 
@@ -362,6 +386,7 @@ export class EmployeesService {
     await this.assertManageable(employee)
     const role = await this.assignableRole(idRole)
     await employee.update({ idRole: role.idRole })
+    await this.notify(employee, 'CHANGED', 'ROLE_CHANGED')
     return { eId: employee.eId, role: { idRole: role.idRole, name: role.name } }
   }
 
@@ -380,6 +405,8 @@ export class EmployeesService {
       if (employee.status !== from) continue
 
       await employee.update({ status })
+      if (status === EmployeeStatus.SUSPENDED) await this.notify(employee, 'REVOKED', 'SUSPENDED')
+      else await this.notify(employee, 'CHANGED', 'PERMISSIONS_CHANGED')
       await this.syncIndex(employee)
       affected++
     }
@@ -399,6 +426,8 @@ export class EmployeesService {
       await this.assertManageable(employee)
       await this.revokePending(employee.eId)
       await employee.update({ status: EmployeeStatus.REVOKED, eState: 0 })
+      await unindexPendingInvitation(this.access.idStore, employee.eId)
+      await this.notify(employee, 'REVOKED', 'REMOVED')
       await this.syncIndex(employee)
       affected++
     }
@@ -409,6 +438,21 @@ export class EmployeesService {
   /* ------------------------------------------------------------ */
   /* Invitation issuing and delivery                               */
   /* ------------------------------------------------------------ */
+
+  /** The owner already has full access: inviting their own email is a mistake. */
+  private async assertNotStoreOwner (email: string): Promise<void> {
+    if (!email) return
+    const store = await models.Store.schema('public').findOne({
+      attributes: ['id'], where: { idStore: this.access.idStore }, raw: true
+    }) as { id: string } | null
+    if (!store?.id) return
+    const owner = await models.User.schema('public').findOne({
+      attributes: ['email'], where: { id: store.id }, raw: true
+    }) as { email: string } | null
+    if (owner?.email && owner.email.trim().toLowerCase() === email) {
+      throw new EmployeeError('BAD_USER_INPUT', 'Ese correo es del propietario del comercio; ya tiene acceso total.')
+    }
+  }
 
   private async revokePending (eId: string): Promise<void> {
     await this.invitations.update(
@@ -470,6 +514,9 @@ export class EmployeesService {
       expiresAt,
       createdBy: this.access.userId
     })
+
+    // Lets the invitee find it after signing in (e.g. /merchant) without the link.
+    await indexPendingInvitation({ email: employee.eEmail, idStore: this.access.idStore, eId: employee.eId, expiresAt })
 
     const store = await models.Store.schema('public').findOne({
       attributes: ['storeName'], where: { idStore: this.access.idStore }, raw: true

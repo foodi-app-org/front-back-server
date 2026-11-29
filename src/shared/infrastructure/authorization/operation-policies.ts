@@ -179,9 +179,15 @@ export const QUERY_POLICIES: Record<string, OperationPolicy> = {
   // employees / access (this module)
   myAccess: AUTHENTICATED,
   myStores: AUTHENTICATED,
+  // Must answer precisely when membership is gone (suspended/removed).
+  myAccessStatus: ACCOUNT,
+  myPendingInvitations: ACCOUNT,
   permissionCatalog: MEMBER,
   ...fill(['employees', 'employee', 'employeeInvitations'], can(['employees', 'read'])),
   employeeInvitationPreview: PUBLIC,
+  // temporary access QR
+  employeeAccessPreview: PUBLIC,
+  employeeAccessStatus: can(['employees', 'update']),
 
   // whatsapp sessions (ownership is enforced in the use case)
   ...fill(['whatsappSenders', 'whatsappSession'], MEMBER),
@@ -192,7 +198,9 @@ export const QUERY_POLICIES: Record<string, OperationPolicy> = {
 
 export const MUTATION_POLICIES: Record<string, OperationPolicy> = {
   // app_configurations
-  ...fill(['upsertConfiguration', 'upsertConfigurations', 'resetConfiguration'], can(['settings', 'update'])),
+  // Scope-aware: USER preferences (theme…) for any member; STORE needs
+  // settings:update (checked in the resolver).
+  ...fill(['upsertConfiguration', 'upsertConfigurations', 'resetConfiguration'], MEMBER),
 
   // auth
   ...fill(['registerUser', 'loginUser'], PUBLIC),
@@ -323,6 +331,10 @@ export const MUTATION_POLICIES: Record<string, OperationPolicy> = {
   ...fill(['revokeEmployeeInvitation', 'updateEmployeeRole', 'suspendEmployees', 'reactivateEmployees'], can(['employees', 'update'])),
   removeEmployees: can(['employees', 'delete']),
   acceptEmployeeInvitation: PUBLIC,
+  acceptMyInvitation: ACCOUNT,
+  ...fill(['generateEmployeeAccess', 'revokeEmployeeAccess'], can(['employees', 'update'])),
+  ...fill(['startEmployeeAccessChallenge', 'redeemEmployeeAccess'], PUBLIC),
+  requestPasswordSetupLink: ACCOUNT,
 
   // whatsapp sessions (scope ownership is enforced in the use case)
   ...fill(['linkWhatsappSession', 'disconnectWhatsappSession', 'reconnectWhatsappSession'], MEMBER)
