@@ -63,6 +63,14 @@ process.on('uncaughtException', (err) => {
   process.exit(1)
 })
 
+// Without this handler Node >= 15 terminates the process on any promise
+// rejected without a catch (e.g. a fire-and-forget call). Writes that matter
+// run inside DB transactions, so a stray rejection cannot leave partial
+// state: log it loudly and keep serving instead of taking the POS down.
+process.on('unhandledRejection', (reason) => {
+  console.error('❌ Promesa rechazada sin manejar:', reason)
+})
+
 const schema = makeExecutableSchema({ typeDefs, resolvers })
 
 const isProd = process.env.NODE_ENV === 'production'
