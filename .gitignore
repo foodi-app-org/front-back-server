@@ -111,3 +111,6 @@ dist
 /build
 
 .vercel
+
+# Volcados locales de depuración (pueden contener datos de ventas)
+debug/
