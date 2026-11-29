@@ -1,58 +1,24 @@
 /** @jest-environment node */
-import fs from 'node:fs'
-import os from 'node:os'
-import path from 'node:path'
+import { createTenantSandbox } from './support/tenant-sandbox'
 
 /**
  * Integración del ciclo de una sesión de caja contra las migraciones REALES
  * de un tenant, sobre un archivo SQLite temporal (el mismo motor que usa la
  * app de escritorio). No toca ninguna base real.
  */
-const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'foodi-cash-'))
-process.env.DIALECT_DB = 'sqlite'
-// The approval rule under test must not depend on the developer's .env.
-process.env.VENTY_CASH_ALLOW_SELF_APPROVAL = 'false'
-process.env.PATH_EXTERNAL_OS = path.relative(os.homedir(), sandbox)
-
-jest.setTimeout(120_000)
-
 const STORE = 'store-cash-it'
 const cashier = { id: 'cashier-1', storeId: STORE }
 const supervisor = { id: 'supervisor-1', storeId: STORE }
+const sandbox = createTenantSandbox(STORE, cashier)
 
-// Loaded after the env above so the connection singleton points at the sandbox.
-const load = () => ({
-  connect: require('@shared/infrastructure/db/sequelize/sequelize.connect').default,
-  models: require('@shared/infrastructure/db/sequelize/orm/models'),
-  umzug: require('@shared/infrastructure/db/sequelize/migrations/umzug.config'),
-  factory: require('../main/factories/cash-services.factory'),
-  tenant: require('@shared/utils/tenant.utils')
-})
+jest.setTimeout(120_000)
+
+// Loaded lazily so the connection singleton points at the sandbox.
+const factory = () => require('../main/factories/cash-services.factory')
 
 describe('Sesión de caja — integración SQLite', () => {
-  let m: ReturnType<typeof load>
-
-  beforeAll(async () => {
-    m = load()
-    // Same bootstrap order as src/server.ts: model tables, then public seeds,
-    // then the tenant schema.
-    await m.connect().sync()
-    await m.umzug.runPublicMigrations()
-    // Tenant seeds reference the owning store and user.
-    const { User, Store } = m.models.models
-    await User.schema('public').create({ id: cashier.id, email: 'cajero@test.local', name: 'Cajero' })
-    await Store.schema('public').create({
-      idStore: STORE, id: cashier.id, storeName: 'Tienda de prueba', deliveryTimeMinutes: 30,
-      emailStore: 'tienda@test.local', storePhone: '3000000000'
-    })
-    const migrator = await m.umzug.createUmzugMigrator(m.tenant.getTenantName(STORE))
-    await migrator.up()
-  })
-
-  afterAll(async () => {
-    await m?.connect().close()
-    fs.rmSync(sandbox, { recursive: true, force: true })
-  })
+  beforeAll(() => sandbox.setup())
+  afterAll(() => sandbox.teardown())
 
   // $50.000 and $10.000 / $5.000 notes, expressed in minor units (centavos).
   const bills = (fifty: number, ten = 0, five = 0) => [
@@ -61,7 +27,7 @@ describe('Sesión de caja — integración SQLite', () => {
     { denominationMinor: '500000', quantity: five }
   ].filter(d => d.quantity > 0)
 
-  const cash = () => m.factory.CashServicesTenantFactory(cashier)
+  const cash = () => factory().CashServicesTenantFactory(cashier)
   let registerId: string
   let cashMethodId: string
   let firstSessionId: string
@@ -146,7 +112,7 @@ describe('Sesión de caja — integración SQLite', () => {
     await expect(operations.finalize({ sessionId: opened.id, version: s.version, retained: '0.00', destination: 'Caja fuerte', confirmedTransfer: true, idempotencyKey: 'close-2' }))
       .rejects.toThrow()
 
-    await m.factory.CashServicesTenantFactory(supervisor).operations.approve({ sessionId: opened.id, version: s.version, reason: 'Faltante de $5.000 revisado' })
+    await factory().CashServicesTenantFactory(supervisor).operations.approve({ sessionId: opened.id, version: s.version, reason: 'Faltante de $5.000 revisado' })
     s = await session(opened.id)
     const closed = await operations.finalize({
       sessionId: opened.id, version: s.version, retained: '0.00', destination: 'Caja fuerte',
