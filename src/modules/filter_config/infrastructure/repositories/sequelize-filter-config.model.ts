@@ -2,7 +2,6 @@ import { DataTypes, Model, Optional } from 'sequelize'
 import connect from '../../../../shared/infrastructure/db/sequelize/sequelize.connect'
 
 const sequelize = connect()
-sequelize.sync()
 
 export const FILTER_CONFIG_MODEL = 'filter_configs'
 

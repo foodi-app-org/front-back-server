@@ -11,7 +11,6 @@ const sequelize = connect()
 
 export const MODEL_CAT_STORE_NAME = 'category_stores'
 
-sequelize.sync()
 
 const CatStore = sequelize.define(MODEL_CAT_STORE_NAME, {
   catStore: {

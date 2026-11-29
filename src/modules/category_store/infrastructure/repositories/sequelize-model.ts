@@ -8,7 +8,6 @@ import connect from '../../../../shared/infrastructure/db/sequelize/sequelize.co
 
 const sequelize = connect()
 
-sequelize.sync()
 
 export const MODEL_CAT_STORE_NAME = 'category_stores'
 
