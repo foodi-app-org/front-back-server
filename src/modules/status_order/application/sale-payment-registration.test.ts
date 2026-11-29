@@ -2,7 +2,9 @@
 import { find } from '../../cash_management/application/use-cases/cash-operations'
 import type { CashRepository, TransactionPort } from '../../cash_management/domain/repositories/cash.repository'
 import { assertSaleReplay, preparePayment, recordPayment } from '../../payments/application/use-cases/register-sale-payment'
-import { SalePaymentRegistration, type FinancialSaleRequest } from '../../../../../../../../Downloads/venty-fix-registro-pagos/front-back-server/src/modules/status_order/application/sale-payment-registration'
+import { CashError } from '../../cash_management/domain/services/cash-money'
+import { PaymentPolicyError } from '../../cash_management/domain/session-payment-policy'
+import { SalePaymentRegistration, type FinancialSaleRequest, type SessionPaymentAuthorizer } from './sale-payment-registration'
 
 jest.mock('../../cash_management/application/use-cases/cash-operations', () => ({ find: jest.fn() }))
 jest.mock('../../payments/application/use-cases/register-sale-payment', () => ({
@@ -15,6 +17,7 @@ const request: FinancialSaleRequest & { input: Array<{ pId: string }> } = {
   pCodeRef: identity.pCodeRef, payId: 'mastercard', cashSessionId: 'session-1', input: [{ pId: 'product-1' }],
   paymentInput: { methodId: 'mastercard', amountApplied: '5000.00', idempotencyKey: 'payment:T-123', confirmed: true }
 }
+const prepared = { session: { id: 'session-1' }, method: { payId: 'mastercard' } }
 const evidence = { direction: 'COLLECTION', actorId: actor.id, sessionId: request.cashSessionId, payId: request.payId }
 
 function fixture() {
@@ -30,27 +33,28 @@ function fixture() {
     read: async fn => fn(tx),
     transaction: async fn => fn(tx)
   }
-  return { tx, transaction, repository, flow: new SalePaymentRegistration(repository, actor, request) }
+  const authorizer: SessionPaymentAuthorizer = { execute: jest.fn(async () => undefined) }
+  return { tx, transaction, repository, authorizer, flow: new SalePaymentRegistration(repository, actor, request, authorizer) }
 }
 
 describe('SalePaymentRegistration', () => {
   beforeEach(() => jest.resetAllMocks())
 
   it('rejects a controlled checkout without explicit payment evidence', () => {
-    const { repository } = fixture()
-    expect(() => new SalePaymentRegistration(repository, actor, { ...request, paymentInput: undefined }))
+    const { repository, authorizer } = fixture()
+    expect(() => new SalePaymentRegistration(repository, actor, { ...request, paymentInput: undefined }, authorizer))
       .toThrow('Confirma el pago')
   })
 
   it('rejects a repository and actor belonging to different tenants', () => {
-    const { repository } = fixture()
-    expect(() => new SalePaymentRegistration(repository, { ...actor, storeId: 'other' }, request))
+    const { repository, authorizer } = fixture()
+    expect(() => new SalePaymentRegistration(repository, { ...actor, storeId: 'other' }, request, authorizer))
       .toThrow('Comercio inválido')
   })
 
   it('prepares and records payment using the caller transaction and entire original request', async () => {
     const { flow, repository, transaction, tx } = fixture()
-    const payment = { token: 'prepared' }
+    const payment = { ...prepared, token: 'prepared' }
     ;(preparePayment as jest.Mock).mockResolvedValue(payment)
     await flow.record(await flow.prepare(transaction), 'sale-1', '5000.00', 0)
     expect(repository.bind).toHaveBeenCalledWith(transaction)
@@ -60,14 +64,14 @@ describe('SalePaymentRegistration', () => {
 
   it('propagates persistence failure so the outer transaction can roll back', async () => {
     const { flow, transaction } = fixture()
-    ;(preparePayment as jest.Mock).mockResolvedValue({})
+    ;(preparePayment as jest.Mock).mockResolvedValue(prepared)
     ;(recordPayment as jest.Mock).mockRejectedValue(new Error('insert failed'))
     await expect(flow.record(await flow.prepare(transaction), 'sale-1', '5000.00', 0)).rejects.toThrow('insert failed')
   })
 
   it('does not persist payment before the sale has an identifier', async () => {
     const { flow, transaction } = fixture()
-    ;(preparePayment as jest.Mock).mockResolvedValue({})
+    ;(preparePayment as jest.Mock).mockResolvedValue(prepared)
     await expect(flow.record(await flow.prepare(transaction), undefined, '5000.00', 0)).rejects.toThrow('identificador')
     expect(recordPayment).not.toHaveBeenCalled()
   })
@@ -110,5 +114,36 @@ describe('SalePaymentRegistration', () => {
     const { flow } = fixture()
     ;(find as jest.Mock).mockRejectedValue(new Error('database unavailable'))
     await expect(flow.findVerifiedReplay()).rejects.toThrow('database unavailable')
+  })
+
+  it('rejects construction without a payment authorizer', () => {
+    const { repository } = fixture()
+    expect(() => new SalePaymentRegistration(repository, actor, request, undefined as unknown as SessionPaymentAuthorizer))
+      .toThrow('autorización del medio de pago')
+  })
+
+  it('authorizes the method against the session inside the caller transaction', async () => {
+    const { flow, authorizer, transaction, tx } = fixture()
+    ;(preparePayment as jest.Mock).mockResolvedValue(prepared)
+    await flow.prepare(transaction)
+    expect(authorizer.execute).toHaveBeenCalledWith({ storeId: actor.storeId, sessionId: 'session-1', payId: 'mastercard', transaction: tx })
+  })
+
+  it('translates a policy denial into PAYMENT_METHOD_NOT_ALLOWED', async () => {
+    const { flow, authorizer, transaction } = fixture()
+    ;(preparePayment as jest.Mock).mockResolvedValue(prepared)
+    ;(authorizer.execute as jest.Mock).mockRejectedValue(new PaymentPolicyError('Medio no permitido en esta sesión'))
+    const error = await flow.prepare(transaction).catch(e => e)
+    expect(error).toBeInstanceOf(CashError)
+    expect(error).toMatchObject({ code: 'PAYMENT_METHOD_NOT_ALLOWED', message: 'Medio no permitido en esta sesión' })
+  })
+
+  it('does not present a storage failure as a payment rejection', async () => {
+    const { flow, authorizer, transaction } = fixture()
+    ;(preparePayment as jest.Mock).mockResolvedValue(prepared)
+    ;(authorizer.execute as jest.Mock).mockRejectedValue(new Error('database unavailable'))
+    const error = await flow.prepare(transaction).catch(e => e)
+    expect(error).not.toBeInstanceOf(CashError)
+    expect(error.message).toBe('database unavailable')
   })
 })
