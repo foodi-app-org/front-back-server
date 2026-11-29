@@ -1,5 +1,5 @@
 // File: models/stockHistory.model.ts
-import { connect } from '@shared/infrastructure/db'
+import { connect } from '@shared/infrastructure/db/sequelize/sequelize.connect'
 import { Model, DataTypes } from 'sequelize'
 
 const sequelize = connect()
