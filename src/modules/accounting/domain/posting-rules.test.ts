@@ -1,5 +1,5 @@
 /** @jest-environment node */
-import type { SaleSettlement } from 'exact-cart-totals'
+import { calculateDeliveryDistribution, computeSaleSettlement, minor, type DeliveryMode, type SaleSettlement } from 'exact-cart-totals'
 import { AccountingError, normalizeDraft, type EntryDraft } from './journal'
 import { cashMovementEntry, closingVarianceEntry, openingEntry, saleCollectionEntry, type PaymentFacts } from './posting-rules'
 
@@ -61,12 +61,51 @@ describe('saleCollectionEntry', () => {
     expect(side(draft, 'TIPS_PAYABLE')).toBe(-1000000n)
   })
 
-  it('separa el domicilio propio del recaudado para terceros', () => {
-    const draft = saleCollectionEntry(payment({ amountAppliedMinor: '10800000', settlementAmountMinor: '10800000' }),
-      settlement({ classification: 'CLASSIFIED', posCharge: '8000.00', checkoutTotal: '108000.00', merchantRevenue: '3000.00', thirdPartyPayable: '5000.00' }))
-    expect(side(draft, 'DELIVERY_REVENUE')).toBe(-300000n)
-    expect(side(draft, 'THIRD_PARTY_PAYABLE')).toBe(-500000n)
+  // Real settlements from exact-cart-totals, one per delivery mode. A hand-written
+  // settlement once hid a wrong field (merchantRevenue is merchandise + own delivery).
+  const real = (mode: DeliveryMode, fee: string, providerCost: string | null = null) => computeSaleSettlement({
+    merchandiseNet: '100000.00', tip: '0.00',
+    deliveryTerms: { mode, currency: 'COP', policyVersion: 1, ...calculateDeliveryDistribution(mode, fee, providerCost) }
   })
+  const paid = (s: SaleSettlement) => payment({ amountAppliedMinor: String(minor(s.checkoutTotal)), settlementAmountMinor: String(minor(s.checkoutTotal)) })
+
+  it('retiro en tienda (sin domicilio): solo mercancía', () => {
+    const s = real('NONE', '0.00')
+    const draft = saleCollectionEntry(paid(s), s)
+    expect(side(draft, 'SALES_REVENUE')).toBe(-10000000n)
+    expect(side(draft, 'DELIVERY_REVENUE')).toBe(0n)
+    expect(side(draft, 'COLLECTION_CASH')).toBe(10000000n)
+  })
+
+  it('domicilio propio: el cargo es ingreso del comercio', () => {
+    const s = real('MERCHANT', '8000.00')
+    const draft = saleCollectionEntry(paid(s), s)
+    expect(side(draft, 'DELIVERY_REVENUE')).toBe(-800000n)
+    expect(side(draft, 'THIRD_PARTY_PAYABLE')).toBe(0n)
+    expect(side(draft, 'COLLECTION_CASH')).toBe(10800000n)
+  })
+
+  it('domicilio propio con proveedor externo: el costo del proveedor no entra en el cobro', () => {
+    const s = real('MERCHANT_EXTERNAL', '8000.00', '6000.00')
+    const draft = saleCollectionEntry(paid(s), s)
+    expect(side(draft, 'DELIVERY_REVENUE')).toBe(-800000n)
+    expect(side(draft, 'COLLECTION_CASH')).toBe(10800000n)
+  })
+
+  it('domicilio cobrado para un tercero: es una obligación, no un ingreso', () => {
+    const s = real('THIRD_PARTY_COLLECTED', '5000.00')
+    const draft = saleCollectionEntry(paid(s), s)
+    expect(side(draft, 'THIRD_PARTY_PAYABLE')).toBe(-500000n)
+    expect(side(draft, 'DELIVERY_REVENUE')).toBe(0n)
+  })
+
+  it.each(['THIRD_PARTY_DIRECT', 'MERCHANT_SUBSIDIZED', 'MERCHANT_SUBSIDIZED_EXTERNAL'] as const)(
+    'modalidad %s: el POS no cobra domicilio', mode => {
+      const s = real(mode, mode === 'THIRD_PARTY_DIRECT' ? '5000.00' : '0.00', mode === 'THIRD_PARTY_DIRECT' ? null : '4000.00')
+      const draft = saleCollectionEntry(paid(s), s)
+      expect(side(draft, 'COLLECTION_CASH')).toBe(10000000n)
+      expect(side(draft, 'SALES_REVENUE')).toBe(-10000000n)
+    })
 
   it('nunca adivina el dueño de un cargo antiguo sin clasificar', () => {
     const draft = saleCollectionEntry(payment({ amountAppliedMinor: '10500000', settlementAmountMinor: '10500000' }),

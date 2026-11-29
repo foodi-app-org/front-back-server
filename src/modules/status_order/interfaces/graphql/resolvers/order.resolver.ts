@@ -38,6 +38,7 @@ import { SocketEvents } from '@shared/constants/socket-events'
 import { ContextValidator } from '@shared/utils/context-validator'
 import { authorizedCash, cashEnabled } from '@modules/cash_management/infrastructure/validators/cash-access'
 import { CashError, requireRule } from '@modules/cash_management/domain/services/cash-money'
+import { AccountingError } from '@modules/accounting/domain/journal'
 import { SequelizeCashRepository } from '@modules/cash_management/infrastructure/repositories/sequelize-cash.repository'
 import { SequelizeSessionPaymentPolicyRepository } from '@modules/cash_management/infrastructure/repositories/sequelize-session-payment-policy.repository'
 import { SequelizeFinancialMethodReader } from '@modules/cash_management/infrastructure/repositories/sequelize-financial-method.reader'
@@ -897,10 +898,23 @@ export const orderResolvers = {
           }]))
         }
 
+        // An accounting rule rejected the sale inside the managed transaction, so
+        // NOTHING was persisted: this is a definitive rejection, not an ambiguous
+        // result, and the POS may retry safely once the cause is fixed.
+        if (error instanceof AccountingError) {
+          LogDanger(`registerSalesStore: rechazada por contabilidad (${error.code})`)
+          return toGraphQLResponse(failure(`La venta no se registró: ${error.message}`, [{
+            message: error.message, path: ['paymentInput'], type: error.code
+          }]))
+        }
+
         if (financialEnabled) {
           // Unexpected infrastructure or commit errors are ambiguous to the POS.
           // This wording is recognized by classifySaleResponse in pkg-hook.
-          LogDanger('registerSalesStore: resultado financiero no verificado')
+          // Log the error kind (never the payload) so the cause is diagnosable.
+          const kind = error instanceof Error ? error.name : typeof error
+          const code = (error as { code?: unknown } | null)?.code
+          LogDanger(`registerSalesStore: resultado financiero no verificado [${kind}${code ? ` ${String(code)}` : ''}]`)
           return toGraphQLResponse(failure('Verifica el pago original: no fue posible confirmar el resultado'))
         }
         LogDanger(`Error in registerSalesStore: ${errorMessage(error)}`)

@@ -47,7 +47,9 @@ export function saleCollectionEntry (payment: PaymentFacts, settlement: SaleSett
   const dims = { paymentId: payment.id, saleId: payment.saleId, sessionId: payment.sessionId }
   const posCharge = settlementMinor(settlement.posCharge)
   const classified = settlement.classification === 'CLASSIFIED'
-  const deliveryRevenue = classified ? settlementMinor(settlement.merchantRevenue) : 0n
+  // deliveryRevenue is the merchant's OWN delivery income. settlement.merchantRevenue is
+  // the merchant's TOTAL revenue (merchandise + own delivery) and must not be used here.
+  const deliveryRevenue = classified ? settlementMinor(settlement.deliveryRevenue) : 0n
   const thirdParty = classified ? settlementMinor(settlement.thirdPartyPayable) : 0n
   if (classified && deliveryRevenue + thirdParty !== posCharge) {
     throw new AccountingError('ACCOUNTING_DELIVERY_SPLIT', 'El cargo de domicilio no cuadra con su distribución')
