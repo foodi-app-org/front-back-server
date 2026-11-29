@@ -9,12 +9,24 @@ import {
   type OrderBoardRepository, OrderBoardError
 } from '../../domain/repositories/order-board.repository'
 
+type BoardStatus = { idStatus: string; name: string; state: number }
+export type WorkflowCheck = (from: BoardStatus, to: BoardStatus) => void
+
 /** One instance bound to an authenticated tenant schema. */
 export class SequelizeOrderBoardRepository implements OrderBoardRepository {
-  constructor(private readonly tenantSchema: string) {}
+  /** `isFullyRefunded` reads the sale's financial state (sales module); injected to keep this repository focused. */
+  constructor(private readonly tenantSchema: string,
+    private readonly isFullyRefunded: (pCodeRef: string) => Promise<boolean> = async () => false,
+    /**
+     * Store workflow for internal statuses (order_workflow module); absent means free movement.
+     * Prepared BEFORE the board transaction so the check never opens a second transaction.
+     */
+    private readonly prepareWorkflowCheck: () => Promise<WorkflowCheck> = async () => () => undefined) {}
 
   async move(command: MoveOrderBoardCommand): Promise<MoveOrderBoardResult> {
     const db = connect()
+    const fullyRefunded = await this.isFullyRefunded(command.pCodeRef)
+    const workflowCheck = await this.prepareWorkflowCheck()
     return db.transaction(async (transaction: Transaction) => {
       // Row-lock serializes concurrent moves for this order.
       const order = await models.StatusOrder.schema(this.tenantSchema).findOne({
@@ -30,9 +42,11 @@ export class SequelizeOrderBoardRepository implements OrderBoardRepository {
         throw new OrderBoardError('STATUS_CONFLICT', 'La orden cambió de estado. Actualiza el tablero para continuar.')
       }
 
+      // Row lock: a concurrent removal of the target status waits (or makes this fail) instead of stranding the order.
       const statusType = await models.StatusOrderTypes.schema(this.tenantSchema).findOne({
         where: { idStatus: command.toStatusId, active: true },
-        transaction
+        transaction,
+        lock: transaction.LOCK.UPDATE
       })
       if (!statusType) {
         throw new OrderBoardError('STATUS_NOT_FOUND', 'El estado de destino no existe o está inactivo.')
@@ -47,8 +61,19 @@ export class SequelizeOrderBoardRepository implements OrderBoardRepository {
         originalFinancialStatusId,
         financialStatus?.state,
         command.toStatusId,
-        statusType.state
+        statusType.state,
+        fullyRefunded
       )
+
+      // Store workflow between INTERNAL statuses (financial ones were decided above).
+      const fromStatus = fromStatusId === originalFinancialStatusId
+        ? financialStatus
+        : await models.StatusOrderTypes.schema(this.tenantSchema).findOne({ where: { idStatus: fromStatusId }, transaction })
+      if (fromStatus) {
+        workflowCheck(
+          { idStatus: String(fromStatus.idStatus), name: String(fromStatus.name), state: Number(fromStatus.state) },
+          { idStatus: String(statusType.idStatus), name: String(statusType.name), state: Number(statusType.state) })
+      }
 
       const changedAt = new Date().toISOString()
       if (fromStatusId === command.toStatusId) {

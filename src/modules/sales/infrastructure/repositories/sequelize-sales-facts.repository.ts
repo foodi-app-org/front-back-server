@@ -32,11 +32,11 @@ const minor = (value: unknown): bigint => BigInt(String(value ?? 0).split('.')[0
  * discount) or, for legacy rows without it, gross minus discount (never < 0).
  * Rounded once, in SQL, from the decimal column; everything after is integer.
  */
-const ORIGINAL_MINOR_SQL = `CAST(ROUND(100 * CASE
+export const ORIGINAL_MINOR_SQL = `CAST(ROUND(100 * CASE
     WHEN o."netTotal" IS NOT NULL THEN CASE WHEN o."netTotal" < 0 THEN 0 ELSE o."netTotal" END
     WHEN COALESCE(o."totalProductsPrice", 0) - COALESCE(o."discountAmount", 0) < 0 THEN 0
     ELSE COALESCE(o."totalProductsPrice", 0) - COALESCE(o."discountAmount", 0)
-  END) AS INTEGER)`
+  END) AS BIGINT)`
 
 /**
  * Reads the authoritative facts behind sales indicators and settlement states.
@@ -53,6 +53,23 @@ export class SequelizeSalesFactsRepository {
 
   private read<T> (work: (tx: TransactionPort) => Promise<T>): Promise<T> {
     return this.cash.read ? this.cash.read(work) : this.cash.transaction(work)
+  }
+
+  private within<T> (tx: TransactionPort | undefined, work: (tx: TransactionPort) => Promise<T>): Promise<T> {
+    return tx ? work(tx) : this.read(work)
+  }
+
+  /**
+   * Cohort, period refunds and money movements read in ONE transaction, so a
+   * refund confirmed between reads cannot appear in one source and not the other.
+   * Sequential on purpose: a transaction serves one statement at a time.
+   */
+  async snapshot (range: FactsRange): Promise<{ cohort: SaleFacts[]; periodRefunds: PeriodRefund[]; movements: MoneyMovement[] }> {
+    return this.read(async tx => ({
+      cohort: await this.cohort(range, tx),
+      periodRefunds: await this.periodRefunds(range, tx),
+      movements: await this.movements(range, tx)
+    }))
   }
 
   private saleSelect (tx: TransactionPort): string {
@@ -98,8 +115,8 @@ export class SequelizeSalesFactsRepository {
   }
 
   /** Concluded and rejected orders created in [startAt, endAt), with all their refunds. */
-  async cohort (range: FactsRange): Promise<SaleFacts[]> {
-    return this.read(async tx => this.attachRefunds(tx, await tx.query<SaleRow>(
+  async cohort (range: FactsRange, within?: TransactionPort): Promise<SaleFacts[]> {
+    return this.within(within, async tx => this.attachRefunds(tx, await tx.query<SaleRow>(
       `${this.saleSelect(tx)}
         WHERE o."idStore" = :store AND t."state" IN (:states)
           AND o."createdAt" >= :startAt AND o."createdAt" < :endAt`,
@@ -116,18 +133,23 @@ export class SequelizeSalesFactsRepository {
   }
 
   /** Completed refunds confirmed in [startAt, endAt), whatever the sale date. */
-  async periodRefunds (range: FactsRange): Promise<PeriodRefund[]> {
-    return this.read(async tx => (await tx.query<{ saleId: string; amountMinor: number | string }>(
+  async periodRefunds (range: FactsRange, within?: TransactionPort): Promise<PeriodRefund[]> {
+    return this.within(within, async tx => (await tx.query<{ saleId: string; amountMinor: number | string }>(
+      // Same population as the gross: refunds of concluded sales only, so a refund
+      // can never subtract from a sale that never added (e.g. a later status change).
       `SELECT r."saleId", r."amountMinor" FROM ${tx.table('sale_refunds')} r
-        WHERE r."idStore" = :store AND r."status" = 'COMPLETED'
+        INNER JOIN ${tx.table('orders_statuses')} o ON o."stPId" = r."saleId" AND o."idStore" = r."idStore"
+        INNER JOIN ${tx.table('order_status_types')} t ON t."idStatus" = o."idStatus"
+        WHERE r."idStore" = :store AND r."status" = 'COMPLETED' AND t."state" = :concluded
           AND r."confirmedAt" >= :startAt AND r."confirmedAt" < :endAt`,
-      { store: this.storeId, startAt: new Date(range.startAt).toISOString(), endAt: new Date(range.endAt).toISOString() }))
+      { store: this.storeId, concluded: ORDER_STATE_CONCLUDED,
+        startAt: new Date(range.startAt).toISOString(), endAt: new Date(range.endAt).toISOString() }))
       .map(r => ({ saleId: r.saleId, amountMinor: minor(r.amountMinor) })))
   }
 
   /** Confirmed money movements (collections and refunds) in [startAt, endAt). */
-  async movements (range: FactsRange): Promise<MoneyMovement[]> {
-    return this.read(async tx => (await tx.query<{ direction: MoneyMovement['direction']; amountMinor: number | string }>(
+  async movements (range: FactsRange, within?: TransactionPort): Promise<MoneyMovement[]> {
+    return this.within(within, async tx => (await tx.query<{ direction: MoneyMovement['direction']; amountMinor: number | string }>(
       `SELECT p."direction", p."settlementAmountMinor" AS "amountMinor" FROM ${tx.table('sale_payments')} p
         WHERE p."idStore" = :store AND p."status" = 'CONFIRMED'
           AND p."confirmedAt" >= :startAt AND p."confirmedAt" < :endAt`,
@@ -136,7 +158,7 @@ export class SequelizeSalesFactsRepository {
   }
 
   /** Latest refunds (any status) with the payment method and whether a paid cancellation produced them. */
-  async recentRefunds (limit: number): Promise<ActivityRefundRow[]> {
+  async recentRefunds (limit: number, saleReference?: string | null): Promise<ActivityRefundRow[]> {
     type Row = Omit<ActivityRefundRow, 'amountMinor' | 'cancellation' | 'requestedAt' | 'confirmedAt' | 'cancelledAt'> & {
       amountMinor: number | string; cancellation: number | string | null
       requestedAt: string | Date; confirmedAt: string | Date | null; cancelledAt: string | Date | null
@@ -150,10 +172,10 @@ export class SequelizeSalesFactsRepository {
         FROM ${tx.table('sale_refunds')} r
         LEFT JOIN ${tx.table('sale_payments')} p
           ON p."idStore" = r."idStore" AND p."id" = COALESCE(r."paymentId", r."originalPaymentId")
-        WHERE r."idStore" = :store
+        WHERE r."idStore" = :store AND (:ref IS NULL OR r."saleReference" = :ref)
         ORDER BY COALESCE(r."confirmedAt", r."cancelledAt", r."requestedAt") DESC
         LIMIT :limit`,
-      { store: this.storeId, limit }))
+      { store: this.storeId, limit, ref: saleReference ?? null }))
 
     return rows.map(r => ({
       ...r,
@@ -166,13 +188,17 @@ export class SequelizeSalesFactsRepository {
   }
 
   /** Orders rejected without collection (unpaid cancellations). */
-  async recentUnpaidCancellations (limit: number): Promise<ActivityUnpaidCancellationRow[]> {
+  async recentUnpaidCancellations (limit: number, saleReference?: string | null): Promise<ActivityUnpaidCancellationRow[]> {
     const rows = await this.read(tx => tx.query<{ id: string; saleReference: string; reason: string; requestedBy: string; occurredAt: string | Date }>(
-      `SELECT c."id", c."saleReference", c."reason", c."requestedBy", c."updatedAt" AS "occurredAt"
+      // The ORDER_REJECTED event time is immutable; updatedAt may change later.
+      `SELECT c."id", c."saleReference", c."reason", c."requestedBy", e."occurredAt" AS "occurredAt"
         FROM ${tx.table('sale_cancellation_operations')} c
+        INNER JOIN ${tx.table('sale_cancellation_events')} e
+          ON e."idStore" = c."idStore" AND e."operationId" = c."id" AND e."phase" = 'ORDER_REJECTED'
         WHERE c."idStore" = :store AND c."kind" = 'UNPAID_ORDER' AND c."phase" = 'ORDER_REJECTED'
-        ORDER BY c."updatedAt" DESC LIMIT :limit`,
-      { store: this.storeId, limit }))
+          AND (:ref IS NULL OR c."saleReference" = :ref)
+        ORDER BY e."occurredAt" DESC LIMIT :limit`,
+      { store: this.storeId, limit, ref: saleReference ?? null }))
 
     return rows.map(r => ({ ...r, occurredAt: iso(r.occurredAt) ?? new Date(0).toISOString() }))
   }

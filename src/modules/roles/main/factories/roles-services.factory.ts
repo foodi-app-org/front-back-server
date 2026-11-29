@@ -1,20 +1,53 @@
-
-import { MigrationFolder } from '../../../../shared/infrastructure/db/sequelize/migrations/umzug.config'
+import { SequelizeRolesRepository } from '@modules/roles/infrastructure/repositories/sequelize.controller.repository'
 import { getTenantName } from '../../../../shared/utils/tenant.utils'
+
 import { RoleUseCase } from '../../application/use-cases/roles.usecase'
-import { SequelizeRolesRepository } from '../../infrastructure/repositories/sequelize.controller.repository'
+import { RoleError } from '../../domain/errors/roles.error'
+/**
+ * Creates a role service scoped to a specific store.
+ *
+ * @param idStore - Authenticated store identifier.
+ * @returns RoleUseCase instance.
+ */
+export const RolesServicesTenantFactory = (
+  idStore: string
+): RoleUseCase => {
+  if (typeof idStore !== 'string' || !idStore.trim()) {
+    throw new RoleError(
+      'ROLE_INVALID_TENANT',
+      'El identificador del comercio es obligatorio.'
+    )
+  }
 
-const rolesRepository = new SequelizeRolesRepository(MigrationFolder.Public)
+  const tenantSchema = getTenantName(idStore)
 
-export const RolesServices = {
-    create: new RoleUseCase(rolesRepository),
-    findById: new RoleUseCase(rolesRepository)
+  const repository = new SequelizeRolesRepository(
+    tenantSchema,
+    idStore
+  )
+
+  return new RoleUseCase(repository)
 }
 
-export const RolesServicesTenantFactory = (tenant: string) => {
-    const rolesRepository = new SequelizeRolesRepository(getTenantName(tenant))
-    return {
-        create: new RoleUseCase(rolesRepository),
-        findById: new RoleUseCase(rolesRepository)
-    }
+/**
+ * Creates a role service using an already validated tenant schema.
+ *
+ * Maintains compatibility with the GraphQL resolvers.
+ */
+export const RoleServicesTenantFactory = (
+  tenantSchema: string,
+  idStore: string
+): RoleUseCase => {
+  if (
+    typeof idStore !== 'string' ||
+    !idStore.trim() ||
+    tenantSchema !== getTenantName(idStore)
+  ) {
+    throw new RoleError(
+      'ROLE_INVALID_TENANT',
+      'El esquema no corresponde al comercio autenticado.'
+    )
+  }
+
+  return RolesServicesTenantFactory(idStore)
 }

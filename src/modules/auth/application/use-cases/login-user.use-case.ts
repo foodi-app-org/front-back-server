@@ -46,7 +46,12 @@ export class LoginUserUseCase {
         name: user.name
       })
       // Exclude password from user object
-      const { password: _, ...userWithoutPassword } = user
+      // Repositories may return a Sequelize instance: spreading it copies the
+      // instance internals instead of the columns (the id was lost).
+      const plain = typeof (user as unknown as { get?: unknown }).get === 'function'
+        ? (user as unknown as { get: (options: { plain: true }) => User }).get({ plain: true })
+        : user
+      const { password: _, ...userWithoutPassword } = plain
       return {
         token,
         user: userWithoutPassword

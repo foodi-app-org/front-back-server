@@ -13,6 +13,7 @@ import { productSubOptionalExtraResolvers } from '../../../modules/product_sub_o
 import { productResolvers } from '../../../modules/products/interfaces/graphql/resolvers/products.resolver'
 import { productAvailableResolvers } from '../../../modules/products/interfaces/graphql/resolvers/products-available.resolver'
 import { salesResolvers } from '../../../modules/sales/interfaces/graphql/resolvers/sales.resolver'
+import { orderWorkflowResolvers } from '../../../modules/order_workflow/interfaces/graphql/resolvers/order-workflow.resolver'
 import { scheduleStoreResolvers } from '../../../modules/schedule_store/interfaces/graphql/resolvers/schedule_store.resolver'
 import { shoppingResolvers } from '../../../modules/shopping/interfaces/graphql/resolvers/shopping.resolver'
 import { orderResolvers } from '../../../modules/status_order/interfaces/graphql/resolvers/order.resolver'
@@ -39,6 +40,9 @@ import { paymentsResolvers } from '@modules/payments/interfaces/graphql/resolver
 import { sessionPaymentPolicyResolvers } from '@modules/cash_management/interfaces/graphql/resolvers/session-payment-policy.resolver'
 import { saleRefundResolvers } from '@modules/sales_refunds/interfaces/graphql/resolvers/sale-refunds.resolver'
 import { saleCancellationResolvers } from '@modules/sales_cancellations/interfaces/graphql/resolvers/sale-cancellations.resolver'
+import { rolesResolvers } from '@modules/roles/interfaces/graphql/resolvers/roles.resolver'
+import { employeesResolvers } from '@modules/employees/interfaces/graphql/resolvers/employees.resolver'
+import { whatsappSessionsResolvers } from '@modules/whatsapp_sessions/interfaces/graphql/resolvers/whatsapp-sessions.resolver'
 
 
 const pubsub = new PubSub() // create a PubSub instance with correct type
@@ -80,6 +84,7 @@ export default {
         ...modulesResolvers.Query,
         ...tableResolvers.Query,
         ...salesResolvers.Query,
+        ...orderWorkflowResolvers.Query,
         ...dashboardResolvers.Query,
         ...deviceUserResolvers.Query,
         ...tagsResolvers.Query,
@@ -103,6 +108,9 @@ export default {
         ...sessionPaymentPolicyResolvers.Query,
         ...saleRefundResolvers.Query,
         ...saleCancellationResolvers.Query,
+        ...rolesResolvers.Query,
+        ...employeesResolvers.Query,
+        ...whatsappSessionsResolvers.Query,
         // eslint-disable-next-line
         currentNumber: async () => {
             setTimeout(incrementNumber, 1000)
@@ -125,6 +133,7 @@ export default {
         ...modulesResolvers.Mutation,
         ...tableResolvers.Mutation,
         ...salesResolvers.Mutation,
+        ...orderWorkflowResolvers.Mutation,
         ...dashboardResolvers.Mutation,
         ...deviceUserResolvers.Mutation,
         ...tagsResolvers.Mutation,
@@ -145,7 +154,11 @@ export default {
         ...paymentsResolvers.Mutation,
         ...sessionPaymentPolicyResolvers.Mutation,
         ...saleRefundResolvers.Mutation,
-        ...saleCancellationResolvers.Mutation
+        ...saleCancellationResolvers.Mutation,
+        ...rolesResolvers.Mutation,
+        ...employeesResolvers.Mutation,
+        ...whatsappSessionsResolvers.Mutation,
+
     },
     Subscription: {
      numberIncremented: {

@@ -1,0 +1,37 @@
+enum WhatsappSessionScope {
+  "Número personal del usuario autenticado dentro del comercio."
+  USER
+  "Número corporativo del comercio."
+  STORE
+}
+
+"Remitente de WhatsApp disponible para el usuario en el comercio activo."
+type WhatsappSender {
+  id: ID!
+  scope: WhatsappSessionScope!
+  label: String!
+  phone: String
+  "disconnected | connecting | qr_pending | authenticated | ready | unavailable"
+  status: String!
+  ready: Boolean!
+  "Solo se entrega a quien puede administrar la sesión."
+  qr: String
+  canManage: Boolean!
+  lastStatusAt: DateTime
+}
+
+type Query {
+  "Sesiones de WhatsApp que el usuario puede usar en el comercio activo."
+  whatsappSenders: [WhatsappSender!]!
+  "Estado (y QR, si corresponde) de una sesión."
+  whatsappSession(id: ID!): WhatsappSender!
+}
+
+type Mutation {
+  "Crea o reutiliza la sesión del alcance indicado y genera el QR."
+  linkWhatsappSession(scope: WhatsappSessionScope!): WhatsappSender!
+  "Cierra la sesión y elimina la vinculación del número."
+  disconnectWhatsappSession(id: ID!): WhatsappSender!
+  "Reinicia la sesión (nuevo QR si no hay credenciales guardadas)."
+  reconnectWhatsappSession(id: ID!): WhatsappSender!
+}

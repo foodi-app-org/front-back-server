@@ -35,6 +35,8 @@ import SequelizeReportJobModel, { REPORT_JOB_MODEL } from '../../../../../module
 import { REFRESH_TOKEN_MODEL, SequelizeRefreshTokenModel } from '../../../../../modules/auth/infrastructure/db/sequelize/models/sequelize-refresh-token.model'
 import SequelizeAppConfigurationModel from '@modules/app_configurations/infrastructure/db/sequelize/models/sequelize-app-configuration.model'
 import SequelizeConfigurationEventModel from '@modules/app_configurations/infrastructure/db/sequelize/models/sequelize-configuration-event.model'
+import { SequelizeEmployeeInvitationModel, SequelizeEmployeeModel } from '@modules/employees/infrastructure/db/sequelize/models/sequelize-employee.model'
+import { SequelizeStoreMembershipModel } from '@modules/employees/infrastructure/db/sequelize/models/sequelize-store-membership.model'
 import  SequelizeSessionPaymentPolicyModel, { MODEL_SESSION_PAYMENT_POLICY_NAME } from '@modules/cash_management/infrastructure/db/sequelize/models/cash_session_payment_policy'
 
 export const models = {
@@ -89,7 +91,11 @@ export const models = {
   AppConfiguration: SequelizeAppConfigurationModel,
   //ConfigurationEvent
   ConfigurationEvent: SequelizeConfigurationEventModel,
-  SequelizeSessionPaymentPolicyModel: SequelizeSessionPaymentPolicyModel
+  SequelizeSessionPaymentPolicyModel: SequelizeSessionPaymentPolicyModel,
+  // Employees & memberships
+  Employee: SequelizeEmployeeModel,
+  EmployeeInvitation: SequelizeEmployeeInvitationModel,
+  StoreMembership: SequelizeStoreMembershipModel
 }
 
 export const models_names = {

@@ -30,6 +30,10 @@ import { join } from 'node:path'
 import { GetRefundAccounting } from '@modules/sales_refunds/application/read-models/get-refund-accounting'
 import { createOrderBoardService } from '../../../infrastructure/services/order-board.factory'
 import { OrderBoardError } from '../../../domain/repositories/order-board.repository'
+import { buildBoardColumns, type BoardStatusRow } from '../../../domain/services/order-board-policy'
+import { SequelizeOrderWorkflowRepository } from '@modules/order_workflow/infrastructure/repositories/sequelize-order-workflow.repository'
+import { models } from '@shared/infrastructure/db/sequelize/orm/models'
+import { getTenantName } from '@shared/utils/tenant.utils'
 import { createOrderBoardHistoryService } from '../../../infrastructure/services/order-board-history.factory'
 import { OrderBoardHistoryError } from '../../../domain/repositories/order-board-history.repository'
 
@@ -218,6 +222,17 @@ export const orderResolvers = {
   },
 
   Query: {
+    /** Board columns and their rules (status columns + derived REFUNDED column). */
+    getOrderBoardColumns: async (_parent: unknown, _args: unknown, context: GraphQLContext) => {
+      const storeId = new ContextValidator(context).validateUserSession()
+      if (!storeId) throw new Error('Usuario o comercio no autorizado.')
+      const [rows, workflow] = await Promise.all([
+        models.StatusOrderTypes.schema(getTenantName(String(storeId))).findAll({ where: { active: true }, raw: true }) as unknown as Promise<BoardStatusRow[]>,
+        new SequelizeOrderWorkflowRepository(String(storeId)).get()
+      ])
+
+      return buildBoardColumns(rows, workflow)
+    },
     getOrderBoardHistory: async (
       _parent: unknown,
       args: { pCodeRef: string; page?: number | null; pageSize?: number | null },

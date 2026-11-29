@@ -1,0 +1,62 @@
+enum OrderStatusCategory {
+  "CONCLUIDA / RECHAZADA (and the derived DEVUELTAS): money and accounting; governed by sales and cancellations."
+  FINANCIAL
+  "Operational only; the store defines how orders move between them."
+  INTERNAL
+}
+
+type OrderWorkflowTransition {
+  fromStatusId: ID!
+  toStatusId: ID!
+}
+
+type OrderWorkflowStatus {
+  idStatus: ID!
+  name: String!
+  description: String
+  color: String
+  backgroundColor: String
+  state: Int!
+  priority: Int
+  category: OrderStatusCategory!
+  "Created by the store (can be edited and removed); system statuses cannot."
+  custom: Boolean!
+  "Final for the store: an order cannot leave it by drag."
+  locked: Boolean!
+}
+
+"""The store's flow between internal statuses (Jira-style). When disabled, internal statuses move freely."""
+type OrderWorkflow {
+  enabled: Boolean!
+  version: Int!
+  statuses: [OrderWorkflowStatus!]!
+  transitions: [OrderWorkflowTransition!]!
+}
+
+input OrderWorkflowTransitionInput {
+  fromStatusId: ID!
+  toStatusId: ID!
+}
+
+input SaveOrderWorkflowInput {
+  enabled: Boolean!
+  transitions: [OrderWorkflowTransitionInput!]!
+  lockedStatusIds: [ID!]!
+  "Version you edited; a concurrent save makes this fail instead of overwriting it."
+  expectedVersion: Int!
+}
+
+type SaveOrderWorkflowPayload {
+  success: Boolean!
+  message: String!
+  code: String
+  workflow: OrderWorkflow
+}
+
+type Query {
+  getOrderWorkflow: OrderWorkflow!
+}
+
+type Mutation {
+  saveOrderWorkflow(input: SaveOrderWorkflowInput!): SaveOrderWorkflowPayload!
+}

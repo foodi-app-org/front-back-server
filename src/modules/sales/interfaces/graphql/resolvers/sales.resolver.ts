@@ -7,6 +7,8 @@ import { ContextValidator } from '@shared/utils/context-validator'
 
 import { GraphQLContext } from '../../../../../shared/types/context'
 import type { IndicatorsAsOf } from '../../../application/use-cases/get-sales-indicators.usecase'
+import { boardColumnOf } from '@modules/status_order/domain/services/order-board-policy'
+
 import { buildFinancialActivity } from '../../../domain/financial-activity'
 import { type SaleSettlement, settleSale } from '../../../domain/sale-settlement'
 import type { SalesIndicators } from '../../../domain/sales-indicators'
@@ -83,6 +85,15 @@ export const salesResolvers = {
         const settlement = await loadSettlement(context, idStore, parent.pCodeRef)
 
         return settlement ? settlementDto(settlement) : null
+      },
+      /** The backend decides the board column; the client only renders it. */
+      boardColumnId: async (parent: { pCodeRef?: string | null; idStore?: string | null; idStatus?: string | null; boardStatusId?: string | null },
+        _: unknown, context: GraphQLContext) => {
+        const idStore = storeOf(context)
+        if (parent.idStore && parent.idStore !== idStore) return null
+        const settlement = parent.pCodeRef ? await loadSettlement(context, idStore, parent.pCodeRef) : null
+
+        return boardColumnOf(parent, settlement?.state === 'FULLY_REFUNDED')
       }
     }
   },
@@ -127,14 +138,15 @@ const userNames = async (ids: readonly string[]): Promise<Map<string, string>> =
 }
 
 Object.assign(salesResolvers.Query, {
-  getFinancialActivity: async (_: unknown, args: { limit?: number | null }, context: GraphQLContext) => {
+  getFinancialActivity: async (_: unknown, args: { limit?: number | null; saleReference?: string | null }, context: GraphQLContext) => {
     const { storeId } = sessionActor(context)
     // Stores without cash management have no refunds: empty, not an error.
     if (!cashEnabled(storeId)) return []
     authorizedCash(context, 'audit')
     const limit = Math.min(Math.max(Math.trunc(args.limit ?? 20), 1), MAX_ACTIVITY)
     const facts = SalesServicesFactory(storeId).facts
-    const [refunds, unpaid] = await Promise.all([facts.recentRefunds(limit), facts.recentUnpaidCancellations(limit)])
+    const reference = args.saleReference?.trim() ? args.saleReference.trim().slice(0, 100) : null
+    const [refunds, unpaid] = await Promise.all([facts.recentRefunds(limit, reference), facts.recentUnpaidCancellations(limit, reference)])
     const sales = await facts.bySaleIds(refunds.map(r => r.saleId))
     const items = buildFinancialActivity({ refunds, unpaid, sales, limit })
     const names = await userNames(items.map(i => i.actorId))

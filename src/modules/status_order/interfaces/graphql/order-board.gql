@@ -1,6 +1,43 @@
 """Operational board status; independent from the financial idStatus."""
 type StoreOrders {
   boardStatusId: ID
+  "Column where the board shows this order, decided by the backend (REFUNDED for fully refunded sales)."
+  boardColumnId: ID
+}
+
+enum OrderBoardColumnKind {
+  "An order status (order_status_types)."
+  STATUS
+  "Computed by the backend from the financial state; not a status and not writable."
+  DERIVED
+}
+
+"""Board column and its rules, in display order."""
+type OrderBoardColumn {
+  id: ID!
+  kind: OrderBoardColumnKind!
+  title: String!
+  description: String
+  color: String
+  backgroundColor: String
+  "Semantic tone for derived columns: danger | warning | neutral."
+  tone: String
+  "order_status_types.state for STATUS columns."
+  state: Int
+  "Cards can be dropped here (dropping on RECHAZADA starts its cancellation flow)."
+  acceptsDrop: Boolean!
+  "Cards of this column can be dragged."
+  itemsDraggable: Boolean!
+  "FINANCIAL columns move money and accounting (CONCLUIDA, RECHAZADA, DEVUELTAS); INTERNAL ones are the store flow."
+  category: OrderStatusCategory!
+  "Final status in the store workflow."
+  locked: Boolean!
+  "Internal columns a card can move to from here; null when the workflow is off."
+  allowedTargets: [ID!]
+}
+
+type Query {
+  getOrderBoardColumns: [OrderBoardColumn!]!
 }
 
 input MoveOrderBoardInput {

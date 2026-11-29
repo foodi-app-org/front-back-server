@@ -1,0 +1,186 @@
+enum EmployeeStatus {
+  INVITED
+  ACTIVE
+  SUSPENDED
+  REVOKED
+}
+
+enum InvitationChannel {
+  EMAIL
+  WHATSAPP
+}
+
+"Remitente para invitaciones por WhatsApp."
+enum InvitationSender {
+  "Mi WhatsApp (sesión personal del usuario autenticado)."
+  USER
+  "WhatsApp del comercio."
+  STORE
+}
+
+type EmployeeRoleRef {
+  idRole: ID!
+  name: String!
+}
+
+type EmployeeInvitation {
+  idInvitation: ID!
+  channel: InvitationChannel!
+  senderType: String!
+  recipient: String!
+  "PENDING | SENT | FAILED | ACCEPTED | REVOKED | EXPIRED"
+  status: String!
+  error: String
+  sentAt: DateTime
+  expiresAt: DateTime!
+  acceptedAt: DateTime
+  createdAt: DateTime
+}
+
+type EmployeeMember {
+  eId: ID!
+  name: String
+  email: String
+  phone: String
+  status: EmployeeStatus!
+  isOwner: Boolean!
+  isSelf: Boolean!
+  role: EmployeeRoleRef
+  acceptedAt: DateTime
+  createdAt: DateTime
+  lastInvitation: EmployeeInvitation
+}
+
+type EmployeeMembersResponse {
+  data: [EmployeeMember!]!
+  pagination: Pagination!
+}
+
+type InvitationDelivery {
+  channel: InvitationChannel!
+  senderType: String!
+  "SENT | FAILED"
+  status: String!
+  error: String
+  "Enlace para compartir manualmente (solo visible para quien invita)."
+  inviteUrl: String!
+  expiresAt: DateTime!
+}
+
+type InviteEmployeeResponse {
+  success: Boolean!
+  message: String!
+  eId: ID!
+  delivery: InvitationDelivery!
+}
+
+type EmployeeRoleUpdate {
+  eId: ID!
+  role: EmployeeRoleRef!
+}
+
+type EmployeesAffected {
+  success: Boolean!
+  affectedCount: Int!
+}
+
+type InvitationPreview {
+  storeName: String!
+  roleName: String!
+  employeeName: String!
+  email: String!
+  expiresAt: DateTime!
+  "PENDING | SENT | FAILED | ACCEPTED | EXPIRED | INVALID"
+  status: String!
+  accountExists: Boolean!
+  "La sesión activa pertenece a la cuenta invitada (aceptar sin contraseña)."
+  sessionMatches: Boolean!
+}
+
+type AcceptInvitationResponse {
+  success: Boolean!
+  email: String!
+  idStore: ID!
+  storeName: String!
+}
+
+input InviteEmployeeInput {
+  name: String!
+  email: String!
+  phone: String
+  idRole: ID!
+  channel: InvitationChannel!
+  sender: InvitationSender
+}
+
+type PermissionViewDefinition {
+  view: String!
+  label: String!
+  actions: [String!]!
+}
+
+"""
+Política de una operación raíz (mismo contrato que aplica el backend).
+kind: public | authenticated | account | member | permission | owner | deny.
+anyOf: permisos "vista.acción" (basta uno) cuando kind = permission.
+"""
+type OperationPolicyView {
+  name: String!
+  type: String!
+  kind: String!
+  anyOf: [String!]!
+}
+
+type PermissionCatalog {
+  actions: [String!]!
+  actionLabels: JSON!
+  views: [PermissionViewDefinition!]!
+  "Políticas por operación GraphQL, para que la UI no pida lo que el rol no puede."
+  operations: [OperationPolicyView!]!
+}
+
+type AccessRole {
+  idRole: ID
+  name: String!
+}
+
+"Permisos efectivos del usuario en el comercio activo."
+type MyAccess {
+  idStore: ID!
+  isOwner: Boolean!
+  role: AccessRole
+  permissions: JSON!
+}
+
+type MyStore {
+  idStore: ID!
+  storeName: String!
+  isOwner: Boolean!
+}
+
+type Query {
+  "Permisos efectivos en el comercio activo (null si no hay comercio activo)."
+  myAccess: MyAccess
+  "Comercios a los que el usuario puede ingresar."
+  myStores: [MyStore!]!
+  "Catálogo de vistas y acciones configurables en los roles."
+  permissionCatalog: PermissionCatalog!
+
+  employees(search: String, status: EmployeeStatus, page: Int, max: Int): EmployeeMembersResponse!
+  employeeInvitations(eId: ID): [EmployeeInvitation!]!
+  "Información pública de una invitación (pantalla de aceptación)."
+  employeeInvitationPreview(token: String!): InvitationPreview!
+}
+
+type Mutation {
+  inviteEmployee(input: InviteEmployeeInput!): InviteEmployeeResponse!
+  "Reenvía la invitación; `phone` corrige el número de WhatsApp antes de enviar."
+  resendEmployeeInvitation(eId: ID!, channel: InvitationChannel!, sender: InvitationSender, phone: String): InvitationDelivery!
+  revokeEmployeeInvitation(eId: ID!): EmployeesAffected!
+  updateEmployeeRole(eId: ID!, idRole: ID!): EmployeeRoleUpdate!
+  suspendEmployees(eIds: [ID!]!): EmployeesAffected!
+  reactivateEmployees(eIds: [ID!]!): EmployeesAffected!
+  removeEmployees(eIds: [ID!]!): EmployeesAffected!
+  "Acepta una invitación: crea la cuenta (o valida la existente) y activa el acceso."
+  acceptEmployeeInvitation(token: String!, password: String, name: String): AcceptInvitationResponse!
+}

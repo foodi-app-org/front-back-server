@@ -1,27 +1,48 @@
+"""
+Represents a role associated with a store.
+"""
 type Roles {
-  idRole: ID
+  idRole: ID!
+  idStore: ID!
   name: String!
   priority: Int
   description: String
+  state: Int!
   permissions: JSON!
   createdAt: DateTime
   updatedAt: DateTime
 }
 
+"""
+Input required to create a custom role.
+"""
 input IRole {
-  idRole: ID
   name: String!
   priority: Int
   permissions: JSON!
   description: String
-  createdAt: DateTime
-  updatedAt: DateTime
-}
-input IParamsPriority {
-  idRole: ID
-  priority: Int
 }
 
+"""
+Input required to update an existing role.
+"""
+input UpdateRoleInput {
+  name: String
+  description: String
+  permissions: JSON
+}
+
+"""
+Defines the priority of an existing role.
+"""
+input IParamsPriority {
+  idRole: ID!
+  priority: Int!
+}
+
+"""
+Paginated response for retrieving roles.
+"""
 type ResponseRoles {
   success: Boolean
   message: String
@@ -30,6 +51,9 @@ type ResponseRoles {
   pagination: Pagination
 }
 
+"""
+Response returned after creating a role.
+"""
 type CreateRoleResponse {
   success: Boolean
   message: String
@@ -37,18 +61,26 @@ type CreateRoleResponse {
   data: Roles
 }
 
+"""
+Response returned after updating or removing roles.
+"""
 type UpdateRoleResponse {
   success: Boolean
   message: String
   errors: [errors]
   data: Roles
+  affectedCount: Int
 }
 
 type Query {
   """
-  Response for Role
+  Retrieves a role by its identifier or name.
   """
   getRole(idRole: ID, name: String): Roles!
+
+  """
+  Retrieves roles associated with the authenticated store.
+  """
   getRoles(
     idStore: ID
     cId: ID
@@ -60,5 +92,6 @@ type Query {
     toDate: DateTime
     max: Int
     page: Int
+    includeInactive: Boolean = false
   ): ResponseRoles
 }

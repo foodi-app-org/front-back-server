@@ -72,6 +72,12 @@ describe('settleSale', () => {
     expect(settleSale(s, at(31)).state).toBe('FULLY_REFUNDED')
   })
 
+  it('un reembolso CANCELLED sin fecha se reporta y no queda pendiente para siempre', () => {
+    const r = settleSale(sale(100000n, [{ status: 'CANCELLED', amountMinor: 100000n, units: 1, confirmedAt: null, cancelledAt: null, requestedAt: at(4) }]))
+    expect(r).toMatchObject({ state: 'PAID', refundPending: false })
+    expect(r.issues).toContain('REFUND_CANCELLATION_DATE_MISSING')
+  })
+
   it('reporta, no corrige, una devolución por encima del original', () => {
     expect(settleSale(sale(100000n, [done(150000n, at(4))])).issues).toContain('REFUND_OVERALLOCATED')
   })

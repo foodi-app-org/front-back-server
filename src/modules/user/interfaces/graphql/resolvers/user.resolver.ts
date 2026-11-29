@@ -17,7 +17,11 @@ export const userResolvers = {
       ) => {
         try {
           const services = RolesServicesTenantFactory(context.restaurant ?? '')
-          const role = await services.findById.execute(parent?.idRole ?? '')
+          // The effective role comes from the membership in the active store,
+          // not from the legacy users.idRole column.
+          const idRole = context.access?.role?.idRole ?? (context.access ? null : parent?.idRole)
+          if (!idRole) return null
+          const role = await services.findById(idRole)
           return role
         } catch (error) {
           console.error('Error resolving user role:', error)

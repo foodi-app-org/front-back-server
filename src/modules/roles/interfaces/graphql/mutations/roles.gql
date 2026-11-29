@@ -1,8 +1,22 @@
 type Mutation {
   """
-  Response for user login
+  Creates a custom role for the authenticated store.
   """
-  createRoleMutation(input: IRole): CreateRoleResponse
-  updateRolesPriority(roles: [IParamsPriority]!): UpdateRoleResponse
-  removeRoles(roleIds: [ID!]!): UpdateRoleResponse
+  createRoleMutation(input: IRole!): CreateRoleResponse!
+
+  """
+  Updates an existing role and its permissions.
+  """
+  updateRoleMutation(idRole: ID!, input: UpdateRoleInput!): UpdateRoleResponse!
+
+  """
+  Updates multiple role priorities atomically.
+  Priority 1 is reserved for SUPERADMIN.
+  """
+  updateRolesPriority(roles: [IParamsPriority!]!): UpdateRoleResponse!
+
+  """
+  Logically removes multiple roles.
+  """
+  removeRoles(roleIds: [ID!]!): UpdateRoleResponse!
 }

@@ -9,6 +9,8 @@ export interface SalesFactsPort {
   cohort(range: IndicatorsRange): Promise<SaleFacts[]>
   periodRefunds(range: IndicatorsRange): Promise<PeriodRefund[]>
   movements(range: IndicatorsRange): Promise<MoneyMovement[]>
+  /** All three in one consistent read, when the adapter supports it. */
+  snapshot?(range: IndicatorsRange): Promise<{ cohort: SaleFacts[]; periodRefunds: PeriodRefund[]; movements: MoneyMovement[] }>
 }
 
 /**
@@ -28,9 +30,9 @@ export class GetSalesIndicatorsUseCase {
     const cutoff = asOf === 'NOW'
       ? now
       : new Date(Math.min(Date.parse(range.endAt), Date.parse(now))).toISOString()
-    const [cohort, periodRefunds, movements] = await Promise.all([
-      this.facts.cohort(range), this.facts.periodRefunds(range), this.facts.movements(range)
-    ])
+    const { cohort, periodRefunds, movements } = this.facts.snapshot
+      ? await this.facts.snapshot(range)
+      : { cohort: await this.facts.cohort(range), periodRefunds: await this.facts.periodRefunds(range), movements: await this.facts.movements(range) }
 
     return { ...computeSalesIndicators({ cohort, periodRefunds, movements, cutoff }), cutoff }
   }

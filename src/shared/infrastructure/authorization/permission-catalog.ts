@@ -1,0 +1,112 @@
+/**
+ * Permission catalog — single source of truth for RBAC.
+ *
+ * A permission is the pair (view, action). `view` matches the `view`
+ * column of modules/sub_modules (the side menu), so the same key drives
+ * navigation, GraphQL authorization and frontend guards.
+ */
+
+export const PERMISSION_ACTIONS = [
+  'read',
+  'create',
+  'update',
+  'delete',
+  'approve',
+  'cancel',
+  'export'
+] as const
+
+export type PermissionAction = typeof PERMISSION_ACTIONS[number]
+
+export const ACTION_LABELS: Record<PermissionAction, string> = {
+  read: 'Consultar',
+  create: 'Crear',
+  update: 'Editar',
+  delete: 'Eliminar',
+  approve: 'Aprobar',
+  cancel: 'Anular',
+  export: 'Exportar'
+}
+
+export interface PermissionViewDefinition {
+  view: string
+  label: string
+  actions: readonly PermissionAction[]
+}
+
+const CRUD: readonly PermissionAction[] = ['read', 'create', 'update', 'delete']
+
+export const PERMISSION_VIEWS: readonly PermissionViewDefinition[] = Object.freeze([
+  { view: 'dashboard', label: 'Inicio', actions: ['read', 'update'] },
+  { view: 'orders', label: 'Ventas', actions: ['read', 'create', 'update', 'delete', 'cancel'] },
+  { view: 'refunds', label: 'Devoluciones y anulaciones', actions: ['read', 'create', 'approve', 'cancel'] },
+  { view: 'finance', label: 'Caja y contabilidad', actions: ['read', 'create', 'update', 'approve', 'export'] },
+  { view: 'products', label: 'Productos', actions: CRUD },
+  { view: 'categories', label: 'Categorías', actions: CRUD },
+  { view: 'inventory', label: 'Inventario', actions: ['read', 'create', 'update'] },
+  { view: 'clients', label: 'Clientes', actions: CRUD },
+  { view: 'reports', label: 'Reportes', actions: ['read', 'export'] },
+  { view: 'settings', label: 'Configuración de la tienda', actions: ['read', 'update'] },
+  { view: 'schedules', label: 'Horarios', actions: ['read', 'update'] },
+  { view: 'whatsapp', label: 'WhatsApp del comercio', actions: ['read', 'update'] },
+  { view: 'roles', label: 'Roles', actions: CRUD },
+  { view: 'employees', label: 'Empleados', actions: CRUD }
+])
+
+const VIEW_INDEX = new Map(PERMISSION_VIEWS.map(definition => [definition.view, definition]))
+
+export const isKnownView = (view: string): boolean => VIEW_INDEX.has(view)
+
+export const isActionAllowedForView = (view: string, action: string): boolean => {
+  return VIEW_INDEX.get(view)?.actions.includes(action as PermissionAction) ?? false
+}
+
+export type PermissionMap = Record<string, PermissionAction[]>
+
+/** Every action of every view: effective permissions of the store owner. */
+export const fullPermissions = (): PermissionMap => {
+  return Object.fromEntries(
+    PERMISSION_VIEWS.map(({ view, actions }) => [view, [...actions]])
+  )
+}
+
+/**
+ * Normalizes a stored permission JSON into the catalog.
+ * Unknown views/actions are dropped (deny by default) and the result
+ * is always a fresh object, safe from prototype pollution.
+ */
+export const normalizePermissionMap = (raw: unknown): PermissionMap => {
+  let source: unknown = raw
+
+  if (typeof source === 'string') {
+    try { source = JSON.parse(source) } catch { return {} }
+  }
+
+  if (!source || typeof source !== 'object' || Array.isArray(source)) return {}
+
+  const result: PermissionMap = {}
+
+  for (const [rawView, rawActions] of Object.entries(source as Record<string, unknown>)) {
+    const view = rawView.trim().toLowerCase()
+    const definition = VIEW_INDEX.get(view)
+
+    if (!definition || !Array.isArray(rawActions)) continue
+
+    const actions = definition.actions.filter(action =>
+      rawActions.some(item => typeof item === 'string' && item.trim().toLowerCase() === action)
+    )
+
+    if (actions.length > 0) result[view] = actions
+  }
+
+  return result
+}
+
+export const hasPermission = (
+  permissions: PermissionMap,
+  view: string,
+  action: PermissionAction
+): boolean => {
+  return Object.prototype.hasOwnProperty.call(permissions, view) &&
+    permissions[view].includes(action)
+}

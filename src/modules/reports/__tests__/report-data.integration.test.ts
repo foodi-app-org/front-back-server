@@ -42,6 +42,8 @@ const INACTIVE = 0
 const THRESHOLD = 5
 const CONCLUDED = 4
 const RANGE = { startAt: '2026-01-01 00:00:00', endAt: '2027-01-01 00:00:00' }
+// sale_refunds.confirmedAt is ISO text: the refund window is bound in that format.
+const REFUND_RANGE = { refundStart: '2026-01-01T00:00:00.000Z', refundEnd: '2027-01-01T00:00:00.000Z' }
 
 let db: Sequelize
 
@@ -73,7 +75,13 @@ beforeAll(async () => {
   );`)
   await db.query(`CREATE TABLE "${T}.orders_statuses" (
     "pCodeRef" TEXT PRIMARY KEY, "idStatus" TEXT, "shoppingCartRefCode" TEXT,
-    "totalProductsPrice" REAL, "createdAt" TEXT
+    "totalProductsPrice" REAL, "createdAt" TEXT, "stPId" TEXT
+  );`)
+  await db.query(`CREATE TABLE "${T}.sale_refunds" (
+    "id" TEXT PRIMARY KEY, "saleId" TEXT, "status" TEXT, "confirmedAt" TEXT
+  );`)
+  await db.query(`CREATE TABLE "${T}.sale_refund_items" (
+    "id" TEXT PRIMARY KEY, "refundId" TEXT, "shoppingCartId" TEXT, "quantity" INTEGER, "amountMinor" INTEGER
   );`)
   await db.query(`CREATE TABLE "${T}.orders_statuses_types" (
     "idStatus" TEXT PRIMARY KEY, "state" INTEGER
@@ -99,7 +107,7 @@ beforeAll(async () => {
   await db.query(`INSERT INTO "${T}.orders_statuses_types" VALUES ('st-done',${CONCLUDED}), ('st-pending',1);`)
   // Header consolidated total = base (2*10000) + extras (2*3000 + 1*2000) = 28000.
   await db.query(`INSERT INTO "${T}.orders_statuses" VALUES
-    ('T-001','st-done','REF-1',28000,'2026-06-01 12:00:00');`)
+    ('T-001','st-done','REF-1',28000,'2026-06-01 12:00:00','sale-1');`)
   // Base product line: 2 burgers @ 10000 = 20000 (base price only, NO extras).
   await db.query(`INSERT INTO "${T}.shopping_carts" VALUES
     ('c1','p-burger','REF-1',10000,2);`)
@@ -165,7 +173,7 @@ describe('products.lowStock (REAL SQL): active + manageStock=true + stock<=thres
 
 describe('sales.byProduct (REAL SQL): base + extras, no double counting', () => {
   it('base product counts units and base revenue only (no extras folded in)', async () => {
-    const base = await run(reportSql.salesByProductBase(T, MODELS), { concluded: CONCLUDED, ...RANGE })
+    const base = await run(reportSql.salesByProductBase(T, MODELS), { concluded: CONCLUDED, ...RANGE, ...REFUND_RANGE })
     expect(base).toHaveLength(1)
     expect(base[0].product).toBe('Hamburguesa')
     expect(Number(base[0].units)).toBe(2)
@@ -173,7 +181,7 @@ describe('sales.byProduct (REAL SQL): base + extras, no double counting', () => 
   })
 
   it('extras are independent lines with parent attribution and correct totals', async () => {
-    const extras = await run(reportSql.salesByProductExtras(T, MODELS), { concluded: CONCLUDED, ...RANGE })
+    const extras = await run(reportSql.salesByProductExtras(T, MODELS), { concluded: CONCLUDED, ...RANGE, ...REFUND_RANGE })
     const queso = extras.find((r) => r.product === 'Queso')
     const tocineta = extras.find((r) => r.product === 'Tocineta')
     expect(Number(queso.units)).toBe(2)
@@ -185,8 +193,8 @@ describe('sales.byProduct (REAL SQL): base + extras, no double counting', () => 
   })
 
   it('combined grand total = base + extras, each counted once (26000)', async () => {
-    const base = await run(reportSql.salesByProductBase(T, MODELS), { concluded: CONCLUDED, ...RANGE })
-    const extras = await run(reportSql.salesByProductExtras(T, MODELS), { concluded: CONCLUDED, ...RANGE })
+    const base = await run(reportSql.salesByProductBase(T, MODELS), { concluded: CONCLUDED, ...RANGE, ...REFUND_RANGE })
+    const extras = await run(reportSql.salesByProductExtras(T, MODELS), { concluded: CONCLUDED, ...RANGE, ...REFUND_RANGE })
     const rows = combineSalesByProductRows(base as any, extras as any)
     const grand = rows.reduce((acc, r) => acc + r.total, 0)
     // Breakdown: 20000 (burger base) + 6000 (queso) + 2000 (tocineta) = 28000,
@@ -201,8 +209,8 @@ describe('sales.byProduct (REAL SQL): base + extras, no double counting', () => 
   })
 
   it('topProducts limit applies after merging product + extra ranking', async () => {
-    const base = await run(reportSql.salesByProductBase(T, MODELS), { concluded: CONCLUDED, ...RANGE })
-    const extras = await run(reportSql.salesByProductExtras(T, MODELS), { concluded: CONCLUDED, ...RANGE })
+    const base = await run(reportSql.salesByProductBase(T, MODELS), { concluded: CONCLUDED, ...RANGE, ...REFUND_RANGE })
+    const extras = await run(reportSql.salesByProductExtras(T, MODELS), { concluded: CONCLUDED, ...RANGE, ...REFUND_RANGE })
     const top = combineSalesByProductRows(base as any, extras as any, 2)
     expect(top).toHaveLength(2)
     // Burger(2 units) and Queso(2 units) tie at the top; both are units=2.
@@ -252,10 +260,43 @@ describe('catalog columns match the produced row keys (exporter consistency)', (
   })
 
   it('sales.byProduct rows expose exactly the catalog columns', async () => {
-    const base = await run(reportSql.salesByProductBase(T, MODELS), { concluded: CONCLUDED, ...RANGE })
-    const extras = await run(reportSql.salesByProductExtras(T, MODELS), { concluded: CONCLUDED, ...RANGE })
+    const base = await run(reportSql.salesByProductBase(T, MODELS), { concluded: CONCLUDED, ...RANGE, ...REFUND_RANGE })
+    const extras = await run(reportSql.salesByProductExtras(T, MODELS), { concluded: CONCLUDED, ...RANGE, ...REFUND_RANGE })
     const rows = combineSalesByProductRows(base as any, extras as any)
     assertColumnsMatchRows('sales.byProduct', rows)
     assertColumnsMatchRows('sales.topProducts', rows)
+  })
+})
+
+describe('sales.byProduct (REAL SQL): refunded lines are subtracted in the period they are confirmed', () => {
+  beforeAll(async () => {
+    // One of the two burgers returned (with its share of extras), plus a pending and a cancelled refund that must not count.
+    await db.query(`INSERT INTO "${T}.sale_refunds" VALUES
+      ('r1','sale-1','COMPLETED','2026-06-02T10:00:00.000Z'),
+      ('r2','sale-1','PENDING_EXTERNAL',NULL),
+      ('r3','sale-1','CANCELLED',NULL),
+      ('r-old','sale-1','COMPLETED','2025-12-31T23:59:59.000Z');`)
+    await db.query(`INSERT INTO "${T}.sale_refund_items" VALUES
+      ('i1','r1','c1',1,14000), ('i2','r2','c1',1,14000), ('i3','r3','c1',1,14000), ('i-old','r-old','c1',1,14000);`)
+  })
+  afterAll(async () => {
+    await db.query(`DELETE FROM "${T}.sale_refund_items";`)
+    await db.query(`DELETE FROM "${T}.sale_refunds";`)
+  })
+
+  it('base: units and revenue net of the completed refund confirmed in the period', async () => {
+    const base = await run(reportSql.salesByProductBase(T, MODELS), { concluded: CONCLUDED, ...RANGE, ...REFUND_RANGE })
+    expect(Number(base[0].units)).toBe(1)
+    expect(Number(base[0].total)).toBe(10000)
+  })
+
+  it('extras: the share of the returned unit leaves with it', async () => {
+    const extras = await run(reportSql.salesByProductExtras(T, MODELS), { concluded: CONCLUDED, ...RANGE, ...REFUND_RANGE })
+    const queso = extras.find((r) => r.product === 'Queso')
+    const tocineta = extras.find((r) => r.product === 'Tocineta')
+    expect(Number(queso.units)).toBe(1)
+    expect(Number(queso.total)).toBe(3000)
+    expect(Number(tocineta.units)).toBe(0.5)
+    expect(Number(tocineta.total)).toBe(1000)
   })
 })

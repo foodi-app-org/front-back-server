@@ -47,7 +47,7 @@ describe('context', () => {
             .rejects.toMatchObject({ extensions: { code: 'SESSION_EXPIRED' } })
     })
 
-    it('should throw FORBIDDEN when tokenService.verify returns no sub', async () => {
+    it('should throw UNAUTHENTICATED when tokenService.verify returns no sub', async () => {
         (getUserFromToken as jest.Mock).mockResolvedValue({ message: '' })
         const verifyMock = jest.fn().mockReturnValue({})
             ; (JwtTokenService as any).mockImplementation(() => ({ verify: verifyMock }))
@@ -57,12 +57,12 @@ describe('context', () => {
         const promise = context({ req, res: mockRes, pubsub: mockPubSub })
 
         // A token with a valid signature but no `sub` is malformed/tampered:
-        // not refreshable -> FORBIDDEN. The human message lives on the error
+        // not refreshable -> UNAUTHENTICATED. The human message lives on the error
         // itself; extensions only carries the standardized code.
         await expect(promise).rejects.toThrow(GraphQLError)
         await expect(promise).rejects.toMatchObject({
             message: 'Invalid token payload',
-            extensions: { code: 'FORBIDDEN' },
+            extensions: { code: 'UNAUTHENTICATED' },
         })
     })
 

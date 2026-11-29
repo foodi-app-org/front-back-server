@@ -1,6 +1,4 @@
-import { QueryTypes } from 'sequelize'
-
-import { models } from '@shared/infrastructure/db'
+import { listStoreIds } from '@shared/infrastructure/db/sequelize/store-ids'
 
 import { DEFAULT_STALE_AFTER_MS } from '../application/use-cases/recover-sale-cancellation.usecase'
 import { SaleCancellationRecoveryFactory } from './factories/sale-cancellations.factory'
@@ -17,11 +15,7 @@ export const sweepStuckCancellations = async (staleAfterMs: number = DEFAULT_STA
   if (running) return
   running = true
   try {
-    const sequelize = models.Store.sequelize
-    if (!sequelize) return
-    const stores = await sequelize.query<{ idStore: string }>('SELECT "idStore" FROM "public"."stores";', { type: QueryTypes.SELECT })
-    for (const { idStore } of stores) {
-      if (!idStore) continue
+    for (const idStore of await listStoreIds()) {
       try {
         const result = await SaleCancellationRecoveryFactory({ id: RECOVERY_ACTOR_ID, storeId: String(idStore) }).sweep(new Date(), staleAfterMs)
         if (result.linked || result.flagged || result.failed) {

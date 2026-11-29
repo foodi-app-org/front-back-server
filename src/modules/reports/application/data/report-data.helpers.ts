@@ -140,34 +140,76 @@ export const reportSql = {
       WHERE "manageStock" = true AND "exState" = :active AND "stock" <= :threshold
       ORDER BY "stock" ASC;
       `,
-  /** HISTORICAL sales by base product (no current-state filter). */
+  /**
+   * HISTORICAL sales by base product (no current-state filter), net of the lines
+   * refunded in the period (refunds confirmed in [:refundStart, :refundEnd), at
+   * the same list-price basis as the sale).
+   */
   salesByProductBase: (t: string, m: ReportSqlModels): string => `
-      SELECT
-        COALESCE(ps."pName", 'Producto') AS "product",
-        COALESCE(SUM(sc."cantProducts"), 0) AS "units",
-        COALESCE(SUM(sc."priceProduct" * sc."cantProducts"), 0) AS "total"
-      FROM "${t}.${m.STATUS_ORDER_MODEL}" o
-      INNER JOIN "${t}.${m.ORDER_STATUS_TYPE_MODEL}" ty ON o."idStatus" = ty."idStatus"
-      INNER JOIN "${t}.${m.SHOPPING_CART_MODEL}" sc ON sc."shoppingCartRefCode" = o."shoppingCartRefCode"
-      LEFT JOIN "${t}.${m.PRODUCT_MODEL_SOLD}" ps ON ps."pId" = sc."pId"
-      WHERE ty."state" = :concluded
-        AND o."createdAt" >= :startAt AND o."createdAt" < :endAt
+      SELECT "product", SUM("units") AS "units", SUM("total") AS "total"
+      FROM (
+        SELECT
+          COALESCE(ps."pName", 'Producto') AS "product",
+          sc."cantProducts" AS "units",
+          sc."priceProduct" * sc."cantProducts" AS "total"
+        FROM "${t}.${m.STATUS_ORDER_MODEL}" o
+        INNER JOIN "${t}.${m.ORDER_STATUS_TYPE_MODEL}" ty ON o."idStatus" = ty."idStatus"
+        INNER JOIN "${t}.${m.SHOPPING_CART_MODEL}" sc ON sc."shoppingCartRefCode" = o."shoppingCartRefCode"
+        LEFT JOIN "${t}.${m.PRODUCT_MODEL_SOLD}" ps ON ps."pId" = sc."pId"
+        WHERE ty."state" = :concluded
+          AND o."createdAt" >= :startAt AND o."createdAt" < :endAt
+        UNION ALL
+        SELECT
+          COALESCE(ps."pName", 'Producto') AS "product",
+          -i."quantity" AS "units",
+          -(sc."priceProduct" * i."quantity") AS "total"
+        FROM "${t}.sale_refunds" r
+        INNER JOIN "${t}.sale_refund_items" i ON i."refundId" = r."id"
+        INNER JOIN "${t}.${m.STATUS_ORDER_MODEL}" o ON o."stPId" = r."saleId"
+        INNER JOIN "${t}.${m.ORDER_STATUS_TYPE_MODEL}" ty ON o."idStatus" = ty."idStatus"
+        INNER JOIN "${t}.${m.SHOPPING_CART_MODEL}" sc ON sc."shoppingCartId" = i."shoppingCartId"
+        LEFT JOIN "${t}.${m.PRODUCT_MODEL_SOLD}" ps ON ps."pId" = sc."pId"
+        WHERE r."status" = 'COMPLETED' AND ty."state" = :concluded
+          AND r."confirmedAt" >= :refundStart AND r."confirmedAt" < :refundEnd
+      ) lines
       GROUP BY "product"
       ORDER BY "units" DESC;
       `,
-  /** HISTORICAL sales by sold extra (independent lines, no current-state filter). */
+  /**
+   * HISTORICAL sales by sold extra (independent lines, no current-state filter),
+   * net of the extras returned with their line in the period: proportional to
+   * the refunded units of the parent line (same rule as the refund engine).
+   */
   salesByProductExtras: (t: string, m: ReportSqlModels): string => `
-      SELECT
-        COALESCE(es."extraName", 'Complemento') AS "product",
-        COALESCE(ps."pName", '') AS "parent",
-        COALESCE(SUM(es."quantity"), 0) AS "units",
-        COALESCE(SUM(es."extraPrice" * es."quantity"), 0) AS "total"
-      FROM "${t}.${m.STATUS_ORDER_MODEL}" o
-      INNER JOIN "${t}.${m.ORDER_STATUS_TYPE_MODEL}" ty ON o."idStatus" = ty."idStatus"
-      INNER JOIN "${t}.${m.EXTRA_PRODUCT_MODEL_SOLD}" es ON es."pCodeRef" = o."pCodeRef"
-      LEFT JOIN "${t}.${m.PRODUCT_MODEL_SOLD}" ps ON ps."pId" = es."pId"
-      WHERE ty."state" = :concluded
-        AND o."createdAt" >= :startAt AND o."createdAt" < :endAt
+      SELECT "product", "parent", SUM("units") AS "units", SUM("total") AS "total"
+      FROM (
+        SELECT
+          COALESCE(es."extraName", 'Complemento') AS "product",
+          COALESCE(ps."pName", '') AS "parent",
+          es."quantity" AS "units",
+          es."extraPrice" * es."quantity" AS "total"
+        FROM "${t}.${m.STATUS_ORDER_MODEL}" o
+        INNER JOIN "${t}.${m.ORDER_STATUS_TYPE_MODEL}" ty ON o."idStatus" = ty."idStatus"
+        INNER JOIN "${t}.${m.EXTRA_PRODUCT_MODEL_SOLD}" es ON es."pCodeRef" = o."pCodeRef"
+        LEFT JOIN "${t}.${m.PRODUCT_MODEL_SOLD}" ps ON ps."pId" = es."pId"
+        WHERE ty."state" = :concluded
+          AND o."createdAt" >= :startAt AND o."createdAt" < :endAt
+        UNION ALL
+        SELECT
+          COALESCE(es."extraName", 'Complemento') AS "product",
+          COALESCE(ps."pName", '') AS "parent",
+          -(1.0 * es."quantity" * i."quantity" / sc."cantProducts") AS "units",
+          -(es."extraPrice" * es."quantity" * i."quantity" / (1.0 * sc."cantProducts")) AS "total"
+        FROM "${t}.sale_refunds" r
+        INNER JOIN "${t}.sale_refund_items" i ON i."refundId" = r."id"
+        INNER JOIN "${t}.${m.STATUS_ORDER_MODEL}" o ON o."stPId" = r."saleId"
+        INNER JOIN "${t}.${m.ORDER_STATUS_TYPE_MODEL}" ty ON o."idStatus" = ty."idStatus"
+        INNER JOIN "${t}.${m.SHOPPING_CART_MODEL}" sc ON sc."shoppingCartId" = i."shoppingCartId"
+        INNER JOIN "${t}.${m.EXTRA_PRODUCT_MODEL_SOLD}" es ON es."pId" = sc."pId" AND es."pCodeRef" = o."pCodeRef"
+        LEFT JOIN "${t}.${m.PRODUCT_MODEL_SOLD}" ps ON ps."pId" = es."pId"
+        WHERE r."status" = 'COMPLETED' AND ty."state" = :concluded AND sc."cantProducts" > 0
+          AND r."confirmedAt" >= :refundStart AND r."confirmedAt" < :refundEnd
+      ) lines
       GROUP BY "product", "parent"
       ORDER BY "units" DESC;
       `

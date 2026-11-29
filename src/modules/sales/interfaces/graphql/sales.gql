@@ -90,6 +90,6 @@ type FinancialActivityItem {
 }
 
 extend type Query {
-  "Latest refunds and cancellations of the store (requires cash audit permission)."
-  getFinancialActivity(limit: Int): [FinancialActivityItem!]!
+  "Latest refunds and cancellations of the store (requires cash audit permission). Optionally restricted to one sale (its financial history)."
+  getFinancialActivity(limit: Int, saleReference: String): [FinancialActivityItem!]!
 }

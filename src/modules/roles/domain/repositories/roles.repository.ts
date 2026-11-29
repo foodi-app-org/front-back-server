@@ -1,12 +1,34 @@
-import { Role } from '../entities/roles.entity'
+import {
+  NewRole,
+  Role,
+  RoleChanges,
+  RolePriority
+} from '../entities/roles.entity'
 
 /**
- * Repository contract for StatusTypesOrderTypesRepository operations
+ * Role persistence contract.
  */
 export interface IRoleRepository {
-  create(data: Omit<Role, 'createdAt' | 'updatedAt'>): Promise<Role>
-  findById(id: string): Promise<Role | null>
-  // findAll(): Promise<Role[]>
-  // update(id: string, payload: Partial<Role>): Promise<Role | null>
-  // delete(id: string): Promise<boolean>
+  create(data: NewRole): Promise<Role>
+
+  findById(idRole: string): Promise<Role | null>
+
+  findByName(name: string): Promise<Role | null>
+
+  findAll(includeInactive?: boolean): Promise<Role[]>
+
+  getNextPriority(): Promise<number>
+
+  update(
+    idRole: string,
+    changes: RoleChanges
+  ): Promise<Role>
+
+  updatePriorities(
+    roles: RolePriority[]
+  ): Promise<number>
+
+  removeMany(
+    roleIds: string[]
+  ): Promise<number>
 }

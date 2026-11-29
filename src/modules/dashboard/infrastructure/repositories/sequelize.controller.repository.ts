@@ -1,5 +1,5 @@
 
-import os from 'os'
+import { getLocalIpv4 } from '../../../../shared/utils/network.utils'
 import { Op } from 'sequelize'
 
 import { MigrationFolder } from '../../../../shared/infrastructure/db/sequelize/migrations/umzug.config'
@@ -139,18 +139,6 @@ export class SequelizeDashboardComponentsRepository implements DashboardComponen
     }
   }
   async getLocalBackendIp(): Promise<string | null> {
-    function getLocalIp() {
-      const interfaces = os.networkInterfaces()
-      for (const iface of Object.values(interfaces)) {
-        if (!iface) continue
-        for (const config of iface) {
-          if (config.family === 'IPv4' && !config.internal) {
-            return config.address
-          }
-        }
-      }
-      return 'localhost'
-    }
-    return getLocalIp()
+    return getLocalIpv4() ?? 'localhost'
   }
 }

@@ -17,8 +17,10 @@ input OrderStatusTypeInput {
   description: String
   color: String
   backgroundColor: String
-  priority: Int!
-  state: Int!
+  "Ignored: the server places new statuses at the end of the internal ones."
+  priority: Int
+  "Ignored: statuses created by the store are always internal."
+  state: Int
 }
 
 """Input used to update an existing order status type"""

@@ -3,6 +3,8 @@
 import { Request, Response } from 'express'
 import { PubSub } from 'graphql-subscriptions'
 
+import type { StoreMembership } from '../infrastructure/authorization/access-resolver'
+
 
 interface User {
     id: string
@@ -19,4 +21,6 @@ export interface GraphQLContext {
   User?: User | null
   restaurant?: string | null
   pubsub: PubSub
+  /** Effective membership in the active store, resolved by the authorization layer. */
+  access?: StoreMembership | null
 }

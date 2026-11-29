@@ -64,10 +64,12 @@ export const context = async ({ req, res, pubsub }: IContextParams): Promise<Gra
     const decoded = tokenService.verify(token)
 
     if (!decoded?.sub) {
+      // Invalid credentials are an authentication failure (401). FORBIDDEN is
+      // reserved for "authenticated but not allowed" (RBAC) and must not log out.
       throw new GraphQLError('Invalid token payload', {
         extensions: {
-          code: 'FORBIDDEN',
-          http: { status: 403 }
+          code: 'UNAUTHENTICATED',
+          http: { status: 401 }
         }
       })
     }
@@ -107,8 +109,8 @@ export const context = async ({ req, res, pubsub }: IContextParams): Promise<Gra
     if (err instanceof Error && (err.message.includes('invalid') || err.message.includes('malformed') || err.message.includes('signature'))) {
       throw new GraphQLError('Invalid authentication token', {
         extensions: {
-          code: 'FORBIDDEN',
-          http: { status: 403 },
+          code: 'UNAUTHENTICATED',
+          http: { status: 401 },
           message: 'Invalid token'
         }
       })

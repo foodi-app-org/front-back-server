@@ -11,6 +11,8 @@ import { createServer } from 'node:http'
 import { WebSocketServer } from 'ws'
 import helmet from 'helmet';
 import { graphqlUploadExpress } from 'graphql-upload-ts'
+import { applyAuthorization } from './shared/infrastructure/authorization/authorize'
+import { getLocalIpv4 } from './shared/utils/network.utils'
 import resolvers from './shared/infrastructure/graphql/resolvers'
 import { typeDefs } from './shared/infrastructure/graphql/typeDefs'
 import { wsSchema } from './ws-schema'
@@ -33,6 +35,7 @@ import { registerSubscribersFromModules } from '@shared/infrastructure/event-bus
 import { runPublicMigrations } from '@shared/infrastructure/db/sequelize/migrations/umzug.config'
 import connect from '@shared/infrastructure/db/sequelize/sequelize.connect'
 import { bootstrapReportWorker } from '@modules/reports/main/report-worker.bootstrap'
+import { runTenantMigrations } from '@shared/infrastructure/db/sequelize/migrations/tenant-runner'
 import { bootstrapCancellationRecovery } from '@modules/sales_cancellations/main/cancellation-recovery.bootstrap'
 
 const FLAG_PATH = path.join(__dirname, '.url_opened')
@@ -72,7 +75,7 @@ process.on('unhandledRejection', (reason) => {
   console.error('❌ Promesa rechazada sin manejar:', reason)
 })
 
-const schema = makeExecutableSchema({ typeDefs, resolvers })
+const schema = makeExecutableSchema({ typeDefs, resolvers: applyAuthorization(resolvers) })
 
 const isProd = process.env.NODE_ENV === 'production'
 
@@ -116,6 +119,12 @@ const server = new ApolloServer({
   } catch (error) {
     LogInfo('Public migrations failed on bootstrap: ' + (error as Error).message)
   }
+  // Existing stores get new tenant tables (e.g. the order workflow) without being recreated.
+  try {
+    await runTenantMigrations()
+  } catch (error) {
+    LogInfo('Tenant migrations failed on bootstrap: ' + (error as Error).message)
+  }
   // event subscribers rxjs
   registerSubscribersFromModules(path.resolve(__dirname, '..'), pubsub)
   // Start the report export worker (local DB-backed job queue) and recover any
@@ -125,8 +134,12 @@ const server = new ApolloServer({
   bootstrapCancellationRecovery()
   await server.start()
   // 🌐 CORS
+  // Development: also allow the admin app opened from the LAN IP
+  // (invitation links shared to phones on the same Wi‑Fi).
+  const lanIp = process.env.NODE_ENV !== 'production' ? getLocalIpv4() : null
   const allowedOrigins = new Set([
-    ...config.cors.origins
+    ...config.cors.origins,
+    lanIp ? `http://${lanIp}:${process.env.ADMIN_APP_PORT ?? '3000'}` : ''
   ].filter(Boolean))
 
   app.use(

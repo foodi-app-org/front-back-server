@@ -5,6 +5,9 @@ import {
   toStoredUtcFormat
 } from '@shared/utils/period-range.utils'
 import { QueryTypes } from 'sequelize'
+import { removeTenantPrefix } from '@shared/utils/tenant.utils'
+import { GetSalesIndicatorsUseCase } from '@modules/sales/application/use-cases/get-sales-indicators.usecase'
+import { SequelizeSalesFactsRepository } from '@modules/sales/infrastructure/repositories/sequelize-sales-facts.repository'
 
 import { PRODUCT_MODEL } from '@modules/products/infrastructure/db/sequelize/models/sequelize-product.model'
 import { PRODUCT_MODEL_SOLD } from '@modules/products/infrastructure/db/sequelize/models/sequelize-product-sold.model'
@@ -195,24 +198,31 @@ export class ReportDataService {
     )
 
     const r = rows[0] ?? { orders: 0, total: 0, gross: 0, discount: 0, tip: 0 }
-    const orders = Number(r.orders ?? 0)
-    // `total` is now the NET income (after the global discount).
-    const total = Number(r.total ?? 0)
-    const gross = Number((r as { gross?: number | string | null }).gross ?? 0)
-    const avg = orders > 0 ? total / orders : 0
+    const listGross = Number((r as { gross?: number | string | null }).gross ?? 0)
+    // Counts, net and ticket come from the sales-indicators engine (single source):
+    // refunds and cancellations are subtracted the same way as in the dashboard.
+    const toIso = (stored: string) => new Date(stored.trim().replace(' ', 'T').replace(/ ?\+00:00$/, 'Z')).toISOString()
+    const k = await new GetSalesIndicatorsUseCase(new SequelizeSalesFactsRepository(removeTenantPrefix(this.tenant)))
+      .execute({ startAt: toIso(range.startAt), endAt: toIso(range.endAt) }, 'NOW')
+    const cop = (minor: bigint) => Number(minor) / 100
 
     return {
       rows: [
-        { metric: 'Ventas confirmadas', value: String(orders) },
-        { metric: 'Ingreso bruto', value: String(gross) },
+        { metric: 'Ventas originales', value: String(k.grossSalesCount) },
+        { metric: 'Ventas devueltas totalmente', value: String(k.fullyRefundedSalesCount) },
+        { metric: 'Ventas efectivas', value: String(k.effectiveSalesCount) },
+        { metric: 'Ingreso antes de descuentos', value: String(listGross) },
         { metric: 'Descuentos', value: String(Number(r.discount ?? 0)) },
-        { metric: 'Ingreso total', value: String(total) },
-        { metric: 'Ticket promedio', value: String(Math.round(avg * 100) / 100) },
+        { metric: 'Ventas brutas', value: String(cop(k.grossSalesAmountMinor)) },
+        { metric: 'Devoluciones del periodo', value: String(cop(k.refundAmountMinor)) },
+        { metric: 'Ventas netas', value: String(cop(k.netSalesAmountMinor)) },
+        { metric: 'Ticket promedio', value: String(cop(k.averageTicketMinor)) },
         { metric: 'Propinas', value: String(Number(r.tip ?? 0)) }
       ],
       summary: [
-        { label: 'Ventas', value: orders },
-        { label: 'Ingreso total', value: total }
+        // Count: sales of the period still effective. Amount: period flow (refunds of earlier sales included).
+        { label: 'Ventas efectivas', value: k.effectiveSalesCount },
+        { label: 'Ventas netas del periodo', value: cop(k.netSalesAmountMinor) }
       ]
     }
   }
@@ -324,6 +334,13 @@ export class ReportDataService {
     }
   }
 
+  /** sale_refunds.confirmedAt is ISO-8601 text: refund bounds in that format. */
+  private refundBounds (range: StoredRange): { refundStart: string; refundEnd: string } {
+    const iso = (stored: string) => new Date(stored.trim().replace(' ', 'T').replace(/ ?\+00:00$/, 'Z')).toISOString()
+
+    return { refundStart: iso(range.startAt), refundEnd: iso(range.endAt) }
+  }
+
   private async salesByProduct(range: StoredRange, limit?: number): Promise<ReportTableData> {
     // HISTORICAL-sales semantics: this report reflects what was actually sold in
     // the period. It must NOT be filtered by the CURRENT catalog active state,
@@ -340,7 +357,7 @@ export class ReportDataService {
       reportSql.salesByProductBase(this.tenant, SQL_MODELS),
       {
         type: QueryTypes.SELECT,
-        replacements: { concluded: ORDER_STATE_CONCLUDED, ...range }
+        replacements: { concluded: ORDER_STATE_CONCLUDED, ...range, ...this.refundBounds(range) }
       }
     )
 
@@ -358,7 +375,7 @@ export class ReportDataService {
       reportSql.salesByProductExtras(this.tenant, SQL_MODELS),
       {
         type: QueryTypes.SELECT,
-        replacements: { concluded: ORDER_STATE_CONCLUDED, ...range }
+        replacements: { concluded: ORDER_STATE_CONCLUDED, ...range, ...this.refundBounds(range) }
       }
     )
 

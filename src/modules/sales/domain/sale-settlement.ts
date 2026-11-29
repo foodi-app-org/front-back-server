@@ -101,6 +101,11 @@ export function settleSale (sale: SaleFacts, cutoff?: string): SaleSettlement {
   for (const refund of sale.refunds) {
     if (refund.amountMinor < 0n) issues.push('REFUND_NEGATIVE_AMOUNT')
     if (refund.status === 'COMPLETED' && !refund.confirmedAt) issues.push('REFUND_CONFIRMATION_MISSING')
+    if (refund.status === 'CANCELLED' && !refund.cancelledAt) {
+      // Resolved but undated: report it instead of leaving it pending forever.
+      issues.push('REFUND_CANCELLATION_DATE_MISSING')
+      continue
+    }
     const confirmedByCutoff = refund.status === 'COMPLETED' && before(refund.confirmedAt, cutoff)
     if (confirmedByCutoff) {
       confirmed += refund.amountMinor

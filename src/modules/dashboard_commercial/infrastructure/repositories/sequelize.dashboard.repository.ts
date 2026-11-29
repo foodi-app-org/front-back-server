@@ -13,7 +13,7 @@ import { MigrationFolder } from '../../../../shared/infrastructure/db/sequelize/
 import { removeTenantPrefix } from '../../../../shared/utils/tenant.utils'
 import { GetSalesIndicatorsUseCase } from '../../../sales/application/use-cases/get-sales-indicators.usecase'
 import type { SalesIndicators } from '../../../sales/domain/sales-indicators'
-import { SequelizeSalesFactsRepository } from '../../../sales/infrastructure/repositories/sequelize-sales-facts.repository'
+import { ORIGINAL_MINOR_SQL, SequelizeSalesFactsRepository } from '../../../sales/infrastructure/repositories/sequelize-sales-facts.repository'
 import { models } from '../../../../shared/infrastructure/db/sequelize/orm/models'
 import {
   enumerateBuckets,
@@ -142,73 +142,17 @@ implements IDashboardCommercialRepository {
   ): Promise<OrderRow[]> {
     const sequelize = this.getSequelize()
 
+    // Same recognized amount as the sales-indicators engine (ORIGINAL_MINOR_SQL),
+    // so the trend points add up to the KPIs. Portable SQL (no scalar MAX).
     return sequelize.query<OrderRow>(
       `
-      WITH order_totals AS (
-        SELECT
-          o."createdAt" AS "createdAt",
-          o."netTotal" AS "netTotal",
-          COALESCE(o."discountAmount", 0) AS "discountAmount",
-
-          COALESCE(
-            NULLIF(o."totalProductsPrice", 0),
-
-            -- Base products.
-            COALESCE((
-              SELECT SUM(
-                COALESCE(sc."priceProduct", 0) *
-                COALESCE(sc."cantProducts", 1)
-              )
-              FROM ${this.table(SHOPPING_CART_MODEL)} sc
-              WHERE sc."shoppingCartRefCode" = o."shoppingCartRefCode"
-            ), 0)
-
-            +
-
-            -- Sold extras.
-            COALESCE((
-              SELECT SUM(
-                COALESCE(es."extraPrice", 0) *
-                COALESCE(es."quantity", 1)
-              )
-              FROM ${this.table(EXTRA_PRODUCT_MODEL_SOLD)} es
-              WHERE es."pCodeRef" = o."pCodeRef"
-            ), 0),
-
-            0
-          ) AS "grossTotal"
-
-        FROM ${this.table(STATUS_ORDER_MODEL)} o
-        INNER JOIN ${this.table(ORDER_STATUS_TYPE_MODEL)} t
-          ON o."idStatus" = t."idStatus"
-        WHERE t."state" = :concluded
-          AND o."createdAt" >= :startAt
-          AND o."createdAt" < :endAt
-      )
-
-      SELECT
-        "createdAt",
-
-        CASE
-          -- New orders: the persisted net total is authoritative.
-          WHEN "netTotal" IS NOT NULL THEN
-            CASE
-              WHEN "netTotal" < 0 THEN 0
-              ELSE "netTotal"
-            END
-
-          -- Legacy orders: reconstruct net revenue.
-          ELSE
-            CASE
-              WHEN (
-                "grossTotal" - MAX("discountAmount", 0)
-              ) > 0
-                THEN "grossTotal" - MAX("discountAmount", 0)
-              ELSE 0
-            END
-        END AS "total"
-
-      FROM order_totals;
+      SELECT o."createdAt" AS "createdAt", (${ORIGINAL_MINOR_SQL}) / 100.0 AS "total"
+      FROM ${this.table(STATUS_ORDER_MODEL)} o
+      INNER JOIN ${this.table(ORDER_STATUS_TYPE_MODEL)} t
+        ON o."idStatus" = t."idStatus"
+      WHERE t."state" = :concluded
+        AND o."createdAt" >= :startAt
+        AND o."createdAt" < :endAt;
       `,
       {
         type: QueryTypes.SELECT,
@@ -410,9 +354,9 @@ implements IDashboardCommercialRepository {
   }
 
   /** Totals come from the sales-indicators engine (single source of truth). */
-  private indicators (startAt: string, endAt: string): Promise<SalesIndicators> {
+  private indicators (startAt: string, endAt: string, asOf: 'NOW' | 'PERIOD_CLOSE' = 'NOW'): Promise<SalesIndicators> {
     return new GetSalesIndicatorsUseCase(new SequelizeSalesFactsRepository(removeTenantPrefix(this.tenant)))
-      .execute({ startAt, endAt }, 'NOW')
+      .execute({ startAt, endAt }, asOf)
   }
 
   private static cop (minor: bigint): number {
@@ -439,7 +383,9 @@ implements IDashboardCommercialRepository {
         filter.endAt
       ),
       this.indicators(filter.startAt, filter.endAt),
-      this.indicators(previous.startAt, previous.endAt),
+      // The comparison period is read as it closed: a refund confirmed today of a sale of
+      // that period must not rewrite its count (it already shows in today's refunds).
+      this.indicators(previous.startAt, previous.endAt, 'PERIOD_CLOSE'),
       this.countCatalogProducts(),
       this.countClients()
     ])
@@ -547,6 +493,41 @@ implements IDashboardCommercialRepository {
    * The stored netTotal takes priority over discountAmount
    * to keep category revenue aligned with the order header.
    */
+  /**
+   * Refunded sold lines CONFIRMED in [:refundStart, :refundEnd), as negative
+   * units and revenue on the line's product and category. Same period rule as
+   * the revenue KPI: a refund reduces the period in which it is confirmed.
+   * The item amount is already net of discount (allocated by the refund
+   * engine), so it is subtracted as is. Only refunds of concluded sales.
+   */
+  private refundedLinesSql (): string {
+    return `
+      SELECT
+        sc."pId" AS "idProduct",
+        COALESCE(ps."pName", p."pName", 'Producto') AS "productName",
+        COALESCE(ps."ProImage", p."ProImage") AS "image",
+        COALESCE(ps."carProId", p."carProId") AS "catId",
+        COALESCE(catSold."pName", catCat."pName") AS "categoryName",
+        -COALESCE(i."quantity", 0) AS "units",
+        -(COALESCE(i."amountMinor", 0) / 100.0) AS "revenue"
+      FROM ${this.table('sale_refunds')} r
+      INNER JOIN ${this.table('sale_refund_items')} i ON i."refundId" = r."id"
+      INNER JOIN ${this.table(STATUS_ORDER_MODEL)} ro ON ro."stPId" = r."saleId"
+      INNER JOIN ${this.table(ORDER_STATUS_TYPE_MODEL)} rt ON rt."idStatus" = ro."idStatus"
+      INNER JOIN ${this.table(SHOPPING_CART_MODEL)} sc ON sc."shoppingCartId" = i."shoppingCartId"
+      LEFT JOIN ${this.table(PRODUCT_MODEL_SOLD)} ps ON ps."pId" = sc."pId"
+      LEFT JOIN ${this.table(PRODUCT_MODEL)} p ON p."pId" = sc."pId"
+      LEFT JOIN ${this.table(CATEGORY_PRODUCT_MODEL)} catSold ON catSold."carProId" = ps."carProId"
+      LEFT JOIN ${this.table(CATEGORY_PRODUCT_MODEL)} catCat ON catCat."carProId" = p."carProId"
+      WHERE r."status" = 'COMPLETED' AND rt."state" = :concluded
+        AND r."confirmedAt" >= :refundStart AND r."confirmedAt" < :refundEnd`
+  }
+
+  /** sale_refunds.confirmedAt is ISO-8601 text in SQLite: bind the bounds in that format. */
+  private static refundBounds (filter: DashboardFilter) {
+    return { refundStart: new Date(filter.startAt).toISOString(), refundEnd: new Date(filter.endAt).toISOString() }
+  }
+
   async getSalesByCategory(
     filter: DashboardFilter
   ): Promise<SalesByCategory> {
@@ -688,12 +669,19 @@ implements IDashboardCommercialRepository {
           ON ot."orderId" = c."orderId"
       )
 
+      ,
+      refunded_lines AS (${this.refundedLinesSql()}),
+      net_categories AS (
+        SELECT "categoryId", "categoryName", "netRevenue", "units" FROM adjusted_categories
+        UNION ALL
+        SELECT "catId" AS "categoryId", "categoryName", "revenue" AS "netRevenue", "units" FROM refunded_lines
+      )
       SELECT
         "categoryId",
         "categoryName",
         COALESCE(SUM("netRevenue"), 0) AS "revenue",
         COALESCE(SUM("units"), 0) AS "units"
-      FROM adjusted_categories
+      FROM net_categories
       GROUP BY
         "categoryId",
         "categoryName";
@@ -703,7 +691,8 @@ implements IDashboardCommercialRepository {
         replacements: {
           concluded: ORDER_STATE_CONCLUDED,
           startAt: toStoredUtcFormat(filter.startAt),
-          endAt: toStoredUtcFormat(filter.endAt)
+          endAt: toStoredUtcFormat(filter.endAt),
+          ...SequelizeDashboardCommercialRepository.refundBounds(filter)
         }
       }
     )
@@ -870,7 +859,7 @@ implements IDashboardCommercialRepository {
       ),
 
       -- Apply the discount proportionally before ranking products.
-      ranked_products AS (
+      sold_products AS (
         SELECT
           MIN(pb."idProduct") AS "idProduct",
           pb."productName",
@@ -927,6 +916,23 @@ implements IDashboardCommercialRepository {
         HAVING
           SUM(pb."grossRevenue") > 0
           OR SUM(pb."units") > 0
+      ),
+      refunded_lines AS (${this.refundedLinesSql()}),
+      -- Net per product: units and revenue of the period minus lines refunded in the period.
+      ranked_products AS (
+        SELECT
+          MIN("idProduct") AS "idProduct",
+          "productName",
+          MAX("image") AS "image",
+          "catId",
+          COALESCE(SUM("unitsSold"), 0) AS "unitsSold",
+          COALESCE(SUM("revenue"), 0) AS "revenue"
+        FROM (
+          SELECT "idProduct", "productName", "image", "catId", "unitsSold", "revenue" FROM sold_products
+          UNION ALL
+          SELECT "idProduct", "productName", "image", "catId", "units" AS "unitsSold", "revenue" FROM refunded_lines
+        ) net
+        GROUP BY "productName", "catId"
       )
 
       SELECT
@@ -948,6 +954,7 @@ implements IDashboardCommercialRepository {
           startAt: toStoredUtcFormat(filter.startAt),
           endAt: toStoredUtcFormat(filter.endAt),
           categoryIds: filter.categoryIds ?? [],
+          ...SequelizeDashboardCommercialRepository.refundBounds(filter),
           limit: Math.min(
             filter.pageSize ?? TOP_PRODUCTS_LIMIT,
             TOP_PRODUCTS_LIMIT

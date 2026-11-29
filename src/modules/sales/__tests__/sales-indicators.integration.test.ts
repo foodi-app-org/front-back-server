@@ -194,6 +194,10 @@ describe('Indicadores de ventas — integración SQLite', () => {
     ]))
     const again = await lazy().sales.Query.getFinancialActivity(null, { limit: 50 }, context())
     expect(again.map((i: { id: string }) => i.id)).toEqual(ids)
+    // Per-sale financial history (order detail) uses the same read model.
+    const history = await lazy().sales.Query.getFinancialActivity(null, { limit: 50, saleReference: 'P-1' }, context())
+    expect(history.length).toBe(3)
+    expect(history.every((i: { saleReference: string }) => i.saleReference === 'P-1')).toBe(true)
   })
 
   it('tiempo real: la señal SALES se emite solo después del commit', async () => {
@@ -224,6 +228,77 @@ describe('Indicadores de ventas — integración SQLite', () => {
     const after = await indicators()
     expect(BigInt(after.refundAmountMinor) - BigInt(before.refundAmountMinor)).toBe(1000000n)
     expect(after.refundCount - before.refundCount).toBe(1)
+  })
+
+  it('la tendencia suma lo mismo que el KPI (misma fuente de importe)', async () => {
+    const { SequelizeDashboardCommercialRepository } = require('../../dashboard_commercial/infrastructure/repositories/sequelize.dashboard.repository')
+    const trend = await new SequelizeDashboardCommercialRepository(sandbox.db.tenant).getSalesTrend({ ...day() })
+    const pointsCents = trend.points.reduce((sum: number, p: { revenue: number }) => sum + Math.round(p.revenue * 100), 0)
+    expect(pointsCents).toBe(Math.round(trend.totalRevenue * 100))
+  })
+
+  it('una devolución de una venta que dejó de estar concluida no resta del neto', async () => {
+    await sell('NC-1', 1)
+    await lazy().refunds().request({ saleReference: 'NC-1', scope: 'FULL_REMAINING', defaultDisposition: 'RESTOCK', cashSessionId: sessionId, reason: 'NC', idempotencyKey: 'nc1' })
+    const before = await indicators()
+    // Fixture: a legacy status change moves the order out of CONCLUIDA.
+    await sandbox.db.connect().query(`UPDATE "${sandbox.db.tenant}.orders_statuses" SET "idStatus" =
+      (SELECT "idStatus" FROM "${sandbox.db.tenant}.order_status_types" WHERE "state" = 5) WHERE "pCodeRef" = 'NC-1'`)
+    const after = await indicators()
+    // The sale leaves the gross and its refund leaves the refunds: the net does not move.
+    expect(BigInt(after.grossSalesAmountMinor) - BigInt(before.grossSalesAmountMinor)).toBe(-1000000n)
+    expect(BigInt(after.refundAmountMinor) - BigInt(before.refundAmountMinor)).toBe(-1000000n)
+    expect(after.netSalesAmountMinor).toBe(before.netSalesAmountMinor)
+  })
+
+  it('el dashboard compara contra el periodo anterior tal como cerró', async () => {
+    const { SequelizeDashboardCommercialRepository } = require('../../dashboard_commercial/infrastructure/repositories/sequelize.dashboard.repository')
+    // Yesterday holds Y-1 (moved earlier), refunded today: yesterday closed with 1 effective sale.
+    const summary = await new SequelizeDashboardCommercialRepository(sandbox.db.tenant).getSummary({ ...day() })
+    expect(summary.orders.previousValue).toBe(1)
+  })
+
+  it('categorías y top de productos restan las líneas devueltas y cuadran con las ventas netas', async () => {
+    const { SequelizeDashboardCommercialRepository } = require('../../dashboard_commercial/infrastructure/repositories/sequelize.dashboard.repository')
+    const repo = new SequelizeDashboardCommercialRepository(sandbox.db.tenant)
+    const k = await indicators()
+    const net = Number(BigInt(k.netSalesAmountMinor)) / 100
+    const byCategory = await repo.getSalesByCategory({ ...day() })
+    expect(byCategory.totalRevenue).toBe(net)
+    const top = await repo.getTopProducts({ ...day() })
+    const arepa = top.find((p: { productName: string }) => p.productName === 'Arepa')
+    expect(arepa.revenue).toBe(net)
+    // Units: sold today minus units refunded today (all on the same product).
+    const sold = await sandbox.db.connect().query(`SELECT COALESCE(SUM(sc."cantProducts"),0) AS "u" FROM "${sandbox.db.tenant}.shopping_carts" sc
+      JOIN "${sandbox.db.tenant}.orders_statuses" o ON o."shoppingCartRefCode" = sc."shoppingCartRefCode"
+      JOIN "${sandbox.db.tenant}.order_status_types" t ON t."idStatus" = o."idStatus"
+      WHERE t."state" = 4 AND o."createdAt" >= :s`, { replacements: { s: day().startAt.replace('T', ' ').replace('Z', ' +00:00') }, type: 'SELECT', plain: true }) as { u: number }
+    const returned = await sandbox.db.connect().query(`SELECT COALESCE(SUM(i."quantity"),0) AS "u" FROM "${sandbox.db.tenant}.sale_refund_items" i
+      JOIN "${sandbox.db.tenant}.sale_refunds" r ON r."id" = i."refundId"
+      JOIN "${sandbox.db.tenant}.orders_statuses" o ON o."stPId" = r."saleId"
+      JOIN "${sandbox.db.tenant}.order_status_types" t ON t."idStatus" = o."idStatus"
+      WHERE r."status" = 'COMPLETED' AND t."state" = 4 AND r."confirmedAt" >= :s`, { replacements: { s: day().startAt }, type: 'SELECT', plain: true }) as { u: number }
+    expect(arepa.unitsSold).toBe(Number(sold.u) - Number(returned.u))
+  })
+
+  it('tablero: columnas del backend, venta devuelta en DEVUELTAS y arrastre a RECHAZADA pide el flujo', async () => {
+    const { orderResolvers } = require('../../status_order/interfaces/graphql/resolvers/order.resolver')
+    const columns = await orderResolvers.Query.getOrderBoardColumns(null, {}, context())
+    const titles = columns.map((c: { title: string }) => c.title)
+    expect(titles.indexOf('DEVUELTAS')).toBe(titles.indexOf('CONCLUIDA') + 1)
+    const rejected = columns.find((c: { state: number | null }) => c.state === 5)
+    const concluded = columns.find((c: { state: number | null }) => c.state === 4)
+
+    const column = (ref: string, idStatus: string) => lazy().sales.Type.StoreOrders.boardColumnId({ pCodeRef: ref, idStore: STORE, idStatus, boardStatusId: null }, null, context())
+    expect(await column('A-2', concluded.id)).toBe('REFUNDED')
+    expect(await column('A-1', concluded.id)).toBe(concluded.id)
+
+    const move = (ref: string, toStatusId: string) => orderResolvers.Mutation.moveOrderBoardStatus(null,
+      { input: { pCodeRef: ref, expectedStatusId: concluded.id, toStatusId } }, context())
+    expect(await move('A-1', rejected.id)).toMatchObject({ success: false, code: 'REQUIRES_PAID_CANCELLATION' })
+    expect(await move('A-2', rejected.id)).toMatchObject({ success: false, code: 'SALE_REFUNDED' })
+    // Nothing changed: the sale is still CONCLUIDA and the refunded one still in DEVUELTAS.
+    expect(await column('A-1', concluded.id)).toBe(concluded.id)
   })
 
   it('aislamiento: otra tienda no ve ventas ni actividad de esta', async () => {

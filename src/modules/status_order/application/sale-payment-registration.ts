@@ -101,5 +101,7 @@ export class SalePaymentRegistration {
     settlement: SaleSettlement): Promise<void> {
     requireRule(saleId, 'SALE_ID_REQUIRED', 'No se encontró el identificador de la venta')
     await recordPayment(prepared.tx, prepared.payment, saleId, checkoutTotal, headerChange, settlement)
+    // A new concluded sale changes the day's indicators; signalled after commit.
+    prepared.tx.markCashChanged?.('SALES')
   }
 }

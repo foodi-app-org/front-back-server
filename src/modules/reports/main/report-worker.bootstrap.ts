@@ -1,5 +1,4 @@
-import { models } from '@shared/infrastructure/db'
-import { QueryTypes } from 'sequelize'
+import { listStoreIds } from '@shared/infrastructure/db/sequelize/store-ids'
 import { PubSub } from 'graphql-subscriptions'
 
 import { ReportQueueService } from '../application/report-queue.service'
@@ -19,19 +18,10 @@ export const bootstrapReportWorker = async (pubsub: PubSub): Promise<void> => {
 
     // Seed known tenants from the public stores table so the worker polls each
     // store's report_jobs table and can recover interrupted jobs on boot.
-    const sequelize = models.Store.sequelize
-    if (sequelize) {
-      try {
-        const rows = await sequelize.query<{ idStore: string }>(
-          'SELECT "idStore" FROM "public"."stores";',
-          { type: QueryTypes.SELECT }
-        )
-        for (const row of rows) {
-          if (row?.idStore) queue.registerTenant(String(row.idStore))
-        }
-      } catch (error) {
-        console.warn('[reports] Could not seed tenants from stores:', (error as Error).message)
-      }
+    try {
+      for (const idStore of await listStoreIds()) queue.registerTenant(idStore)
+    } catch (error) {
+      console.warn('[reports] Could not seed tenants from stores:', (error as Error).message)
     }
 
     const recovered = await queue.recoverAll()
