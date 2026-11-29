@@ -539,22 +539,16 @@ export const orderResolvers = {
     registerSalesStore: async (_parent: unknown, args: FinancialRegisterSalesStoreInput, context: GraphQLContext): Promise<Maybe<ResponseSalesStore>> => {
       const startedAt = Date.now()
       if (process.env.NODE_ENV === 'development') {
+        // Debug dump only: it must never block or fail the sale.
         const directory = join(process.cwd(), 'debug')
-
-        mkdir(directory, { recursive: true })
-
-        const filePath = join(
-          directory,
-          'registerSalesStore-args.json'
-        )
-
-        writeFile(
-          filePath,
-          JSON.stringify(args, null, 2),
-          'utf8'
-        )
-
-        console.log('[registerSalesStore] JSON guardado:', filePath)
+        const filePath = join(directory, 'registerSalesStore-args.json')
+        try {
+          await mkdir(directory, { recursive: true })
+          await writeFile(filePath, JSON.stringify(args, null, 2), 'utf8')
+          console.log('[registerSalesStore] JSON guardado:', filePath)
+        } catch (error) {
+          console.warn('[registerSalesStore] No se pudo guardar el JSON de depuración:', (error as Error).message)
+        }
       }
 
       // Se conserva el fallback legado. El tenant de sesión tiene prioridad.
@@ -660,6 +654,15 @@ export const orderResolvers = {
           const deliveryTerms = deliveryInput ? await deliveryServices.quote.execute(deliveryInput, transaction) : null
           if (deliveryTerms) assertSameMoney(displayMinor(deliveryTerms.posChargeMinor), args.valueDelivery ?? 0, 'delivery.posCharge')
           const pricingRows: PricingRow[] = []
+
+          // Lock every product row up front in a deterministic order (sorted pId).
+          // Locking in cart order lets two concurrent sales (A+B vs B+A) deadlock
+          // on Postgres. Re-locking a row this transaction already holds is a no-op,
+          // and extras are scoped to their product, so they are serialized too.
+          const lockOrder = [...new Set(lines.map(({ item }) => String(item.pId)))].sort()
+          for (const pId of lockOrder) {
+            await pricingRepository.getProduct(pId, transaction)
+          }
 
           for (const { item, quantity, isFree, sellableExtras } of lines) {
             const { unitPrice } = await pricingRepository.getProduct(String(item.pId), transaction)
