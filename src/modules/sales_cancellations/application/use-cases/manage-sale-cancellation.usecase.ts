@@ -3,7 +3,7 @@ import type { CancellationReadRepository } from '../../domain/repositories/cance
 import type { CancellationOperationRepository } from '../../domain/repositories/cancellation-operation.repository'
 import type { CancellationRefundGateway } from '../../domain/repositories/refund-gateway'
 import type { CancellationOperation } from '../../domain/cancellation-operation'
-import { canonicalLineDispositions, requestFingerprint } from '../../domain/cancellation-operation'
+import { canonicalLineDispositions, phaseAfterRefund, requestFingerprint } from '../../domain/cancellation-operation'
 import type {
   CancelSaleInput, CompleteExternalCancellationInput, WithdrawSaleCancellationInput,
   SaleCancellationView, CancellationRefund
@@ -74,7 +74,8 @@ export class ManageSaleCancellationUseCase {
       if(op.phase!=='WITHDRAWN')projected.canRequest=false
       // An operation linked to no refund while the exact key exists is recoverable and must not
       // be falsely counted as settled. This read intentionally does NOT perform mutations.
-      if(op.kind==='PAID_REFUND'&&!op.refundId) {
+      // WITHDRAWN without refund = discarded by a supervisor (C-01): nothing to link, the sale is free.
+      if(op.kind==='PAID_REFUND'&&!op.refundId&&op.phase!=='WITHDRAWN') {
         projected.issues=[...new Set([...projected.issues,'CANCELLATION_REFUND_LINK_PENDING'])]
         projected.verified=false;projected.canRequest=false
       }
@@ -100,6 +101,9 @@ export class ManageSaleCancellationUseCase {
       assertCancellation(existing.kind==='PAID_REFUND' && existing.saleReference===saleReference &&
         existing.requestHash===requestHash && existing.requestedBy===this.actor.id,
         'CANCELLATION_IDEMPOTENCY_CONFLICT','Solicitud diferente con la misma clave')
+      // A supervisor discarded it without any refund: replaying the old key must not pay now.
+      assertCancellation(!(existing.phase==='WITHDRAWN' && !existing.refundId),
+        'CANCELLATION_OPERATION_DISCARDED','Esta cancelación fue descartada por un supervisor. Inicia una nueva.')
       op=existing
     } else {
       const snapshot=await this.repo.inspectSale(saleReference)
@@ -140,10 +144,7 @@ export class ManageSaleCancellationUseCase {
     try {
       const paymentKind=(await this.repo.inspectSale(saleReference)).payments
         .find(x=>x.direction==='COLLECTION'&&x.status==='CONFIRMED')?.kind
-      await this.operations.attachRefund(op.id,refund.id,
-        refund.status==='COMPLETED'?(paymentKind==='CASH'?'RECORDED_CASH':'OPERATOR_CONFIRMED')
-          :refund.status==='PENDING_EXTERNAL'?'PENDING_EXTERNAL':'WITHDRAWN',
-        this.actor.id)
+      await this.operations.attachRefund(op.id,refund.id,phaseAfterRefund(refund.status,paymentKind),this.actor.id)
     } catch(error) {
       // Money may already be committed. Do NOT throw away the receipt or initiate another payout.
       return this.afterCommit(refund,'CANCELLATION_OPERATION_LINK_FAILED')

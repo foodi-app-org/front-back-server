@@ -128,6 +128,7 @@ class SqlRefundUnit implements RefundWork {
       ...refund, confirmationKey: null, confirmationHash: null, cancelKey: null, cancelHash: null
     })
     for (const item of items) await insert(this.tx, 'sale_refund_items', item as unknown as Record<string, unknown>)
+    this.tx.markCashChanged?.('SALES')
   }
   async loadDecision(refundId: string) {
     return find<{status:SaleRefund['status'];confirmationKey:string|null;confirmationHash:string|null;cancelKey:string|null;cancelHash:string|null}>(
@@ -138,12 +139,14 @@ class SqlRefundUnit implements RefundWork {
       "confirmedBy"=:confirmedBy,"confirmedAt"=:confirmedAt,"externalReference"=:externalReference,
       "confirmationKey"=:confirmationKey,"confirmationHash"=:confirmationHash
       WHERE "id"=:id AND "idStore"=:store`, { ...info, id: refundId, store: this.store })
+    this.tx.markCashChanged?.('SALES')
   }
   async markCancelled(refundId:string,info:{cancelledBy:string;cancelledAt:string;cancelReason:string;cancelKey:string;cancelHash:string}):Promise<void>{
     await this.tx.exec(`UPDATE ${this.tx.table('sale_refunds')} SET "status"='CANCELLED',
       "cancelledBy"=:cancelledBy,"cancelledAt"=:cancelledAt,"cancelReason"=:cancelReason,
       "cancelKey"=:cancelKey,"cancelHash"=:cancelHash WHERE "id"=:id AND "idStore"=:store`,
     { ...info, id: refundId, store: this.store })
+    this.tx.markCashChanged?.('SALES')
   }
 
   private async insertPayment(refund: SaleRefund, original: RefundOriginalPayment, actorId: string,

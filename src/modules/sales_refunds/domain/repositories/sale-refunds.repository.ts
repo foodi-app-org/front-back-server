@@ -1,4 +1,4 @@
-import type { SaleRefund, SaleRefundItem, RefundStatus, RefundDisposition } from '../refund.entity'
+import type { SaleRefund, SaleRefundItem, RefundStatus } from '../refund.entity'
 
 export interface SoldRefundLine {
   lineId: string

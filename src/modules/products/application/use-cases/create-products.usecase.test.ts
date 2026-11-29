@@ -1,6 +1,7 @@
 import { CategoryProductRepository } from '../../../category_products/domain/repositories/category_products.repository'
 import { Product } from '../../domain/entities/products.entity'
 import { ProductRepository } from '../../domain/repositories/products.repository'
+import { DuplicateBarcodeError } from '../../domain/errors/duplicate-barcode.error'
 import { CreateProductTypeUseCase } from './create-products.usecase'
 
 describe('CreateProductTypeUseCase - unicidad de barcode por tienda', () => {
@@ -66,7 +67,7 @@ describe('CreateProductTypeUseCase - unicidad de barcode por tienda', () => {
     } as any)
 
     expect(result?.success).toBe(false)
-    expect(result?.message).toMatch(/already exists/i)
+    expect(result?.message).toMatch(/ya existe un producto con este código de barras/i)
     expect(productRepo.create).not.toHaveBeenCalled()
   })
 
@@ -88,5 +89,21 @@ describe('CreateProductTypeUseCase - unicidad de barcode por tienda', () => {
     // El producto creado tiene un EAN-13 autogenerado (prefijo 2, 13 dígitos).
     const created = result?.data
     expect(created?.ProBarCode).toMatch(/^2\d{12}$/)
+  })
+
+  it('carrera: si el índice único rechaza el insert, responde con mensaje de negocio', async () => {
+    productRepo.findAnyByProBarCode.mockResolvedValue(null)
+    productRepo.create.mockRejectedValue(new DuplicateBarcodeError())
+
+    const result = await useCase.execute({
+      pName: 'Duplicado concurrente',
+      idStore: 'storeA',
+      carProId: 'c1',
+      ProBarCode: '7700000000007'
+    } as any)
+
+    expect(result?.success).toBe(false)
+    expect(result?.data).toBeNull()
+    expect(result?.message).toMatch(/ya existe un producto con este código de barras/i)
   })
 })

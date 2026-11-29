@@ -33,6 +33,7 @@ import { registerSubscribersFromModules } from '@shared/infrastructure/event-bus
 import { runPublicMigrations } from '@shared/infrastructure/db/sequelize/migrations/umzug.config'
 import connect from '@shared/infrastructure/db/sequelize/sequelize.connect'
 import { bootstrapReportWorker } from '@modules/reports/main/report-worker.bootstrap'
+import { bootstrapCancellationRecovery } from '@modules/sales_cancellations/main/cancellation-recovery.bootstrap'
 
 const FLAG_PATH = path.join(__dirname, '.url_opened')
 
@@ -120,6 +121,8 @@ const server = new ApolloServer({
   // Start the report export worker (local DB-backed job queue) and recover any
   // jobs interrupted by a previous shutdown. Non-blocking: failures are logged.
   void bootstrapReportWorker(pubsub)
+  // Recover paid cancellations stuck between "prepared" and "refund linked".
+  bootstrapCancellationRecovery()
   await server.start()
   // 🌐 CORS
   const allowedOrigins = new Set([
@@ -388,7 +391,7 @@ const server = new ApolloServer({
       fs.writeFileSync(FLAG_PATH, true.toString(), 'utf8');
       console.log('🌐 Abriendo sandbox Apollo por primera vez...')
 
-      import('node:child_process').then(({ exec }) => {
+      void import('node:child_process').then(({ exec }) => {
         exec(`start ${config.GRAPHQL_ENDPOINT}`)
 
       });
@@ -396,4 +399,10 @@ const server = new ApolloServer({
       console.log('ℹ️ Sandbox ya fue abierto previamente. No se abre otra vez.');
     }
   });
-})()
+})().catch((error) => {
+  // Bootstrap failed (DB, migrations, port): exit so the desktop shell or the
+  // process manager can report it, instead of a half-started server.
+  console.error('❌ No se pudo iniciar el servidor:', error)
+  cleanup()
+  process.exit(1)
+})

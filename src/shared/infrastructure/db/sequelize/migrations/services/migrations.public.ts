@@ -2,7 +2,7 @@ import { ConsoleLogger } from '../../../../logger/console.logger'
 import { MigrationFolder, MigrationType } from '../umzug.config'
 import { SequelizeMigrationService } from './SequelizeMigrationService'
 
-(async () => {
+void (async () => {
     // Initialize the logger
     const logger = new ConsoleLogger()
     const migrationService = new SequelizeMigrationService()

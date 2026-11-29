@@ -134,6 +134,7 @@
     "migration:down": "npx sequelize-cli db:migrate:undo",
     "lint": "eslint . --ext .ts",
     "lint:fix": "eslint . --ext .ts --fix",
+    "lint:promises": "eslint -c eslint.promises.config.mjs src",
     "migrate": "npx sequelize-cli db:migrate",
     "start": "node -r tsconfig-paths/register build/server.js",
     "build:pkg": "pkg . --out-path dist",

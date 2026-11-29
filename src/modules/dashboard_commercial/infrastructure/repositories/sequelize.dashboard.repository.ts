@@ -10,6 +10,10 @@ import { SHOPPING_CART_MODEL } from '../../../shopping/infrastructure/db/sequeli
 import { STATUS_ORDER_MODEL } from '../../../status_order/infrastructure/db/sequelize/models/sequelize-status_orders.model'
 import { ORDER_STATUS_TYPE_MODEL } from '../../../status_order_types/infrastructure/db/sequelize/models/sequelize-status_orders_types.model'
 import { MigrationFolder } from '../../../../shared/infrastructure/db/sequelize/migrations/umzug.config'
+import { removeTenantPrefix } from '../../../../shared/utils/tenant.utils'
+import { GetSalesIndicatorsUseCase } from '../../../sales/application/use-cases/get-sales-indicators.usecase'
+import type { SalesIndicators } from '../../../sales/domain/sales-indicators'
+import { SequelizeSalesFactsRepository } from '../../../sales/infrastructure/repositories/sequelize-sales-facts.repository'
 import { models } from '../../../../shared/infrastructure/db/sequelize/orm/models'
 import {
   enumerateBuckets,
@@ -273,37 +277,6 @@ implements IDashboardCommercialRepository {
     return [...sales, ...refunds]
   }
 
-  /**
-   * Gross sales, refunds and net revenue of a set of revenue events.
-   * Refunds never count as orders.
-   */
-  private sumOrders(
-    rows: OrderRow[]
-  ): { revenue: number; grossRevenue: number; refunds: number; orders: number } {
-    let gross = 0
-    let refunds = 0
-    let orders = 0
-
-    for (const row of rows) {
-      const value = Number(row.total ?? 0)
-      if (!Number.isFinite(value)) continue
-
-      if (isRefund(row)) {
-        refunds += -value
-      } else {
-        gross += value
-        orders += 1
-      }
-    }
-
-    return {
-      revenue: roundMoney(gross - refunds),
-      grossRevenue: roundMoney(gross),
-      refunds: roundMoney(refunds),
-      orders
-    }
-  }
-
   /** Counts active catalog products as of now (no temporal dimension). */
   private async countCatalogProducts(): Promise<number> {
     const sequelize = this.getSequelize()
@@ -436,6 +409,16 @@ implements IDashboardCommercialRepository {
     }
   }
 
+  /** Totals come from the sales-indicators engine (single source of truth). */
+  private indicators (startAt: string, endAt: string): Promise<SalesIndicators> {
+    return new GetSalesIndicatorsUseCase(new SequelizeSalesFactsRepository(removeTenantPrefix(this.tenant)))
+      .execute({ startAt, endAt }, 'NOW')
+  }
+
+  private static cop (minor: bigint): number {
+    return Number(minor) / 100
+  }
+
   async getSummary(
     filter: DashboardFilter
   ): Promise<DashboardSummary> {
@@ -446,7 +429,8 @@ implements IDashboardCommercialRepository {
 
     const [
       currentOrders,
-      previousOrders,
+      current,
+      prev,
       catalogProducts,
       activeClients
     ] = await Promise.all([
@@ -454,16 +438,12 @@ implements IDashboardCommercialRepository {
         filter.startAt,
         filter.endAt
       ),
-      this.loadRevenueEvents(
-        previous.startAt,
-        previous.endAt
-      ),
+      this.indicators(filter.startAt, filter.endAt),
+      this.indicators(previous.startAt, previous.endAt),
       this.countCatalogProducts(),
       this.countClients()
     ])
-
-    const current = this.sumOrders(currentOrders)
-    const prev = this.sumOrders(previousOrders)
+    const cop = SequelizeDashboardCommercialRepository.cop
 
     const { points } = this.bucketTrend(
       currentOrders,
@@ -472,23 +452,38 @@ implements IDashboardCommercialRepository {
 
     return {
       revenue: buildKpiMetric(
-        current.revenue,
-        prev.revenue
+        cop(current.netSalesAmountMinor),
+        cop(prev.netSalesAmountMinor)
       ),
 
       grossRevenue: buildKpiMetric(
-        current.grossRevenue,
-        prev.grossRevenue
+        cop(current.grossSalesAmountMinor),
+        cop(prev.grossSalesAmountMinor)
       ),
 
       refunds: buildKpiMetric(
-        current.refunds,
-        prev.refunds
+        cop(current.refundAmountMinor),
+        cop(prev.refundAmountMinor)
       ),
 
       orders: buildKpiMetric(
-        current.orders,
-        prev.orders
+        current.effectiveSalesCount,
+        prev.effectiveSalesCount
+      ),
+
+      grossOrders: buildKpiMetric(
+        current.grossSalesCount,
+        prev.grossSalesCount
+      ),
+
+      fullyRefundedOrders: buildKpiMetric(
+        current.fullyRefundedSalesCount,
+        prev.fullyRefundedSalesCount
+      ),
+
+      averageTicket: buildKpiMetric(
+        cop(current.averageTicketMinor),
+        cop(prev.averageTicketMinor)
       ),
 
       products: buildKpiMetric(
@@ -530,15 +525,16 @@ implements IDashboardCommercialRepository {
       granularity
     } = this.bucketTrend(orders, filter)
 
-    const totals = this.sumOrders(orders)
+    const totals = await this.indicators(filter.startAt, filter.endAt)
+    const cop = SequelizeDashboardCommercialRepository.cop
 
     return {
       granularity,
       points,
-      totalRevenue: totals.revenue,
-      totalGrossRevenue: totals.grossRevenue,
-      totalRefunds: totals.refunds,
-      totalOrders: totals.orders
+      totalRevenue: cop(totals.netSalesAmountMinor),
+      totalGrossRevenue: cop(totals.grossSalesAmountMinor),
+      totalRefunds: cop(totals.refundAmountMinor),
+      totalOrders: totals.effectiveSalesCount
     }
   }
 

@@ -195,12 +195,15 @@ describe('Contabilidad de partida doble — integración SQLite', () => {
       .rejects.toMatchObject({ parent: { message: expect.stringMatching(/JOURNAL_IMMUTABLE/) } })
   })
 
-  it('el menú del comercio incluye Contabilidad junto a las demás opciones de finanzas', async () => {
+  it('el menú del comercio incluye Contabilidad dentro de Caja y contabilidad', async () => {
     const { SUB_MODULES_MODEL } = require('../../modules/infrastructure/db/sequelize/models/sequelize-sub-modules.model')
+    const { MODULES_MODEL } = require('../../modules/infrastructure/db/sequelize/models/sequelize-modules.model')
     const rows = await sandbox.db.connect().query(
-      `SELECT "smName" FROM "${sandbox.db.tenant}.${SUB_MODULES_MODEL}" WHERE "smPath" LIKE 'finance/%' ORDER BY "smPriority"`,
+      `SELECT s."smName" FROM "${sandbox.db.tenant}.${SUB_MODULES_MODEL}" s
+       JOIN "${sandbox.db.tenant}.${MODULES_MODEL}" m ON m."mId" = s."mId"
+       WHERE m."mName" = 'Caja y contabilidad' ORDER BY s."smPriority"`,
       { type: 'SELECT' })
-    expect(rows.map((r: { smName: string }) => r.smName)).toEqual(['Gestión de cajas', 'Reembolsos', 'Contabilidad'])
+    expect(rows.map((r: { smName: string }) => r.smName)).toEqual(['Cajas', 'Contabilidad'])
   })
 
   it('el libro mayor de Caja termina en el mismo saldo que el balance', async () => {

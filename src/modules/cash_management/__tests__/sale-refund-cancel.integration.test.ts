@@ -150,14 +150,17 @@ describe('Venta, devolución y cancelación — integración SQLite', () => {
     expect(summary.grossRevenue.value).toBe(50000)
     expect(summary.refunds.value).toBe(40000)
     expect(summary.revenue.value).toBe(10000)
-    expect(summary.orders.value).toBe(2)
+    // SALE-2 was cancelled in full: one effective sale out of two concluded.
+    expect(summary.orders.value).toBe(1)
+    expect(summary.grossOrders.value).toBe(2)
+    expect(summary.fullyRefundedOrders.value).toBe(1)
 
     // Net revenue equals the cash that stayed in the drawer.
     const drawerGain = (Number(await balance()) - 10000000) / 100
     expect(summary.revenue.value).toBe(drawerGain)
 
     const trend = await dashboard.getSalesTrend(filter)
-    expect(trend).toMatchObject({ totalRevenue: 10000, totalGrossRevenue: 50000, totalRefunds: 40000, totalOrders: 2 })
+    expect(trend).toMatchObject({ totalRevenue: 10000, totalGrossRevenue: 50000, totalRefunds: 40000, totalOrders: 1 })
   })
 
   it('una devolución cuenta en el periodo en que se confirmó, también dentro del mismo día', async () => {

@@ -70,12 +70,30 @@ export class SequelizeStockRepository implements IStockMovementRepository {
 
       const currentStock = Number(row.get('stock') ?? 0)
       const prevStock = Number(row.get('previousStock') ?? 0)
+      const wasManaged = Boolean(row.get('manageStock'))
 
       const patch = manageStock
         ? { manageStock: true, stock: currentStock || prevStock || 0 }
         : { manageStock: false, stock: 0, previousStock: currentStock }
 
       await row.update(patch, { transaction })
+
+      // Kardex: the toggle moves units in or out of managed inventory. Only
+      // RESTOCK rows feed refund reconciliation, so ADJUST is safe here and
+      // shows up as "Ajuste" in the stock chart and reports.
+      const delta = Number(patch.stock) - currentStock
+      if (wasManaged !== manageStock || delta !== 0) {
+        await this.createStockHistory({
+          pId,
+          delta,
+          type: 'ADJUST',
+          meta: {
+            reason: manageStock ? 'manage-stock-enabled' : 'manage-stock-disabled',
+            previous: currentStock,
+            target: Number(patch.stock)
+          }
+        }, transaction)
+      }
       return row
     })
     if (!product) return null

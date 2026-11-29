@@ -58,3 +58,12 @@ export function requestFingerprint(input: CancelSaleInput, actorId: string): str
     lineDispositions: canonicalLineDispositions(input.lineDispositions)
   })).digest('hex')
 }
+
+/** Phase an operation reaches once its refund exists, derived from the refund and the collected payment kind. */
+export function phaseAfterRefund(refundStatus: string, paymentKind: string | null | undefined): CancellationOperationPhase {
+  if (refundStatus === 'COMPLETED') return paymentKind === 'CASH' ? 'RECORDED_CASH' : 'OPERATOR_CONFIRMED'
+  return refundStatus === 'PENDING_EXTERNAL' ? 'PENDING_EXTERNAL' : 'WITHDRAWN'
+}
+
+/** Phases in which a paid cancellation may be stuck between "operation prepared" and "refund linked". */
+export const RECOVERABLE_PHASES: readonly CancellationOperationPhase[] = ['PREPARED', 'RECOVERY_REQUIRED']

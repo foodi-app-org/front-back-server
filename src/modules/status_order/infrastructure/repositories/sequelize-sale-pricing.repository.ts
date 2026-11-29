@@ -1,4 +1,4 @@
-import { Op, type Transaction } from 'sequelize'
+import { literal, Op, type Transaction } from 'sequelize'
 import { models } from '@shared/infrastructure/db/sequelize/orm/models'
 import { getTenantName } from '@shared/utils/tenant.utils'
 import { StateProduct } from '@modules/products/domain/entities/products.entity'
@@ -13,6 +13,17 @@ type Selection = { exPid?: unknown; quantity?: unknown }
 export class SequelizeSalePricingRepository {
   private readonly tenant: string
   constructor(idStore: string) { this.tenant = getTenantName(idStore) }
+
+  /**
+   * Portable row lock, same mechanism as refunds: a no-op UPDATE takes the write lock on
+   * Postgres and makes SQLite start the transaction as a writer. Call with sorted ids.
+   */
+  async lockProducts(pIds: readonly string[], transaction: Transaction): Promise<void> {
+    for (const pId of pIds) {
+      await models.Product.schema(this.tenant).update({ stock: literal('"stock"') } as never,
+        { where: { pId }, transaction, silent: true, hooks: false, validate: false })
+    }
+  }
 
   async getProduct(pId: string, transaction: Transaction): Promise<{ unitPrice: number }> {
     const row = await models.Product.schema(this.tenant).findOne({

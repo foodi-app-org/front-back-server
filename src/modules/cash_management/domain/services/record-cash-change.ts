@@ -7,7 +7,8 @@ export function cashMutationTopics(table:string, operation:'insert'|'update', ro
   case 'cash_registers': case 'payment_methods': return ['CATALOG']
   case 'cash_sessions': return operation==='update' && Object.keys(row).every(k=>BALANCE_ONLY.has(k))?['REPORTS']:['SESSION','REPORTS']
   case 'cash_movements': case 'cash_counts': case 'cash_count_details': return ['REPORTS']
-  case 'sale_payments': return ['PAYMENTS','REPORTS']
+  case 'sale_payments': return ['PAYMENTS','REPORTS','SALES']
+  case 'sale_refunds': case 'sale_refund_items': return ['SALES']
   default:return []
  }
 }

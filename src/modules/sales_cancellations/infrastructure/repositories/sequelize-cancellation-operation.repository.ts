@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { CashRepository, TransactionPort } from '@modules/cash_management/domain/repositories/cash.repository'
 import { SequelizeCashRepository } from '@modules/cash_management/infrastructure/repositories/sequelize-cash.repository'
 import { assertCancellation } from '../../domain/cancellation.policy'
+import { RECOVERABLE_PHASES } from '../../domain/cancellation-operation'
 import type { CancellationOperation, CancellationOperationPhase, NewCancellationOperation } from '../../domain/cancellation-operation'
 import type { CancellationOperationRepository } from '../../domain/repositories/cancellation-operation.repository'
 
@@ -41,11 +42,61 @@ export class SequelizeCancellationOperationRepository implements CancellationOpe
       WHERE "idStore"=:store AND "idempotencyKey"=:key LIMIT 2`,
       {store:this.storeId,key}))[0]??null)
   }
+  async byId(operationId: string): Promise<CancellationOperation | null> {
+    return this.read(async tx => safeRows(await tx.query<CancellationOperation>(`
+      SELECT * FROM ${tx.table('sale_cancellation_operations')}
+      WHERE "idStore"=:store AND "id"=:operationId LIMIT 2`,
+      {store:this.storeId,operationId}))[0]??null)
+  }
+  async stalePrepared(before: string, limit: number): Promise<CancellationOperation[]> {
+    return this.read(async tx => safeRows(await tx.query<CancellationOperation>(`
+      SELECT * FROM ${tx.table('sale_cancellation_operations')}
+      WHERE "idStore"=:store AND "kind"='PAID_REFUND' AND "phase"='PREPARED'
+        AND "refundId" IS NULL AND "updatedAt" < :before
+      ORDER BY "updatedAt","id" LIMIT :limit`,
+      {store:this.storeId,before,limit})))
+  }
+  async transitionIf(op:string, from:readonly CancellationOperationPhase[], to:CancellationOperationPhase,
+    actor:string, reason:string):Promise<boolean> {
+    return this.cash.transaction(async tx=>{
+      const rows=await tx.query<CancellationOperation>(`SELECT "phase" FROM ${tx.table('sale_cancellation_operations')}
+        WHERE "idStore"=:store AND "id"=:op LIMIT 2`,{store:this.storeId,op})
+      if(rows.length!==1 || !from.includes(rows[0].phase))return false
+      await tx.exec(`UPDATE ${tx.table('sale_cancellation_operations')} SET "phase"=:to,"updatedAt"=:when
+        WHERE "idStore"=:store AND "id"=:op AND "phase"=:current`,
+        {to,when:now(),store:this.storeId,op,current:rows[0].phase})
+      await this.event(tx,op,to,actor,reason)
+      return true
+    })
+  }
+  async discardWithoutRefund(op:string, actor:string, reason:string):Promise<boolean> {
+    return this.cash.transaction(async tx=>{
+      const rows=await tx.query<CancellationOperation>(`SELECT * FROM ${tx.table('sale_cancellation_operations')}
+        WHERE "idStore"=:store AND "id"=:op LIMIT 2`,{store:this.storeId,op})
+      assertCancellation(rows.length===1,'CANCELLATION_NOT_FOUND','Operación no encontrada')
+      const record=rows[0]
+      assertCancellation(record.kind==='PAID_REFUND' && record.refundId===null && RECOVERABLE_PHASES.includes(record.phase),
+        'CANCELLATION_NOT_RECOVERABLE','La cancelación no está atascada')
+      // Same row lock the refund engine takes before writing money: no refund can appear mid-check.
+      await tx.exec(`UPDATE ${tx.table('orders_statuses')} SET "updatedAt"="updatedAt"
+        WHERE "idStore"=:store AND "stPId"=:sale`, {store:this.storeId,sale:record.saleId})
+      const refunds=await tx.query<{id:string}>(`SELECT "id" FROM ${tx.table('sale_refunds')}
+        WHERE "idStore"=:store AND "idempotencyKey"=:key LIMIT 1`,{store:this.storeId,key:record.refundKey})
+      if(refunds.length)return false
+      await tx.exec(`UPDATE ${tx.table('sale_cancellation_operations')} SET "phase"='WITHDRAWN',"updatedAt"=:when
+        WHERE "idStore"=:store AND "id"=:op AND "refundId" IS NULL AND "phase"=:phase`,
+        {when:now(),store:this.storeId,op,phase:record.phase})
+      await this.event(tx,op,'WITHDRAWN',actor,reason)
+      return true
+    })
+  }
   private async event(tx:TransactionPort, id:string, phase:CancellationOperationPhase, actorId:string, reason:string) {
     await tx.exec(`INSERT INTO ${tx.table('sale_cancellation_events')}
       ("id","idStore","operationId","phase","actorId","reason","occurredAt")
       VALUES (:id,:store,:op,:phase,:actor,:reason,:when)`,
       {id:randomUUID(),store:this.storeId,op:id,phase,actor:actorId,reason,when:now()})
+    // Every phase change is financial activity: committed, then signalled.
+    tx.markCashChanged?.('SALES')
   }
   private async newRecord(tx:TransactionPort, input:NewCancellationOperation):Promise<CancellationOperation> {
     // The order row is the common pessimistic lock protecting concurrent requests for the same sale.

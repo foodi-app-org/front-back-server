@@ -1,6 +1,7 @@
 
 import { CategoryProductRepository } from '../../../category_products/domain/repositories/category_products.repository'
 import { IProduct, Product } from '../../domain/entities/products.entity'
+import { DUPLICATE_BARCODE_MESSAGE, DuplicateBarcodeError } from '../../domain/errors/duplicate-barcode.error'
 import { ProductRepository } from '../../domain/repositories/products.repository'
 import { generateUniqueEAN13Barcode } from '../../domain/services/barcode.service'
 
@@ -80,7 +81,7 @@ export class CreateProductTypeUseCase {
         if (existingProductByProBarCode) {
           return {
             success: false,
-            message: 'Product with this barcode already exists',
+            message: DUPLICATE_BARCODE_MESSAGE,
             data: existingProductByProBarCode
           }
         }
@@ -128,6 +129,10 @@ export class CreateProductTypeUseCase {
         data: created
       }
     } catch (error) {
+      // A concurrent request created the same barcode after our check.
+      if (error instanceof DuplicateBarcodeError) {
+        return { success: false, message: error.message, data: null }
+      }
       console.error(
         'CreateProductTypeUseCase.execute:',
         error
