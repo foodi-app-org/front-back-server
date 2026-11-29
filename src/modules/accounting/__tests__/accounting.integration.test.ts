@@ -195,6 +195,14 @@ describe('Contabilidad de partida doble — integración SQLite', () => {
       .rejects.toMatchObject({ parent: { message: expect.stringMatching(/JOURNAL_IMMUTABLE/) } })
   })
 
+  it('el menú del comercio incluye Contabilidad junto a las demás opciones de finanzas', async () => {
+    const { SUB_MODULES_MODEL } = require('../../modules/infrastructure/db/sequelize/models/sequelize-sub-modules.model')
+    const rows = await sandbox.db.connect().query(
+      `SELECT "smName" FROM "${sandbox.db.tenant}.${SUB_MODULES_MODEL}" WHERE "smPath" LIKE 'finance/%' ORDER BY "smPriority"`,
+      { type: 'SELECT' })
+    expect(rows.map((r: { smName: string }) => r.smName)).toEqual(['Gestión de cajas', 'Reembolsos', 'Contabilidad'])
+  })
+
   it('el libro mayor de Caja termina en el mismo saldo que el balance', async () => {
     const accounts = await read(tx => m.queries.listAccounts(tx, STORE))
     const cashAccount = accounts.find((a: { concepts: string[] }) => a.concepts.includes('COLLECTION_CASH'))
