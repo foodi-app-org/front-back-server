@@ -1,0 +1,117 @@
+import type { Transaction } from 'sequelize'
+
+import { AuthorizeSalePaymentUseCase } from '@modules/cash_management/application/use-cases/session-payment-policy.use-cases'
+import type { Actor } from '@modules/cash_management/application/use-cases/cash-operations'
+import { SequelizeCashRepository } from '@modules/cash_management/infrastructure/repositories/sequelize-cash.repository'
+import { SequelizeFinancialMethodReader } from '@modules/cash_management/infrastructure/repositories/sequelize-financial-method.reader'
+import { SequelizeSessionPaymentPolicyRepository } from '@modules/cash_management/infrastructure/repositories/sequelize-session-payment-policy.repository'
+import { ClientServicesTenantFactory } from '@modules/clients/main/factories/roles-services.factory'
+import { validateQuote } from '@modules/delivery/infrastructure/validators/delivery.validator'
+import { DeliveryServicesTenantFactory } from '@modules/delivery/main/factories/delivery-services.factory'
+import { ExtraStockServicesTenantFactory } from '@modules/product_extra/infrastructure/inventory/extra-stock.factory'
+import { ProductExtraServicesTenantFactory } from '@modules/product_extra/main/factories/product-extra-services.factory'
+import { ProductOptionalServicesTenantFactory } from '@modules/product_optional_extra/main/factories/product-optional-extra-services.factory'
+import { ShoppingServicesTenantFactory } from '@modules/shopping/infrastructure/services'
+import { StatusOrderTypesServicesTenantFactory } from '@modules/status_order_types/main/factories/status_order_types.factory'
+import { StockServicesTenantFactory } from '@modules/stock/main/factories/stock.factory'
+import { StoreServicesPublic } from '@modules/store/infrastructure/services'
+import { StatusTypeOrder } from '@shared/constants/statusTypeOrder'
+import connect from '@shared/infrastructure/db/sequelize/sequelize.connect'
+import type { PubSub } from 'graphql-subscriptions'
+
+import type { RegisterSaleCommand, RegisterSaleDeps, SalePaymentPort } from '../../application/register-sale/register-sale.ports'
+import { RegisterSaleUseCase } from '../../application/register-sale/register-sale.usecase'
+import { SalePaymentRegistration } from '../../application/sale-payment-registration'
+import { StatusOrderServicesTenantFactory } from '../../infrastructure/services'
+import { SequelizeSalePricingRepository } from '../../infrastructure/repositories/sequelize-sale-pricing.repository'
+import { shoppingCartItemSchema, statusOrderSchema } from '../../infrastructure/validators'
+
+type Details = Array<{ message: string; path: Array<string | number>; type: string; context?: unknown }>
+const toDetails = (details: Details) => details.map(({ message, path, type, context }) => ({ message, path, type, context }))
+const asTx = (tx: unknown) => tx as Transaction
+
+/**
+ * Composition root for a POS sale: wires the existing Sequelize services into the
+ * RegisterSaleUseCase ports. One connection, one managed transaction per sale.
+ */
+export function RegisterSaleFactory (options: {
+  idStore: string
+  financialEnabled: boolean
+  /** Resolves the authorized cashier; only called for cash-managed stores. */
+  cashActor: () => Actor
+  command: RegisterSaleCommand
+  publish: (order: { id: string; idStore: string; pCodeRef: string }) => Promise<void>
+  pubsub?: PubSub
+}): RegisterSaleUseCase {
+  const { idStore } = options
+  const db = connect()
+  const orders = StatusOrderServicesTenantFactory(idStore)
+  const pricing = new SequelizeSalePricingRepository(idStore)
+  const shopping = ShoppingServicesTenantFactory(idStore)
+  const extras = ProductExtraServicesTenantFactory(idStore)
+  const optionals = ProductOptionalServicesTenantFactory(idStore)
+  const extraStock = ExtraStockServicesTenantFactory(idStore, options.pubsub as never)
+  const parentStock = StockServicesTenantFactory(idStore, options.pubsub as never)
+  const delivery = DeliveryServicesTenantFactory(idStore)
+
+  const deps: RegisterSaleDeps = {
+    storeId: idStore,
+    financialEnabled: options.financialEnabled,
+    createPayment: () => {
+      const actor = options.cashActor()
+      const cashRepository = new SequelizeCashRepository(idStore, db)
+      const authorizer = new AuthorizeSalePaymentUseCase(
+        new SequelizeSessionPaymentPolicyRepository(idStore, cashRepository),
+        new SequelizeFinancialMethodReader(idStore, cashRepository)
+      )
+
+      return new SalePaymentRegistration(cashRepository, actor, options.command, authorizer) as unknown as SalePaymentPort
+    },
+    runInTransaction: work => db.transaction(tx => work(tx)),
+    storeExists: async () => Boolean(await StoreServicesPublic.findById.execute(idStore)),
+    orders: {
+      findByReference: ref => orders.getOneByCodeRef.execute(ref) as never,
+      create: (sale, tx) => orders.create.execute(sale as never, asTx(tx)) as never
+    },
+    lookups: {
+      concludedStatusId: async () => (await StatusOrderTypesServicesTenantFactory(idStore).findByName.execute(StatusTypeOrder.CONCLUDES))?.idStatus,
+      defaultClientId: async () => (await ClientServicesTenantFactory(idStore).findById.execute(idStore))?.data?.cliId
+    },
+    catalog: {
+      lockProducts: (pIds, tx) => pricing.lockProducts(pIds, asTx(tx)),
+      getProduct: (pId, tx) => pricing.getProduct(pId, asTx(tx)),
+      getExtras: (pId, selections, tx) => pricing.getExtras(pId, selections, asTx(tx)),
+      readSoldRows: (cartRef, pCodeRef, tx) => pricing.readSoldRows(cartRef, pCodeRef, asTx(tx))
+    },
+    stock: {
+      decrementProduct: async (pId, quantity, tx) => { await parentStock.decrement(pId, quantity, idStore, asTx(tx)) },
+      decrementExtra: async (exPid, quantity, tx) => { await extraStock.decrement(exPid, quantity, idStore, asTx(tx)) }
+    },
+    cart: {
+      createLine: (line, tx) => shopping.create.execute(line as never, asTx(tx)) as never,
+      createSoldExtras: (rows, tx) => extras.bulkCreateExtraSold.execute(rows as never, asTx(tx)) as never,
+      createSoldOptionals: (rows, tx) => optionals.bulkCreateProductOptionalAndSubOptional.execute(rows as never, asTx(tx)) as never
+    },
+    delivery: {
+      validateQuote: raw => validateQuote(raw as never) as never,
+      quote: (input, tx) => delivery.quote.execute(input as never, asTx(tx)) as never,
+      record: async (input, tx) => { await delivery.record.execute(input as never, asTx(tx)) },
+      getSaleDelivery: (ref, tx) => delivery.getSaleDelivery.execute(ref, asTx(tx)) as never
+    },
+    validation: {
+      line: (item, userId) => {
+        const { error } = shoppingCartItemSchema.validate({ ProPrice: 0, id: userId, ...item }, { abortEarly: false })
+
+        return error ? toDetails(error.details as Details) : null
+      },
+      header: sale => {
+        const { error, value } = statusOrderSchema.validate(sale, { abortEarly: false })
+
+        return { errors: error ? toDetails(error.details as Details) : null, value }
+      }
+    },
+    publishSale: options.publish
+  }
+
+  return new RegisterSaleUseCase(deps)
+}

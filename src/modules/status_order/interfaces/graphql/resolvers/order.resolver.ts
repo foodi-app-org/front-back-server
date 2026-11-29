@@ -1,30 +1,15 @@
 import { DeliveryServicesTenantFactory } from '@modules/delivery/main/factories/delivery-services.factory'
 import { validateQuote } from '@modules/delivery/infrastructure/validators/delivery.validator'
-import { displayMinor } from '@modules/delivery/domain/services/delivery-money'
 import { DeliveryError } from '@modules/delivery/domain/services/delivery-error'
-import { Channel } from '../../../../../shared/constants/channel'
-import { PickUpMethod } from '../../../../../shared/constants/typePickUp'
-import connect from '../../../../../shared/infrastructure/db/sequelize/sequelize.connect'
 import type { GraphQLContext } from '../../../../../shared/types/context'
-import { ShoppingServicesTenantFactory } from '../../../../shopping/infrastructure/services'
 import { StoreServicesPublic } from '../../../../store/infrastructure/services'
 import { UserServices } from '../../../../user/main/factories/user-services.factory'
 import { StatusOrderServicesTenantFactory } from '../../../infrastructure/services'
-import { normalizeSellableExtras } from '../../../application/order-total'
-import { calculateSalePricing, assertSoldRows, verifySalePricing, type PricingRow } from '../../../application/sale-pricing'
-import { assertSaleHeader, assertDiscountHeader, assertSameMoney, positiveQuantity } from '../../../application/sale-pricing-policy'
-import { SequelizeSalePricingRepository } from '../../../infrastructure/repositories/sequelize-sale-pricing.repository'
-import { shoppingCartItemSchema, statusOrderSchema } from '../../../infrastructure/validators'
-import { StateShoppingCart, type RegisterSalesStoreInput } from '../inputs'
+import type { RegisterSaleCommand } from '../../../application/register-sale/register-sale.ports'
+import { RegisterSaleFactory } from '../../../main/factories/register-sale.factory'
+import type { RegisterSalesStoreInput } from '../inputs'
 import type { PubSub } from 'graphql-subscriptions'
-import { ProductExtraServicesTenantFactory } from '../../../../product_extra/main/factories/product-extra-services.factory'
-import { ExtraStockServicesTenantFactory } from '../../../../product_extra/infrastructure/inventory/extra-stock.factory'
-import { StockServicesTenantFactory } from '../../../../stock/main/factories/stock.factory'
-import { InsufficientStockError, StockValidationError } from '../../../../stock/domain/errors/errors'
-import { ProductOptionalServicesTenantFactory } from '../../../../product_optional_extra/main/factories/product-optional-extra-services.factory'
-import { v4 as uuidv4 } from 'uuid'
 import { StatusOrderTypesServicesTenantFactory } from '@modules/status_order_types/main/factories/status_order_types.factory'
-import { StatusTypeOrder } from '@shared/constants/statusTypeOrder'
 import { ClientServicesTenantFactory } from '@modules/clients/main/factories/roles-services.factory'
 import { ShoppingCartServicesTenantFactory } from '@modules/shopping/main/factories/shopping.factories'
 import { StoreServicesTenantFactory } from '@modules/store/main/factories/store-services.factory'
@@ -38,12 +23,8 @@ import { SocketEvents } from '@shared/constants/socket-events'
 import { ContextValidator } from '@shared/utils/context-validator'
 import { authorizedCash, cashEnabled } from '@modules/cash_management/infrastructure/validators/cash-access'
 import { CashError, requireRule } from '@modules/cash_management/domain/services/cash-money'
-import { AccountingError } from '@modules/accounting/domain/journal'
 import { SequelizeCashRepository } from '@modules/cash_management/infrastructure/repositories/sequelize-cash.repository'
-import { SequelizeSessionPaymentPolicyRepository } from '@modules/cash_management/infrastructure/repositories/sequelize-session-payment-policy.repository'
-import { SequelizeFinancialMethodReader } from '@modules/cash_management/infrastructure/repositories/sequelize-financial-method.reader'
-import { AuthorizeSalePaymentUseCase } from '@modules/cash_management/application/use-cases/session-payment-policy.use-cases'
-import { SalePaymentRegistration, type FinancialSaleRequest } from '../../../application/sale-payment-registration'
+import type { FinancialSaleRequest } from '../../../application/sale-payment-registration'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { GetRefundAccounting } from '@modules/sales_refunds/application/read-models/get-refund-accounting'
@@ -84,7 +65,6 @@ type FinancialRegisterSalesStoreInput = RegisterSalesStoreInput & FinancialSaleR
   expectedCheckoutTotal?: string | null
 }
 
-type SaleLineInput = RegisterSalesStoreInput['input'][number]
 type ShoppingServices = ReturnType<typeof ShoppingCartServicesTenantFactory>
 type CartLine = NonNullable<Awaited<ReturnType<ShoppingServices['getAllByRefCode']['execute']>>>[number]
 
@@ -128,39 +108,6 @@ const failure = (message: string, errors: unknown[] = []): SaleResult => ({
 const toGraphQLResponse = (result: SaleResult): Maybe<ResponseSalesStore> =>
   result as unknown as Maybe<ResponseSalesStore>
 
-const existingSale = (data: unknown): SaleResult => ({
-  success: true,
-  message: 'Sale already registered',
-  data,
-  errors: []
-})
-
-/** Lanzar este error dentro de la transacción garantiza el rollback. */
-class SaleAbort extends Error {
-  constructor(
-    readonly response: SaleResult,
-    readonly recheckIdempotency = false
-  ) {
-    super(response.message)
-    this.name = 'SaleAbort'
-  }
-}
-
-const isUniqueViolation = (error: unknown): boolean => {
-  const candidate = error as {
-    name?: string
-    code?: string
-    parent?: { code?: string }
-    original?: { code?: string }
-  } | null
-
-  return candidate?.name === 'SequelizeUniqueConstraintError' ||
-    candidate?.code === '23505' ||
-    candidate?.parent?.code === '23505' ||
-    candidate?.original?.code === '23505' ||
-    /unique constraint|duplicate key|already exists/i.test(errorMessage(error))
-}
-
 const mapShoppingCart = (cart: CartLine): CartLineWithProduct & {
   products: SoldProduct & {
     ExtProductFoodsAll?: SoldExtra[]
@@ -183,50 +130,6 @@ const mapShoppingCart = (cart: CartLine): CartLineWithProduct & {
       ExtProductFoodOptional: product?.dataOptional?.map(optional => ({ ...optional }))
     }
   }
-}
-
-const mapValidationErrors = (details: Array<{
-  message: string
-  path: Array<string | number>
-  type: string
-  context?: unknown
-}>) => details.map(({ message, path, type, context }) => ({
-  message,
-  path,
-  type,
-  context
-}))
-
-/** Valida todas las líneas antes de tomar locks de inventario. */
-const prepareLines = (items: SaleLineInput[], context: GraphQLContext) => {
-  return items.map(item => {
-    const selectedExtras = Array.isArray(item.dataExtra)
-      ? item.dataExtra.filter(extra => {
-        if (extra?.quantity == null || Number(extra.quantity) === 0) return false
-        positiveQuantity(extra.quantity, 'extra.quantity')
-        return true
-      })
-      : item.dataExtra
-    const normalizedItem = { ...item, dataExtra: selectedExtras }
-    const { error } = shoppingCartItemSchema.validate({
-      ProPrice: 0,
-      id: context.User?.id ?? null,
-      ...normalizedItem
-    }, { abortEarly: false })
-
-    if (error) {
-      throw new SaleAbort(failure('Validation error', mapValidationErrors(error.details)))
-    }
-
-    const quantity = positiveQuantity(item.cantProducts, `product ${item.pId}.quantity`)
-
-    return {
-      item,
-      quantity,
-      isFree: item.free === true,
-      sellableExtras: normalizeSellableExtras(selectedExtras, quantity)
-    }
-  })
 }
 
 const publishSale = async (
@@ -552,373 +455,41 @@ export const orderResolvers = {
         }
       }
 
-      // Se conserva el fallback legado. El tenant de sesión tiene prioridad.
-      const validator = new ContextValidator(context)
-      const idStore = validator.validateUserSession()
+      // The session tenant is the only source of the store id.
+      const idStore = new ContextValidator(context).validateUserSession()
       if (!idStore) return toGraphQLResponse(failure('Store not found'))
 
-      const orderServices = StatusOrderServicesTenantFactory(idStore)
       const financialEnabled = cashEnabled(idStore)
-      let paymentRegistration: SalePaymentRegistration | null = null
-      let creatingHeader = false
-
-      // A historical or conflicting reference must not unlock the POS attempt.
-      const verifyReplay = async (): Promise<SaleResult | null> => {
-        if (!paymentRegistration) return null
-        const identity = await paymentRegistration.findVerifiedReplay()
-        if (!identity) return null
-        const previous = await orderServices.getOneByCodeRef.execute(args.pCodeRef)
-        requireRule(previous?.success && previous.data && previous.data.stPId === identity.stPId &&
-          previous.data.idStore === idStore && previous.data.pCodeRef === args.pCodeRef,
-          'IDEMPOTENCY_CONFLICT', 'La venta y su evidencia no coinciden')
-        return existingSale(previous.data)
-      }
-
-      try {
-        const storeExists = await StoreServicesPublic.findById.execute(idStore)
-        if (!storeExists) return toGraphQLResponse(failure('Store not found'))
-
-        if (!Array.isArray(args.input) || args.input.length === 0) {
-          return toGraphQLResponse(failure('No products to add'))
-        }
-        if (typeof args.pCodeRef !== 'string' || !args.pCodeRef.trim()) {
-          return toGraphQLResponse(failure('Code sale reference is required'))
-        }
-
-        if (typeof args.shoppingCartRefCode !== 'string' || !args.shoppingCartRefCode.trim()) {
-          return toGraphQLResponse(failure('Shopping cart reference is required'))
-        }
-
-        const db = connect()
-        if (financialEnabled) {
+      const sale = RegisterSaleFactory({
+        idStore,
+        financialEnabled,
+        command: args as unknown as RegisterSaleCommand,
+        pubsub: context.pubsub,
+        cashActor: () => {
           const actor = authorizedCash(context, 'collect')
           requireRule(actor.storeId === idStore, 'FORBIDDEN', 'Comercio inválido')
-          // Composition root: one repository/connection, one shared transaction.
-          const cashRepository = new SequelizeCashRepository(idStore, db)
-          const paymentAuthorizer = new AuthorizeSalePaymentUseCase(
-            new SequelizeSessionPaymentPolicyRepository(idStore, cashRepository),
-            new SequelizeFinancialMethodReader(idStore, cashRepository)
-          )
-          paymentRegistration = new SalePaymentRegistration(
-            cashRepository,
-            actor,
-            args,
-            paymentAuthorizer
-          )
-          const replay = await verifyReplay()
-          if (replay) return toGraphQLResponse(replay)
-        } else {
-          // Never ignore a financial request, even when a store has been disabled.
-          if (args.cashSessionId != null || args.paymentInput != null) {
-            return toGraphQLResponse(failure('Verifica el pago original: la gestión de caja no está habilitada'))
-          }
-          // Compatibility only for explicitly disabled stores.
-          const previous = await orderServices.getOneByCodeRef.execute(args.pCodeRef)
-          if (previous?.success && previous.data) {
-            return toGraphQLResponse(existingSale(previous.data))
-          }
+
+          return actor
+        },
+        publish: order => publishSale(context, order)
+      })
+      try {
+        const result = await sale.execute(args as unknown as RegisterSaleCommand, { userId: context.User?.id ?? null })
+        if (result.success) {
+          LogInfo(`RegisterSalesStore executed in ${((Date.now() - startedAt) / 1000).toFixed(2)} seconds for store ${idStore}`)
         }
-        // La restricción UNIQUE del tenant sigue siendo la garantía final.
 
-        // Validaciones de entrada antes de abrir la transacción.
-
-        const lines = prepareLines(args.input, context)
-        const statusServices = StatusOrderTypesServicesTenantFactory(idStore)
-        const clientServices = ClientServicesTenantFactory(idStore)
-        const [statusOrderType, client] = await Promise.all([
-          statusServices.findByName.execute(StatusTypeOrder.CONCLUDES),
-          clientServices.findById.execute(idStore)
-        ])
-
-        const pricingRepository = new SequelizeSalePricingRepository(idStore)
-        const shoppingServices = ShoppingServicesTenantFactory(idStore)
-        const extraServices = ProductExtraServicesTenantFactory(idStore)
-        const optionalServices = ProductOptionalServicesTenantFactory(idStore)
-        const extraStock = ExtraStockServicesTenantFactory(idStore, context.pubsub)
-        const parentStock = StockServicesTenantFactory(idStore, context.pubsub)
-
-        // Transacción administrada: cualquier excepción revierte TODA la venta.
-        // No ejecutar escrituras concurrentes sobre la misma transacción.
-        const created = await db.transaction(async transaction => {
-          const preparedPayment = paymentRegistration
-            ? await paymentRegistration.prepare(transaction)
-            : null
-          // Resolve and lock the active configuration before reading/writing cart rows.
-          const deliveryServices = DeliveryServicesTenantFactory(idStore)
-          const deliveryInput = args.delivery ? validateQuote(args.delivery) : null
-          if (!deliveryInput && (Number(args.valueDelivery ?? 0) !== 0 || args.expectedCheckoutTotal != null)) {
-            throw new SaleAbort(failure('Selecciona la modalidad de entrega antes de cobrar'))
-          }
-          if (deliveryInput && (!context.User?.id || deliveryInput.expectedRevision == null || args.expectedCheckoutTotal == null)) {
-            throw new SaleAbort(failure('Cotización de entrega y usuario requeridos'))
-          }
-          const deliveryTerms = deliveryInput ? await deliveryServices.quote.execute(deliveryInput, transaction) : null
-          if (deliveryTerms) assertSameMoney(displayMinor(deliveryTerms.posChargeMinor), args.valueDelivery ?? 0, 'delivery.posCharge')
-          const pricingRows: PricingRow[] = []
-
-          // Lock every product row up front in a deterministic order (sorted pId).
-          // Locking in cart order lets two concurrent sales (A+B vs B+A) deadlock
-          // on Postgres. Re-locking a row this transaction already holds is a no-op,
-          // and extras are scoped to their product, so they are serialized too.
-          const lockOrder = [...new Set(lines.map(({ item }) => String(item.pId)))].sort()
-          for (const pId of lockOrder) {
-            await pricingRepository.getProduct(pId, transaction)
-          }
-
-          for (const { item, quantity, isFree, sellableExtras } of lines) {
-            const { unitPrice } = await pricingRepository.getProduct(String(item.pId), transaction)
-            const effectivePrice = isFree ? 0 : unitPrice
-            // Reprice every selected extra from its own active catalog entry.
-            // normalizeSellableExtras keeps the existing absolute quantity contract.
-            const catalogExtras = await pricingRepository.getExtras(String(item.pId), sellableExtras, transaction)
-            await parentStock.decrement(item.pId, quantity, idStore, transaction)
-            for (const extra of catalogExtras) {
-              await extraStock.decrement(extra.exPid, extra.quantity, idStore, transaction)
-            }
-
-            const timestamp = new Date()
-            const cart = await shoppingServices.create.execute({
-              idStore,
-              pId: item.pId,
-              shoppingCartRefCode: args.shoppingCartRefCode,
-              priceProduct: effectivePrice,
-              free: isFree,
-              cantProducts: quantity,
-              idUser: item.idUser,
-              comments: item.comments,
-              id: args.id,
-              refCodePid: item.refCodePid,
-              sState: StateShoppingCart.ACTIVE,
-              pCodeRef: args.pCodeRef,
-              createdAt: timestamp,
-              updatedAt: timestamp
-            }, transaction)
-
-            if (!cart?.success || !cart.data?.pId) {
-              throw new SaleAbort(failure(cart?.message ?? 'Failed to create shopping cart line'))
-            }
-
-            // El pId es el snapshot vendido, no necesariamente el pId del catálogo.
-            const soldPid = cart.data.pId
-            const soldExtras = catalogExtras.map(extra => ({
-              originalExPid: extra.exPid,
-              exPid: uuidv4(),
-              idStore,
-              pCodeRef: args.pCodeRef,
-              extraName: extra.extraName,
-              extraPrice: extra.extraPrice,
-              pId: soldPid,
-              quantity: extra.quantity
-            }))
-            if (soldExtras.length > 0) {
-              const extrasResult = await extraServices.bulkCreateExtraSold.execute(
-                soldExtras,
-                transaction
-              )
-              if (!extrasResult?.success) {
-                throw new SaleAbort(failure(extrasResult?.message ?? 'Failed to create sold extras'))
-              }
-            }
-
-            if (!cart.data.shoppingCartId) {
-              throw new SaleAbort(failure('Missing persisted shopping cart identifier'))
-            }
-            pricingRows.push({
-              shoppingCartId: String(cart.data.shoppingCartId), idStore,
-              priceProduct: effectivePrice, cantProducts: quantity, free: isFree,
-              products: { ProPrice: unitPrice, free: isFree, dataExtra: soldExtras }
-            })
-
-            const optionals = item.dataOptional || []
-            if (optionals.length > 0) {
-              const optionalsResult = await optionalServices.bulkCreateProductOptionalAndSubOptional.execute(
-                optionals.map(optional => ({
-                  ...optional,
-                  pCodeRef: args.pCodeRef,
-                  idStore,
-                  pId: soldPid
-                })),
-                transaction
-              )
-              if (!optionalsResult?.success) {
-                throw new SaleAbort(failure(optionalsResult?.message ?? 'Failed to create sold optionals'))
-              }
-            }
-          }
-
-          const {
-            id, tableId, change, discount, valueDelivery, payId,
-            shoppingCartRefCode, pCodeRef, tip = 0
-          } = args
-
-          const pricing = calculateSalePricing(pricingRows, {
-            discount, valueDelivery: deliveryTerms ? displayMinor(deliveryTerms.posChargeMinor) : valueDelivery, deliveryTerms: deliveryTerms ? deliveryTermsFromMinor(deliveryTerms) : null, tip, change, totalProductsPrice: args.totalProductsPrice
-          })
-          const { header, discount: discountInput } = pricing
-          if (deliveryTerms) {
-            assertSameMoney(pricing.totals.settlement.checkoutTotal, args.expectedCheckoutTotal, 'checkout.total')
-          }
-          // Actual database snapshots must reconcile before the managed transaction commits.
-          const soldRows = await pricingRepository.readSoldRows(String(shoppingCartRefCode), pCodeRef, transaction)
-          assertSoldRows(pricingRows, soldRows)
-          verifySalePricing(soldRows, header, discountInput, deliveryTerms ? deliveryTermsFromMinor(deliveryTerms) : null)
-
-          const timestamp = new Date()
-          const sale = {
-            id: id ?? client?.data?.cliId,
-            tableId,
-            idStatus: statusOrderType?.idStatus,
-            idStore,
-            pSState: StateShoppingCart.ACTIVE,
-            shoppingCartRefCode,
-            locationUser: '',
-            discount: discountInput,
-            ...header,
-            pCodeRef,
-            payId,
-            pickUp: !deliveryTerms || deliveryTerms.mode === 'NONE' ? PickUpMethod.inStorePickup : deliveryTerms.providerType === 'OWN' ? PickUpMethod.storeDelivery : PickUpMethod.delivery,
-            channel: Channel.store,
-            createdAt: timestamp,
-            updatedAt: timestamp
-          }
-
-          const { error, value } = statusOrderSchema.validate(sale, { abortEarly: false })
-          if (error) {
-            throw new SaleAbort(failure('Validation error', mapValidationErrors(error.details)))
-          }
-
-          // Joi may otherwise coerce, strip or round decimal inputs.
-          assertSaleHeader(header, value)
-          assertDiscountHeader(discountInput, value)
-          creatingHeader = true
-          const result = await orderServices.create.execute(value, transaction)
-          if (!result?.success || !result.data) {
-            const message = result?.message ?? 'Failed to create order status type'
-            throw new SaleAbort({
-              success: false,
-              message,
-              data: result?.data ?? null,
-              errors: []
-            }, isUniqueViolation(message))
-          }
-          // Confirm the persisted entity echoes the exact header (integration-test this DTO).
-          assertSaleHeader(header, result.data)
-          assertDiscountHeader(discountInput, result.data)
-          if (deliveryInput && deliveryTerms) {
-            const saleId = result.data.stPId
-            if (!saleId) throw new SaleAbort(failure('No se encontró la clave de la venta registrada'))
-            await deliveryServices.record.execute({ saleId, saleReference: pCodeRef, delivery: deliveryInput, actor: context.User!.id }, transaction)
-            const recorded = await deliveryServices.getSaleDelivery.execute(pCodeRef, transaction)
-            if (!recorded || recorded.saleId !== saleId || recorded.idStore !== idStore || recorded.methodId !== deliveryTerms.methodId || recorded.methodRevision !== deliveryTerms.methodRevision || recorded.mode !== deliveryTerms.mode || recorded.policyVersion !== deliveryTerms.policyVersion) throw new SaleAbort(failure('El snapshot persistido no coincide con la cotización'))
-            for (const k of ['posChargeMinor', 'externalChargeMinor', 'merchantRevenueMinor', 'thirdPartyPayableMinor', 'merchantCostMinor', 'customerFeeMinor', 'providerCostMinor'] as const) {
-              if (recorded[k] !== deliveryTerms[k]) throw new SaleAbort(failure('El snapshot de entrega no coincide con la cotización'))
-            }
-          }
-          if (paymentRegistration && preparedPayment) {
-            // The authoritative checkout total is in decimal COP, not minor units.
-            await paymentRegistration.record(preparedPayment, result.data.stPId,
-              pricing.totals.settlement.checkoutTotal, header.change, pricing.totals.settlement)
-          }
-          return result
-        })
-
-        // Este punto solo se alcanza después de confirmar la transacción.
-        await publishSale(context, {
-          id: created.data?.id ?? '',
-          idStore,
-          pCodeRef: created.data?.pCodeRef ?? ''
-        })
-        LogInfo(`RegisterSalesStore executed in ${((Date.now() - startedAt) / 1000).toFixed(2)} seconds for store ${idStore}`)
-        return toGraphQLResponse(created)
+        return toGraphQLResponse(result)
       } catch (error) {
-        // El catch está FUERA de la transacción administrada. El rollback ya
-        // fue gestionado por Sequelize antes de cualquier relectura del ganador.
-        const mayBeRetry =
-          (error instanceof SaleAbort && error.recheckIdempotency) ||
-          (creatingHeader && isUniqueViolation(error)) ||
-          error instanceof InsufficientStockError
-
-        if (financialEnabled && paymentRegistration) {
-          // A concurrent winner, lost response or legacy sale is never success
-          // unless the exact original payment can be independently verified.
-          try {
-            const replay = await verifyReplay()
-            if (replay) return toGraphQLResponse(replay)
-          } catch {
-            LogWarning('registerSalesStore: no se pudo verificar la evidencia del pago original')
-            return toGraphQLResponse(failure('Verifica el pago original: la evidencia no existe o no coincide'))
-          }
-          if ((error instanceof SaleAbort && error.recheckIdempotency) ||
-            (creatingHeader && isUniqueViolation(error)) ||
-            (error instanceof CashError && error.code === 'IDEMPOTENCY_CONFLICT')) {
-            return toGraphQLResponse(failure('Verifica el pago original antes de intentar otro cobro'))
-          }
-        }
-
-        if (!financialEnabled && mayBeRetry) {
-          const winner = await orderServices.getOneByCodeRef.execute(args.pCodeRef)
-          if (winner?.success && winner.data) {
-            LogInfo(`registerSalesStore: retry resolved for ${args.pCodeRef}`)
-            return toGraphQLResponse(existingSale(winner.data))
-          }
-        }
-
-        if (error instanceof SaleAbort) {
-          return toGraphQLResponse(error.response)
-        }
-
-        if (error instanceof InsufficientStockError) {
-          const { pId, requested, available } = error.payload
-          LogWarning(`registerSalesStore: stock insuficiente pId=${pId} pedido=${requested} disponible=${available}`)
-          return toGraphQLResponse(failure('Insufficient stock', [{
-            message: `Stock insuficiente para el producto ${pId}. Solicitado: ${requested}, disponible: ${available}.`,
-            path: ['input', 'pId'],
-            type: 'stock.insufficient',
-            context: {
-              key: 'pId',
-              label: 'pId',
-              value: requested,
-              limit: available
-            }
-          }]))
-        }
-
-        if (error instanceof StockValidationError) {
-          LogDanger(`registerSalesStore: error de validación de stock: ${error.message}`)
-          return toGraphQLResponse(failure(error.message, [{
-            message: error.message,
-            path: ['input', 'pId'],
-            type: 'stock.validation'
-          }]))
-        }
-
+        // Authorization (cash actor) and other pre-sale failures.
         if (error instanceof CashError) {
-          return toGraphQLResponse(failure(error.message, [{
-            message: error.message, path: ['paymentInput'], type: error.code
-          }]))
-        }
-
-        // An accounting rule rejected the sale inside the managed transaction, so
-        // NOTHING was persisted: this is a definitive rejection, not an ambiguous
-        // result, and the POS may retry safely once the cause is fixed.
-        if (error instanceof AccountingError) {
-          LogDanger(`registerSalesStore: rechazada por contabilidad (${error.code})`)
-          return toGraphQLResponse(failure(`La venta no se registró: ${error.message}`, [{
-            message: error.message, path: ['paymentInput'], type: error.code
-          }]))
-        }
-
-        if (financialEnabled) {
-          // Unexpected infrastructure or commit errors are ambiguous to the POS.
-          // This wording is recognized by classifySaleResponse in pkg-hook.
-          // Log the error kind (never the payload) so the cause is diagnosable.
-          const kind = error instanceof Error ? error.name : typeof error
-          const code = (error as { code?: unknown } | null)?.code
-          LogDanger(`registerSalesStore: resultado financiero no verificado [${kind}${code ? ` ${String(code)}` : ''}]`)
-          return toGraphQLResponse(failure('Verifica el pago original: no fue posible confirmar el resultado'))
+          return toGraphQLResponse(failure(error.message, [{ message: error.message, path: ['paymentInput'], type: error.code }]))
         }
         LogDanger(`Error in registerSalesStore: ${errorMessage(error)}`)
-        return toGraphQLResponse(failure(errorMessage(error)))
+
+        return toGraphQLResponse(failure(financialEnabled
+          ? 'Verifica el pago original: no fue posible confirmar el resultado'
+          : errorMessage(error)))
       }
     },
 

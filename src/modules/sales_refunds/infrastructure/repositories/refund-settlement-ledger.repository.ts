@@ -31,7 +31,7 @@ export async function getRefundSettlementLedger(
     LEFT JOIN ${table('sale_payments')} op ON op."id"=r."originalPaymentId" AND op."idStore"=r."idStore"
     LEFT JOIN ${table('cash_movements')} m ON m."paymentId"=p."id" AND m."idStore"=r."idStore"
     WHERE r."idStore"=:store AND r."status"='COMPLETED'
-      AND r."confirmedAt">=:start AND r."confirmedAt"<:end
+      AND r."confirmedAt">=:start AND r."confirmedAt" < :end
     ORDER BY r."confirmedAt",r."id"
     LIMIT 10002
   `, { type: QueryTypes.SELECT, replacements: {store:storeId,start:startExclusiveInclusive.toISOString(),end:endExclusive.toISOString()} })

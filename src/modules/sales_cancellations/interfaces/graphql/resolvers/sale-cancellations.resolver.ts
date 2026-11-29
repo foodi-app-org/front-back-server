@@ -6,7 +6,8 @@ import type { CancelUnpaidOrderInput, CancellationManualReviewInput } from '../.
 import type {
   CancelSaleInput, CompleteExternalCancellationInput, WithdrawSaleCancellationInput
 } from '../../../domain/cancellation.types'
-import { SaleCancellationsFactory } from '../../../main/factories/sale-cancellations.factory'
+import { SaleCancellationRecoveryFactory, SaleCancellationsFactory } from '../../../main/factories/sale-cancellations.factory'
+import type { RecoverCancellationInput } from '../../../application/use-cases/recover-sale-cancellation.usecase'
 import { getCancellationSettlementLedger } from '../../../application/read-models/get-cancellation-settlement-ledger'
 import { dateRange } from '@modules/sales_reconciliation/application/reconciliation'
 
@@ -66,6 +67,13 @@ export const saleCancellationResolvers = {
     confirmExternalSaleCancellation: (_: unknown, args: { input: CompleteExternalCancellationInput }, context: GraphQLContext) =>
       wrap(() => SaleCancellationsFactory(authorizedCash(context, 'approve')).confirmExternal(args.input)),
     withdrawPendingSaleCancellation: (_: unknown, args: { input: WithdrawSaleCancellationInput }, context: GraphQLContext) =>
-      wrap(() => SaleCancellationsFactory(authorizedCash(context, 'move')).withdraw(args.input))
+      wrap(() => SaleCancellationsFactory(authorizedCash(context, 'move')).withdraw(args.input)),
+    // Supervisor action for C-01: any approver may resolve it, not only the original cashier.
+    recoverStuckSaleCancellation: (_: unknown, args: { input: RecoverCancellationInput }, context: GraphQLContext) =>
+      wrap(async () => {
+        const actor = authorizedCash(context, 'approve')
+        const { outcome, operation } = await SaleCancellationRecoveryFactory(actor).resolve(args.input)
+        return { outcome, cancellation: await SaleCancellationsFactory(actor).get(operation.saleReference) }
+      })
   }
 }

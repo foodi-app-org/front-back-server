@@ -72,7 +72,14 @@ export interface DashboardSummary {
   grossRevenue: KpiMetric
   /** Completed refunds of concluded sales, by confirmation date. */
   refunds: KpiMetric
+  /** Effective sales: concluded sales of the period not fully refunded (same as effectiveOrders.value). */
   orders: KpiMetric
+  /** Concluded sales created in the period, including those refunded later. */
+  grossOrders: KpiMetric
+  /** Sales of the period fully refunded at the cut-off. */
+  fullyRefundedOrders: KpiMetric
+  /** Net of effective sales of the period divided by their count (COP). */
+  averageTicket: KpiMetric
   /** Total catalog products (active). Not a stock/units figure. */
   products: KpiMetric
   /**

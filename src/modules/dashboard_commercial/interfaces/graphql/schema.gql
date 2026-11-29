@@ -46,7 +46,14 @@ type DashboardSummary {
   grossRevenue: DashboardKpiMetric!
   "Devoluciones completadas de ventas concluidas, por fecha de confirmación."
   refunds: DashboardKpiMetric!
+  "Effective sales: concluded sales of the period not fully refunded."
   orders: DashboardKpiMetric!
+  "Concluded sales created in the period, refunded or not."
+  grossOrders: DashboardKpiMetric!
+  "Sales of the period fully refunded."
+  fullyRefundedOrders: DashboardKpiMetric!
+  "Net of effective sales divided by their count (COP)."
+  averageTicket: DashboardKpiMetric!
   products: DashboardKpiMetric!
   activeCustomers: DashboardKpiMetric!
   revenueSparkline: [Float!]!

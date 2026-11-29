@@ -1,4 +1,5 @@
 import { IProduct, Product } from '../../domain/entities/products.entity'
+import { DuplicateBarcodeError } from '../../domain/errors/duplicate-barcode.error'
 import { ProductRepository } from '../../domain/repositories/products.repository'
 
 /**
@@ -53,7 +54,15 @@ export class EditProductUseCase {
       Object.entries(rest).filter(([, value]) => value !== undefined && value !== null)
     )
 
-    const updated = await this.productRepository.update(pId, updates)
+    let updated: Product | null
+    try {
+      updated = await this.productRepository.update(pId, updates)
+    } catch (error) {
+      if (error instanceof DuplicateBarcodeError) {
+        return { success: false, message: error.message, data: null }
+      }
+      throw error
+    }
 
     // Some drivers (e.g. SQLite via Sequelize) report 0 affected rows when the
     // submitted values match the stored ones, causing `update` to resolve null

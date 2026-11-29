@@ -361,8 +361,9 @@ export const columnsProduct = {
   }
 }
 
-/** Nombre del índice único compuesto (idStore, ProBarCode). */
-export const PRODUCT_BARCODE_UNIQUE_INDEX = 'uq_product_models_idstore_probarcode'
+import { PRODUCT_BARCODE_UNIQUE_INDEX } from './product-barcode-index'
+
+export { PRODUCT_BARCODE_UNIQUE_INDEX }
 
 SequelizeProductModel.init(columnsProduct, {
   sequelize,

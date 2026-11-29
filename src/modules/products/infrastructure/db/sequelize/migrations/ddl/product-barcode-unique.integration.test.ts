@@ -1,5 +1,7 @@
 import { DataTypes, Sequelize, UniqueConstraintError } from 'sequelize'
 
+import { isDuplicateBarcodeError } from '../../../../repositories/duplicate-barcode.detector'
+
 /**
  * Prueba de integración del COMPORTAMIENTO del índice único compuesto
  * `(idStore, ProBarCode)` que instala la migración
@@ -64,6 +66,8 @@ describe('Índice único (idStore, ProBarCode) — comportamiento', () => {
       error = e
     }
     expect(error).toBeInstanceOf(UniqueConstraintError)
+    // El repositorio lo reconoce y lo traduce a DuplicateBarcodeError.
+    expect(isDuplicateBarcodeError(error)).toBe(true)
   })
 
   it('permite múltiples productos con ProBarCode NULL (índice no los bloquea)', async () => {

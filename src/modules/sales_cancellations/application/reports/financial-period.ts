@@ -1,7 +1,7 @@
 import { QueryTypes, type Sequelize } from 'sequelize'
 import { getRefundSettlementLedger } from '@modules/sales_refunds/infrastructure/repositories/refund-settlement-ledger.repository'
 
-import {decimalToMinor, amountToCop, dateAtUtc, localDateOf} from '../../domain/financial-money'
+import {decimalToMinor, dateAtUtc, localDateOf} from '../../domain/financial-money'
 export { decimalToMinor, amountToCop, dateAtUtc, localDateOf } from '../../domain/financial-money'
 
 interface SaleRow {
@@ -46,7 +46,7 @@ export async function financialPeriodActivity(input:{
     JOIN ${table('order_status_types')} st ON st."idStatus"=o."idStatus"
     LEFT JOIN ${table('payment_methods')} pm ON pm."payId"=o."payId"
     WHERE o."idStore"=:store AND st."state"=4
-      AND o."createdAt">=:startAt AND o."createdAt"<:endAt
+      AND o."createdAt">=:startAt AND o."createdAt" < :endAt
     ORDER BY o."createdAt",o."stPId" LIMIT 50001`,
     {type:QueryTypes.SELECT,replacements:{store:storeId,startAt:input.startAt,endAt:input.endAt}})
   if(sales.length>50000)throw Error('REPORT_SALES_LIMIT')

@@ -4,8 +4,92 @@ type SalesAmountTodayResponse {
   total: Float!
 }
 
+"""
+PERIOD_CLOSE: sales of the period as they stood when it ended (closed periods do not change).
+NOW: the same sales with every refund confirmed up to now.
+"""
+enum SalesIndicatorsAsOf { PERIOD_CLOSE NOW }
+
+"Financial state of a sale, independent from the operational order state."
+enum SaleSettlementState { UNPAID CANCELLED PAID PARTIALLY_REFUNDED FULLY_REFUNDED }
+
+"""
+Sales KPIs. *Minor fields are exact integers in centavos (as strings).
+Period flows: gross, refunds, net, collected, refunded. Cohort (sales created in the period, at the cut-off): counts and average ticket.
+"""
+type SalesIndicators {
+  startAt: String!
+  endAt: String!
+  timezone: String!
+  cutoff: String!
+  asOf: SalesIndicatorsAsOf!
+  "Recognized merchandise of concluded sales created in the period."
+  grossSalesAmountMinor: String!
+  "Gross minus refunds confirmed in the period (refunds of earlier sales included). May be negative."
+  netSalesAmountMinor: String!
+  refundAmountMinor: String!
+  refundCount: Int!
+  grossSalesCount: Int!
+  "Concluded sales of the period that are not fully refunded at the cut-off."
+  effectiveSalesCount: Int!
+  cancelledSalesCount: Int!
+  partiallyRefundedSalesCount: Int!
+  fullyRefundedSalesCount: Int!
+  effectiveNetAmountMinor: String!
+  "Net of effective sales of the cohort / effective sales count; 0 when there are none."
+  averageTicketMinor: String!
+  "Money collected (sale_payments COLLECTION) in the period."
+  totalCollectedMinor: String!
+  "Money paid back (sale_payments REFUND) in the period."
+  totalRefundedMinor: String!
+  pendingRefundAmountMinor: String!
+  issues: [String!]!
+}
+
+type SaleSettlement {
+  state: SaleSettlementState!
+  "A refund is waiting for external confirmation."
+  refundPending: Boolean!
+  originalMinor: String!
+  confirmedRefundMinor: String!
+  pendingRefundMinor: String!
+  netMinor: String!
+  returnedUnits: Int!
+  lastRefundAt: String
+}
 
 type Query {
+  "Effective sales created today (store business day)."
   getTodaySales: Int
   getSalesAmountToday: SalesAmountTodayResponse!
+  getSalesIndicators(filter: DashboardFilterInput, asOf: SalesIndicatorsAsOf): SalesIndicators!
+}
+
+extend type StoreOrders {
+  "Financial state derived from refunds; the operational status keeps its own value."
+  settlement: SaleSettlement
+}
+
+enum FinancialActivityKind { REFUND_PENDING REFUND_COMPLETED REFUND_REJECTED ORDER_CANCELLED_UNPAID }
+enum FinancialActivityScope { TOTAL PARTIAL }
+
+"One notification per persisted refund/cancellation state. The id is stable across reads."
+type FinancialActivityItem {
+  id: ID!
+  kind: FinancialActivityKind!
+  scope: FinancialActivityScope
+  cancellation: Boolean!
+  saleReference: String!
+  amountMinor: String!
+  methodKind: String
+  methodName: String
+  occurredAt: String!
+  actorId: String!
+  actorName: String
+  reason: String!
+}
+
+extend type Query {
+  "Latest refunds and cancellations of the store (requires cash audit permission)."
+  getFinancialActivity(limit: Int): [FinancialActivityItem!]!
 }

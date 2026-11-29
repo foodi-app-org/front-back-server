@@ -77,7 +77,23 @@ input RequestCancellationManualReviewInput {
   details: String!
   idempotencyKey: String!
 }
+input RecoverStuckSaleCancellationInput {
+  operationId: ID!
+  reason: String!
+}
+enum SaleCancellationRecoveryOutcome {
+  "The refund existed and was linked to the operation."
+  LINKED
+  "No refund existed; the operation was discarded and the sale can be cancelled again."
+  DISCARDED
+}
+type SaleCancellationRecoveryResult {
+  outcome: SaleCancellationRecoveryOutcome!
+  cancellation: SaleCancellationView!
+}
 extend type Mutation {
+  "Supervisor action for a paid cancellation stuck before its refund was linked."
+  recoverStuckSaleCancellation(input: RecoverStuckSaleCancellationInput!): SaleCancellationRecoveryResult!
   cancelUnpaidSaleOrder(input: CancelUnpaidOrderInput!): SaleCancellationView!
   requestCancellationManualReview(input: RequestCancellationManualReviewInput!): SaleCancellationView!
   requestFullSaleCancellation(input: RequestFullSaleCancellationInput!): SaleCancellationView!

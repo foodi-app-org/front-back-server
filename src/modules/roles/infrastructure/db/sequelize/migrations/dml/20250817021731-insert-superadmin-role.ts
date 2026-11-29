@@ -3,6 +3,7 @@ import { v4 as uuidv4 } from 'uuid'
 
 import { models_names } from '../../../../../../../shared/infrastructure/db/sequelize/orm/models'
 import { removeTenantPrefix } from '../../../../../../../shared/utils/tenant.utils'
+import { SUB_MODULES_MODEL } from '../../../../../../modules/infrastructure/db/sequelize/models/sequelize-sub-modules.model'
 import { ROLE_MODEL } from '../../models/sequelize-roles.model'
 
 const TAG = 'SUPERADMIN'
@@ -19,8 +20,11 @@ export const up = async (
     schemaName: string
 ): Promise<void> => {
     const allPermissions = ['create', 'read', 'update', 'delete']
+    // Submodules carry their own view (e.g. refunds, finance): without them the
+    // navigation filter hides those entries even from the SUPERADMIN.
     const [modules] = await queryInterface.sequelize.query(
-        `SELECT "view" FROM "${schemaName}.${models_names.Module}"`
+        `SELECT "view" FROM "${schemaName}.${models_names.Module}"
+         UNION SELECT "view" FROM "${schemaName}.${SUB_MODULES_MODEL}"`
     )
     const typedModules = modules as { view: string }[]
     const permissions = typedModules.reduce((acc: Record<string, string[]>, module) => {

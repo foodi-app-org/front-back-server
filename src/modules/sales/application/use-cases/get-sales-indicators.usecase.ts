@@ -1,0 +1,37 @@
+import type { SaleFacts } from '../../domain/sale-settlement'
+import type { MoneyMovement, PeriodRefund, SalesIndicators } from '../../domain/sales-indicators'
+import { computeSalesIndicators } from '../../domain/sales-indicators'
+
+export type IndicatorsRange = { startAt: string; endAt: string }
+
+/** Reads the authoritative facts; implemented by SequelizeSalesFactsRepository. */
+export interface SalesFactsPort {
+  cohort(range: IndicatorsRange): Promise<SaleFacts[]>
+  periodRefunds(range: IndicatorsRange): Promise<PeriodRefund[]>
+  movements(range: IndicatorsRange): Promise<MoneyMovement[]>
+}
+
+/**
+ * PERIOD_CLOSE: the cohort as it stood when the period ended (closed periods
+ *   never change afterwards). NOW: the same cohort with every refund confirmed
+ *   up to this moment (current financial state of those sales).
+ * Period flows (gross, refunds, net, money) do not depend on the cut-off.
+ */
+export type IndicatorsAsOf = 'PERIOD_CLOSE' | 'NOW'
+
+export class GetSalesIndicatorsUseCase {
+  constructor (private readonly facts: SalesFactsPort, private readonly clock: () => Date = () => new Date()) {}
+
+  async execute (range: IndicatorsRange, asOf: IndicatorsAsOf = 'NOW'): Promise<SalesIndicators & { cutoff: string }> {
+    if (!(Date.parse(range.startAt) < Date.parse(range.endAt))) throw new Error('SALES_INDICATORS_RANGE_INVALID')
+    const now = this.clock().toISOString()
+    const cutoff = asOf === 'NOW'
+      ? now
+      : new Date(Math.min(Date.parse(range.endAt), Date.parse(now))).toISOString()
+    const [cohort, periodRefunds, movements] = await Promise.all([
+      this.facts.cohort(range), this.facts.periodRefunds(range), this.facts.movements(range)
+    ])
+
+    return { ...computeSalesIndicators({ cohort, periodRefunds, movements, cutoff }), cutoff }
+  }
+}

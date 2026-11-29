@@ -45,7 +45,7 @@ const pubsub = new PubSub() // create a PubSub instance with correct type
 let currentNumber = 0
 function incrementNumber () {
   currentNumber++
-  pubsub.publish('NUMBER_INCREMENTED', { numberIncremented: currentNumber })
+  void pubsub.publish('NUMBER_INCREMENTED', { numberIncremented: currentNumber })
   setTimeout(incrementNumber, 1000)
 }
 
@@ -57,6 +57,13 @@ export default {
     ...categoryProductResolvers.Type,
     ...paymentMethodResolvers.Type,
     ...deliveryResolvers.Type,
+    // StoreOrders gets fields from several modules: merge them instead of letting
+    // the last spread win (cancellationSummary was silently dropped before).
+    StoreOrders: {
+        ...orderResolvers.Type.StoreOrders,
+        ...saleCancellationResolvers.Type.StoreOrders,
+        ...salesResolvers.Type.StoreOrders
+    },
     ProductFood: productResolvers.ProductFood,
 
     Query: {
@@ -99,7 +106,7 @@ export default {
         // eslint-disable-next-line
         currentNumber: async () => {
             setTimeout(incrementNumber, 1000)
-            pubsub.publish('NUMBER_INCREMENTED', { numberIncremented: currentNumber })
+            void pubsub.publish('NUMBER_INCREMENTED', { numberIncremented: currentNumber })
             return 1
         }
 

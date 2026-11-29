@@ -1,6 +1,8 @@
 import { Op } from 'sequelize'
 import { v4 as uuidv4 } from 'uuid'
 
+import { DuplicateBarcodeError } from '../../domain/errors/duplicate-barcode.error'
+
 import { MigrationFolder } from '../../../../shared/infrastructure/db/sequelize/migrations/umzug.config'
 import { models } from '../../../../shared/infrastructure/db/sequelize/orm/models'
 import { GenericService } from '../../../../shared/infrastructure/persistence'
@@ -18,6 +20,15 @@ import { normalizeBarcode } from '../../domain/services/barcode.service'
 import { StateProductAvailable } from '../db/sequelize/models/sequelize-available-product.model'
 import type { SequelizeProductModel } from '../db/sequelize/models/sequelize-product.model'
 import { QueryProductFoodsAllArgs } from 'generated/graphql'
+
+import { isDuplicateBarcodeError } from './duplicate-barcode.detector'
+
+const rethrowProductWriteError = (e: unknown): never => {
+  if (isDuplicateBarcodeError(e)) throw new DuplicateBarcodeError()
+  if (e instanceof Error) throw new Error(e.message)
+  throw new Error(String(e))
+}
+
 export class SequelizeProductRepository implements ProductRepository {
   private readonly genericService: GenericService<SequelizeProductModel>
   private readonly tenant: string
@@ -41,10 +52,7 @@ export class SequelizeProductRepository implements ProductRepository {
       })
       return created
     } catch (e) {
-      if (e instanceof Error) {
-        throw new Error(e.message)
-      }
-      throw new Error(String(e))
+      return rethrowProductWriteError(e)
     }
   }
 
@@ -362,10 +370,7 @@ export class SequelizeProductRepository implements ProductRepository {
       }
       return updatedRows[0]
     } catch (e) {
-      if (e instanceof Error) {
-        throw new Error(e.message)
-      }
-      throw new Error(String(e))
+      return rethrowProductWriteError(e)
     }
   }
   async updateImage(id: string, image: string): Promise<Product | null> {
