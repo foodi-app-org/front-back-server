@@ -48,10 +48,21 @@ const TOP_PRODUCTS_LIMIT = 10
 /** Category bucket used when a product has no category. */
 const UNCATEGORIZED = 'Sin categoría'
 
+/** Completed refund status (`sale_refunds.status`). */
+const REFUND_STATUS_COMPLETED = 'COMPLETED'
+
+/**
+ * A revenue event. Sales carry their net total on the sale date; refunds
+ * carry a NEGATIVE amount on the date they were confirmed (accounting rule:
+ * a refund reduces the period in which it happens, never rewrites the past).
+ */
 type OrderRow = {
   createdAt: string | Date
   total: number | string | null
+  kind?: 'sale' | 'refund'
 }
+
+const isRefund = (row: OrderRow): boolean => row.kind === 'refund'
 
 /**
  * Normalizes a DB `createdAt` value into an ISO-8601 UTC string.
@@ -206,23 +217,90 @@ implements IDashboardCommercialRepository {
     )
   }
 
-  /** Sums net revenue and counts orders from a flat order set. */
+  /**
+   * Completed refunds of CONCLUDED sales, confirmed within a half-open range.
+   * Accounting only applies to concluded sales; the other order states are
+   * internal to the store and never carry money.
+   */
+  private async loadRefundsInRange(
+    startAt: string,
+    endAt: string
+  ): Promise<OrderRow[]> {
+    const rows = await this.getSequelize().query<{ createdAt: string | Date, amountMinor: number | string }>(
+      `
+      SELECT r."confirmedAt" AS "createdAt", r."amountMinor" AS "amountMinor"
+      FROM ${this.table('sale_refunds')} r
+      INNER JOIN ${this.table(STATUS_ORDER_MODEL)} o
+        ON o."stPId" = r."saleId"
+      INNER JOIN ${this.table(ORDER_STATUS_TYPE_MODEL)} t
+        ON o."idStatus" = t."idStatus"
+      WHERE r."status" = :completed
+        AND t."state" = :concluded
+        AND r."confirmedAt" >= :startAt
+        AND r."confirmedAt" < :endAt
+      `,
+      {
+        type: QueryTypes.SELECT,
+        replacements: {
+          completed: REFUND_STATUS_COMPLETED,
+          concluded: ORDER_STATE_CONCLUDED,
+          // sale_refunds.confirmedAt is written as ISO-8601 (`…T…Z`), unlike
+          // orders.createdAt. SQLite compares dates as text, so the bounds
+          // must use the same format as the column.
+          startAt: new Date(startAt).toISOString(),
+          endAt: new Date(endAt).toISOString()
+        }
+      }
+    )
+
+    // amountMinor is an exact integer in centavos; convert once, here.
+    return rows.map(row => ({
+      createdAt: row.createdAt,
+      total: -Number(BigInt(String(row.amountMinor))) / 100,
+      kind: 'refund' as const
+    }))
+  }
+
+  /** Sales and refunds of a period, as one stream of revenue events. */
+  private async loadRevenueEvents(
+    startAt: string,
+    endAt: string
+  ): Promise<OrderRow[]> {
+    const [sales, refunds] = await Promise.all([
+      this.loadOrdersInRange(startAt, endAt),
+      this.loadRefundsInRange(startAt, endAt)
+    ])
+    return [...sales, ...refunds]
+  }
+
+  /**
+   * Gross sales, refunds and net revenue of a set of revenue events.
+   * Refunds never count as orders.
+   */
   private sumOrders(
     rows: OrderRow[]
-  ): { revenue: number; orders: number } {
-    let revenue = 0
+  ): { revenue: number; grossRevenue: number; refunds: number; orders: number } {
+    let gross = 0
+    let refunds = 0
+    let orders = 0
 
     for (const row of rows) {
       const value = Number(row.total ?? 0)
+      if (!Number.isFinite(value)) continue
 
-      if (Number.isFinite(value)) {
-        revenue += value
+      if (isRefund(row)) {
+        refunds += -value
+      } else {
+        gross += value
+        orders += 1
       }
     }
 
     return {
-      revenue: roundMoney(revenue),
-      orders: rows.length
+      revenue: roundMoney(gross - refunds),
+      grossRevenue: roundMoney(gross),
+      refunds: roundMoney(refunds),
+      orders
     }
   }
 
@@ -343,7 +421,7 @@ implements IDashboardCommercialRepository {
         (Number.isFinite(value) ? value : 0)
       )
 
-      existing.orders += 1
+      if (!isRefund(row)) existing.orders += 1
 
       map.set(key, existing)
     }
@@ -372,11 +450,11 @@ implements IDashboardCommercialRepository {
       catalogProducts,
       activeClients
     ] = await Promise.all([
-      this.loadOrdersInRange(
+      this.loadRevenueEvents(
         filter.startAt,
         filter.endAt
       ),
-      this.loadOrdersInRange(
+      this.loadRevenueEvents(
         previous.startAt,
         previous.endAt
       ),
@@ -396,6 +474,16 @@ implements IDashboardCommercialRepository {
       revenue: buildKpiMetric(
         current.revenue,
         prev.revenue
+      ),
+
+      grossRevenue: buildKpiMetric(
+        current.grossRevenue,
+        prev.grossRevenue
+      ),
+
+      refunds: buildKpiMetric(
+        current.refunds,
+        prev.refunds
       ),
 
       orders: buildKpiMetric(
@@ -432,7 +520,7 @@ implements IDashboardCommercialRepository {
   async getSalesTrend(
     filter: DashboardFilter
   ): Promise<SalesTrend> {
-    const orders = await this.loadOrdersInRange(
+    const orders = await this.loadRevenueEvents(
       filter.startAt,
       filter.endAt
     )
@@ -448,6 +536,8 @@ implements IDashboardCommercialRepository {
       granularity,
       points,
       totalRevenue: totals.revenue,
+      totalGrossRevenue: totals.grossRevenue,
+      totalRefunds: totals.refunds,
       totalOrders: totals.orders
     }
   }

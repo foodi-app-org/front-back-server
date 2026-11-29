@@ -134,4 +134,58 @@ describe('Venta, devolución y cancelación — integración SQLite', () => {
     expect(await stock()).toBe(9)
     expect(await balance()).toBe('11000000')
   })
+
+  it('el panel comercial muestra bruto, devoluciones y neto que cuadran con la caja', async () => {
+    const { SequelizeDashboardCommercialRepository } = require('../../dashboard_commercial/infrastructure/repositories/sequelize.dashboard.repository')
+    const dashboard = new SequelizeDashboardCommercialRepository(sandbox.db.tenant)
+    const now = Date.now()
+    const filter = {
+      startAt: new Date(now - 86_400_000).toISOString(),
+      endAt: new Date(now + 86_400_000).toISOString(),
+      timezone: 'America/Bogota'
+    }
+
+    // Sold: $20.000 + $30.000. Refunded: $10.000 + $30.000 (cancellation).
+    const summary = await dashboard.getSummary(filter)
+    expect(summary.grossRevenue.value).toBe(50000)
+    expect(summary.refunds.value).toBe(40000)
+    expect(summary.revenue.value).toBe(10000)
+    expect(summary.orders.value).toBe(2)
+
+    // Net revenue equals the cash that stayed in the drawer.
+    const drawerGain = (Number(await balance()) - 10000000) / 100
+    expect(summary.revenue.value).toBe(drawerGain)
+
+    const trend = await dashboard.getSalesTrend(filter)
+    expect(trend).toMatchObject({ totalRevenue: 10000, totalGrossRevenue: 50000, totalRefunds: 40000, totalOrders: 2 })
+  })
+
+  it('una devolución cuenta en el periodo en que se confirmó, también dentro del mismo día', async () => {
+    const { SequelizeDashboardCommercialRepository } = require('../../dashboard_commercial/infrastructure/repositories/sequelize.dashboard.repository')
+    const dashboard = new SequelizeDashboardCommercialRepository(sandbox.db.tenant)
+    const [first] = await lazy().refunds.list('SALE-1')
+    const confirmedAt = new Date(first.confirmedAt).getTime()
+
+    // A period starting 1 ms after the partial refund must exclude it and
+    // keep only the later cancellation ($30.000).
+    const summary = await dashboard.getSummary({
+      startAt: new Date(confirmedAt + 1).toISOString(),
+      endAt: new Date(confirmedAt + 86_400_000).toISOString(),
+      timezone: 'America/Bogota'
+    })
+    expect(summary.refunds.value).toBe(30000)
+  })
+
+  it('las ventas del día son netas de devoluciones', async () => {
+    const { SequelizeSalesRepository } = require('../../sales/infrastructure/repositories/sequelize.controller.repository')
+    const now = new Date()
+    const total = await new SequelizeSalesRepository(sandbox.db.tenant).countSalesAmountToday(now, now)
+    expect(total).toBe(10000)
+  })
+
+  it('el total histórico de ventas separa bruto, devoluciones y neto', async () => {
+    const { SequelizeStockRepository } = require('../../stock/infrastructure/repositories/sequelize.controller.repository')
+    const result = await new SequelizeStockRepository(sandbox.db.tenant).findTotalSales()
+    expect(result).toMatchObject({ success: true, totalSales: 50000, totalRefunds: 40000, netTotal: 10000 })
+  })
 })

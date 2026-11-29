@@ -22,7 +22,9 @@ export interface TotalSalesResult {
   totalSales: number | null
   /** Total money discounted across concluded sales. */
   totalDiscount?: number | null
-  /** Net income of concluded sales (gross - discount). */
+  /** Completed refunds of concluded sales. */
+  totalRefunds?: number | null
+  /** Money kept from concluded sales (gross - discount - refunds). */
   netTotal?: number | null
 }
 

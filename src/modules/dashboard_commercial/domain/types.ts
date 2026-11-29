@@ -66,7 +66,12 @@ export interface TrendPoint {
  * KPI summary returned for the four top cards.
  */
 export interface DashboardSummary {
+  /** NET revenue: concluded sales minus refunds confirmed in the period. */
   revenue: KpiMetric
+  /** Concluded sales before refunds. */
+  grossRevenue: KpiMetric
+  /** Completed refunds of concluded sales, by confirmation date. */
+  refunds: KpiMetric
   orders: KpiMetric
   /** Total catalog products (active). Not a stock/units figure. */
   products: KpiMetric
@@ -92,6 +97,10 @@ export interface SalesTrend {
   points: TrendPoint[]
   /** Total revenue across the series (consistent with KPI revenue). */
   totalRevenue: number
+  /** Concluded sales before refunds. */
+  totalGrossRevenue: number
+  /** Completed refunds confirmed in the period. */
+  totalRefunds: number
   /** Total orders across the series. */
   totalOrders: number
 }

@@ -253,12 +253,29 @@ export class SequelizeStockRepository implements IStockMovementRepository {
         { type: QueryTypes.SELECT, replacements: { concluded: ORDER_STATE_CONCLUDED } }
       )
 
+      // Completed refunds of concluded sales. netTotal is the money the store
+      // actually kept: gross - discount - refunds.
+      const refundRows = await sequelize.query<{ amountMinor: number | string | null }>(
+        `
+        SELECT COALESCE(SUM(r."amountMinor"), 0) AS "amountMinor"
+        FROM "${this.tenant}.sale_refunds" r
+        INNER JOIN "${this.tenant}.${STATUS_ORDER_MODEL}" o
+          ON o."stPId" = r."saleId"
+        INNER JOIN "${this.tenant}.${ORDER_STATUS_TYPE_MODEL}" t
+          ON o."idStatus" = t."idStatus"
+        WHERE r."status" = 'COMPLETED' AND t."state" = :concluded;
+        `,
+        { type: QueryTypes.SELECT, replacements: { concluded: ORDER_STATE_CONCLUDED } }
+      )
+      const totalRefunds = Number(BigInt(String(refundRows[0]?.amountMinor ?? 0))) / 100
+
       return {
         success: true,
         message: 'Total sales calculated successfully',
         totalSales: Number(rows[0]?.totalSales ?? 0),
         totalDiscount: Number(rows[0]?.totalDiscount ?? 0),
-        netTotal: Number(rows[0]?.netTotal ?? 0)
+        totalRefunds,
+        netTotal: Number(rows[0]?.netTotal ?? 0) - totalRefunds
       }
     } catch {
       return {

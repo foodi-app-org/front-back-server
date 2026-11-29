@@ -40,7 +40,12 @@ type DashboardRange {
 }
 
 type DashboardSummary {
+  "Ingreso neto: ventas concluidas menos devoluciones confirmadas en el periodo."
   revenue: DashboardKpiMetric!
+  "Ventas concluidas antes de devoluciones."
+  grossRevenue: DashboardKpiMetric!
+  "Devoluciones completadas de ventas concluidas, por fecha de confirmación."
+  refunds: DashboardKpiMetric!
   orders: DashboardKpiMetric!
   products: DashboardKpiMetric!
   activeCustomers: DashboardKpiMetric!
@@ -60,6 +65,8 @@ type DashboardSalesTrend {
   granularity: String!
   points: [DashboardTrendPoint!]!
   totalRevenue: Float!
+  totalGrossRevenue: Float!
+  totalRefunds: Float!
   totalOrders: Int!
 }
 

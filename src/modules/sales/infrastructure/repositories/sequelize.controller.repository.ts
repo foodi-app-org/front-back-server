@@ -7,6 +7,13 @@ import { STATUS_ORDER_MODEL } from '../../../status_order/infrastructure/db/sequ
 import { ORDER_STATUS_TYPE_MODEL } from '../../../status_order_types/infrastructure/db/sequelize/models/sequelize-status_orders_types.model'
 import { SalesRepository } from '../../domain/repositories/sales.repository'
 
+/** `2026-11-28 05:00:00.000 +00:00` (DateRange / Sequelize) → `2026-11-28T05:00:00.000Z`. */
+const storedUtcToIso = (value: string): string => {
+  const iso = new Date(value.trim().replace(' ', 'T').replace(/ ?\+00:00$/, 'Z'))
+  if (Number.isNaN(iso.getTime())) throw new Error(`Invalid stored UTC date: ${value}`)
+  return iso.toISOString()
+}
+
 /** A completed order (CONCLUIDA) has `order_status_types.state = 4`. */
 const ORDER_STATE_CONCLUDED = 4
 
@@ -87,7 +94,33 @@ export class SequelizeSalesRepository implements SalesRepository {
         }
       )
 
-      const total = Number(rows?.[0]?.total ?? 0)
+      // Refunds of concluded sales reduce the day they are CONFIRMED in.
+      // confirmedAt is stored as ISO-8601, so bind the bounds in that format.
+      const refunds = await sequelize.query<{ amountMinor: number | string | null }>(
+        `
+        SELECT COALESCE(SUM(r."amountMinor"), 0) AS "amountMinor"
+        FROM ${table('sale_refunds')} r
+        INNER JOIN ${table(STATUS_ORDER_MODEL)} o
+          ON o."stPId" = r."saleId"
+        INNER JOIN ${table(ORDER_STATUS_TYPE_MODEL)} t
+          ON o."idStatus" = t."idStatus"
+        WHERE r."status" = 'COMPLETED'
+          AND t."state" = :concluded
+          AND r."confirmedAt" >= :startAt
+          AND r."confirmedAt" <= :endAt;
+        `,
+        {
+          type: QueryTypes.SELECT,
+          replacements: {
+            concluded: ORDER_STATE_CONCLUDED,
+            startAt: storedUtcToIso(startOfDay),
+            endAt: storedUtcToIso(endOfDay)
+          }
+        }
+      )
+      const refundedMinor = BigInt(String(refunds?.[0]?.amountMinor ?? 0))
+
+      const total = Number(rows?.[0]?.total ?? 0) - Number(refundedMinor) / 100
       return Number.isFinite(total) ? total : 0
     } catch (e) {
       if (e instanceof Error) {
