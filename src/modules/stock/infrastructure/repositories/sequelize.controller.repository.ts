@@ -62,17 +62,23 @@ export class SequelizeStockRepository implements IStockMovementRepository {
     manageStock: boolean
   ): Promise<{ pId: string; manageStock: boolean; stock: number; previousStock: number } | null> => {
     const ProductModel = models.Product.schema(this.tenant)
-    const product: any = await ProductModel.findOne({ where: { pId } })
+    // Read-modify-write under a row lock: without it a sale decrementing stock
+    // between the read and the write is silently overwritten.
+    const product: any = await models.Product.sequelize!.transaction(async (transaction: Transaction) => {
+      const row: any = await ProductModel.findOne({ where: { pId }, transaction, lock: transaction.LOCK.UPDATE })
+      if (!row) return null
+
+      const currentStock = Number(row.get('stock') ?? 0)
+      const prevStock = Number(row.get('previousStock') ?? 0)
+
+      const patch = manageStock
+        ? { manageStock: true, stock: currentStock || prevStock || 0 }
+        : { manageStock: false, stock: 0, previousStock: currentStock }
+
+      await row.update(patch, { transaction })
+      return row
+    })
     if (!product) return null
-
-    const currentStock = Number(product.get('stock') ?? 0)
-    const prevStock = Number(product.get('previousStock') ?? 0)
-
-    const patch = manageStock
-      ? { manageStock: true, stock: currentStock || prevStock || 0 }
-      : { manageStock: false, stock: 0, previousStock: currentStock }
-
-    await product.update(patch)
 
     return {
       pId: String(product.get('pId')),
