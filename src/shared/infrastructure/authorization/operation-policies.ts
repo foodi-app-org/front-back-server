@@ -312,6 +312,7 @@ export const MUTATION_POLICIES: Record<string, OperationPolicy> = {
   // store
   ...fill(['registerBanner', 'deleteOneBanner', 'registerLogo', 'deleteALogoStore'], can(['settings', 'update'])),
   upsertGoal: can(['settings', 'update'], ['dashboard', 'update']),
+  updateStoreInfo: can(['settings', 'update']),
   ...fill(['setScheduleOpenAll', 'createDeliveryTime'], can(['schedules', 'update'])),
   deleteStore: OWNER,
   newRegisterStore: ACCOUNT,

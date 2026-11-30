@@ -8,6 +8,8 @@ import { CategoryStoreServicesPublic } from '../../../../category_store/main/fac
 import { StoreServicesPublic } from '../../../infrastructure/services'
 import { MerchantLegalServices } from '../../../../merchant_legal/infrastructure/services'
 import type { StoreLegalInput } from '../../../../merchant_legal/domain/entities/store-legal-profile.entity'
+import { LocationLookup } from '../../../../geolocations/infrastructure/services/location-lookup'
+import type { UpdateStoreInfoInput } from '../../../application/use-cases/update-store-info.usecase'
 import { StoreServicesTenantFactory } from '../../../main/factories/store-services.factory'
 
 /* -------------------------------------------------------------------------- */
@@ -16,6 +18,13 @@ import { StoreServicesTenantFactory } from '../../../main/factories/store-servic
 
 interface StoreParent {
   catStore?: string | null
+  ctId?: string | null
+  dId?: string | null
+  cId?: string | null
+}
+
+interface UpdateStoreInfoArgs {
+  input: UpdateStoreInfoInput
 }
 
 interface NewRegisterStoreArgs {
@@ -108,7 +117,11 @@ export const storeResolvers = {
         return CategoryStoreServicesPublic.findById.execute(
           parent.catStore ?? ''
         )
-      }
+      },
+      // The store keeps only the ids of its location: resolve the names.
+      city: (parent: StoreParent) => LocationLookup.city(parent.ctId),
+      department: (parent: StoreParent) => LocationLookup.department(parent.dId),
+      pais: (parent: StoreParent) => LocationLookup.country(parent.cId)
     }
   },
 
@@ -184,6 +197,19 @@ export const storeResolvers = {
         message: 'Schedule updated successfully',
         errors: null
       }
+    },
+
+    /**
+     * Updates the public information of the active store (name, contact,
+     * address, location, delivery time).
+     */
+    updateStoreInfo: (
+      _: unknown,
+      { input }: UpdateStoreInfoArgs,
+      context: GraphQLContext
+    ) => {
+      const storeId = context.restaurant ?? ''
+      return getTenantServices(context).updateStoreInfo.execute(storeId, input ?? {})
     },
 
     /**

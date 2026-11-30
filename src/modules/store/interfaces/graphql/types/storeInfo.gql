@@ -1,0 +1,19 @@
+# Información pública editable de la tienda.
+input StoreInfoInput {
+  storeName: String
+  description: String
+  storePhone: String
+  emailStore: String
+  siteWeb: String
+  addressStore: String
+  neighborhoodStore: String
+  cId: ID
+  dId: ID
+  ctId: ID
+  deliveryTimeMinutes: Int
+}
+
+type Mutation {
+  "Actualiza la información pública del comercio activo"
+  updateStoreInfo(input: StoreInfoInput!): Response
+}

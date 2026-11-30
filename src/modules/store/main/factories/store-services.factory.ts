@@ -13,9 +13,11 @@ import { FindStoreByUserIdUseCase } from '../../application/use-cases/find-by-us
 import { RegisterBannerUseCase } from '../../application/use-cases/register-banner-store.usecase'
 import { RegisterLogoUseCase } from '../../application/use-cases/register-logo-store.usecase'
 import { UpdateDeliveryTimeUseCase } from '../../application/use-cases/update-delivery-time.usecase'
+import { UpdateStoreInfoUseCase } from '../../application/use-cases/update-store-info.usecase'
 import { UpdateStoreScheduleOpenAllUseCase } from '../../application/use-cases/update-store-schedule-open-all.usecase'
 import { UpsertGoalUseCase } from '../../application/use-cases/upsert-goal.usecase'
 import { SequelizeStoreRepository } from '../../infrastructure/repositories/sequelize-store.controller.repository'
+import { LocationLookup } from '../../../geolocations/infrastructure/services/location-lookup'
 
 
 const userRepository = new SequelizeUserRepository()
@@ -71,6 +73,7 @@ export const StoreServicesTenantFactory = (tenant: string) => {
         findByUserId: findByUserIdStoreUseCase,
         updateScheduleOpenAll: new UpdateStoreScheduleOpenAllUseCase(storeRepository),
         updateDeliveryTime: new UpdateDeliveryTimeUseCase(storeRepository, publicStoreRepository),
+        updateStoreInfo: new UpdateStoreInfoUseCase(storeRepository, publicStoreRepository, LocationLookup),
         upsertGoal: new UpsertGoalUseCase(storeRepository, publicStoreRepository),
         registerBanner: new RegisterBannerUseCase(publicStoreRepository),
         deleteOneBanner: new DeleteBannerUseCase(publicStoreRepository),
