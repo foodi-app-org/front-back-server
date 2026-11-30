@@ -1,3 +1,6 @@
+import type { FloorLayout } from '../../domain/floor-layout'
+import { QueryTypes } from 'sequelize'
+
 
 import { MigrationFolder } from '../../../../shared/infrastructure/db/sequelize/migrations/umzug.config'
 import { models } from '../../../../shared/infrastructure/db/sequelize/orm/models'
@@ -29,24 +32,59 @@ export class SequelizeTableRepository implements TableRepository {
     )
   }
 
-  async create(data: Table): Promise<Table | null> {
-    try {
-      const created = await models.Table.schema(this.tenant).create({
-        tableName: data.tableName,
-        seats: data.seats,
-        section: data.section,
-        tableState: data.tableState,
+  async createMany (tables: Table[]): Promise<Table[]> {
+    const Model = models.Table.schema(this.tenant)
+    const created = await models.Table.sequelize!.transaction(async transaction =>
+      Promise.all(tables.map(async table => Model.create({
+        tableName: table.tableName,
+        seats: table.seats,
+        section: table.section,
+        tableState: table.tableState,
         createdAt: new Date(),
         updatedAt: new Date()
-      })
-      return this.toDomain(created)
-    } catch (e) {
-      if (e instanceof Error) {
-        throw new Error(e.message)
-      }
-      throw new Error(String(e))
+      }, { transaction }))))
+
+    return created.map(row => this.toDomain(row))
+  }
+
+  async findById (tableId: string): Promise<Table | null> {
+    const row = await models.Table.schema(this.tenant).findOne({ where: { tableId } })
+
+    return row ? this.toDomain(row) : null
+  }
+
+  async update (tableId: string, patch: Partial<Pick<Table, 'tableName' | 'seats' | 'section' | 'tableState'>>): Promise<Table | null> {
+    const row = await models.Table.schema(this.tenant).findOne({ where: { tableId } })
+    if (!row) return null
+    await row.update({ ...patch, updatedAt: new Date() })
+
+    return this.toDomain(row)
+  }
+
+  async hasActiveSession (tableId: string): Promise<boolean> {
+    const sequelize = models.Table.sequelize!
+    const table = sequelize.getDialect() === 'postgres' ? `"${this.tenant}"."table_sessions"` : `"${this.tenant}.table_sessions"`
+    try {
+      const rows = await sequelize.query(`SELECT 1 AS "x" FROM ${table} WHERE "tableId"=:tableId AND "status" IN ('OPEN','PAYMENT_PENDING') LIMIT 1`,
+        { type: QueryTypes.SELECT, replacements: { tableId } })
+
+      return rows.length > 0
+    } catch {
+      return false // Tenant without table sessions yet.
     }
   }
+
+  async saveLayouts (entries: Array<{ tableId: string; layout: FloorLayout | null }>): Promise<void> {
+    const sequelize = models.Table.sequelize!
+    const table = sequelize.getDialect() === 'postgres' ? `"${this.tenant}"."store_tables"` : `"${this.tenant}.store_tables"`
+    await sequelize.transaction(async transaction => {
+      for (const entry of entries) {
+        await sequelize.query(`UPDATE ${table} SET "floorLayout"=:layout,"updatedAt"=CURRENT_TIMESTAMP WHERE "tableId"=:tableId`,
+          { replacements: { layout: entry.layout === null ? null : JSON.stringify(entry.layout), tableId: entry.tableId }, transaction })
+      }
+    })
+  }
+
   async getAll(): Promise<Table[]> {
     try {
       const tables = await models.Table.schema(this.tenant).findAll()

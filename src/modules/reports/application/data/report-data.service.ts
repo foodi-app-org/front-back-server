@@ -6,6 +6,12 @@ import {
 } from '@shared/utils/period-range.utils'
 import { QueryTypes } from 'sequelize'
 import { removeTenantPrefix } from '@shared/utils/tenant.utils'
+import {
+  effectiveLowStockMin,
+  resolveStockStatus,
+  type StockStatus
+} from '@modules/products/domain/services/stock-status.service'
+import { loadLowStockThreshold } from '@modules/products/infrastructure/low-stock-threshold.reader'
 import { GetSalesIndicatorsUseCase } from '@modules/sales/application/use-cases/get-sales-indicators.usecase'
 import { SequelizeSalesFactsRepository } from '@modules/sales/infrastructure/repositories/sequelize-sales-facts.repository'
 
@@ -47,7 +53,14 @@ type ReportTableData = Pick<ReportTable, 'rows'> & Partial<Pick<ReportTable, 'su
 /** Order state that marks a concluded/confirmed sale. */
 const ORDER_STATE_CONCLUDED = 4
 /** Default low-stock threshold for the low-stock report. */
-const LOW_STOCK_THRESHOLD = 5
+/** Etiquetas del estado de inventario (misma regla que listados y detalle). */
+const STOCK_STATUS_LABEL: Record<StockStatus, string> = {
+  AVAILABLE: 'Disponible',
+  LOW_STOCK: 'Stock bajo',
+  OUT_OF_STOCK: 'Agotado',
+  OVERSTOCK: 'Sobre stock',
+  UNMANAGED: 'Sin control'
+}
 /**
  * Active state shared by products (`pState`) and extras (`exState`).
  * StateProduct.ACTIVE === StateProductExtra.ACTIVE === 1. Used by CURRENT
@@ -78,6 +91,11 @@ export class ReportDataService {
 
   constructor(tenant?: string) {
     this.tenant = tenant ?? MigrationFolder.Public
+  }
+
+  /** "Umbral de stock bajo" de la tienda (Configuración > Inventario). */
+  private async storeThreshold(): Promise<number> {
+    return loadLowStockThreshold(removeTenantPrefix(this.tenant))
   }
 
   private get sequelize() {
@@ -419,6 +437,7 @@ export class ReportDataService {
   // ------------------------------------------------------------- PRODUCTS
 
   private async productsCatalog(): Promise<ReportTableData> {
+    const threshold = await this.storeThreshold()
     const rows = await this.sequelize.query<{
       code: string | null
       name: string | null
@@ -427,6 +446,8 @@ export class ReportDataService {
       stock: number | string | null
       manageStock: boolean | number | null
       pState: number | string | null
+      minStock: number | string | null
+      maxStock: number | string | null
     }>(
       reportSql.catalogProducts(this.tenant, SQL_MODELS),
       { type: QueryTypes.SELECT }
@@ -457,6 +478,7 @@ export class ReportDataService {
           vat: Number(r.vat ?? 0),
           stock: Number(r.stock ?? 0),
           manageStock: Boolean(r.manageStock),
+          status: STOCK_STATUS_LABEL[resolveStockStatus({ manageStock: Boolean(r.manageStock), stock: r.stock, minStock: r.minStock, maxStock: r.maxStock }, threshold)],
           active: Number(r.pState ?? 0) === 1
         })),
         ...extras.map((r) => ({
@@ -467,6 +489,7 @@ export class ReportDataService {
           vat: 0,
           stock: Number(r.stock ?? 0),
           manageStock: Boolean(r.manageStock),
+          status: STOCK_STATUS_LABEL[resolveStockStatus({ manageStock: Boolean(r.manageStock), stock: r.stock }, threshold)],
           active: Number(r.exState ?? 0) === 1
         }))
       ]
@@ -474,9 +497,13 @@ export class ReportDataService {
   }
 
   private async productsLowStock(): Promise<ReportTableData> {
-    const rows = await this.sequelize.query<{ code: string | null; name: string | null; stock: number | string | null }>(
+    const threshold = await this.storeThreshold()
+    const rows = await this.sequelize.query<{
+      code: string | null; name: string | null; stock: number | string | null
+      minStock: number | string | null; maxStock: number | string | null
+    }>(
       reportSql.lowStockProducts(this.tenant, SQL_MODELS),
-      { type: QueryTypes.SELECT, replacements: { threshold: LOW_STOCK_THRESHOLD, active: STATE_ACTIVE } }
+      { type: QueryTypes.SELECT, replacements: { threshold, active: STATE_ACTIVE } }
     )
 
     // Only ACTIVE complementos that manage stock can be "low stock"; extras with
@@ -484,21 +511,36 @@ export class ReportDataService {
     // extras are not current inventory, so neither must appear here.
     const extras = await this.sequelize.query<{ code: string | null; name: string | null; stock: number | string | null }>(
       reportSql.lowStockExtras(this.tenant, SQL_MODELS),
-      { type: QueryTypes.SELECT, replacements: { threshold: LOW_STOCK_THRESHOLD, active: STATE_ACTIVE } }
+      { type: QueryTypes.SELECT, replacements: { threshold, active: STATE_ACTIVE } }
     )
 
     return {
       rows: [
-        ...rows.map((r) => ({ type: 'Producto', code: r.code ?? '', name: r.name ?? '', stock: Number(r.stock ?? 0) })),
-        ...extras.map((r) => ({ type: 'Complemento', code: r.code ?? '', name: r.name ?? '', stock: Number(r.stock ?? 0) }))
+        ...rows.map((r) => ({
+          type: 'Producto',
+          code: r.code ?? '',
+          name: r.name ?? '',
+          stock: Number(r.stock ?? 0),
+          minimum: effectiveLowStockMin(r.minStock, threshold),
+          status: STOCK_STATUS_LABEL[resolveStockStatus({ manageStock: true, stock: r.stock, minStock: r.minStock, maxStock: r.maxStock }, threshold)]
+        })),
+        ...extras.map((r) => ({
+          type: 'Complemento',
+          code: r.code ?? '',
+          name: r.name ?? '',
+          stock: Number(r.stock ?? 0),
+          minimum: threshold,
+          status: STOCK_STATUS_LABEL[resolveStockStatus({ manageStock: true, stock: r.stock }, threshold)]
+        }))
       ],
-      note: `Umbral de stock bajo: ${LOW_STOCK_THRESHOLD} unidades. Incluye complementos que gestionan inventario.`
+      note: `Umbral de stock bajo de la tienda: ${threshold} unidades (Configuración › Inventario). Los productos con mínimo propio usan ese mínimo. Incluye complementos que gestionan inventario.`
     }
   }
 
   // ------------------------------------------------------------ INVENTORY
 
   private async inventoryCurrent(): Promise<ReportTableData> {
+    const threshold = await this.storeThreshold()
     // Products managing stock. CURRENT-inventory semantics: only ACTIVE
     // products (pState = 1) that manage stock count as available inventory.
     // Inactive/archived products are excluded from current stock.
@@ -507,6 +549,8 @@ export class ReportDataService {
       name: string | null
       stock: number | string | null
       price: number | string | null
+      minStock?: number | string | null
+      maxStock?: number | string | null
     }>(
       reportSql.inventoryCurrentProducts(this.tenant, SQL_MODELS),
       { type: QueryTypes.SELECT, replacements: { active: STATE_ACTIVE } }
@@ -526,7 +570,10 @@ export class ReportDataService {
       { type: QueryTypes.SELECT, replacements: { active: STATE_ACTIVE } }
     )
 
-    const toRow = (type: string) => (r: { code: string | null; name: string | null; stock: number | string | null; price: number | string | null }) => {
+    const toRow = (type: string) => (r: {
+      code: string | null; name: string | null; stock: number | string | null; price: number | string | null
+      minStock?: number | string | null; maxStock?: number | string | null
+    }) => {
       const stock = Number(r.stock ?? 0)
       const price = Number(r.price ?? 0)
       return {
@@ -534,6 +581,7 @@ export class ReportDataService {
         code: r.code ?? '',
         name: r.name ?? '',
         stock,
+        status: STOCK_STATUS_LABEL[resolveStockStatus({ manageStock: true, stock, minStock: r.minStock, maxStock: r.maxStock }, threshold)],
         price,
         value: Math.round(stock * price * 100) / 100
       }
@@ -544,7 +592,7 @@ export class ReportDataService {
         ...products.map(toRow('Producto')),
         ...extras.map(toRow('Complemento'))
       ],
-      note: 'Valor estimado = stock × precio de venta (no es costo de adquisición). Incluye complementos que gestionan inventario.'
+      note: `Valor estimado = stock × precio de venta (no es costo de adquisición). Incluye complementos que gestionan inventario. Estado con umbral de stock bajo de ${threshold} unidades o el mínimo propio del producto.`
     }
   }
 

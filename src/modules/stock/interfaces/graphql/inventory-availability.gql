@@ -1,0 +1,59 @@
+"""A table tab line that currently commits units of a product or extra."""
+type InventoryCommitment {
+  reservationId: ID!
+  tableId: ID!
+  tableName: String
+  sessionId: ID!
+  quantity: Int!
+  outstanding: Int!
+  createdBy: String!
+  createdAt: String!
+}
+
+extend type ProductFood {
+  """Units committed to active orders (open table tabs)."""
+  reservedStock: Int
+  """max(0, stock − reservedStock): what any channel can still sell or reserve."""
+  availableStock: Int
+  """max(0, reservedStock − stock): committed beyond what physically exists."""
+  shortageStock: Int
+}
+
+extend type ExtProductFood {
+  reservedStock: Int
+  availableStock: Int
+  shortageStock: Int
+}
+
+extend type Query {
+  """Who commits a unit: open table tabs and their outstanding quantities."""
+  inventoryCommitments(unitType: String!, unitId: ID!): [InventoryCommitment!]!
+}
+
+input AdjustInventoryStockInput {
+  """PRODUCT or EXTRA."""
+  unitType: String!
+  unitId: ID!
+  """New physical quantity (lower than the current one)."""
+  targetStock: Int!
+  reason: String!
+}
+
+type AdjustInventoryStockResult {
+  success: Boolean!
+  message: String!
+  code: String
+  details: JSON
+  unitType: String
+  unitId: ID
+  previous: Int
+  stock: Int
+  reserved: Int
+  available: Int
+  shortage: Int
+}
+
+extend type Mutation {
+  """Physical count / waste. Below committed units requires inventory.approve; always audited."""
+  adjustInventoryStock(input: AdjustInventoryStockInput!): AdjustInventoryStockResult!
+}

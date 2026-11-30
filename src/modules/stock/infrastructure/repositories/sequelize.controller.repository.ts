@@ -1,4 +1,8 @@
 
+import { SequelizeCashRepository } from '@modules/cash_management/infrastructure/repositories/sequelize-cash.repository'
+import { InventoryLedger } from '../reservations/inventory-ledger'
+import { removeTenantPrefix } from '@shared/utils/tenant.utils'
+import { enqueueAvailabilityChange, reservedQuantity } from '../reservations/reservation-sql'
 import { QueryTypes, Transaction } from 'sequelize'
 import { models } from '../../../../shared/infrastructure/db/sequelize/orm/models'
 import { StockMovement } from '../../domain/entities/stock.entity'
@@ -94,6 +98,12 @@ export class SequelizeStockRepository implements IStockMovementRepository {
           }
         }, transaction)
       }
+      // Reservations follow the switch: enabling commits units already ordered in open
+      // tabs, disabling releases them (same transaction, outbox included).
+      if (wasManaged !== manageStock) {
+        const port = new SequelizeCashRepository(removeTenantPrefix(this.tenant)).bind(transaction)
+        await new InventoryLedger(port, removeTenantPrefix(this.tenant)).syncManagement({ unitType: 'PRODUCT', unitId: pId }, manageStock)
+      }
       return row
     })
     if (!product) return null
@@ -140,6 +150,12 @@ export class SequelizeStockRepository implements IStockMovementRepository {
     if (!row) return null
     return row.get({ plain: true }) as ProductStockRow
   }
+
+  reservedQuantity = async (pId: string, transaction?: Transaction): Promise<number> =>
+    reservedQuantity(this.tenant, 'PRODUCT', pId, transaction)
+
+  recordAvailabilityChange = async (pId: string, idStore?: string, transaction?: Transaction): Promise<void> =>
+    enqueueAvailabilityChange(this.tenant, idStore ?? removeTenantPrefix(this.tenant), 'PRODUCT', pId, transaction)
 
   updateStock = async (pId: string, newStock: number, previousStock: number, transaction?: Transaction): Promise<void> => {
     const updateOptions: any = { where: { pId }, transaction }
@@ -396,14 +412,14 @@ export class SequelizeStockRepository implements IStockMovementRepository {
 
     const unionSql = `
       SELECT "pId" AS "id", 'PRODUCT' AS "kind", "pName" AS "name",
-             "stock" AS "stock", "ProPrice" AS "price",
+             "stock" AS "stock", "ProPrice" AS "price", COALESCE("minStock", 0) AS "minStock",
              (CASE WHEN "pState" = 1 THEN true ELSE false END) AS "active",
              "pName" AS "sortName"
       FROM "${this.tenant}.${PRODUCT_MODEL}"
       WHERE "stock" > 0 AND "manageStock" = true AND "pState" = 1 ${productSearch}
       UNION ALL
       SELECT "exPid" AS "id", 'EXTRA' AS "kind", "extraName" AS "name",
-             "stock" AS "stock", "extraPrice" AS "price",
+             "stock" AS "stock", "extraPrice" AS "price", 0 AS "minStock",
              (CASE WHEN "exState" = 1 THEN true ELSE false END) AS "active",
              "extraName" AS "sortName"
       FROM "${this.tenant}.${EXTRA_PRODUCT_MODEL}"
@@ -423,7 +439,7 @@ export class SequelizeStockRepository implements IStockMovementRepository {
         price: number | string | null
         active: boolean | number | null
       }>(
-        `SELECT "id", "kind", "name", "stock", "price", "active"
+        `SELECT "id", "kind", "name", "stock", "price", "minStock", "active"
          FROM (${unionSql}) AS "managed_units"
          ORDER BY "kind" ASC, "sortName" ASC
          LIMIT :limit OFFSET :offset`,
@@ -440,6 +456,7 @@ export class SequelizeStockRepository implements IStockMovementRepository {
       name: row.name ?? (row.kind === 'PRODUCT' ? 'Producto sin nombre' : 'Complemento sin nombre'),
       stock: Number(row.stock ?? 0),
       price: Number(row.price ?? 0),
+      minStock: Number((row as { minStock?: number | string | null }).minStock ?? 0),
       active: Boolean(row.active)
     }))
 

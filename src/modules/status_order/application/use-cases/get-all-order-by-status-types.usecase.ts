@@ -17,6 +17,7 @@ export interface GetAllSalesStoreFilters {
   fromDate?: string
   toDate?: string
   channel?: number
+  tableId?: string
 }
 
 export class GetAllByStatusTypeUseCase {

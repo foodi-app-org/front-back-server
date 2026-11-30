@@ -17,6 +17,8 @@ import resolvers from './shared/infrastructure/graphql/resolvers'
 import { typeDefs } from './shared/infrastructure/graphql/typeDefs'
 import { wsSchema } from './ws-schema'
 import { cashManagementChangedSubscriber } from './modules/cash_management/infrastructure/subscribers/cash-management-changed.subscriber'
+import { tableActivitySubscriber } from './modules/tables/infrastructure/subscribers/table-activity.subscriber'
+import { inventoryAvailabilitySubscriber, startInventoryOutboxSweeper } from './modules/stock/infrastructure/outbox/inventory-outbox.relay'
 import cors from 'cors'
 import cookieParser from 'cookie-parser'
 import routes from './shared/infrastructure/res/routes'
@@ -108,6 +110,8 @@ const server = new ApolloServer({
 (async () => {
   const pubsub = new PubSub()
   eventBus.subscribe(cashManagementChangedSubscriber(pubsub))
+  eventBus.subscribe(tableActivitySubscriber(pubsub))
+  eventBus.subscribe(inventoryAvailabilitySubscriber(pubsub))
   // Ensure the `public.*` tables and their seed data exist before serving
   // requests. Idempotent: only pending migrations are applied. A failure here
   // is logged but does not prevent the server from starting.
@@ -390,6 +394,8 @@ const server = new ApolloServer({
 
   const PORT = process.env.PORT ?? config.server.port
 
+  // Re-publishes inventory events left pending by a crash or a failed publish.
+  startInventoryOutboxSweeper()
   httpServer.listen(PORT, () => {
     LogInfo(config.WEBSOCKET_ENDPOINT)
     console.log(`🚀 Query/Mutation at http://${config.server.HOST}:${PORT}${config.server.graphqlPath}`);

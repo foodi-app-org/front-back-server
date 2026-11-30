@@ -15,11 +15,13 @@ import { ShoppingServicesTenantFactory } from '@modules/shopping/infrastructure/
 import { StatusOrderTypesServicesTenantFactory } from '@modules/status_order_types/main/factories/status_order_types.factory'
 import { StockServicesTenantFactory } from '@modules/stock/main/factories/stock.factory'
 import { StoreServicesPublic } from '@modules/store/infrastructure/services'
+import { models } from '@shared/infrastructure/db/sequelize/orm/models'
+import { getTenantName } from '@shared/utils/tenant.utils'
 import { StatusTypeOrder } from '@shared/constants/statusTypeOrder'
 import connect from '@shared/infrastructure/db/sequelize/sequelize.connect'
 import type { PubSub } from 'graphql-subscriptions'
 
-import type { RegisterSaleCommand, RegisterSaleDeps, SalePaymentPort } from '../../application/register-sale/register-sale.ports'
+import type { RegisterSaleCommand, RegisterSaleDeps, SalePaymentPort, TableSaleEvent, TableSessionSettlement } from '../../application/register-sale/register-sale.ports'
 import { RegisterSaleUseCase } from '../../application/register-sale/register-sale.usecase'
 import { SalePaymentRegistration } from '../../application/sale-payment-registration'
 import { StatusOrderServicesTenantFactory } from '../../infrastructure/services'
@@ -29,6 +31,7 @@ import { shoppingCartItemSchema, statusOrderSchema } from '../../infrastructure/
 type Details = Array<{ message: string; path: Array<string | number>; type: string; context?: unknown }>
 const toDetails = (details: Details) => details.map(({ message, path, type, context }) => ({ message, path, type, context }))
 const asTx = (tx: unknown) => tx as Transaction
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 /**
  * Composition root for a POS sale: wires the existing Sequelize services into the
@@ -41,6 +44,10 @@ export function RegisterSaleFactory (options: {
   cashActor: () => Actor
   command: RegisterSaleCommand
   publish: (order: { id: string; idStore: string; pCodeRef: string }) => Promise<void>
+  /** Post-commit table activity (never throws). */
+  publishTableSale?: (event: TableSaleEvent) => Promise<void>
+  /** Closes table sessions inside the sale transaction (phase 2). */
+  tableSessions?: (db: ReturnType<typeof connect>) => TableSessionSettlement
   pubsub?: PubSub
 }): RegisterSaleUseCase {
   const { idStore } = options
@@ -79,6 +86,7 @@ export function RegisterSaleFactory (options: {
     },
     catalog: {
       lockProducts: (pIds, tx) => pricing.lockProducts(pIds, asTx(tx)),
+      lockExtras: (exPids, tx) => pricing.lockExtras(exPids, asTx(tx)),
       getProduct: (pId, tx) => pricing.getProduct(pId, asTx(tx)),
       getExtras: (pId, selections, tx) => pricing.getExtras(pId, selections, asTx(tx)),
       readSoldRows: (cartRef, pCodeRef, tx) => pricing.readSoldRows(cartRef, pCodeRef, asTx(tx))
@@ -92,6 +100,20 @@ export function RegisterSaleFactory (options: {
       createSoldExtras: (rows, tx) => extras.bulkCreateExtraSold.execute(rows as never, asTx(tx)) as never,
       createSoldOptionals: (rows, tx) => optionals.bulkCreateProductOptionalAndSubOptional.execute(rows as never, asTx(tx)) as never
     },
+    tables: {
+      findActive: async (tableId, tx) => {
+        // store_tables.tableId is a UUID: on Postgres a malformed id would abort the transaction.
+        if (!UUID.test(tableId)) return null
+        const row = await models.Table.schema(getTenantName(idStore)).findOne({
+          where: { tableId }, attributes: ['tableId', 'tableName', 'section', 'tableState'], transaction: asTx(tx), raw: true
+        }) as { tableId: string; tableName: string; section: string | null; tableState: number } | null
+        // tableState only activates/deactivates a table (0 = deactivated); occupancy comes from sessions.
+        if (!row || Number(row.tableState) === 0) return null
+
+        return { tableId: String(row.tableId), tableName: String(row.tableName), section: row.section ?? null }
+      }
+    },
+    ...(options.tableSessions ? { tableSessions: options.tableSessions(db) } : {}),
     delivery: {
       validateQuote: raw => validateQuote(raw as never) as never,
       quote: (input, tx) => delivery.quote.execute(input as never, asTx(tx)) as never,
@@ -110,7 +132,8 @@ export function RegisterSaleFactory (options: {
         return { errors: error ? toDetails(error.details as Details) : null, value }
       }
     },
-    publishSale: options.publish
+    publishSale: options.publish,
+    ...(options.publishTableSale ? { publishTableSale: options.publishTableSale } : {})
   }
 
   return new RegisterSaleUseCase(deps)

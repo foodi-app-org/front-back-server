@@ -5,6 +5,7 @@ import { AccountingError } from '@modules/accounting/domain/journal'
 import { CashError, requireRule } from '@modules/cash_management/domain/services/cash-money'
 import { displayMinor } from '@modules/delivery/domain/services/delivery-money'
 import { InsufficientStockError, StockValidationError } from '@modules/stock/domain/errors/errors'
+import { shortfallMessage } from '@modules/stock/domain/inventory-reservation'
 import { Channel } from '@shared/constants/channel'
 import { PickUpMethod } from '@shared/constants/typePickUp'
 import { LogDanger, LogInfo, LogWarning } from '@shared/utils/logger.utils'
@@ -14,13 +15,24 @@ import { assertSoldRows, calculateSalePricing, type PricingRow, verifySalePricin
 import { assertDiscountHeader, assertSameMoney, assertSaleHeader, positiveQuantity } from '../sale-pricing-policy'
 import type {
   DeliveryTerms, PersistedSale, RegisterSaleCommand, RegisterSaleDeps, SaleActor, SaleLineInput,
-  SalePaymentPort, SaleResult, ServiceResult
+  SalePaymentPort, SaleResult, SaleTable, ServiceResult, SettledLine
 } from './register-sale.ports'
 
 /** Shopping-cart row state for a live sale line (StateShoppingCart.ACTIVE). */
 const LINE_ACTIVE = 1
 
 const errorMessage = (error: unknown): string => (error instanceof Error ? error.message : String(error))
+
+/** '' / whitespace / non-string mean "no table" (takeaway, delivery, counter sale). */
+export const normalizeTableId = (value: unknown): string | null =>
+  typeof value === 'string' && value.trim() !== '' ? value.trim() : null
+
+/** Business rejection raised by the table-session port (kept structural: no import of that module). */
+const isTableSessionError = (error: unknown): error is Error & { code: string } =>
+  error instanceof Error && error.name === 'TableSessionError' && typeof (error as { code?: unknown }).code === 'string'
+
+const tableFailure = (message: string, type: string, path = 'tableId'): SaleResult =>
+  saleFailure(message, [{ message, path: [path], type }])
 
 export const saleFailure = (message: string, errors: unknown[] = []): SaleResult => ({ success: false, message, data: null, errors })
 
@@ -61,6 +73,11 @@ export class RegisterSaleUseCase {
     const idStore = deps.storeId
     let payment: SalePaymentPort | null = null
     let creatingHeader = false
+    let saleTable: SaleTable | null = null
+    let settledVersion: number | null = null
+    let settledEvents: NonNullable<Awaited<ReturnType<NonNullable<RegisterSaleDeps['tableSessions']>['settle']>>['events']> = []
+    const tableId = normalizeTableId(command.tableId)
+    const tableSessionId = normalizeTableId(command.tableSessionId)
 
     // A historical or conflicting reference must not unlock the POS attempt.
     const verifyReplay = async (): Promise<SaleResult | null> => {
@@ -81,6 +98,19 @@ export class RegisterSaleUseCase {
       if (typeof command.pCodeRef !== 'string' || !command.pCodeRef.trim()) return saleFailure('Code sale reference is required')
       if (typeof command.shoppingCartRefCode !== 'string' || !command.shoppingCartRefCode.trim()) {
         return saleFailure('Shopping cart reference is required')
+      }
+      if (tableSessionId && !tableId) return tableFailure('Selecciona la mesa de la cuenta que vas a cobrar', 'table.required')
+      if (tableSessionId && !deps.tableSessions) return tableFailure('Las cuentas de mesa no están disponibles', 'table.session.unavailable', 'tableSessionId')
+      if (tableSessionId) {
+        // A tab is charged exactly at the amounts it shows: courtesies and discounts would close
+        // it as fully paid while charging less than it consumed.
+        if (command.input.some(line => line?.free === true)) {
+          return tableFailure('Una cuenta de mesa no admite productos en cortesía: anúlalos en la cuenta con autorización', 'table.session.free_line', 'tableSessionId')
+        }
+        const discountValue = Number((command.discount as { value?: unknown } | null | undefined)?.value ?? 0)
+        if (Number.isFinite(discountValue) && discountValue > 0) {
+          return tableFailure('Una cuenta de mesa se cobra sin descuentos', 'table.session.discount', 'tableSessionId')
+        }
       }
 
       if (deps.financialEnabled) {
@@ -110,8 +140,20 @@ export class RegisterSaleUseCase {
         // keeps SQLite from failing to upgrade a read snapshot when several registers sell.
         const lockOrder = [...new Set(lines.map(({ item }) => String(item.pId)))].sort()
         await deps.catalog.lockProducts(lockOrder, tx)
+        // Then ALL extras of the sale, sorted (products → extras): no per-line order inversions.
+        const extraOrder = [...new Set(lines.flatMap(({ item }) => (Array.isArray(item.dataExtra) ? item.dataExtra : [])
+          .filter(extra => extra?.exPid != null && Number(extra.quantity ?? 0) > 0).map(extra => String(extra.exPid))))].sort()
+        if (extraOrder.length > 0 && deps.catalog.lockExtras) await deps.catalog.lockExtras(extraOrder, tx)
 
         const preparedPayment = payment ? await payment.prepare(tx) : null
+        if (tableId) {
+          // The tenant schema comes from the authenticated session, so a table of another
+          // store simply does not exist here.
+          saleTable = await deps.tables.findActive(tableId, tx)
+          if (!saleTable) throw new SaleAbort(tableFailure('La mesa no existe o está inactiva', 'table.invalid'))
+          // The tab's committed units are taken now, before the lines decrement stock.
+          if (tableSessionId && deps.tableSessions) await deps.tableSessions.consume({ sessionId: tableSessionId, tableId: saleTable.tableId }, tx)
+        }
         const deliveryInput = command.delivery ? deps.delivery.validateQuote(command.delivery) : null
         if (!deliveryInput && (Number(command.valueDelivery ?? 0) !== 0 || command.expectedCheckoutTotal != null)) {
           throw new SaleAbort(saleFailure('Selecciona la modalidad de entrega antes de cobrar'))
@@ -165,7 +207,7 @@ export class RegisterSaleUseCase {
           }
         }
 
-        const { id, tableId, change, discount, valueDelivery, payId, shoppingCartRefCode, pCodeRef, tip = 0 } = command
+        const { id, change, discount, valueDelivery, payId, shoppingCartRefCode, pCodeRef, tip = 0 } = command
         const pricing = calculateSalePricing(pricingRows, {
           discount, tip, change, totalProductsPrice: command.totalProductsPrice,
           valueDelivery: deliveryTerms ? displayMinor(String(deliveryTerms.posChargeMinor)) : valueDelivery,
@@ -181,7 +223,10 @@ export class RegisterSaleUseCase {
         const timestamp = new Date()
         const sale = {
           id: id ?? defaultClientId,
-          tableId,
+          tableId: saleTable?.tableId ?? null,
+          tableNameSnapshot: saleTable?.tableName ?? null,
+          tableSectionSnapshot: saleTable?.section ?? null,
+          tableSessionId,
           idStatus: concludedStatusId,
           idStore,
           pSState: LINE_ACTIVE,
@@ -212,6 +257,21 @@ export class RegisterSaleUseCase {
         assertSaleHeader(header, result.data)
         assertDiscountHeader(discountInput, result.data)
         if (deliveryInput && deliveryTerms) await this.recordDelivery(result.data, deliveryInput, deliveryTerms, pCodeRef, actor, tx)
+        if (tableSessionId && saleTable && deps.tableSessions) {
+          // Closing the tab is part of the sale: if it fails, nothing (stock, cash, accounting) is kept.
+          const settled = await deps.tableSessions.settle({
+            sessionId: tableSessionId,
+            tableId: saleTable.tableId,
+            expectedVersion: command.expectedTableSessionVersion ?? null,
+            saleId: String(result.data.stPId),
+            saleReference: pCodeRef,
+            saleTotal: String(pricing.totals.settlement.checkoutTotal),
+            lines: settledLines(lines),
+            actorId: actor.userId
+          }, tx)
+          settledVersion = settled.version
+          settledEvents = settled.events ?? []
+        }
         if (payment && preparedPayment) {
           // The authoritative checkout total is in decimal COP, not minor units.
           await payment.record(preparedPayment, String(result.data.stPId), pricing.totals.settlement.checkoutTotal,
@@ -223,6 +283,20 @@ export class RegisterSaleUseCase {
 
       // Only reached after commit.
       await deps.publishSale({ id: String(created.data.id ?? ''), idStore, pCodeRef: String(created.data.pCodeRef ?? '') })
+      // Assigned inside the transaction callback (TS cannot see it).
+      const committedTable = saleTable as SaleTable | null
+      if (committedTable && deps.publishTableSale) {
+        await deps.publishTableSale({
+          storeId: idStore,
+          tableId: committedTable.tableId,
+          sessionId: tableSessionId,
+          saleId: String(created.data.stPId ?? ''),
+          saleReference: String(created.data.pCodeRef ?? ''),
+          version: settledVersion,
+          actorId: actor.userId,
+          sessionEvents: settledEvents
+        })
+      }
 
       return created as SaleResult
     } catch (error) {
@@ -303,13 +377,14 @@ export class RegisterSaleUseCase {
     }
     if (error instanceof SaleAbort) return error.response
     if (error instanceof InsufficientStockError) {
-      const { pId, requested, available } = error.payload
-      LogWarning(`registerSalesStore: stock insuficiente pId=${pId} pedido=${requested} disponible=${available}`)
+      const { pId, requested, available, reserved = 0, onHand } = error.payload
+      LogWarning(`registerSalesStore: stock insuficiente pId=${pId} pedido=${requested} disponible=${available} comprometido=${reserved}`)
+      const message = shortfallMessage({ available, reserved, name: 'este producto' })
 
-      return saleFailure('Insufficient stock', [{
-        message: `Stock insuficiente para el producto ${pId}. Solicitado: ${requested}, disponible: ${available}.`,
-        path: ['input', 'pId'], type: 'stock.insufficient',
-        context: { key: 'pId', label: 'pId', value: requested, limit: available }
+      // The cart is kept by the POS: the structured context lets it point at the line and fix the quantity.
+      return saleFailure(message, [{
+        message, path: ['input', 'pId'], type: 'stock.insufficient',
+        context: { key: 'pId', label: 'pId', value: requested, limit: available, pId, reserved, onHand: onHand ?? null }
       }])
     }
     if (error instanceof StockValidationError) {
@@ -319,6 +394,11 @@ export class RegisterSaleUseCase {
     }
     if (error instanceof CashError) {
       return saleFailure(error.message, [{ message: error.message, path: ['paymentInput'], type: error.code }])
+    }
+    // The table session rejected the settlement (changed concurrently, prices changed, other
+    // table…): the whole transaction rolled back, so this is a definitive, retryable rejection.
+    if (isTableSessionError(error)) {
+      return saleFailure(error.message, [{ message: error.message, path: ['tableSessionId'], type: error.code }])
     }
     // An accounting rule rejected the sale inside the transaction: nothing was persisted,
     // so this is a definitive rejection and the POS may retry once the cause is fixed.
@@ -342,3 +422,13 @@ export class RegisterSaleUseCase {
   }
 }
 
+/** The validated sale lines as product/extra quantities, to compare with a table session. */
+function settledLines (lines: Array<{ item: SaleLineInput; quantity: number; sellableExtras: unknown }>): SettledLine[] {
+  return lines.map(({ item, quantity }) => ({
+    pId: String(item.pId),
+    quantity,
+    extras: (Array.isArray(item.dataExtra) ? item.dataExtra : [])
+      .filter(extra => extra?.exPid != null && Number(extra.quantity ?? 0) > 0)
+      .map(extra => ({ exPid: String(extra.exPid), quantity: Number(extra.quantity) }))
+  }))
+}

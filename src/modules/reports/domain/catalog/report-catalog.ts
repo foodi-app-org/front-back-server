@@ -183,6 +183,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
       { key: 'vat', label: 'IVA %', type: 'number' },
       { key: 'stock', label: 'Stock', type: 'number' },
       { key: 'manageStock', label: 'Gestiona stock', type: 'boolean' },
+      { key: 'status', label: 'Estado de stock', type: 'string' },
       { key: 'active', label: 'Activo', type: 'boolean' }
     ]
   },
@@ -190,7 +191,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
     id: 'products.lowStock',
     name: 'Productos con stock bajo / agotados',
     description:
-      'Productos y complementos que gestionan inventario con existencias menores o iguales al umbral configurado.',
+      'Productos y complementos que gestionan inventario con existencias menores o iguales a su mínimo o al umbral de stock bajo de la tienda.',
     category: 'PRODUCTS',
     enabled: true,
     supportedFormats: BOTH_FORMATS,
@@ -200,7 +201,9 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
       { key: 'type', label: 'Tipo', type: 'string' },
       { key: 'code', label: 'Código', type: 'string' },
       { key: 'name', label: 'Nombre', type: 'string' },
-      { key: 'stock', label: 'Stock', type: 'number' }
+      { key: 'stock', label: 'Stock', type: 'number' },
+      { key: 'minimum', label: 'Mínimo aplicado', type: 'number' },
+      { key: 'status', label: 'Estado', type: 'string' }
     ]
   },
 
@@ -220,6 +223,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
       { key: 'code', label: 'Código', type: 'string' },
       { key: 'name', label: 'Nombre', type: 'string' },
       { key: 'stock', label: 'Stock', type: 'number' },
+      { key: 'status', label: 'Estado', type: 'string' },
       { key: 'price', label: 'Precio', type: 'currency' },
       { key: 'value', label: 'Valor estimado', type: 'currency' }
     ]

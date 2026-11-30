@@ -49,7 +49,7 @@ export const STORE_MENU: ModuleSeed[] = [
     globalConfig: {},
     submodules: [
       { smName: 'Productos', view: 'products', smPath: 'products/products?all=true', smPriority: 1, smIcon: 'IconBox' },
-      { smName: 'Categorías', view: 'categories', smPath: 'categories', smPriority: 2, smIcon: 'IconBox' },
+      { smName: 'Categorías', view: 'categories', smPath: 'categories', smPriority: 2, smIcon: 'IconCategorie' },
       { smName: 'Productos eliminados', view: 'products', smPath: 'products/disabled', smPriority: 3, smIcon: 'IconDelete' },
       { smName: 'Categorías eliminadas', view: 'categories', smPath: 'categories/disabled', smPriority: 4, smIcon: 'IconDelete' }
     ]
@@ -88,7 +88,7 @@ export const STORE_MENU: ModuleSeed[] = [
     globalConfig: {},
     submodules: [
       { smName: 'Configuración general', view: 'settings', smPath: 'configuration', smPriority: 1, smIcon: 'IconConfig' },
-      { smName: 'Perfil del negocio', view: 'settings', smPath: 'merchant', smPriority: 2, smIcon: 'IconStore' },
+      { smName: 'Perfil del negocio', view: 'settings', smPath: 'configuration/business', smPriority: 2, smIcon: 'IconStore' },
       { smName: 'Horarios', view: 'schedules', smPath: 'schedules', smPriority: 3, smIcon: 'time' },
       { smName: 'Tiempo de entrega', view: 'schedules', smPath: '?time=true', smPriority: 4, smIcon: 'time' },
       { smName: 'Métodos de entrega', view: 'settings', smPath: 'configuration/delivery', smPriority: 5, smIcon: 'IconDelivery' },

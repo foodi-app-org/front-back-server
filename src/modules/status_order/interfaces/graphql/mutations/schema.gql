@@ -13,6 +13,9 @@ type Mutation {
     input: [IShoppingCart]
     id: ID
     tableId: ID
+    """Open table session settled by this sale (requires tableId)."""
+    tableSessionId: ID
+    expectedTableSessionVersion: Int
     discount: DiscountInput
     idStore: ID
     pCodeRef: String

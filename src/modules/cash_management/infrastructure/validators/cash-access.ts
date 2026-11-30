@@ -144,7 +144,9 @@ export function authorizeCashSocket(
  */
 export async function authorizeCashSubscriber (
   params: unknown,
-  requestedStore: string
+  requestedStore: string,
+  /** Policy to enforce for the socket user (default: cash). Reused by other realtime streams. */
+  policy = QUERY_POLICIES.cashManagementContext
 ): Promise<string> {
   const userId = authorizeCashSocket(params, requestedStore)
   const connection = params as CashSocketParams | undefined
@@ -167,7 +169,7 @@ export async function authorizeCashSubscriber (
     }
   }
 
-  await enforcePolicy(QUERY_POLICIES.cashManagementContext, {
+  await enforcePolicy(policy, {
     User: { id: userId },
     restaurant: requestedStore
   } as GraphQLContext)

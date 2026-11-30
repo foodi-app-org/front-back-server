@@ -1,40 +1,14 @@
+import type { FloorLayout } from '../floor-layout'
 import { Table } from '../entities/tables.entity'
 
-/**
- * Repository interface for managing Tables.
- */
 export interface TableRepository {
-  /**
-   * Creates a new Table.
-   * @param table - Table entity to be created.
-   * @returns The created Table or null if failed.
-   */
-  create(table: Table): Promise<Table | null>
-
-  // /**
-  //  * Finds a Table by its ID.
-  //  * @param id - Table UUID.
-  //  * @returns The Table or null if not found.
-  //  */
-  // findById(id: string): Promise<Table | null>
-
-  /**
-   * Lists all Tables for a Store.
-   * @returns Array of Tables.
-   */
+  /** Creates several tables atomically (all or none). */
+  createMany(tables: Table[]): Promise<Table[]>
   getAll(): Promise<Table[]>
-
-  // /**
-  //  * Updates a Table.
-  //  * @param table - Table entity with updated data.
-  //  * @returns The updated Table or null if failed.
-  //  */
-  // update(table: Table): Promise<Table | null>
-
-  // /**
-  //  * Deletes a Table by ID.
-  //  * @param id - Table UUID.
-  //  * @returns true if deleted, false otherwise.
-  //  */
-  // delete(id: string): Promise<boolean>
+  findById(tableId: string): Promise<Table | null>
+  update(tableId: string, patch: Partial<Pick<Table, 'tableName' | 'seats' | 'section' | 'tableState'>>): Promise<Table | null>
+  /** Whether the table has an open tab (OPEN / PAYMENT_PENDING). */
+  hasActiveSession(tableId: string): Promise<boolean>
+  /** Saves the floor-plan arrangement of several tables atomically. */
+  saveLayouts(entries: Array<{ tableId: string; layout: FloorLayout | null }>): Promise<void>
 }

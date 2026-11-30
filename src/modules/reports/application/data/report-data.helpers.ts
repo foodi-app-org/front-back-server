@@ -103,7 +103,8 @@ export interface ReportSqlModels {
 export const reportSql = {
   /** CURRENT inventory: active products + active extras, both managing stock. */
   inventoryCurrentProducts: (t: string, m: ReportSqlModels): string => `
-      SELECT "pCode" AS "code", "pName" AS "name", "stock" AS "stock", "ProPrice" AS "price"
+      SELECT "pCode" AS "code", "pName" AS "name", "stock" AS "stock", "ProPrice" AS "price",
+             "minStock" AS "minStock", "maxStock" AS "maxStock"
       FROM "${t}.${m.PRODUCT_MODEL}"
       WHERE "manageStock" = true AND "pState" = :active
       ORDER BY "pName" ASC;
@@ -117,7 +118,8 @@ export const reportSql = {
   /** CATALOG: all products / all extras (active and inactive, flagged). */
   catalogProducts: (t: string, m: ReportSqlModels): string => `
       SELECT "pCode" AS "code", "pName" AS "name", "ProPrice" AS "price",
-             "vat" AS "vat", "stock" AS "stock", "manageStock" AS "manageStock", "pState" AS "pState"
+             "vat" AS "vat", "stock" AS "stock", "manageStock" AS "manageStock", "pState" AS "pState",
+             "minStock" AS "minStock", "maxStock" AS "maxStock"
       FROM "${t}.${m.PRODUCT_MODEL}"
       ORDER BY "pName" ASC;
       `,
@@ -127,11 +129,17 @@ export const reportSql = {
       FROM "${t}.${m.EXTRA_PRODUCT_MODEL}"
       ORDER BY "extraName" ASC;
       `,
-  /** LOW STOCK: active products / active extras, managing stock, at/under threshold. */
+  /**
+   * LOW STOCK: active products / active extras, managing stock, at/under their
+   * effective minimum: the product's own minStock (> 0) or the store threshold
+   * (StoreSettings.lowStockThreshold). Extras have no minStock: store threshold.
+   */
   lowStockProducts: (t: string, m: ReportSqlModels): string => `
-      SELECT "pCode" AS "code", "pName" AS "name", "stock" AS "stock"
+      SELECT "pCode" AS "code", "pName" AS "name", "stock" AS "stock",
+             "minStock" AS "minStock", "maxStock" AS "maxStock"
       FROM "${t}.${m.PRODUCT_MODEL}"
-      WHERE "manageStock" = true AND "pState" = :active AND "stock" <= :threshold
+      WHERE "manageStock" = true AND "pState" = :active
+        AND "stock" <= COALESCE(NULLIF("minStock", 0), :threshold)
       ORDER BY "stock" ASC;
       `,
   lowStockExtras: (t: string, m: ReportSqlModels): string => `

@@ -34,7 +34,12 @@ export type SaleLineInput = {
 export type RegisterSaleCommand = FinancialSaleRequest & {
   input: SaleLineInput[]
   id?: string | null
+  /** Table of the sale; '' or null = no table (takeaway, delivery, counter). */
   tableId?: string | null
+  /** Open table session (tab) this sale settles; requires tableId. */
+  tableSessionId?: string | null
+  /** Version of the session the cashier reviewed; a concurrent change aborts the sale. */
+  expectedTableSessionVersion?: number | null
   shoppingCartRefCode: string
   pCodeRef: string
   discount?: unknown
@@ -73,6 +78,57 @@ export type DeliveryQuoteInput = { expectedRevision?: unknown; [k: string]: unkn
 
 export interface PreparedPayment { readonly __prepared: true }
 
+/** The table as stored in the sale (snapshot) and in realtime events. */
+export type SaleTable = { tableId: string; tableName: string; section: string | null }
+
+/** A line actually sold, used to check that the sale settles exactly the session's consumption. */
+export type SettledLine = {
+  pId: string
+  quantity: number
+  extras: Array<{ exPid: string; quantity: number }>
+}
+
+/** Settles an open table session inside the sale transaction. */
+export interface TableSessionSettlement {
+  /**
+   * BEFORE any stock decrement: checks the tab belongs to `tableId` and is active and
+   * consumes its inventory reservations, so the sale uses the units the tab committed.
+   */
+  consume(input: { sessionId: string; tableId: string }, tx: Tx): Promise<void>
+  /**
+   * Locks the session, checks it belongs to `tableId`, is OPEN/PAYMENT_PENDING, matches
+   * `expectedVersion` and that `lines` are exactly its active items, then closes it with the sale.
+   * Throws a business error (with code) otherwise; the whole sale rolls back.
+   */
+  settle(input: {
+    sessionId: string
+    tableId: string
+    expectedVersion: number | null
+    saleId: string
+    saleReference: string
+    /** Authoritative checkout total of the sale (decimal COP), stored on the tab. */
+    saleTotal: string | null
+    lines: SettledLine[]
+    actorId: string | null
+  }, tx: Tx): Promise<{ version: number; events?: SettlementEvent[] }>
+}
+
+/** Audit events written by the settlement (published after commit with the SAME ids). */
+export type SettlementEvent = { eventId: string; type: string; version: number; occurredAt: string }
+
+/** Post-commit notification that a sale was registered on a table. Must never throw. */
+export type TableSaleEvent = {
+  storeId: string
+  tableId: string
+  sessionId: string | null
+  saleId: string
+  saleReference: string
+  version: number | null
+  actorId: string | null
+  /** Persisted events of the tab settlement, to publish with their own ids. */
+  sessionEvents?: SettlementEvent[]
+}
+
 /** Cash/payment evidence for a sale. Null when cash management is disabled for the store. */
 export interface SalePaymentPort {
   findVerifiedReplay(): Promise<{ stPId: string } | null>
@@ -98,6 +154,8 @@ export interface RegisterSaleDeps {
   catalog: {
     /** Takes a write lock on each product, in the given order, as the transaction's first statements. */
     lockProducts(pIds: readonly string[], tx: Tx): Promise<void>
+    /** Locks every extra of the sale (sorted), right after the products: same global order as table orders. */
+    lockExtras?(exPids: readonly string[], tx: Tx): Promise<void>
     getProduct(pId: string, tx: Tx): Promise<{ unitPrice: number }>
     getExtras(pId: string, selections: readonly { exPid?: unknown; quantity?: unknown }[], tx: Tx): Promise<CatalogExtra[]>
     readSoldRows(shoppingCartRefCode: string, pCodeRef: string, tx: Tx): Promise<PricingRow[]>
@@ -111,6 +169,12 @@ export interface RegisterSaleDeps {
     createSoldExtras(extras: Record<string, unknown>[], tx: Tx): Promise<ServiceResult<unknown>>
     createSoldOptionals(optionals: Record<string, unknown>[], tx: Tx): Promise<ServiceResult<unknown>>
   }
+  tables: {
+    /** An ACTIVE table of this tenant (the tenant comes from the session, never the client), or null. */
+    findActive(tableId: string, tx: Tx): Promise<SaleTable | null>
+  }
+  /** Absent when table sessions are not wired (tests, legacy callers): a session id is then rejected. */
+  tableSessions?: TableSessionSettlement
   delivery: {
     validateQuote(raw: unknown): DeliveryQuoteInput
     quote(input: DeliveryQuoteInput, tx: Tx): Promise<DeliveryTerms>
@@ -123,4 +187,6 @@ export interface RegisterSaleDeps {
   }
   /** Called only after commit. Must never throw. */
   publishSale(order: { id: string; idStore: string; pCodeRef: string }): Promise<void>
+  /** Called only after commit, for sales registered on a table. Must never throw. */
+  publishTableSale?(event: TableSaleEvent): Promise<void>
 }

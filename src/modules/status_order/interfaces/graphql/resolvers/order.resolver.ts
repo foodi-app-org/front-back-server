@@ -1,3 +1,5 @@
+import { scheduleInventoryFlush } from '@modules/stock/infrastructure/outbox/inventory-outbox.relay'
+import { publishTableSaleActivity, tableSessionSettlement } from '@modules/tables/main/factories/table-sessions.factory'
 import { DeliveryServicesTenantFactory } from '@modules/delivery/main/factories/delivery-services.factory'
 import { validateQuote } from '@modules/delivery/infrastructure/validators/delivery.validator'
 import { DeliveryError } from '@modules/delivery/domain/services/delivery-error'
@@ -95,6 +97,16 @@ type GetAllSalesArgs = {
   fromDate?: string
   toDate?: string
   channel?: number
+  tableId?: string
+}
+
+type TableKey = 'tableId' | 'tableSessionId' | 'tableNameSnapshot' | 'tableSectionSnapshot'
+type TableParent = Partial<Record<TableKey, string | null>> & { dataValues?: Partial<Record<TableKey, string | null>> }
+/** Reads a table column from a raw row or a Sequelize instance; '' means "no value". */
+const tableField = (parent: TableParent, key: TableKey): string | null => {
+  const value = parent?.[key] ?? parent?.dataValues?.[key]
+
+  return typeof value === 'string' && value.trim() !== '' ? value : null
 }
 
 const errorMessage = (error: unknown): string =>
@@ -175,6 +187,20 @@ const publishSale = async (
 export const orderResolvers = {
   Type: {
     StoreOrders: {
+      // Table fields come from the row itself (snapshot at sale time): no extra query, no N+1,
+      // and the history survives renames or deactivation of the table.
+      tableId: (parent: TableParent) => tableField(parent, 'tableId'),
+      tableSessionId: (parent: TableParent) => tableField(parent, 'tableSessionId'),
+      table: (parent: TableParent) => {
+        const tableId = tableField(parent, 'tableId')
+        if (!tableId) return null
+
+        return {
+          tableId,
+          tableName: tableField(parent, 'tableNameSnapshot'),
+          section: tableField(parent, 'tableSectionSnapshot')
+        }
+      },
       refundSummary: async (parent, _args, context) => {
         if (!parent.pCodeRef) return null
 
@@ -369,6 +395,11 @@ export const orderResolvers = {
         paymentMethod,
         statusOrder: statusOrder ?? null,
         boardStatusId: response.data.boardStatusId ?? null,
+        // Table snapshot of the sale: the StoreOrders.table field resolves from these columns.
+        tableId: response.data.tableId ?? null,
+        tableSessionId: (response.data as { tableSessionId?: string | null }).tableSessionId ?? null,
+        tableNameSnapshot: (response.data as { tableNameSnapshot?: string | null }).tableNameSnapshot ?? null,
+        tableSectionSnapshot: (response.data as { tableSectionSnapshot?: string | null }).tableSectionSnapshot ?? null,
         discount,
         discountType: discountType ?? null,
         discountValue: discountValue != null ? Number(discountValue) : null,
@@ -411,7 +442,8 @@ export const orderResolvers = {
         max: args.max,
         fromDate: args.fromDate,
         toDate: args.toDate,
-        channel: args.channel
+        channel: args.channel,
+        tableId: typeof args.tableId === 'string' && args.tableId.trim() !== '' ? args.tableId.trim() : undefined
       })
 
       if (!response?.success) {
@@ -486,7 +518,17 @@ export const orderResolvers = {
 
           return actor
         },
-        publish: order => publishSale(context, order)
+        publish: order => {
+          // Post-commit: stock and reservations changed with the sale.
+          scheduleInventoryFlush(idStore)
+
+          return publishSale(context, order)
+        },
+        tableSessions: () => tableSessionSettlement(idStore),
+        // Post-commit only; never throws (the sale is already committed).
+        publishTableSale: async event => {
+          try { publishTableSaleActivity(event) } catch { LogDanger('registerSalesStore: table activity not published') }
+        }
       })
       try {
         const result = await sale.execute(args as unknown as RegisterSaleCommand, { userId: context.User?.id ?? null })

@@ -1,5 +1,15 @@
 type Mutation {
   printSaleTicket(saleId: ID!): PrintSaleTicketResponse!
+  "Envía la factura de la venta por WhatsApp desde Mi WhatsApp (USER) o el del comercio (STORE)."
+  sendSaleReceiptWhatsapp(saleId: ID!, phone: String!, sender: InvitationSender!): SendSaleReceiptWhatsappResult!
+}
+
+type SendSaleReceiptWhatsappResult {
+  success: Boolean!
+  "SENT | INVALID_PHONE | SALE_NOT_FOUND | SENDER_NOT_AVAILABLE | RATE_LIMITED | FAILED"
+  status: String!
+  message: String!
+  phone: String
 }
 
 type PrintSaleTicketResponse {

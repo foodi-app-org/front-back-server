@@ -167,7 +167,14 @@ export const QUERY_POLICIES: Record<string, OperationPolicy> = {
   ...fill(['getStore', 'getAllStore'], AUTHENTICATED),
 
   // tables
-  ...fill(['storeTables', 'storeTable'], can(ORDERS_READ, ['settings', 'read'])),
+  ...fill(['storeTables'], can(ORDERS_READ, ['settings', 'read'], ['tables', 'read'])),
+  // table sessions (floor). `tableActivity` is the realtime subscription (checked per event).
+  ...fill(['tableFloor', 'tableSession', 'tableSessionHistory', 'tableActivity'], can(['tables', 'read'])),
+  // Realtime availability (sellers, floor staff and inventory) and who commits a unit.
+  ...fill(['inventoryAvailability'], can(SELLING, ['inventory', 'read'], ['tables', 'read'])),
+  ...fill(['inventoryCommitments'], can(['inventory', 'read'], ['tables', 'read'])),
+  // Socket policy of the legacy `newStoreOrder` subscription (it had no authorization).
+  newStoreOrder: can(ORDERS_READ),
 
   // tags
   ...fill(['getAllTags', 'getOneTags'], PRODUCT_CATALOG),
@@ -256,6 +263,7 @@ export const MUTATION_POLICIES: Record<string, OperationPolicy> = {
 
   // pos_print_core
   printSaleTicket: can(ORDERS_READ),
+  sendSaleReceiptWhatsapp: can(ORDERS_READ),
 
   // product_optional_extra
   ...fill([
@@ -318,7 +326,18 @@ export const MUTATION_POLICIES: Record<string, OperationPolicy> = {
   newRegisterStore: ACCOUNT,
 
   // tables
-  ...fill(['storeTable', 'updateStoreTable', 'storeTableCreate'], can(['settings', 'update'])),
+  ...fill(['updateStoreTable', 'storeTablesCreate', 'saveFloorLayout'], can(['settings', 'update'])),
+  // Physical count / waste. Going below committed units additionally needs inventory.approve (checked in the use case).
+  adjustInventoryStock: can(['inventory', 'update']),
+  openTableSession: can(['tables', 'create']),
+  ...fill(['addTableSessionItems', 'updateTableSession', 'requestTableBill', 'reopenTableSession', 'transferTableSession'],
+    can(['tables', 'update'])),
+  // Removing consumption or changing its price affects what is charged: supervisor only (audited).
+  ...fill(['voidTableSessionItem', 'repriceTableSession'], can(['tables', 'approve'])),
+  // Printing a pre-bill or a kitchen order does not change the tab.
+  ...fill(['printTableBill', 'printTableOrder'], can(['tables', 'read'])),
+  // A tab with consumption additionally needs tables.approve (checked in the resolver).
+  cancelTableSession: can(['tables', 'cancel'], ['tables', 'approve']),
 
   // tags
   ...fill(['registerTag', 'registerTagName', 'registerMultipleTags', 'EditTags'], can(['products', 'update'])),

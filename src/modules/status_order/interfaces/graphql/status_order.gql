@@ -137,9 +137,20 @@ type SaleFinancials {
 }
 
 # Stores
+"""Table of a sale as it was when the sale was registered (snapshot)."""
+type SaleTable {
+  tableId: ID!
+  tableName: String
+  section: String
+}
+
 type StoreOrders {
   pdpId: ID
   id: ID
+  tableId: ID
+  """Table session (open tab) this sale settled, if any."""
+  tableSessionId: ID
+  table: SaleTable
   idStore: ID
   ppState: Int
   channel: Int
@@ -188,5 +199,5 @@ type ResponseSalesStore {
 }
 type Query {
   getOneSalesStore(pCodeRef: String): ResponseSalesStore
-  getAllSalesStore(idStore: ID, pId: ID, cId: ID, dId: ID, ctId: ID, search: String, min: Int, max: Int, fromDate: String, toDate: String, channel: Int): [StoreOrders]
+  getAllSalesStore(idStore: ID, pId: ID, cId: ID, dId: ID, ctId: ID, search: String, min: Int, max: Int, fromDate: String, toDate: String, channel: Int, tableId: ID): [StoreOrders]
 }

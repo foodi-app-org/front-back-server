@@ -56,11 +56,13 @@ export class SequelizeStatusOrderRepository implements StatusOrderRepository {
     if (filters?.fromDate) { where.push('os."createdAt" >= :fromDate'); replacements.fromDate = filters.fromDate }
     if (filters?.toDate) { where.push('os."createdAt" <= :toDate'); replacements.toDate = filters.toDate }
     if (filters?.channel !== undefined) { where.push('os."channel" = :channel'); replacements.channel = filters.channel }
+    if (filters?.tableId) { where.push('os."tableId" = :tableId'); replacements.tableId = filters.tableId }
 
     const query = `
       SELECT
         ost."name" AS "status",
         os."stPId", os."idStatus", os."boardStatusId", os."pCodeRef", os."pSState", os."idStore",
+        os."tableId", os."tableNameSnapshot", os."tableSectionSnapshot", os."tableSessionId",
         COALESCE(NULLIF(os."totalProductsPrice", 0), (
           SELECT SUM(sc."priceProduct" * COALESCE(sc."cantProducts", 1))
           FROM ${cartsTable} AS sc WHERE sc."shoppingCartRefCode" = os."shoppingCartRefCode"

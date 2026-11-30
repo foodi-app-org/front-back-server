@@ -56,7 +56,8 @@ beforeAll(async () => {
   // Minimal schemas covering only the columns the report SQL reads.
   await db.query(`CREATE TABLE "${T}.product_models" (
     "pId" TEXT PRIMARY KEY, "pCode" TEXT, "pName" TEXT, "ProPrice" REAL,
-    "vat" REAL, "stock" INTEGER, "manageStock" INTEGER, "pState" INTEGER
+    "vat" REAL, "stock" INTEGER, "manageStock" INTEGER, "pState" INTEGER,
+    "minStock" INTEGER DEFAULT 0, "maxStock" INTEGER
   );`)
   await db.query(`CREATE TABLE "${T}.products_extras" (
     "exPid" TEXT PRIMARY KEY, "extraName" TEXT, "extraPrice" REAL,
@@ -88,9 +89,11 @@ beforeAll(async () => {
   );`)
 
   // ---- Catalog: products (active burger managing stock, inactive soda) ----
+  // pan: own minStock=10 > stock 6 -> low by its own minimum (store threshold 5 would not flag it).
   await db.query(`INSERT INTO "${T}.product_models" VALUES
-    ('p-burger','B01','Hamburguesa',10000,0,8,1,${ACTIVE}),
-    ('p-soda','S01','Gaseosa inactiva',4000,0,2,1,${INACTIVE});`)
+    ('p-burger','B01','Hamburguesa',10000,0,8,1,${ACTIVE},0,NULL),
+    ('p-soda','S01','Gaseosa inactiva',4000,0,2,1,${INACTIVE},0,NULL),
+    ('p-pan','P01','Pan artesanal',2000,0,6,1,${ACTIVE},10,NULL);`)
 
   // ---- Catalog: extras ----
   // queso: active, manageStock=true, stock=3 (LOW)
@@ -156,9 +159,19 @@ describe('products.catalog (REAL SQL): all items, active flag preserved', () => 
 })
 
 describe('products.lowStock (REAL SQL): active + manageStock=true + stock<=threshold', () => {
-  it('products: no base product is low here (burger stock=8 > 5)', async () => {
+  it('products: burger (8, no own minimum) is not low with the store threshold (5)', async () => {
     const rows = await run(reportSql.lowStockProducts(T, MODELS), { active: ACTIVE, threshold: THRESHOLD })
     expect(rows.map((r) => r.name)).not.toContain('Hamburguesa')
+  })
+
+  it('products: the store threshold from settings applies (threshold 10 flags the burger)', async () => {
+    const rows = await run(reportSql.lowStockProducts(T, MODELS), { active: ACTIVE, threshold: 10 })
+    expect(rows.map((r) => r.name)).toContain('Hamburguesa')
+  })
+
+  it("products: a product's own minStock wins over the store threshold", async () => {
+    const rows = await run(reportSql.lowStockProducts(T, MODELS), { active: ACTIVE, threshold: THRESHOLD })
+    expect(rows.map((r) => r.name)).toContain('Pan artesanal')
   })
 
   it('extras: Queso (3) is low; Tocineta (20) is not; Salsa/Aros excluded', async () => {
@@ -239,7 +252,7 @@ describe('catalog columns match the produced row keys (exporter consistency)', (
   it('inventory.current rows expose exactly the catalog columns', async () => {
     const products = await run(reportSql.inventoryCurrentProducts(T, MODELS), { active: ACTIVE })
     const rows = products.map((r) => ({
-      type: 'Producto', code: r.code, name: r.name, stock: r.stock, price: r.price, value: 0
+      type: 'Producto', code: r.code, name: r.name, stock: r.stock, status: 'Disponible', price: r.price, value: 0
     }))
     assertColumnsMatchRows('inventory.current', rows)
   })
@@ -248,14 +261,14 @@ describe('catalog columns match the produced row keys (exporter consistency)', (
     const products = await run(reportSql.catalogProducts(T, MODELS))
     const rows = products.map((r) => ({
       type: 'Producto', code: r.code, name: r.name, price: r.price,
-      vat: r.vat, stock: r.stock, manageStock: Boolean(r.manageStock), active: true
+      vat: r.vat, stock: r.stock, manageStock: Boolean(r.manageStock), status: 'Disponible', active: true
     }))
     assertColumnsMatchRows('products.catalog', rows)
   })
 
   it('products.lowStock rows expose exactly the catalog columns', async () => {
     const extras = await run(reportSql.lowStockExtras(T, MODELS), { active: ACTIVE, threshold: THRESHOLD })
-    const rows = extras.map((r) => ({ type: 'Complemento', code: r.code, name: r.name, stock: r.stock }))
+    const rows = extras.map((r) => ({ type: 'Complemento', code: r.code, name: r.name, stock: r.stock, minimum: THRESHOLD, status: 'Stock bajo' }))
     assertColumnsMatchRows('products.lowStock', rows)
   })
 

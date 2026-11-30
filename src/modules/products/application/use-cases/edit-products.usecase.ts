@@ -50,8 +50,11 @@ export class EditProductUseCase {
     }
 
     // Only forward defined fields so we never overwrite columns with undefined.
+    // Stock is NOT editable here: it only changes through inventory operations (entries, sales,
+    // refunds) that lock the row, respect reservations and write the kardex and the outbox.
     const updates: Partial<Product> = Object.fromEntries(
-      Object.entries(rest).filter(([, value]) => value !== undefined && value !== null)
+      Object.entries(rest).filter(([key, value]) => value !== undefined && value !== null &&
+        key !== 'stock' && key !== 'previousStock' && key !== 'manageStock')
     )
 
     let updated: Product | null

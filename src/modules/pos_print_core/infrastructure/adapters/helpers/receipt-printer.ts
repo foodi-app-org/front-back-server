@@ -217,14 +217,16 @@ export class ReceiptPrinter {
   // ------------------------- SALE INFO -------------------------
   printSaleInfo(sale: any) {
     this.printer.selectPrintMode(PrinterModes.MODE_EMPHASIZED);
-    this.printer.text('DETALLES DE LA VENTA');
+    // Sales keep their title; other documents (table pre-bill, kitchen order) pass their own.
+    this.printer.text(sale?.info?.title ?? 'DETALLES DE LA VENTA');
     this.printer.feed();
     this.printer.selectPrintMode(PrinterModes.MODE_FONT_A);
     this.printLine(`Fecha: ${sale.date}`);
-    this.printLine(`Fecha factura: ${new Date().toLocaleDateString()}`);
+    if (!sale?.info?.title) this.printLine(`Fecha factura: ${new Date().toLocaleDateString()}`);
+    for (const line of (sale?.info?.lines ?? []) as string[]) this.printLine(line);
     // bold
     this.printer.selectPrintMode(PrinterModes.MODE_EMPHASIZED);
-    if (sale?.info?.pCodeRef) this.printLine(`Venta N°: ${sale.info.pCodeRef}`);
+    if (sale?.info?.pCodeRef) this.printLine(`${sale?.info?.referenceLabel ?? 'Venta N°'}: ${sale.info.pCodeRef}`);
     this.printer.selectPrintMode(PrinterModes.MODE_FONT_A);
     this.printLine(this.rule());
     this.printer.feed();

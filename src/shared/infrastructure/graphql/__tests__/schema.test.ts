@@ -12,4 +12,14 @@ describe('GraphQL schema', () => {
     const storeOrders = schema.getType('StoreOrders') as unknown as { getFields(): Record<string, unknown> }
     expect(Object.keys(storeOrders.getFields())).toEqual(expect.arrayContaining(['settlement', 'cancellationSummary', 'refundSummary']))
   })
+
+  it('expone la mesa de la venta (fase 1 de mesas)', () => {
+    const schema = makeExecutableSchema({ typeDefs, resolvers: resolvers as never })
+    const fields = (schema.getType('StoreOrders') as unknown as { getFields(): Record<string, unknown> }).getFields()
+    expect(Object.keys(fields)).toEqual(expect.arrayContaining(['tableId', 'tableSessionId', 'table']))
+    const list = schema.getQueryType()!.getFields().getAllSalesStore
+    expect(list.args.map(arg => arg.name)).toContain('tableId')
+    const register = schema.getMutationType()!.getFields().registerSalesStore
+    expect(register.args.map(arg => arg.name)).toEqual(expect.arrayContaining(['tableId', 'tableSessionId', 'expectedTableSessionVersion']))
+  })
 })

@@ -1,0 +1,125 @@
+/** @jest-environment node */
+import { createTenantSandbox } from '../../cash_management/__tests__/support/tenant-sandbox'
+
+/**
+ * The REAL sale use case (RegisterSaleFactory → RegisterSaleUseCase) charging an
+ * open table tab with a product and an extra, on a SQLite tenant built by the real
+ * migrations: reservations consumed before decrementing, stock decremented once,
+ * other tabs still protected, direct sales limited by availability, idempotent
+ * retries and full rollback on a mismatch.
+ */
+const STORE = 'table-sale-it'
+const sandbox = createTenantSandbox(STORE, { id: 'owner-1' })
+
+jest.setTimeout(120_000)
+
+const T1 = '44444444-4444-4444-8444-444444444444'
+const T2 = '55555555-5555-4555-8555-555555555555'
+
+describe('Venta real cobrando una cuenta de mesa — integración SQLite', () => {
+  let TableSessionService: typeof import('../application/table-sessions.service').TableSessionService
+  let SequelizeTableSessionRepository: typeof import('../infrastructure/repositories/sequelize-table-session.repository').SequelizeTableSessionRepository
+  let SequelizeSessionCatalog: typeof import('../infrastructure/catalog/sequelize-session-catalog').SequelizeSessionCatalog
+  let RegisterSaleFactory: typeof import('../../status_order/main/factories/register-sale.factory').RegisterSaleFactory
+  let tableSessionSettlement: typeof import('../main/factories/table-sessions.factory').tableSessionSettlement
+
+  const table = (name: string) => `"${sandbox.db.tenant}.${name}"`
+  const sql = async <T = Record<string, unknown>>(query: string, replacements: Record<string, unknown> = {}) =>
+    await sandbox.db.connect().query(query, { type: 'SELECT', replacements }) as T[]
+  const exec = async (query: string, replacements: Record<string, unknown> = {}) => { await sandbox.db.connect().query(query, { replacements }) }
+  const actor = { id: 'owner-1', storeId: STORE }
+  const service = () => new TableSessionService(STORE, new SequelizeTableSessionRepository(STORE), new SequelizeSessionCatalog(STORE), { publish: () => undefined })
+  const stock = async (tableName: string, pk: string, id: string) =>
+    Number((await sql<{ stock: number }>(`SELECT "stock" FROM ${table(tableName)} WHERE "${pk}"=:id`, { id }))[0].stock)
+  const reserved = async (unitId: string) => Number((await sql<{ r: number | null }>(
+    `SELECT SUM("quantity"-"consumedQty"-"releasedQty") AS "r" FROM ${table('inventory_reservations')} WHERE "unitId"=:unitId AND "status"='ACTIVE'`, { unitId }))[0].r ?? 0)
+
+  let counter = 0
+  const line = (pId: string, quantity: number, extras: Array<{ exPid: string; quantity: number }> = []) => ({
+    pId, cantProducts: quantity, refCodePid: `ref-${pId}-${++counter}`, shoppingCartRefCode: `cart-${counter}`, ProPrice: 1000, comments: '', dataOptional: [],
+    dataExtra: extras.map(extra => ({ pId, exPid: extra.exPid, exState: 1, extraName: 'Queso', extraPrice: 100, quantity: extra.quantity, newExtraPrice: 100 * extra.quantity }))
+  })
+  const sell = async (input: ReturnType<typeof line>[], total: number, extra: Record<string, unknown> = {}, pCodeRef = `T-IT-${++counter}`) => {
+    const tableEvents: unknown[] = []
+    const command = { input, pCodeRef, shoppingCartRefCode: `REF-IT-${counter}`, totalProductsPrice: total, change: 0, valueDelivery: 0, tip: 0, ...extra }
+    const sale = RegisterSaleFactory({
+      idStore: STORE,
+      financialEnabled: false,
+      cashActor: () => { throw new Error('not used') },
+      command: command as never,
+      publish: async () => undefined,
+      tableSessions: () => tableSessionSettlement(STORE),
+      publishTableSale: async event => { tableEvents.push(event) }
+    })
+    const result = await sale.execute(command as never, { userId: 'owner-1' })
+
+    return { result, tableEvents, pCodeRef }
+  }
+
+  beforeAll(async () => {
+    await sandbox.setup()
+    ;({ TableSessionService } = await import('../application/table-sessions.service'))
+    ;({ SequelizeTableSessionRepository } = await import('../infrastructure/repositories/sequelize-table-session.repository'))
+    ;({ SequelizeSessionCatalog } = await import('../infrastructure/catalog/sequelize-session-catalog'))
+    ;({ RegisterSaleFactory } = await import('../../status_order/main/factories/register-sale.factory'))
+    ;({ tableSessionSettlement } = await import('../main/factories/table-sessions.factory'))
+    const { models } = await import('@shared/infrastructure/db/sequelize/orm/models')
+    await models.Product.schema(sandbox.db.tenant).create({ pId: 'combo', idStore: STORE, pName: 'Combo', pCode: 'C1', pState: 1, sTateLogistic: 1, ProPrice: 1000, stock: 12, manageStock: true } as never)
+    await models.ProductExtra.schema(sandbox.db.tenant).create({ exPid: 'cheese', pId: 'combo', idStore: STORE, extraName: 'Queso', extraPrice: 100, exState: 1, stock: 5, manageStock: true } as never)
+    const now = new Date().toISOString()
+    for (const [tableId, name] of [[T1, 'Mesa 1'], [T2, 'Mesa 2']] as const) {
+      await exec(`INSERT INTO ${table('store_tables')} ("tableId","tableName","seats","section","tableState","createdAt","updatedAt")
+        VALUES (:tableId,:name,4,'Salón',1,:now,:now)`, { tableId, name, now })
+    }
+  })
+  afterAll(() => sandbox.teardown())
+
+  it('flujo completo: cuenta con extra, otra mesa protegida, venta directa limitada, cobro, reintento y rechazo', async () => {
+    // Mesa 1: 3 combos + 2 quesos. Mesa 2: 7 combos. Comprometido: 10 combos, 2 quesos.
+    const tab1 = (await service().open({ tableId: T1, guests: 2 }, actor)).session
+    await service().addItems({ sessionId: tab1.sessionId, items: [{ pId: 'combo', quantity: 3, extras: [{ exPid: 'cheese', quantity: 2 }] }] }, actor)
+    const tab2 = (await service().open({ tableId: T2 }, actor)).session
+    await service().addItems({ sessionId: tab2.sessionId, items: [{ pId: 'combo', quantity: 7 }] }, actor)
+    expect(await reserved('combo')).toBe(10)
+    expect(await reserved('cheese')).toBe(2)
+
+    // Venta directa: solo 2 combos disponibles (12 − 10).
+    const direct = await sell([line('combo', 3)], 3000)
+    expect(direct.result.success).toBe(false)
+    expect(direct.result.errors?.[0]).toMatchObject({ type: 'stock.insufficient', context: { value: 3, limit: 2, reserved: 10, onHand: 12 } })
+    expect(await stock('product_models', 'pId', 'combo')).toBe(12)
+
+    // Cobrar la Mesa 1 con la venta real.
+    const charged = await sell([line('combo', 3, [{ exPid: 'cheese', quantity: 2 }])], 3200, { tableId: T1, tableSessionId: tab1.sessionId })
+    expect(charged.result).toMatchObject({ success: true })
+    expect(await stock('product_models', 'pId', 'combo')).toBe(9)
+    expect(await stock('products_extras', 'exPid', 'cheese')).toBe(3)
+    // La Mesa 2 sigue protegida: 7 comprometidos, 2 disponibles.
+    expect(await reserved('combo')).toBe(7)
+    expect(await reserved('cheese')).toBe(0)
+    const [closed] = await sql<{ status: string; saleReference: string }>(`SELECT "status","saleReference" FROM ${table('table_sessions')} WHERE "sessionId"=:s`, { s: tab1.sessionId })
+    expect(closed).toMatchObject({ status: 'CLOSED', saleReference: charged.pCodeRef })
+    const [saleRow] = await sql<{ tableId: string; tableNameSnapshot: string; tableSessionId: string }>(
+      `SELECT "tableId","tableNameSnapshot","tableSessionId" FROM ${table('orders_statuses')} WHERE "pCodeRef"=:ref`, { ref: charged.pCodeRef })
+    expect(saleRow).toMatchObject({ tableId: T1, tableNameSnapshot: 'Mesa 1', tableSessionId: tab1.sessionId })
+    expect(charged.tableEvents).toEqual([expect.objectContaining({ tableId: T1, sessionId: tab1.sessionId, sessionEvents: expect.arrayContaining([expect.objectContaining({ type: 'TABLE_SESSION_CLOSED' })]) })])
+
+    // Reintento del mismo cobro: no descuenta dos veces.
+    const retry = await sell([line('combo', 3, [{ exPid: 'cheese', quantity: 2 }])], 3200, { tableId: T1, tableSessionId: tab1.sessionId }, charged.pCodeRef)
+    expect(retry.result.success).toBe(true)
+    expect(await stock('product_models', 'pId', 'combo')).toBe(9)
+
+    // Cobrar la Mesa 2 con otras cantidades: rechazo y rollback total.
+    const mismatch = await sell([line('combo', 2)], 2000, { tableId: T2, tableSessionId: tab2.sessionId })
+    expect(mismatch.result.success).toBe(false)
+    expect(mismatch.result.errors?.[0]).toMatchObject({ type: 'TABLE_SESSION_LINES_MISMATCH' })
+    expect(await stock('product_models', 'pId', 'combo')).toBe(9)
+    expect(await reserved('combo')).toBe(7)
+
+    // Cobro correcto de la Mesa 2 aunque el disponible sea 2: usa sus 7 apartados.
+    const second = await sell([line('combo', 7)], 7000, { tableId: T2, tableSessionId: tab2.sessionId })
+    expect(second.result.success).toBe(true)
+    expect(await stock('product_models', 'pId', 'combo')).toBe(2)
+    expect(await reserved('combo')).toBe(0)
+  })
+})

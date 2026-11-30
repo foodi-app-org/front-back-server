@@ -46,4 +46,10 @@ export interface IProductRepository {
    * Get current stock without locks
    */
   getStock: (pId: string) => Promise<number | null>
+
+  /** Units committed to active orders (reservations), read in the same transaction. Absent = 0. */
+  reservedQuantity?: (id: string, transaction?: Transaction) => Promise<number>
+
+  /** Records (outbox) that the availability of this unit changed, in the same transaction. */
+  recordAvailabilityChange?: (id: string, idStore?: string, transaction?: Transaction) => Promise<void>
 }

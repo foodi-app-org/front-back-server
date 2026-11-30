@@ -1,0 +1,175 @@
+import { randomUUID } from 'node:crypto'
+
+import type { PubSub } from 'graphql-subscriptions'
+import { QueryTypes } from 'sequelize'
+
+import { SequelizeCashRepository } from '@modules/cash_management/infrastructure/repositories/sequelize-cash.repository'
+import type { DomainEvent, DomainSubscriber } from '@shared/domain/EventBus'
+import { eventBus } from '@shared/infrastructure/event-bus'
+import connect from '@shared/infrastructure/db/sequelize/sequelize.connect'
+import { getTenantName } from '@shared/utils/tenant.utils'
+
+import type { Availability, InventoryUnitRef } from '../../domain/inventory-reservation'
+import { unitKey } from '../../domain/inventory-reservation'
+import { InventoryLedger } from '../reservations/inventory-ledger'
+
+export const INVENTORY_AVAILABILITY_EVENT = 'inventory.availability.changed'
+export const inventoryTopic = (storeId: string): string => `inventory.availability:${storeId}`
+
+export interface InventoryAvailabilityPayload {
+  eventId: string
+  storeId: string
+  /** Monotonic per store (ms): clients ignore anything older than what they have per unit. */
+  version: number
+  units: Array<InventoryUnitRef & Availability>
+}
+
+interface InventoryAvailabilityEvent extends DomainEvent<InventoryAvailabilityPayload> {
+  readonly name: typeof INVENTORY_AVAILABILITY_EVENT
+}
+
+const BATCH = 200
+const missingTable = (error: unknown): boolean => /no such table|does not exist/i.test(error instanceof Error ? error.message : String(error))
+const running = new Set<string>()
+/** Stores that got new rows while a flush was running: flushed again right after. */
+const dirty = new Set<string>()
+const knownStores = new Set<string>()
+
+/**
+ * Transactional outbox relay for inventory availability.
+ * Rows are written in the same transaction as the change (reserve, release, consume,
+ * decrement). After commit this publishes the CURRENT availability of the affected
+ * units and marks the rows published. At-least-once: a crash between publishing and
+ * marking re-publishes later; consumers are idempotent (eventId + per-unit version).
+ */
+export async function flushInventoryOutbox (storeId: string): Promise<number> {
+  if (!storeId) return 0
+  if (running.has(storeId)) {
+    // Never drop a change committed during a running flush: re-run when it finishes.
+    dirty.add(storeId)
+    return 0
+  }
+  running.add(storeId)
+  knownStores.add(storeId)
+  let total = 0
+  try {
+    // Loop until nothing is pending (batches of BATCH, plus changes that arrive meanwhile).
+    for (;;) {
+      dirty.delete(storeId)
+      const published = await flushBatch(storeId)
+      total += published
+      if (published < BATCH && !dirty.has(storeId)) break
+    }
+
+    return total
+  } finally {
+    running.delete(storeId)
+  }
+}
+
+async function flushBatch (storeId: string): Promise<number> {
+  try {
+    const cash = new SequelizeCashRepository(storeId)
+    const pending = await cash.transaction(async tx => {
+      const rows = await tx.query<{ eventId: string; payload: string }>(
+        `SELECT "eventId","payload" FROM ${tx.table('outbox_events')} WHERE "publishedAt" IS NULL ORDER BY "createdAt" LIMIT ${BATCH}`)
+      if (rows.length === 0) return null
+      const units = new Map<string, InventoryUnitRef>()
+      for (const row of rows) {
+        try {
+          for (const unit of (JSON.parse(row.payload) as { units?: InventoryUnitRef[] }).units ?? []) units.set(unitKey(unit), unit)
+        } catch {
+          // A malformed row is marked published below: it must not block the queue forever.
+        }
+      }
+      const current = await new InventoryLedger(tx, storeId).availability(Array.from(units.values()))
+
+      return { ids: rows.map(row => row.eventId), units: Array.from(current.values()) }
+    })
+    if (pending === null) return 0
+    const payload: InventoryAvailabilityPayload = { eventId: randomUUID(), storeId, version: Date.now(), units: pending.units }
+    eventBus.publish({ name: INVENTORY_AVAILABILITY_EVENT, occurredOn: new Date(), payload } as InventoryAvailabilityEvent)
+    await cash.transaction(async tx => {
+      const params: Record<string, unknown> = { at: new Date().toISOString() }
+      const list = pending.ids.map((id, index) => { params[`e${index}`] = id; return `:e${index}` }).join(',')
+      await tx.exec(`UPDATE ${tx.table('outbox_events')} SET "publishedAt"=:at,"attempts"="attempts"+1 WHERE "eventId" IN (${list})`, params)
+    })
+
+    return pending.ids.length
+  } catch (error) {
+    if (!missingTable(error)) console.error('[inventory-outbox] flush failed', error instanceof Error ? error.message : error)
+
+    return 0
+  }
+}
+
+/** Fire-and-forget flush after a commit (never throws, never blocks the caller). */
+export const scheduleInventoryFlush = (storeId: string): void => {
+  setTimeout(() => { void flushInventoryOutbox(storeId) }, 0)
+}
+
+/** Event bus → per-store GraphQL topic. Registered in server.ts. */
+export function inventoryAvailabilitySubscriber (pubsub: PubSub): DomainSubscriber<InventoryAvailabilityEvent> {
+  return {
+    eventName: INVENTORY_AVAILABILITY_EVENT,
+    options: { type: 'light', concurrency: 1, retry: 0 },
+    handler: async event => { if (event.payload) await pubsub.publish(inventoryTopic(event.payload.storeId), event.payload) }
+  }
+}
+
+/**
+ * Re-publishes rows left pending by a crash or a failed publish: every store once at
+ * start-up, then the stores seen since, periodically.
+ */
+export function startInventoryOutboxSweeper (intervalMs = 30_000): () => void {
+  let sweeps = 0
+  const sweep = async (): Promise<void> => {
+    sweeps += 1
+    for (const store of knownStores) {
+      // Cheap read first: only stores with pending rows open a write transaction.
+      if (await hasPending(store)) await flushInventoryOutbox(store)
+      if (sweeps % 120 === 0) await purgePublished(store)
+    }
+  }
+  void (async () => {
+    try {
+      const db = connect()
+      const stores = db.getDialect() === 'postgres' ? '"public"."stores"' : '"public.stores"'
+      const rows = await db.query<{ idStore: string }>(`SELECT "idStore" FROM ${stores}`, { type: QueryTypes.SELECT })
+      for (const row of rows) if (row.idStore) knownStores.add(String(row.idStore))
+    } catch (error) {
+      console.error('[inventory-outbox] could not list stores', error instanceof Error ? error.message : error)
+    }
+    await sweep()
+  })()
+  const timer = setInterval(() => { void sweep() }, intervalMs)
+  timer.unref?.()
+
+  return () => clearInterval(timer)
+}
+
+const quote = (storeId: string, tableName: string): string => {
+  const generator = connect().getQueryInterface().queryGenerator as unknown as { quoteTable: (table: { schema: string; tableName: string }) => string }
+
+  return generator.quoteTable({ schema: getTenantName(storeId), tableName })
+}
+
+async function hasPending (storeId: string): Promise<boolean> {
+  try {
+    const rows = await connect().query(`SELECT 1 AS "x" FROM ${quote(storeId, 'outbox_events')} WHERE "publishedAt" IS NULL LIMIT 1`, { type: QueryTypes.SELECT })
+
+    return rows.length > 0
+  } catch {
+    return false
+  }
+}
+
+/** Published rows are kept 7 days for diagnosis, then removed (the table never grows unbounded). */
+async function purgePublished (storeId: string): Promise<void> {
+  try {
+    await connect().query(`DELETE FROM ${quote(storeId, 'outbox_events')} WHERE "publishedAt" IS NOT NULL AND "publishedAt" < :limit`,
+      { replacements: { limit: new Date(Date.now() - 7 * 24 * 3600_000).toISOString() } })
+  } catch {
+    // Missing table (tenant not migrated yet): nothing to purge.
+  }
+}

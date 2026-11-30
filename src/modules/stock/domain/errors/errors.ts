@@ -7,16 +7,27 @@ import { StockErrorCodes } from "./helpers";
  */
 export class InsufficientStockError extends Error {
   public code = StockErrorCodes.INSUFFICIENT_STOCK
-  public payload: { requested: number; available: number; pId: string }
+  public payload: {
+    requested: number
+    available: number
+    pId: string
+    /** Physical units (existencias). */
+    onHand?: number
+    /** Units committed to active orders (open table tabs). */
+    reserved?: number
+    unitType?: 'PRODUCT' | 'EXTRA'
+    name?: string
+  }
 
   /**
    * @param pId Product id
    * @param requested Requested quantity
-   * @param available Available quantity
+   * @param available Available quantity (on hand − reserved)
+   * @param detail Optional breakdown for structured errors in the UI
    */
-  constructor(pId: string, requested: number, available: number) {
+  constructor(pId: string, requested: number, available: number, detail: { onHand?: number; reserved?: number; unitType?: 'PRODUCT' | 'EXTRA'; name?: string } = {}) {
     super(`Insufficient stock for pId=${pId}. requested=${requested}, available=${available}`)
-    this.payload = { requested, available, pId }
+    this.payload = { requested, available, pId, ...detail }
     Object.setPrototypeOf(this, InsufficientStockError.prototype)
   }
 }

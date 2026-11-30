@@ -8,6 +8,9 @@ export interface IStatusOrderStoreAttributes {
   stPId?: string
   id?: string
   tableId?: string
+  tableNameSnapshot?: string | null
+  tableSectionSnapshot?: string | null
+  tableSessionId?: string | null
   idStore?: string
   idStatus: string
   boardStatusId?: string | null
@@ -43,6 +46,9 @@ export class SequelizeStatusOrderModel
   declare stPId?: string
   declare id?: string
   declare tableId?: string
+  declare tableNameSnapshot?: string | null
+  declare tableSectionSnapshot?: string | null
+  declare tableSessionId?: string | null
   declare idStatus: string
   declare boardStatusId?: string | null
   declare idStore?: string
@@ -74,6 +80,10 @@ export const columnsStatusOrdersStore = {
   // Independent operational status. Never use it in financial reconciliation.
   boardStatusId: { type: STRING(36), allowNull: true, defaultValue: null },
   tableId: { type: STRING(36), allowNull: true },
+  // Table as it was at sale time (history survives renames/deactivation).
+  tableNameSnapshot: { type: STRING(100), allowNull: true },
+  tableSectionSnapshot: { type: STRING(100), allowNull: true },
+  tableSessionId: { type: STRING(36), allowNull: true },
   idStore: { type: STRING(36), allowNull: true },
   pSState: { type: STRING(36), allowNull: false },
   valueDelivery: { type: INTEGER, defaultValue: 0 },

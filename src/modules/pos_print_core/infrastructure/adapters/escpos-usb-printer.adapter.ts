@@ -24,7 +24,8 @@ export class EscposNetworkPrinterAdapter implements PrinterPort {
         receipt.printClient(sale)
         receipt.printSaleInfo(sale)
         receipt.printProducts(sale.products)
-        receipt.printTotals(sale.totals)
+        // A kitchen order has no totals section.
+        if (sale.totals !== null) receipt.printTotals(sale.totals)
         receipt.printFooter(sale?.info?.pCodeRef ?? null)
         printer.cut()
       }

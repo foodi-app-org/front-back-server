@@ -1,0 +1,178 @@
+"""Operational status of a table, derived from its catalog state and its active session."""
+enum TableOperationalStatus {
+  AVAILABLE
+  OCCUPIED
+  PAYMENT_PENDING
+  INACTIVE
+}
+
+enum TableSessionStatus {
+  OPEN
+  PAYMENT_PENDING
+  CLOSED
+  CANCELLED
+}
+
+type TableSessionExtra {
+  exPid: ID!
+  name: String!
+  unitPrice: String!
+  quantity: Int!
+}
+
+"""A consumption line of a tab. Amounts are exact decimal strings (COP)."""
+type TableSessionItem {
+  itemId: ID!
+  orderNumber: Int!
+  pId: ID!
+  productName: String!
+  quantity: Int!
+  unitPrice: String!
+  lineTotal: String!
+  extras: [TableSessionExtra!]!
+  optionals: JSON
+  comment: String
+  status: String!
+  addedBy: String!
+  addedAt: String!
+  voidedBy: String
+  voidedAt: String
+  voidReason: String
+}
+
+"""An open tab on a table. consumedTotal − paidTotal = pendingTotal."""
+type TableSession {
+  sessionId: ID!
+  tableId: ID!
+  status: TableSessionStatus!
+  guests: Int
+  clientId: ID
+  note: String
+  version: Int!
+  openedBy: String!
+  openedAt: String!
+  updatedAt: String!
+  closedBy: String
+  closedAt: String
+  cancelReason: String
+  saleId: ID
+  saleReference: String
+  settledTotal: String
+  orderCount: Int!
+  itemCount: Int!
+  consumedTotal: String!
+  paidTotal: String!
+  pendingTotal: String!
+  items: [TableSessionItem!]!
+}
+
+type FloorTable {
+  tableId: ID!
+  tableName: String!
+  seats: Int
+  section: String
+  tableState: Int!
+  status: TableOperationalStatus!
+  session: TableSession
+  "Saved floor-plan arrangement { x, z, rotation, chairs[] } (meters/radians); null = automatic."
+  layout: JSON
+}
+
+type TableSessionResult {
+  success: Boolean!
+  message: String!
+  code: String
+  """Structured context of a rejection (e.g. TABLE_STOCK_UNAVAILABLE: unitType, unitId, name, requested, available, onHand, reserved)."""
+  details: JSON
+  session: TableSession
+}
+
+input TableSessionExtraInput {
+  exPid: ID!
+  quantity: Int!
+}
+
+input TableSessionItemInput {
+  pId: ID!
+  quantity: Int!
+  extras: [TableSessionExtraInput!]
+  optionals: JSON
+  comment: String
+}
+
+input OpenTableSessionInput {
+  tableId: ID!
+  guests: Int
+  clientId: ID
+  note: String
+  requestKey: String
+}
+
+input AddTableSessionItemsInput {
+  sessionId: ID!
+  expectedVersion: Int
+  items: [TableSessionItemInput!]!
+  requestKey: String
+}
+
+input VoidTableSessionItemInput {
+  sessionId: ID!
+  expectedVersion: Int
+  itemId: ID!
+  reason: String!
+  requestKey: String
+}
+
+input UpdateTableSessionInput {
+  sessionId: ID!
+  expectedVersion: Int
+  guests: Int
+  clientId: ID
+  note: String
+  requestKey: String
+}
+
+input TableSessionVersionInput {
+  sessionId: ID!
+  expectedVersion: Int
+  requestKey: String
+}
+
+input TransferTableSessionInput {
+  sessionId: ID!
+  expectedVersion: Int
+  toTableId: ID!
+  requestKey: String
+}
+
+input CancelTableSessionInput {
+  sessionId: ID!
+  expectedVersion: Int
+  reason: String
+  requestKey: String
+}
+
+extend type Query {
+  """Every table of the store with its derived status and active tab (if any)."""
+  tableFloor: [FloorTable!]!
+  tableSession(sessionId: ID!): TableSession
+  """Closed and cancelled tabs only (most recent first); filtered by table when given."""
+  tableSessionHistory(tableId: ID, limit: Int): [TableSession!]!
+}
+
+extend type Mutation {
+  openTableSession(input: OpenTableSessionInput!): TableSessionResult!
+  addTableSessionItems(input: AddTableSessionItemsInput!): TableSessionResult!
+  voidTableSessionItem(input: VoidTableSessionItemInput!): TableSessionResult!
+  updateTableSession(input: UpdateTableSessionInput!): TableSessionResult!
+  requestTableBill(input: TableSessionVersionInput!): TableSessionResult!
+  reopenTableSession(input: TableSessionVersionInput!): TableSessionResult!
+  transferTableSession(input: TransferTableSessionInput!): TableSessionResult!
+  cancelTableSession(input: CancelTableSessionInput!): TableSessionResult!
+  """Updates the tab to current catalog prices (requires tables.approve; audited)."""
+  repriceTableSession(input: TableSessionVersionInput!): TableSessionResult!
+  """Prints the pre-bill (precuenta) of an open tab on the thermal printer."""
+  printTableBill(sessionId: ID!): PrintSaleTicketResponse!
+  """Prints one order of the tab (comanda) for the kitchen/bar."""
+  printTableOrder(sessionId: ID!, orderNumber: Int!): PrintSaleTicketResponse!
+}

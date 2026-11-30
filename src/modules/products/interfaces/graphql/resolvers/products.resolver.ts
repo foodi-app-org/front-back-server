@@ -1,4 +1,6 @@
 import { GraphQLResolveInfo } from 'graphql'
+import { resolveStockStatus, type StockSnapshot } from '../../../domain/services/stock-status.service'
+import { loadLowStockThreshold } from '../../../infrastructure/low-stock-threshold.reader'
 
 import { GraphQLContext } from '../../../../../shared/types/context'
 import { CategoryProductRepositoryServicesTenantFactory } from '../../../../category_products/main/factories/category_products-services.factory'
@@ -12,6 +14,11 @@ import { ContextValidator } from '@shared/utils/context-validator'
 
 export const productResolvers = {
   ProductFood: {
+    /** Estado de inventario con la regla única (mínimo propio o umbral de la tienda). */
+    stockStatus: async (parent: StockSnapshot & { dataValues?: StockSnapshot }, _args: unknown, context: GraphQLContext) => {
+      const source = parent?.dataValues ?? parent
+      return resolveStockStatus(source, await loadLowStockThreshold(context.restaurant ?? ''))
+    },
     getOneTags: async (
       parent: { tgId?: string | null },
       _args: unknown,
@@ -313,10 +320,17 @@ export const productResolvers = {
       }
     },
     updateMultipleProducts: async (_: GraphQLResolveInfo, args: { input: CreateMultipleProducts[] }, context: GraphQLContext) => {
+      // Un ResponseProduct por fila y en el MISMO orden del input (también las que
+      // fallan), para que el cliente sepa cuáles se crearon sin depender del SKU,
+      // que ahora genera el backend ({CAT}-{NNNNNN}).
       const services = ProductServicesTenantFactory(context.restaurant ?? '')
-      const productsSucess: IProduct[] = []
-      const products = args.input
-      for (const product of products) {
+      const results: Array<{
+        success: boolean
+        message: string
+        data: IProduct | null
+        errors: Array<{ message: string, path: Array<string | number>, type: string, context: unknown }> | null
+      }> = []
+      for (const product of args.input ?? []) {
         const { error, value } = productSchema.validate({
           ...product,
           idStore: context.restaurant ?? ''
@@ -324,26 +338,37 @@ export const productResolvers = {
           abortEarly: true
         })
         if (error) {
-          return {
+          results.push({
             success: false,
             data: null,
             message: 'Error de validación',
-            errors: error?.details.map(e => ({
+            errors: error.details.map(e => ({
               message: e.message,
               path: e.path,
               type: e.type,
               context: e.context
             }))
-          }
+          })
+          continue
         }
-        const response = await services.create.execute(value)
-        console.log(response)
-        const { success, data } = response || {}
-        if (success && data) {
-          productsSucess.push(data)
+        try {
+          const response = await services.create.execute(value)
+          results.push({
+            success: Boolean(response?.success && response?.data),
+            message: response?.message ?? '',
+            data: (response?.data as IProduct | null) ?? null,
+            errors: null
+          })
+        } catch (cause) {
+          results.push({
+            success: false,
+            data: null,
+            message: cause instanceof Error ? cause.message : 'No fue posible crear el producto',
+            errors: null
+          })
         }
       }
-      return productsSucess
+      return results
     },
     registerTagToProduct: async (
       _: GraphQLResolveInfo,

@@ -1,4 +1,4 @@
-import { Op } from 'sequelize'
+import { fn, col, Op } from 'sequelize'
 import { v4 as uuidv4 } from 'uuid'
 
 import { DuplicateBarcodeError } from '../../domain/errors/duplicate-barcode.error'
@@ -17,6 +17,7 @@ import {
   ProductListFilters
 } from '../../domain/repositories/products.repository'
 import { normalizeBarcode } from '../../domain/services/barcode.service'
+import { parseSkuSequence } from '../../domain/services/sku.service'
 import { StateProductAvailable } from '../db/sequelize/models/sequelize-available-product.model'
 import type { SequelizeProductModel } from '../db/sequelize/models/sequelize-product.model'
 import { QueryProductFoodsAllArgs } from 'generated/graphql'
@@ -54,6 +55,25 @@ export class SequelizeProductRepository implements ProductRepository {
     } catch (e) {
       return rethrowProductWriteError(e)
     }
+  }
+
+  /**
+   * Mayor consecutivo de SKU generado (`XXX-000123`) en la tienda, incluidos
+   * productos eliminados para no reutilizar sus SKUs. 0 si no hay ninguno.
+   */
+  async getLastSkuSequence(): Promise<number> {
+    const rows = await models.Product.schema(this.tenant).findAll({
+      attributes: ['pCode'],
+      where: { pCode: { [Op.like]: '___-%' } },
+      order: [
+        // Primero por longitud (más dígitos = mayor) y luego por la parte numérica.
+        [fn('length', col('pCode')), 'DESC'],
+        [fn('substr', col('pCode'), 5), 'DESC']
+      ],
+      limit: 200,
+      raw: true
+    }) as unknown as Array<{ pCode?: string | null }>
+    return rows.reduce((max, row) => Math.max(max, parseSkuSequence(row.pCode) ?? 0), 0)
   }
 
   async findCode(pCodeRef: string): Promise<Product | null> {

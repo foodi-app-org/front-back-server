@@ -115,20 +115,30 @@ export class StockService {
       return { pId, decremented: 0, remaining: currentStock }
     }
 
-    if (!cfg.allowNegativeStock && quantity > currentStock) {
-      throw new InsufficientStockError(pId, quantity, currentStock)
+    // Every channel sells from what is AVAILABLE: units committed to open tabs are not for sale.
+    // A tab being charged consumes its own reservations first, so it never competes with itself.
+    const reserved = this.repo.reservedQuantity ? await this.repo.reservedQuantity(pId, transaction) : 0
+    const available = Math.max(0, currentStock - reserved)
+    if (!cfg.allowNegativeStock && quantity > available) {
+      throw new InsufficientStockError(pId, quantity, available, { onHand: currentStock, reserved })
     }
 
     const newStock = currentStock - quantity
     await this.repo.updateStock(pId, newStock, currentStock, transaction)
     await this.repo.createStockHistory({ pId, delta: -quantity, type: StockEventType.DECREMENT, meta: { requested: quantity } }, transaction)
-    await this.publisher.publish(SocketEvents.STOCK_UPDATED_BY_ID, { [SocketEvents.STOCK_UPDATED_BY_ID]: { pId, newStock: newStock, idStore } })
-    await this.publisher.publish(SocketEvents.ALL_STOCK_UPDATED, { [SocketEvents.ALL_STOCK_UPDATED]: { pId, newStock: newStock, idStore } })
+    await this.repo.recordAvailabilityChange?.(pId, idStore, transaction)
+    // Realtime only after the sale commits (never for a rolled-back sale).
+    const emit = (event: string, payload: Record<string, unknown>): void => {
+      if (transaction) transaction.afterCommit(() => { void this.publisher.publish(event, payload) })
+      else void this.publisher.publish(event, payload)
+    }
+    emit(SocketEvents.STOCK_UPDATED_BY_ID, { [SocketEvents.STOCK_UPDATED_BY_ID]: { pId, newStock: newStock, idStore } })
+    emit(SocketEvents.ALL_STOCK_UPDATED, { [SocketEvents.ALL_STOCK_UPDATED]: { pId, newStock: newStock, idStore } })
 
 
     if (newStock <= cfg.stockThresholdAlert) {
       // await this.publisher.publish('stock.threshold', { pId, remaining: newStock })
-      await this.publisher.publish(SocketEvents.STOCK_UPDATED_BY_ID, {
+      emit(SocketEvents.STOCK_UPDATED_BY_ID, {
         [SocketEvents.STOCK_UPDATED_BY_ID]:
         {
           pId,
@@ -139,7 +149,7 @@ export class StockService {
           }
         }
       })
-      await this.publisher.publish(SocketEvents.ALL_STOCK_UPDATED, {
+      emit(SocketEvents.ALL_STOCK_UPDATED, {
         [SocketEvents.ALL_STOCK_UPDATED]:
         {
           pId,
@@ -202,6 +212,8 @@ export class StockService {
     const newStock = currentStock + quantity
     await this.repo.updateStock(pId, newStock, currentStock, transaction)
     await this.repo.createStockHistory({ pId, delta: quantity, type: StockEventType.RESTOCK, meta: { by: 'manual' } }, transaction)
+    // More units on hand ⇒ availability changed for every device (outbox, same transaction).
+    await this.repo.recordAvailabilityChange?.(pId, undefined, transaction)
     await this.publisher.publish('stock.restock', { pId, quantity, remaining: newStock })
     return { pId, restocked: quantity, remaining: newStock }
   }

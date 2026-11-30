@@ -16,6 +16,8 @@ export interface ProductListFilters {
 export interface ProductRepository {
   create(data: Product): Promise<Product | null>
   findCode(pCodeRef: string): Promise<Product | null>
+  /** Mayor consecutivo de SKU generado (formato {CAT}-{NNNNNN}); 0 si no hay. */
+  getLastSkuSequence(): Promise<number>
 
   findByProBarCode(ProBarCode: string): Promise<Product | null>
   findAnyByProBarCode(ProBarCode: string, idStore?: string): Promise<Product | null>

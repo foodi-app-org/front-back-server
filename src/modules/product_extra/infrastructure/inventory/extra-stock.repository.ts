@@ -1,3 +1,5 @@
+import { removeTenantPrefix } from '@shared/utils/tenant.utils'
+import { enqueueAvailabilityChange, reservedQuantity } from '../../../stock/infrastructure/reservations/reservation-sql'
 import { Transaction } from 'sequelize'
 
 import { models } from '../../../../shared/infrastructure/db/sequelize/orm/models'
@@ -34,6 +36,12 @@ export class ExtraStockRepository implements IProductRepository {
     }
     return await models.ProductExtra.sequelize.transaction()
   }
+
+  reservedQuantity = async (exPid: string, transaction?: Transaction): Promise<number> =>
+    reservedQuantity(this.tenant, 'EXTRA', exPid, transaction)
+
+  recordAvailabilityChange = async (exPid: string, idStore?: string, transaction?: Transaction): Promise<void> =>
+    enqueueAvailabilityChange(this.tenant, idStore ?? removeTenantPrefix(this.tenant), 'EXTRA', exPid, transaction)
 
   findByIdForUpdate = async (exPid: string, transaction?: Transaction): Promise<ProductStockRow | null> => {
     const options: any = {

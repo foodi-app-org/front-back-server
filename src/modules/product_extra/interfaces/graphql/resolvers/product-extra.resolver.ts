@@ -1,3 +1,6 @@
+import { SequelizeCashRepository } from '@modules/cash_management/infrastructure/repositories/sequelize-cash.repository'
+import { InventoryLedger } from '@modules/stock/infrastructure/reservations/inventory-ledger'
+import { scheduleInventoryFlush } from '@modules/stock/infrastructure/outbox/inventory-outbox.relay'
 import { GraphQLResolveInfo } from 'graphql'
 
 import { GraphQLContext } from '../../../../../shared/types/context'
@@ -163,6 +166,14 @@ export const productExtraResolvers = {
         //    and releases are untouched. When manageStock is false we do NOT
         //    touch inventory (the extra is not stock-controlled).
         const change = result?.stockChange
+        // Stock control switched: commit the units already ordered in open tabs (on) or
+        // release them (off), atomically with an outbox row; then every device updates.
+        if (change?.managementChanged) {
+          const storeId = context.restaurant ?? ''
+          await new SequelizeCashRepository(storeId).transaction(async tx =>
+            new InventoryLedger(tx, storeId).syncManagement({ unitType: 'EXTRA', unitId: exPid }, Boolean(change.manageStock)))
+          scheduleInventoryFlush(storeId)
+        }
         if (change?.manageStock && change?.targetStock !== undefined) {
           const target = Number(change.targetStock)
           const previous = Number(change.previousStock ?? 0)
@@ -170,6 +181,7 @@ export const productExtraResolvers = {
           if (Number.isFinite(delta) && delta > 0) {
             const extraStock = ExtraStockServicesTenantFactory(context.restaurant ?? '', context.pubsub)
             await extraStock.restock(exPid, delta)
+            scheduleInventoryFlush(context.restaurant ?? '')
           }
         }
 

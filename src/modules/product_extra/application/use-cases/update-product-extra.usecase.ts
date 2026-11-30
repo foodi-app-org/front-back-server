@@ -81,6 +81,8 @@ export class UpdateProductOptionalUseCase {
                 stockChange: {
                     exPid: String(existing.exPid),
                     manageStock: willManageStock,
+                    // Lets the caller sync table-tab reservations when stock control is switched.
+                    managementChanged: willManageStock !== Boolean(existing.manageStock),
                     previousStock,
                     targetStock
                 }

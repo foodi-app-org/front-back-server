@@ -1,5 +1,9 @@
 import { cashManagementChanged } from '@modules/cash_management/interfaces/graphql/subscriptions/cash.subscription'
 import { accessChanged } from '@shared/infrastructure/realtime/access-changed.subscription'
+import { authorizeCashSubscriber } from '@modules/cash_management/infrastructure/validators/cash-access'
+import { tableActivity } from '@modules/tables/interfaces/graphql/subscriptions/table-activity.subscription'
+import { inventoryAvailability } from '@modules/stock/interfaces/graphql/subscriptions/inventory-availability.subscription'
+import { QUERY_POLICIES } from '@shared/infrastructure/authorization/operation-policies'
 import { SocketEvents } from '@shared/constants/socket-events'
 import {
   GraphQLObjectType,
@@ -25,52 +29,8 @@ import GraphQLJSON from 'graphql-type-json'
  *   newStoreOrder(idStore: String!): Order
  * }
  */
-export const wsSchema = new GraphQLSchema({
-  query: new GraphQLObjectType({
-    name: 'Query',
-    fields: {
-      hello: { type: GraphQLString, resolve: () => 'world' }
-    }
-  }),
-  subscription: new GraphQLObjectType({
-    name: 'Subscription',
-    fields: {
-      cashManagementChanged,
-      // Membership revoked/changed for the socket user (RBAC, real time).
-      accessChanged,
-      greetings: {
-        type: GraphQLString,
-        subscribe: async function* () {
-          for (const hi of ['Hi', 'Bonjour', 'Hola', 'Ciao', 'Zdravo']) {
-            yield { greetings: hi }
-          }
-        }
-      },
-      increment: {
-        type: GraphQLInt,
-        subscribe: async function* () {
-          for (let i = 1; i <= Infinity; i++) {
-            yield { increment: i }
-            await new Promise(res => setTimeout(res, 1000)) // cada 1s
-          }
-        }
-      },
-      newStoreOrder: {
-        type: new GraphQLObjectType({
-          name: 'Order',
-
-          fields: {
-            id: { type: GraphQLString },
-            pCodeRef: { type: GraphQLString },
-            idStore: { type: GraphQLString }
-          }
-        }),
-
-        args: {
-          idStore: { type: GraphQLString }
-        },
-
-        subscribe: withFilter(
+/** Original newStoreOrder iterator (store filter), now behind authorization. */
+const newStoreOrderIterator = withFilter(
           // @ts-ignore
           (
             _root: unknown,
@@ -110,6 +70,63 @@ export const wsSchema = new GraphQLSchema({
             return matches
           }
         )
+
+export const wsSchema = new GraphQLSchema({
+  query: new GraphQLObjectType({
+    name: 'Query',
+    fields: {
+      hello: { type: GraphQLString, resolve: () => 'world' }
+    }
+  }),
+  subscription: new GraphQLObjectType({
+    name: 'Subscription',
+    fields: {
+      cashManagementChanged,
+      // Membership revoked/changed for the socket user (RBAC, real time).
+      accessChanged,
+      // Table sessions / floor activity (tenant topic, authorized per event).
+      tableActivity,
+      // Committed inventory availability (on hand / reserved / available) per store.
+      inventoryAvailability,
+      greetings: {
+        type: GraphQLString,
+        subscribe: async function* () {
+          for (const hi of ['Hi', 'Bonjour', 'Hola', 'Ciao', 'Zdravo']) {
+            yield { greetings: hi }
+          }
+        }
+      },
+      increment: {
+        type: GraphQLInt,
+        subscribe: async function* () {
+          for (let i = 1; i <= Infinity; i++) {
+            yield { increment: i }
+            await new Promise(res => setTimeout(res, 1000)) // cada 1s
+          }
+        }
+      },
+      newStoreOrder: {
+        type: new GraphQLObjectType({
+          name: 'Order',
+
+          fields: {
+            id: { type: GraphQLString },
+            pCodeRef: { type: GraphQLString },
+            idStore: { type: GraphQLString }
+          }
+        }),
+
+        args: {
+          idStore: { type: GraphQLString }
+        },
+
+        // It had no authorization: any socket could listen to any store's orders by
+        // sending its id. Same contract, now with token + membership + orders.read.
+        subscribe: async (root: unknown, args: { idStore: string }, context: { pubsub: PubSub; connectionParams?: Record<string, unknown> }, info: unknown) => {
+          await authorizeCashSubscriber(context?.connectionParams, args?.idStore, QUERY_POLICIES.newStoreOrder)
+
+          return newStoreOrderIterator(root, args, context, info as never)
+        }
       },
       StockUpdatedById: {
         type: new GraphQLObjectType({

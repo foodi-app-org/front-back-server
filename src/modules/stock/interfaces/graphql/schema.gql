@@ -84,6 +84,10 @@ type ManagedUnit {
   stock: Int
   price: Float
   active: Boolean
+  "Mínimo propio del producto (0 = usa el umbral de stock bajo de la tienda)."
+  minStock: Int
+  "UNMANAGED | OUT_OF_STOCK | LOW_STOCK | AVAILABLE | OVERSTOCK (misma regla que productos)."
+  stockStatus: String
 }
 
 "Metadata de paginación (mismo contrato que productFoodsAll.pagination)."

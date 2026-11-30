@@ -4,6 +4,12 @@ import { IProduct, Product } from '../../domain/entities/products.entity'
 import { DUPLICATE_BARCODE_MESSAGE, DuplicateBarcodeError } from '../../domain/errors/duplicate-barcode.error'
 import { ProductRepository } from '../../domain/repositories/products.repository'
 import { generateUniqueEAN13Barcode } from '../../domain/services/barcode.service'
+import {
+  buildSkuPrefix,
+  DUPLICATE_SKU_MESSAGE,
+  generateUniqueSku,
+  normalizeSku
+} from '../../domain/services/sku.service'
 
 /**
  * Input DTO to create a new Product.
@@ -112,7 +118,28 @@ export class CreateProductTypeUseCase {
             carProId: category?.carProId
           }
 
-      // 6. Persist the product.
+      // 6. SKU (pCode): manual si llega (único en la tienda) o generado {CAT}-{NNNNNN}.
+      const manualSku = normalizeSku(input.pCode)
+      const skuExists = async (sku: string): Promise<boolean> =>
+        Boolean(await this.productRepository.findCode(sku))
+      if (manualSku) {
+        if (await skuExists(manualSku)) {
+          return { success: false, message: DUPLICATE_SKU_MESSAGE, data: null }
+        }
+        productToCreate.pCode = manualSku
+      } else {
+        const categoryId = productToCreate.carProId
+        const productCategory = categoryId
+          ? await this.categoryProductRepository.findById(String(categoryId))
+          : null
+        productToCreate.pCode = await generateUniqueSku({
+          prefix: buildSkuPrefix(productCategory?.pName),
+          lastSequence: await this.productRepository.getLastSkuSequence(),
+          exists: skuExists
+        })
+      }
+
+      // 7. Persist the product.
       const created = await this.productRepository.create(productToCreate)
 
       if (!created) {

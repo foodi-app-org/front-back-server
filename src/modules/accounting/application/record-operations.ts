@@ -1,6 +1,6 @@
 import type { SaleSettlement } from 'exact-cart-totals'
 import type { TransactionPort } from '../../cash_management/domain/repositories/cash.repository'
-import { businessDate } from '../domain/journal'
+import { businessDate, type EntryDraft } from '../domain/journal'
 import {
   cashMovementEntry, closingVarianceEntry, openingEntry, refundEntry, saleCollectionEntry,
   type MovementFacts, type PaymentFacts
@@ -12,12 +12,23 @@ import { postEntry, reverseEntry, type PostedEntry } from './ledger'
  * operation's own transaction: the operation and its accounting are atomic.
  */
 
-export function recordSaleCollection (tx: TransactionPort, store: string, payment: PaymentFacts, settlement: SaleSettlement): Promise<PostedEntry> {
-  return postEntry(tx, store, saleCollectionEntry(payment, settlement))
+/** True when the draft moves money; a zero operation (e.g. a free sale) has nothing to post. */
+const movesMoney = (draft: EntryDraft): boolean =>
+  draft.lines.some(line => line.debitMinor !== 0n || line.creditMinor !== 0n)
+
+/**
+ * A sale collected for $0 (free products, 100% discount) produces only zero
+ * lines: there is no accounting fact, so it is skipped instead of failing the
+ * sale with ACCOUNTING_TOO_FEW_LINES.
+ */
+export async function recordSaleCollection (tx: TransactionPort, store: string, payment: PaymentFacts, settlement: SaleSettlement): Promise<PostedEntry | null> {
+  const draft = saleCollectionEntry(payment, settlement)
+  return movesMoney(draft) ? postEntry(tx, store, draft) : null
 }
 
-export function recordRefundPayment (tx: TransactionPort, store: string, payment: PaymentFacts): Promise<PostedEntry> {
-  return postEntry(tx, store, refundEntry(payment))
+export async function recordRefundPayment (tx: TransactionPort, store: string, payment: PaymentFacts): Promise<PostedEntry | null> {
+  const draft = refundEntry(payment)
+  return movesMoney(draft) ? postEntry(tx, store, draft) : null
 }
 
 export async function recordCashMovement (tx: TransactionPort, store: string,

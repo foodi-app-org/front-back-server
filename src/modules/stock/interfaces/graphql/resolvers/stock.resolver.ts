@@ -1,4 +1,7 @@
+import { scheduleInventoryFlush } from '@modules/stock/infrastructure/outbox/inventory-outbox.relay'
 import { GraphQLError, GraphQLResolveInfo } from 'graphql'
+import { resolveStockStatus } from '@modules/products/domain/services/stock-status.service'
+import { loadLowStockThreshold } from '@modules/products/infrastructure/low-stock-threshold.reader'
 
 import {
   DashboardFilterError,
@@ -15,6 +18,11 @@ import { PubSubEventAdapter } from '../../../adapters/PubSubEventAdapter'
  * GraphQL resolvers for the stock module.
  */
 export const stockResolvers = {
+  ManagedUnit: {
+    /** Misma regla que ProductFood.stockStatus (mínimo propio o umbral de la tienda). */
+    stockStatus: async (parent: { stock?: number | null, minStock?: number | null }, _args: unknown, context: GraphQLContext) =>
+      resolveStockStatus({ manageStock: true, stock: parent.stock, minStock: parent.minStock }, await loadLowStockThreshold(context.restaurant ?? ''))
+  },
   Query: {
     /**
      * Ranking of best-selling products based on outgoing (DECREMENT) stock movements.
@@ -160,6 +168,8 @@ export const stockResolvers = {
         if (!data) {
           return { success: false, message: 'Producto no encontrado', data: null }
         }
+        // Committed: every device sees the new on hand / committed / available.
+        scheduleInventoryFlush(context?.restaurant ?? '')
         return {
           success: true,
           message: manageStock ? 'Manejo de stock habilitado' : 'Manejo de stock deshabilitado',
@@ -235,6 +245,8 @@ export const stockResolvers = {
         const stockService = new StockService({ repository, publisher })
         // restock adds exactly `delta` and writes a single RESTOCK row.
         const result = await stockService.restock(pId, delta)
+        // More units on hand: tell every device what is available now.
+        scheduleInventoryFlush(context?.restaurant ?? '')
 
         return {
           success: true,

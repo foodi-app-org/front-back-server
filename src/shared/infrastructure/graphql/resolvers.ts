@@ -14,6 +14,8 @@ import { productResolvers } from '../../../modules/products/interfaces/graphql/r
 import { productAvailableResolvers } from '../../../modules/products/interfaces/graphql/resolvers/products-available.resolver'
 import { salesResolvers } from '../../../modules/sales/interfaces/graphql/resolvers/sales.resolver'
 import { orderWorkflowResolvers } from '../../../modules/order_workflow/interfaces/graphql/resolvers/order-workflow.resolver'
+import { tableSessionsResolvers } from '../../../modules/tables/interfaces/graphql/resolvers/table-sessions.resolver'
+import { inventoryAvailabilityResolvers } from '../../../modules/stock/interfaces/graphql/resolvers/inventory-availability.resolver'
 import { scheduleStoreResolvers } from '../../../modules/schedule_store/interfaces/graphql/resolvers/schedule_store.resolver'
 import { shoppingResolvers } from '../../../modules/shopping/interfaces/graphql/resolvers/shopping.resolver'
 import { orderResolvers } from '../../../modules/status_order/interfaces/graphql/resolvers/order.resolver'
@@ -69,7 +71,11 @@ export default {
         ...saleCancellationResolvers.Type.StoreOrders,
         ...salesResolvers.Type.StoreOrders
     },
-    ProductFood: productResolvers.ProductFood,
+    ProductFood: {
+        ...productResolvers.ProductFood,
+        ...inventoryAvailabilityResolvers.ProductFood
+    },
+    ExtProductFood: inventoryAvailabilityResolvers.ExtProductFood,
 
     Query: {
         ...userResolvers.Query,
@@ -86,6 +92,8 @@ export default {
         ...tableResolvers.Query,
         ...salesResolvers.Query,
         ...orderWorkflowResolvers.Query,
+        ...tableSessionsResolvers.Query,
+        ...inventoryAvailabilityResolvers.Query,
         ...dashboardResolvers.Query,
         ...deviceUserResolvers.Query,
         ...tagsResolvers.Query,
@@ -136,6 +144,8 @@ export default {
         ...tableResolvers.Mutation,
         ...salesResolvers.Mutation,
         ...orderWorkflowResolvers.Mutation,
+        ...tableSessionsResolvers.Mutation,
+        ...inventoryAvailabilityResolvers.Mutation,
         ...dashboardResolvers.Mutation,
         ...deviceUserResolvers.Mutation,
         ...tagsResolvers.Mutation,

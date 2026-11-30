@@ -37,6 +37,8 @@ export type ManagedUnitRow = {
   name: string
   stock: number
   price: number
+  /** Mínimo propio (productos); 0 = usa el umbral de la tienda. */
+  minStock?: number
   active: boolean
 }
 

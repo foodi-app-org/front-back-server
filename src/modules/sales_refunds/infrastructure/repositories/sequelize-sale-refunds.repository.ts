@@ -1,3 +1,4 @@
+import { InventoryLedger } from '@modules/stock/infrastructure/reservations/inventory-ledger'
 import { randomUUID } from 'node:crypto'
 import type { CashRepository, TransactionPort } from '../../../cash_management/domain/repositories/cash.repository'
 import { SequelizeCashRepository } from '../../../cash_management/infrastructure/repositories/sequelize-cash.repository'
@@ -217,6 +218,8 @@ class SqlRefundUnit implements RefundWork {
     ensure(Number.isSafeInteger(next) && next <= 2147483647, 'REFUND_STOCK_RANGE', 'Stock fuera de rango')
     await this.tx.exec(`UPDATE ${this.tx.table(table)} SET "stock"=:next,"previousStock"=:old
       WHERE "${pk}"=:id AND "idStore"=:store`, { next, old, id: catalogId, store: this.store })
+    // Availability changed: outbox row in the refund transaction (published after commit by the relay).
+    await new InventoryLedger(this.tx, this.store).enqueue([{ unitType: kind, unitId: catalogId }])
     // Same stock_history RESTOCK type as StockService; enriched with immutable refund identity.
     await insert(this.tx, 'stock_history', {
       id: randomUUID(), pId: catalogId, delta: amount, type: 'RESTOCK',

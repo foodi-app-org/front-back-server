@@ -25,6 +25,13 @@ export class SequelizeSalePricingRepository {
     }
   }
 
+  async lockExtras(exPids: readonly string[], transaction: Transaction): Promise<void> {
+    for (const exPid of exPids) {
+      await models.ProductExtra.schema(this.tenant).update({ stock: literal('"stock"') } as never,
+        { where: { exPid }, transaction, silent: true, hooks: false, validate: false })
+    }
+  }
+
   async getProduct(pId: string, transaction: Transaction): Promise<{ unitPrice: number }> {
     const row = await models.Product.schema(this.tenant).findOne({
       where: { pId, pState: StateProduct.ACTIVE }, transaction, lock: transaction.LOCK.UPDATE

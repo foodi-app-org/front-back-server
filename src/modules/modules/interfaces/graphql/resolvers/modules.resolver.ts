@@ -2,6 +2,7 @@ import { GraphQLResolveInfo } from 'graphql'
 
 import { hasPermission } from '../../../../../shared/infrastructure/authorization/permission-catalog'
 import { GraphQLContext } from '../../../../../shared/types/context'
+import { LogDanger } from '../../../../../shared/utils/logger.utils'
 import { UpdateModuleOrderItemDTO } from '../../../application/use-cases/update-module-order.usecase'
 import { ModuleServicesFactory, SubmoduleServicesFactory } from '../../../infrastructure/services/'
 
@@ -25,9 +26,16 @@ export const modulesResolvers = {
   Type: {
     Module: {
       subModules: async (parent: { dataValues: { mId: string } }, _args: Record<string, unknown>, context: GraphQLContext) => {
-        const services = SubmoduleServicesFactory(context?.restaurant ?? '')
-        const subModules = await services.getAll.execute(parent.dataValues.mId)
-        return (subModules ?? []).filter(subModule => canRead(context, subModule as ViewRecord))
+        // A broken submodule row must not take down the whole menu: log it and
+        // return the module without submodules instead of failing the query.
+        try {
+          const services = SubmoduleServicesFactory(context?.restaurant ?? '')
+          const subModules = await services.getAll.execute(parent.dataValues.mId)
+          return (subModules ?? []).filter(subModule => canRead(context, subModule as ViewRecord))
+        } catch (error) {
+          LogDanger(`subModules of module ${parent?.dataValues?.mId}: ${error instanceof Error ? error.message : String(error)}`)
+          return []
+        }
       }
     }
   },

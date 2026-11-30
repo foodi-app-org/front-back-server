@@ -47,6 +47,9 @@ type ProductFood {
   # mark: Trademark
   stock: Int
   manageStock: Boolean
+  # Umbrales de inventario (StockLevel en el listado de productos)
+  minStock: Int
+  maxStock: Int
   vat: Float
   # color: Color
   getStore: Store

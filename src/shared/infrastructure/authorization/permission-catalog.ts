@@ -39,11 +39,15 @@ const CRUD: readonly PermissionAction[] = ['read', 'create', 'update', 'delete']
 export const PERMISSION_VIEWS: readonly PermissionViewDefinition[] = Object.freeze([
   { view: 'dashboard', label: 'Inicio', actions: ['read', 'update'] },
   { view: 'orders', label: 'Ventas', actions: ['read', 'create', 'update', 'delete', 'cancel'] },
+  // read: ver salón · create: abrir cuenta · update: pedidos, comensales, pedir cuenta, trasladar
+  // cancel: cancelar cuenta vacía · approve: cancelar una cuenta con consumos
+  { view: 'tables', label: 'Mesas y salón', actions: ['read', 'create', 'update', 'cancel', 'approve'] },
   { view: 'refunds', label: 'Devoluciones y anulaciones', actions: ['read', 'create', 'approve', 'cancel'] },
   { view: 'finance', label: 'Caja y contabilidad', actions: ['read', 'create', 'update', 'approve', 'export'] },
   { view: 'products', label: 'Productos', actions: CRUD },
   { view: 'categories', label: 'Categorías', actions: CRUD },
-  { view: 'inventory', label: 'Inventario', actions: ['read', 'create', 'update'] },
+  // approve: adjust stock below what is committed to open table tabs (audited).
+  { view: 'inventory', label: 'Inventario', actions: ['read', 'create', 'update', 'approve'] },
   { view: 'clients', label: 'Clientes', actions: CRUD },
   { view: 'reports', label: 'Reportes', actions: ['read', 'export'] },
   { view: 'settings', label: 'Configuración de la tienda', actions: ['read', 'update'] },

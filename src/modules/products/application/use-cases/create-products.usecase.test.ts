@@ -20,13 +20,15 @@ describe('CreateProductTypeUseCase - unicidad de barcode por tienda', () => {
     getAvailableProductsByProduct: jest.fn(),
     syncAvailableProductSchedule: jest.fn(),
     createProductSold: jest.fn(),
-    getAllProductSoldByPCodeRef: jest.fn()
+    getAllProductSoldByPCodeRef: jest.fn(),
+    getLastSkuSequence: jest.fn()
   } as unknown as jest.Mocked<ProductRepository>
 
   const categoryRepo: jest.Mocked<CategoryProductRepository> = {
     create: jest.fn(),
     getAll: jest.fn(),
     getByName: jest.fn(),
+    findById: jest.fn(),
     getCatProductsWithProduct: jest.fn()
   } as unknown as jest.Mocked<CategoryProductRepository>
 
@@ -35,7 +37,50 @@ describe('CreateProductTypeUseCase - unicidad de barcode por tienda', () => {
   beforeEach(() => {
     jest.clearAllMocks()
     productRepo.findById.mockResolvedValue(null)
+    productRepo.findCode.mockResolvedValue(null)
+    productRepo.getLastSkuSequence.mockResolvedValue(0)
     categoryRepo.getByName.mockResolvedValue(null)
+    categoryRepo.findById.mockResolvedValue(null)
+  })
+
+  describe('SKU (pCode) {CAT}-{NNNNNN}', () => {
+    beforeEach(() => {
+      productRepo.findAnyByProBarCode.mockResolvedValue(null)
+      productRepo.create.mockImplementation(async (data) => data as Product)
+    })
+
+    it('genera el SKU con el prefijo de la categoría y el siguiente consecutivo de la tienda', async () => {
+      categoryRepo.findById.mockResolvedValue({ carProId: 'c1', pName: 'Hamburguesas' } as any)
+      productRepo.getLastSkuSequence.mockResolvedValue(122)
+
+      await useCase.execute({ pName: 'Doble carne', idStore: 'storeA', carProId: 'c1' } as any)
+
+      expect(productRepo.create).toHaveBeenCalledWith(expect.objectContaining({ pCode: 'HAM-000123' }))
+    })
+
+    it('salta números ocupados por SKUs existentes', async () => {
+      categoryRepo.findById.mockResolvedValue({ carProId: 'c1', pName: 'Bebidas' } as any)
+      productRepo.findCode.mockImplementation(async (code: string) => (code === 'BEB-000001' ? ({} as any) : null))
+
+      await useCase.execute({ pName: 'Agua', idStore: 'storeA', carProId: 'c1' } as any)
+
+      expect(productRepo.create).toHaveBeenCalledWith(expect.objectContaining({ pCode: 'BEB-000002' }))
+    })
+
+    it('respeta el SKU manual (en mayúsculas) si no existe', async () => {
+      await useCase.execute({ pName: 'X', idStore: 'storeA', carProId: 'c1', pCode: ' mi-sku-01 ' } as any)
+
+      expect(productRepo.create).toHaveBeenCalledWith(expect.objectContaining({ pCode: 'MI-SKU-01' }))
+    })
+
+    it('rechaza un SKU manual duplicado sin crear el producto', async () => {
+      productRepo.findCode.mockResolvedValue({} as any)
+
+      const result = await useCase.execute({ pName: 'X', idStore: 'storeA', carProId: 'c1', pCode: 'HAM-000001' } as any)
+
+      expect(result?.success).toBe(false)
+      expect(productRepo.create).not.toHaveBeenCalled()
+    })
   })
 
   it('con código provisto: valida duplicado POR TIENDA usando findAnyByProBarCode(idStore)', async () => {

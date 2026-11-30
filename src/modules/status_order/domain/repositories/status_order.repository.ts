@@ -9,6 +9,8 @@ export interface GetAllByStatusTypeFilters {
   fromDate?: string
   toDate?: string
   channel?: number
+  /** Sales registered on this table. */
+  tableId?: string
 }
 
 export interface StatusOrderRepository {

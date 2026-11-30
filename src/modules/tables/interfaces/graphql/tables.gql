@@ -13,8 +13,24 @@ type StoreTable {
 type TableResponse {
   success: Boolean
   message: String
+  "Business rule code (TABLE_NAME_TAKEN, TABLE_HAS_OPEN_SESSION, TABLE_INVALID_SEATS, …)."
+  code: String
   errors: [errors]
   data: StoreTable
+}
+
+input StoreTableDraftInput {
+  tableName: String!
+  seats: Int!
+  section: String
+}
+
+type StoreTablesResponse {
+  success: Boolean!
+  message: String!
+  code: String
+  errors: [errors]
+  data: [StoreTable!]
 }
 
 # Consultas para obtener las mesas
@@ -22,33 +38,36 @@ type Query {
   # Obtener todas las mesas
   storeTables: [StoreTable]
 
-  # Obtener una mesa por su ID
-  storeTable(tableId: ID!): StoreTable
 }
 
 # Mutaciones para modificar las mesas
 type Mutation {
-  # Crear una nueva mesa
-  storeTable(
-    tableName: String!
-    seats: Int
-    section: String
-    tableState: Int
-  ): TableResponse
-
-  # Actualizar una mesa existente
+  # Actualizar una mesa existente (nombre, asientos, sección, activa/inactiva)
   updateStoreTable(
     tableId: ID!
     tableName: String
     seats: Int
     section: String
     tableState: Int
+    active: Boolean
   ): TableResponse
 
-  storeTableCreate(
-    tableName: String!
-    seats: Int
-    section: String
-    tableState: Int
-  ): TableResponse
+  "Crea varias mesas a la vez (todas o ninguna). Máximo 50."
+  storeTablesCreate(tables: [StoreTableDraftInput!]!): StoreTablesResponse
+
+  "Guarda la distribución del plano (posición, giro y sillas de cada mesa). Todas o ninguna."
+  saveFloorLayout(tables: [FloorLayoutInput!]!): FloorLayoutResult!
+}
+
+input FloorLayoutInput {
+  tableId: ID!
+  "{ x, z, rotation, chairs: [{ x, z, rotation }] | null } en metros/radianes; null = distribución automática."
+  layout: JSON
+}
+
+type FloorLayoutResult {
+  success: Boolean!
+  message: String!
+  code: String
+  saved: Int
 }

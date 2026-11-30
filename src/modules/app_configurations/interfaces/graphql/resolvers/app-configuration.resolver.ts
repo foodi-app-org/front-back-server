@@ -1,4 +1,5 @@
 
+import { clearLowStockThresholdCache, STORE_SETTINGS_COMPONENT } from '@modules/products/infrastructure/low-stock-threshold.reader'
 import { requirePermission } from '@shared/infrastructure/authorization/authorize'
 import { GraphQLResolveInfo } from 'graphql'
 
@@ -279,6 +280,9 @@ export const appConfigurationResolvers = {
           source: ConfigurationEventSource.USER
         })
 
+        // El umbral de stock bajo se usa en listados/reportes: que se note al instante.
+        if (input.componentName === STORE_SETTINGS_COMPONENT) clearLowStockThresholdCache(ownerId)
+
         return {
           success: true,
           message: 'Configuración guardada correctamente',
@@ -318,6 +322,10 @@ export const appConfigurationResolvers = {
         })
 
         const data = await services.upsertMany.execute(inputs)
+
+        for (const input of inputs) {
+          if (input.componentName === STORE_SETTINGS_COMPONENT) clearLowStockThresholdCache(input.ownerId)
+        }
 
         return {
           success: true,

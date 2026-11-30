@@ -129,7 +129,7 @@ export class SequelizeCategoryProductRepository implements CategoryProductReposi
   async getCatProductsWithProduct(filters: {
     search?: string; min?: number; max?: number; gender?: string[];
     desc?: string[]; categories?: string[]; idStore?: string
-  }): Promise<{ totalCount: number; catProductsWithProduct: ProductCategory[] }> {
+  }): Promise<{ totalCount: number; catProductsWithProduct: Array<ProductCategory & { totalCount: number }> }> {
     try {
       const { search, min, max, gender, desc, categories, idStore } = filters
       let whereSearch: Record<string, unknown> = {}
@@ -144,12 +144,23 @@ export class SequelizeCategoryProductRepository implements CategoryProductReposi
         where: { [Op.and]: [whereSearch] },
         limit: max ?? 400, offset: min ?? 0, order: [['createdAt', 'ASC']]
       })
+      // Productos activos por categoría (pestañas del POS) en una sola consulta agrupada.
+      const grouped = await models.Product.schema(this.tenant).count({
+        where: { pState: { [Op.gt]: 0 } },
+        group: ['carProId']
+      }) as unknown as Array<{ carProId: string | null, count: number | string }>
+      const countByCategory = new Map(
+        (Array.isArray(grouped) ? grouped : []).map(entry => [String(entry.carProId), Number(entry.count) || 0])
+      )
       return {
         totalCount: count,
-        catProductsWithProduct: rows.map(category => new ProductCategory({
-          ...category.get(), createdAt: category.createdAt,
-          updatedAt: category.updatedAt, pState: category.pState ?? 0
-        }))
+        catProductsWithProduct: rows.map(category => Object.assign(
+          new ProductCategory({
+            ...category.get(), createdAt: category.createdAt,
+            updatedAt: category.updatedAt, pState: category.pState ?? 0
+          }),
+          { totalCount: countByCategory.get(String(category.get('carProId'))) ?? 0 }
+        ))
       }
     } catch (e) {
       console.error('Error in SequelizeCategoryProductRepository.getCatProductsWithProduct:', e)

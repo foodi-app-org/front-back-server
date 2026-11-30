@@ -8,6 +8,10 @@ import { RegisterSaleUseCase } from './register-sale.usecase'
  * record every call, so the order of locks, writes and events is visible.
  */
 const PRICES: Record<string, number> = { 'prod-a': 10000, 'prod-b': 2500 }
+/** Active tables of the tenant (inactive or foreign tables are simply absent). */
+const TABLES: Record<string, { tableId: string; tableName: string; section: string | null }> = {
+  'table-1': { tableId: 'table-1', tableName: 'Mesa 1', section: 'Salón' }
+}
 
 function harness (overrides: Partial<RegisterSaleDeps> = {}) {
   const calls: string[] = []
@@ -66,7 +70,15 @@ function harness (overrides: Partial<RegisterSaleDeps> = {}) {
       getSaleDelivery: async () => null
     },
     validation: { line: () => null, header: sale => ({ errors: null, value: sale }) },
+    tables: {
+      findActive: async tableId => {
+        calls.push(`table:${tableId}`)
+
+        return TABLES[tableId] ?? null
+      }
+    },
     publishSale: jest.fn(async () => { calls.push('publish') }),
+    publishTableSale: jest.fn(async () => { calls.push('publish:table') }),
     ...overrides
   }
 
@@ -120,7 +132,7 @@ describe('RegisterSaleUseCase', () => {
       }
     })
     const result = await useCase.execute(command([line('prod-a', 5)], 50000), actor)
-    expect(result).toMatchObject({ success: false, message: 'Insufficient stock' })
+    expect(result).toMatchObject({ success: false, message: 'Solo hay 2 unidades disponibles de este producto.' })
     expect(result.errors?.[0]).toMatchObject({ type: 'stock.insufficient', context: { value: 5, limit: 2 } })
     expect(isCommitted()).toBe(false)
     expect(deps.publishSale).not.toHaveBeenCalled()
@@ -183,5 +195,107 @@ describe('RegisterSaleUseCase', () => {
     expect(result).toMatchObject({ success: true, message: 'Sale already registered', data: original })
     expect(payment.prepare).not.toHaveBeenCalled()
     expect(calls).toEqual([])
+  })
+})
+
+describe('RegisterSaleUseCase · mesas (fase 1)', () => {
+  it('venta directa sin mesa: tableId vacío se guarda como null y no publica actividad de mesa', async () => {
+    const { useCase, deps, calls } = harness()
+    const result = await useCase.execute(command([line('prod-a', 1)], 10000, { tableId: '  ' }), actor)
+    expect(result.success).toBe(true)
+    expect(result.data).toMatchObject({ tableId: null, tableNameSnapshot: null, tableSectionSnapshot: null, tableSessionId: null })
+    expect(calls.some(call => call.startsWith('table:'))).toBe(false)
+    expect(deps.publishTableSale).not.toHaveBeenCalled()
+  })
+
+  it('venta directa en mesa: guarda el snapshot y publica después del commit', async () => {
+    const { useCase, deps, calls } = harness()
+    const result = await useCase.execute(command([line('prod-a', 1)], 10000, { tableId: 'table-1' }), actor)
+    expect(result.success).toBe(true)
+    expect(result.data).toMatchObject({ tableId: 'table-1', tableNameSnapshot: 'Mesa 1', tableSectionSnapshot: 'Salón' })
+    expect(deps.publishTableSale).toHaveBeenCalledWith(expect.objectContaining({
+      storeId: 'store-1', tableId: 'table-1', sessionId: null, saleId: 'sale-1', saleReference: 'SALE-1'
+    }))
+    expect(calls.indexOf('publish:table')).toBeGreaterThan(calls.indexOf('tx:commit'))
+  })
+
+  it.each([['inexistente', 'table-404'], ['de otro comercio o inactiva', 'table-foreign']])(
+    'rechaza una mesa %s sin escribir nada', async (_label, tableId) => {
+      const { useCase, deps, calls, isCommitted } = harness()
+      const result = await useCase.execute(command([line('prod-a', 1)], 10000, { tableId }), actor)
+      expect(result.success).toBe(false)
+      expect(result.errors).toEqual([expect.objectContaining({ type: 'table.invalid', path: ['tableId'] })])
+      expect(calls).not.toContain('order:create')
+      expect(calls.some(call => call.startsWith('stock:'))).toBe(false)
+      expect(isCommitted()).toBe(false)
+      expect(deps.publishSale).not.toHaveBeenCalled()
+      expect(deps.publishTableSale).not.toHaveBeenCalled()
+    })
+
+  it('rechaza una cuenta de mesa sin mesa', async () => {
+    const { useCase, calls } = harness()
+    const result = await useCase.execute(command([line('prod-a', 1)], 10000, { tableSessionId: 'session-1' }), actor)
+    expect(result.success).toBe(false)
+    expect(result.errors).toEqual([expect.objectContaining({ type: 'table.required' })])
+    expect(calls).not.toContain('tx:begin')
+  })
+
+  it('rechaza una cuenta de mesa cuando las sesiones no están disponibles', async () => {
+    const { useCase } = harness()
+    const result = await useCase.execute(command([line('prod-a', 1)], 10000, { tableId: 'table-1', tableSessionId: 'session-1' }), actor)
+    expect(result.success).toBe(false)
+    expect(result.errors).toEqual([expect.objectContaining({ type: 'table.session.unavailable' })])
+  })
+})
+
+describe('RegisterSaleUseCase · cobro de una cuenta de mesa (fase 2)', () => {
+  const sessionError = (code: string) => Object.assign(new Error('La cuenta cambió'), { name: 'TableSessionError', code })
+
+  it('cierra la cuenta dentro de la transacción y publica la actividad con la sesión después del commit', async () => {
+    const settle = jest.fn(async (_input: unknown, _tx: unknown) => ({ version: 7 }))
+    const { useCase, deps, calls } = harness({ tableSessions: { consume: async () => { calls.push('consume') }, settle: async (input, tx) => { calls.push('settle'); return settle(input, tx) } } })
+    const result = await useCase.execute(command([line('prod-a', 2, { dataExtra: [{ exPid: 'ex-1', quantity: 1 }] })], 20000, {
+      tableId: 'table-1', tableSessionId: 'session-1', expectedTableSessionVersion: 6
+    }), actor)
+    expect(result.success).toBe(true)
+    expect(result.data).toMatchObject({ tableId: 'table-1', tableSessionId: 'session-1' })
+    expect(settle).toHaveBeenCalledWith(expect.objectContaining({
+      sessionId: 'session-1', tableId: 'table-1', expectedVersion: 6, saleId: 'sale-1', saleReference: 'SALE-1',
+      lines: [{ pId: 'prod-a', quantity: 2, extras: [{ exPid: 'ex-1', quantity: 1 }] }]
+    }), 'tx')
+    expect(calls.indexOf('settle')).toBeLessThan(calls.indexOf('tx:commit'))
+    // Reservations are consumed BEFORE the first stock decrement.
+    expect(calls.indexOf('consume')).toBeLessThan(calls.findIndex(call => call.startsWith('stock:')))
+    expect(deps.publishTableSale).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'session-1', version: 7 }))
+  })
+
+  it('si la cuenta cambió, la venta completa se revierte (sin stock, sin publicar) con un rechazo definitivo', async () => {
+    const { useCase, deps, isCommitted } = harness({ tableSessions: { consume: async () => undefined, settle: async () => { throw sessionError('TABLE_SESSION_VERSION_CONFLICT') } } })
+    const result = await useCase.execute(command([line('prod-a', 1)], 10000, { tableId: 'table-1', tableSessionId: 'session-1' }), actor)
+    expect(result.success).toBe(false)
+    expect(result.errors).toEqual([expect.objectContaining({ type: 'TABLE_SESSION_VERSION_CONFLICT', path: ['tableSessionId'] })])
+    expect(isCommitted()).toBe(false)
+    expect(deps.publishSale).not.toHaveBeenCalled()
+    expect(deps.publishTableSale).not.toHaveBeenCalled()
+  })
+
+  it('no permite cortesías ni descuentos al cobrar una cuenta de mesa', async () => {
+    const settle = jest.fn(async () => ({ version: 2 }))
+    const { useCase, calls } = harness({ tableSessions: { consume: async () => undefined, settle } })
+    const free = await useCase.execute(command([line('prod-a', 1, { free: true })], 0, { tableId: 'table-1', tableSessionId: 'session-1' }), actor)
+    expect(free.errors).toEqual([expect.objectContaining({ type: 'table.session.free_line' })])
+    const discounted = await useCase.execute(command([line('prod-a', 1)], 9000, {
+      tableId: 'table-1', tableSessionId: 'session-1', discount: { type: 'AMOUNT', value: 1000 }
+    }), actor)
+    expect(discounted.errors).toEqual([expect.objectContaining({ type: 'table.session.discount' })])
+    expect(settle).not.toHaveBeenCalled()
+    expect(calls).not.toContain('tx:begin')
+  })
+
+  it('publica los eventos persistidos de la liquidación (mismos ids que la auditoría)', async () => {
+    const events = [{ eventId: 'ev-1', type: 'TABLE_SESSION_CLOSED', version: 3, occurredAt: '2026-11-30T10:00:00.000Z' }]
+    const { useCase, deps } = harness({ tableSessions: { consume: async () => undefined, settle: async () => ({ version: 3, events }) } })
+    await useCase.execute(command([line('prod-a', 1)], 10000, { tableId: 'table-1', tableSessionId: 'session-1' }), actor)
+    expect(deps.publishTableSale).toHaveBeenCalledWith(expect.objectContaining({ sessionEvents: events }))
   })
 })
