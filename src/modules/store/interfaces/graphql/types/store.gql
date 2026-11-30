@@ -74,6 +74,8 @@ input IStore {
   addressStore: String
   createdAt: DateTime
   createAt: DateTime
+  "Datos legales de vinculación (ver IStoreLegal)"
+  legal: IStoreLegal
 }
 
 type Query {

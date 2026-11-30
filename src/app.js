@@ -166,10 +166,9 @@ const GRAPHQL_PORT = process.env.NODE_ENV === 'production' ? process.env.PORT : 
         execute,
         subscribe,
         onConnect: (connectionParams, webSocket, context) => {
-          console.log(connectionParams)
+          // Never log connectionParams: they carry the Bearer access token.
           if (connectionParams?.headers?.restaurant || connectionParams?.restaurant) {
             const restaurant = connectionParams?.headers?.restaurant ?? connectionParams.restaurant
-            console.log('connection', restaurant)
             return { pubsub, restaurant }
           }
           throw new Error('Restaurant not provided in connection params')

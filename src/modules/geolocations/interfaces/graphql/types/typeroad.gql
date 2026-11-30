@@ -1,0 +1,14 @@
+# types
+type Road {
+    rId: ID!
+    rName: String!
+    rState: Int
+    rDatCre: DateTime
+    rDatMod: DateTime
+}
+
+# Queries
+type Query {
+    "Consulta los tipos de vía activos"
+    road: [Road]
+}

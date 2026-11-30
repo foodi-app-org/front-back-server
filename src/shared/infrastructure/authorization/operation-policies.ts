@@ -100,7 +100,7 @@ export const QUERY_POLICIES: Record<string, OperationPolicy> = {
   // geolocations (global catalogs)
   ...fill([
     'cities', 'getCities', 'getAllCities', 'departments', 'department', 'getOneDepartment',
-    'getAllDepartments', 'countries', 'getOneCountry'
+    'getAllDepartments', 'countries', 'getOneCountry', 'road', 'economicActivities'
   ], PUBLIC),
 
   // modules (the resolver filters by the effective permissions)
@@ -183,7 +183,7 @@ export const QUERY_POLICIES: Record<string, OperationPolicy> = {
   myAccessStatus: ACCOUNT,
   myPendingInvitations: ACCOUNT,
   permissionCatalog: MEMBER,
-  ...fill(['employees', 'employee', 'employeeInvitations'], can(['employees', 'read'])),
+  ...fill(['employees', 'employee', 'employeeInvitations', 'employeeActivity'], can(['employees', 'read'])),
   employeeInvitationPreview: PUBLIC,
   // temporary access QR
   employeeAccessPreview: PUBLIC,
@@ -332,6 +332,7 @@ export const MUTATION_POLICIES: Record<string, OperationPolicy> = {
   removeEmployees: can(['employees', 'delete']),
   acceptEmployeeInvitation: PUBLIC,
   acceptMyInvitation: ACCOUNT,
+  transferStoreOwnership: OWNER,
   ...fill(['generateEmployeeAccess', 'revokeEmployeeAccess'], can(['employees', 'update'])),
   ...fill(['startEmployeeAccessChallenge', 'redeemEmployeeAccess'], PUBLIC),
   requestPasswordSetupLink: ACCOUNT,

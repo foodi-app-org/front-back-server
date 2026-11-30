@@ -22,6 +22,14 @@ export class SequelizeAccountLinkModel extends Model {
   declare authVersionA: number
   declare authVersionB: number
   declare createdBy: string
+  /** Last fresh proof (login, link or step-up) of each account. */
+  declare proofAtA: Date | null
+  declare proofAtB: Date | null
+  /** When the link was created or last renewed (re-linking). It expires after ACCOUNT_LINK_MAX_AGE_DAYS. */
+  declare linkedAt: Date | null
+  /** Last "someone entered your account through a link" e-mail sent to each account. */
+  declare noticeAtA: Date | null
+  declare noticeAtB: Date | null
   declare createdAt: Date
   declare updatedAt: Date
 }
@@ -33,6 +41,11 @@ export const accountLinkColumns = {
   authVersionA: { type: DataTypes.INTEGER, allowNull: false, defaultValue: 0 },
   authVersionB: { type: DataTypes.INTEGER, allowNull: false, defaultValue: 0 },
   createdBy: { type: DataTypes.STRING(36), allowNull: false },
+  proofAtA: { type: DataTypes.DATE, allowNull: true },
+  proofAtB: { type: DataTypes.DATE, allowNull: true },
+  linkedAt: { type: DataTypes.DATE, allowNull: true },
+  noticeAtA: { type: DataTypes.DATE, allowNull: true },
+  noticeAtB: { type: DataTypes.DATE, allowNull: true },
   createdAt: { type: DataTypes.DATE, defaultValue: DataTypes.NOW },
   updatedAt: { type: DataTypes.DATE, defaultValue: DataTypes.NOW }
 }

@@ -53,6 +53,7 @@ export const TEMPORARY_SESSION_DENYLIST = new Set([
   'myStores',
   'myPendingInvitations',
   'acceptMyInvitation',
+  'transferStoreOwnership',
   'newRegisterStore',
   'newRegisterDeviceUser'
 ])

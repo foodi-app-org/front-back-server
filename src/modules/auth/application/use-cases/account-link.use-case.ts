@@ -10,12 +10,43 @@ import { GOOGLE_PROVIDER } from './google-login.use-case'
 /** A person rarely has more than a couple of accounts; caps abuse. */
 export const MAX_LINKED_ACCOUNTS = 5
 
+/**
+ * Switching into an account requires a fresh proof of THAT account (its own
+ * login, the link itself or a step-up) within this window. A stolen session
+ * of one account therefore cannot silently pivot into the linked one.
+ * ACCOUNT_SWITCH_STEP_UP_SECONDS (60..86400), default 15 min.
+ */
+export const stepUpWindowSeconds = (env: NodeJS.ProcessEnv = process.env): number => {
+  const value = Number(env.ACCOUNT_SWITCH_STEP_UP_SECONDS)
+  return Number.isFinite(value) && value >= 60 && value <= 86_400 ? Math.floor(value) : 15 * 60
+}
+
+/**
+ * A link is not forever: after this many days it expires and must be
+ * re-linked (proving the other account again). Re-linking renews it.
+ * ACCOUNT_LINK_MAX_AGE_DAYS (1..365), default 90.
+ */
+export const linkMaxAgeDays = (env: NodeJS.ProcessEnv = process.env): number => {
+  const value = Number(env.ACCOUNT_LINK_MAX_AGE_DAYS)
+  return Number.isFinite(value) && value >= 1 && value <= 365 ? Math.floor(value) : 90
+}
+
+/** At most one "someone entered your account" e-mail per account every 12 h. */
+export const SWITCH_NOTICE_INTERVAL_MS = 12 * 60 * 60 * 1000
+
+/** Fresh proof of the target account for a step-up. */
+export interface SwitchProof {
+  idToken?: string | null
+  password?: string | null
+}
+
 export type AccountLinkErrorCode =
   | 'SAME_ACCOUNT'
   | 'ACCOUNT_NOT_FOUND'
   | 'INVALID_CREDENTIALS'
   | 'LINK_LIMIT'
   | 'NOT_LINKED'
+  | 'STEP_UP_REQUIRED'
 
 export class AccountLinkError extends Error {
   constructor (readonly code: AccountLinkErrorCode, message: string, readonly status = 400) {
@@ -35,6 +66,10 @@ export interface LinkedAccount {
   name: string
   email: string
   stores: LinkedStore[]
+  /** When the link was created or renewed (ISO). */
+  linkedAt: string | null
+  /** When the link expires and must be renewed (ISO). */
+  expiresAt: string | null
 }
 
 interface Deps {
@@ -48,6 +83,9 @@ interface Deps {
   audit: SecurityAuditPort
   /** Optional security notice to the linked account. */
   notify?: (account: AccountRecord, linkedEmail: string) => Promise<void>
+  /** Security notice: someone entered `account` from the linked `fromEmail`. */
+  notifySwitch?: (account: AccountRecord, fromEmail: string, at: Date) => Promise<void>
+  now?: () => Date
 }
 
 const pair = (a: string, b: string): { userA: string, userB: string } => a < b ? { userA: a, userB: b } : { userA: b, userB: a }
@@ -67,6 +105,22 @@ const pair = (a: string, b: string): { userA: string, userB: string } => a < b ?
  */
 export class AccountLinkService {
   constructor (private readonly deps: Deps) {}
+
+  private now (): Date {
+    return this.deps.now?.() ?? new Date()
+  }
+
+  /**
+   * Records a fresh authentication of `userId` (password/Google login) on all
+   * its links, so switching into it right after signing in needs no step-up.
+   */
+  async recordAuthentication (userId: string): Promise<void> {
+    if (!userId) return
+    const model = SequelizeAccountLinkModel.schema('public')
+    const at = this.now()
+    await model.update({ proofAtA: at }, { where: { userA: userId } }).catch(() => undefined)
+    await model.update({ proofAtB: at }, { where: { userB: userId } }).catch(() => undefined)
+  }
 
   async linkWithGoogle (currentUserId: string, idToken: string, ip?: string | null): Promise<LinkedAccount> {
     const identity = await this.deps.verifier.verify(idToken)
@@ -110,13 +164,17 @@ export class AccountLinkService {
       }
       const account = await this.deps.accounts.findById(otherId)
       if (!account) continue
-      result.push(await this.view(account))
+      result.push(await this.view(account, row))
     }
     return result
   }
 
-  /** Returns the other account when the link is still valid. */
-  async assertLinked (userId: string, otherId: string): Promise<AccountRecord> {
+  /**
+   * Returns the other account when the link is still valid AND that account
+   * was proven recently. Otherwise, a `proof` of the other account (Google ID
+   * token or its password) is required: STEP_UP_REQUIRED.
+   */
+  async assertLinked (userId: string, otherId: string, proof: SwitchProof = {}): Promise<AccountRecord> {
     if (!otherId || otherId === userId) throw new AccountLinkError('NOT_LINKED', 'La cuenta no está vinculada.', 403)
 
     const row = await SequelizeAccountLinkModel.schema('public').findOne({ where: pair(userId, otherId) })
@@ -127,7 +185,49 @@ export class AccountLinkService {
 
     const account = await this.deps.accounts.findById(otherId)
     if (!account) throw new AccountLinkError('NOT_LINKED', 'La cuenta no está vinculada.', 403)
+
+    const proofKey = row.userA === otherId ? 'proofAtA' : 'proofAtB'
+    const provenAt = row[proofKey] ? new Date(row[proofKey] as Date).getTime() : 0
+    const fresh = this.now().getTime() - provenAt <= stepUpWindowSeconds() * 1000
+
+    if (!fresh) {
+      if (!proof.idToken && !proof.password) {
+        throw new AccountLinkError('STEP_UP_REQUIRED', `Confirma que eres el dueño de ${account.email} para continuar.`, 403)
+      }
+      await this.verifyProof(account, proof)
+      await row.update({ [proofKey]: this.now() })
+    }
+
     return account
+  }
+
+  /**
+   * Verifies a fresh proof (Google ID token or password) that belongs to
+   * `account` itself, never to another one. Also used to re-authenticate
+   * sensitive actions (e.g. transferring a store).
+   */
+  async proveAccount (account: AccountRecord, proof: SwitchProof): Promise<void> {
+    return await this.verifyProof(account, proof)
+  }
+
+  /** The proof must belong to `account` itself, never to another one. */
+  private async verifyProof (account: AccountRecord, proof: SwitchProof): Promise<void> {
+    if (proof.idToken) {
+      const identity = await this.deps.verifier.verify(proof.idToken)
+      const known = await this.deps.identities.findBySubject(GOOGLE_PROVIDER, identity.subject)
+      const owner = known ? known.userId : (await this.deps.accounts.findByEmail(identity.email))?.id
+      if (owner !== account.id) {
+        throw new AccountLinkError('INVALID_CREDENTIALS', `Inicia sesión con Google usando ${account.email}.`, 401)
+      }
+      return
+    }
+
+    try {
+      const proven = await this.deps.verifyPassword(account.email.trim().toLowerCase(), String(proof.password ?? ''))
+      if (String(proven?.id ?? '') !== account.id) throw new Error('mismatch')
+    } catch {
+      throw new AccountLinkError('INVALID_CREDENTIALS', 'Contraseña incorrecta.', 401)
+    }
   }
 
   async unlink (userId: string, otherId: string, ip?: string | null): Promise<boolean> {
@@ -158,12 +258,15 @@ export class AccountLinkService {
     const versionA = (await this.deps.security.get(key.userA)).authVersion
     const versionB = (await this.deps.security.get(key.userB)).authVersion
 
-    if (existing) {
-      // Re-linking renews the proof (e.g. after a password change).
-      await existing.update({ authVersionA: versionA, authVersionB: versionB, createdBy: currentUserId })
-    } else {
-      await model.create({ ...key, authVersionA: versionA, authVersionB: versionB, createdBy: currentUserId })
-    }
+    // The other account was just proven: switching into it needs no step-up
+    // for a while. The current one only has a session, not a fresh proof.
+    const proofKey = key.userA === other.id ? 'proofAtA' : 'proofAtB'
+    // Linking (or re-linking) also restarts the link's lifetime.
+    const fields = { authVersionA: versionA, authVersionB: versionB, createdBy: currentUserId, linkedAt: this.now(), [proofKey]: this.now() }
+
+    const saved = existing
+      ? await existing.update(fields)
+      : await model.create({ ...key, ...fields })
 
     await this.deps.audit.record({ type: 'ACCOUNT_LINKED', userId: other.id, actorId: currentUserId, ip, metadata: { method } })
     await this.deps.audit.record({ type: 'ACCOUNT_LINKED', userId: currentUserId, actorId: currentUserId, ip, metadata: { method, other: other.id } })
@@ -172,20 +275,54 @@ export class AccountLinkService {
     const current = await this.deps.accounts.findById(currentUserId)
     if (current && this.deps.notify) await this.deps.notify(other, current.email).catch(() => undefined)
 
-    return await this.view(other)
+    return await this.view(other, saved)
   }
 
+  /**
+   * Called after a successful switch into `target`: e-mails the target
+   * account ("someone entered your account from <linked e-mail>"), at most
+   * once every 12 h per account so frequent switching does not spam.
+   */
+  async noticeSwitch (fromUserId: string, target: AccountRecord): Promise<void> {
+    if (!this.deps.notifySwitch) return
+    const row = await SequelizeAccountLinkModel.schema('public').findOne({ where: pair(fromUserId, target.id) })
+    if (!row) return
+
+    const noticeKey = row.userA === target.id ? 'noticeAtA' : 'noticeAtB'
+    const last = row[noticeKey] ? new Date(row[noticeKey] as Date).getTime() : 0
+    const now = this.now()
+    if (now.getTime() - last < SWITCH_NOTICE_INTERVAL_MS) return
+
+    const from = await this.deps.accounts.findById(fromUserId)
+    await row.update({ [noticeKey]: now })
+    await this.deps.notifySwitch(target, from?.email ?? 'otra cuenta vinculada', now).catch(() => undefined)
+  }
+
+  /** When the link stops being valid (linkedAt + max age). */
+  private expiresAt (row: SequelizeAccountLinkModel): Date {
+    const since = new Date((row.linkedAt ?? row.createdAt) as Date).getTime()
+    return new Date(since + linkMaxAgeDays() * 24 * 60 * 60 * 1000)
+  }
+
+  /**
+   * A link is valid while (1) neither account changed its password or logged
+   * out everywhere since linking and (2) it has not expired.
+   */
   private async isValid (row: SequelizeAccountLinkModel): Promise<boolean> {
+    if (this.now().getTime() > this.expiresAt(row).getTime()) return false
     const [a, b] = await Promise.all([this.deps.security.get(row.userA), this.deps.security.get(row.userB)])
     return a.authVersion === Number(row.authVersionA) && b.authVersion === Number(row.authVersionB)
   }
 
-  private async view (account: AccountRecord): Promise<LinkedAccount> {
+  private async view (account: AccountRecord, row: SequelizeAccountLinkModel): Promise<LinkedAccount> {
+    const linkedAt = row.linkedAt ?? row.createdAt
     return {
       userId: account.id,
       name: account.name ?? '',
       email: account.email,
-      stores: await this.deps.listStores(account.id)
+      stores: await this.deps.listStores(account.id),
+      linkedAt: linkedAt ? new Date(linkedAt).toISOString() : null,
+      expiresAt: this.expiresAt(row).toISOString()
     }
   }
 }

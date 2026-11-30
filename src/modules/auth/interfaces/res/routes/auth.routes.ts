@@ -41,7 +41,9 @@ const linkLimits = rateLimit([
 ])
 
 const switchLimits = rateLimit([
-  { name: 'switch:ip', limit: 60, windowMs: 15 * MINUTE, key: clientIp }
+  { name: 'switch:ip', limit: 60, windowMs: 15 * MINUTE, key: clientIp },
+  // Step-up may carry the target's password: same budget as a login per account.
+  { name: 'switch:target', limit: 8, windowMs: 15 * MINUTE, key: (req) => String((req.body as { userId?: unknown } | undefined)?.userId ?? '') || null }
 ])
 
 // Linked accounts (same person): authenticated with the caller's access token.

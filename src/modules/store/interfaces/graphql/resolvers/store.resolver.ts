@@ -6,6 +6,8 @@ import type { CreateStoreDTO } from '../../../application/use-cases/create-store
 
 import { CategoryStoreServicesPublic } from '../../../../category_store/main/factories/category_store.factory'
 import { StoreServicesPublic } from '../../../infrastructure/services'
+import { MerchantLegalServices } from '../../../../merchant_legal/infrastructure/services'
+import type { StoreLegalInput } from '../../../../merchant_legal/domain/entities/store-legal-profile.entity'
 import { StoreServicesTenantFactory } from '../../../main/factories/store-services.factory'
 
 /* -------------------------------------------------------------------------- */
@@ -17,7 +19,7 @@ interface StoreParent {
 }
 
 interface NewRegisterStoreArgs {
-  input: CreateStoreDTO
+  input: CreateStoreDTO & { legal?: StoreLegalInput | null }
 }
 
 interface GetStoreArgs {
@@ -133,13 +135,32 @@ export const storeResolvers = {
     /**
      * Creates a new store.
      */
-    newRegisterStore: (
+    newRegisterStore: async (
       _: unknown,
       { input }: NewRegisterStoreArgs,
       context: GraphQLContext
     ) => {
+      const { legal, ...storeInput } = input ?? ({} as NewRegisterStoreArgs['input'])
+      // Validate the legal onboarding data BEFORE creating the store/tenant so
+      // an invalid payload never leaves a half-registered merchant behind.
+      const legalCheck = await MerchantLegalServices.saveStoreLegalProfile.validate(legal)
+      if (!legalCheck.valid) {
+        return {
+          success: false,
+          code: 'STORE_LEGAL_INVALID',
+          message: legalCheck.errors.join('. '),
+          idStore: '',
+          token: '',
+          admin: false,
+          isVerifyEmail: false
+        }
+      }
       // The owner is the session account, never the email sent by the client.
-      return StoreServicesPublic.create.execute(input, context.User?.id ?? null)
+      const result = await StoreServicesPublic.create.execute(storeInput, context.User?.id ?? null)
+      if (result?.success && result.idStore && legal) {
+        await MerchantLegalServices.saveStoreLegalProfile.execute(result.idStore, legal, legalCheck.activities)
+      }
+      return result
     },
 
     /**
@@ -282,7 +303,19 @@ export const storeResolvers = {
       { idStore }: DeleteStoreArgs,
       context: GraphQLContext
     ) => {
-      const targetStore = resolveStoreId(context, idStore)
+      // Only the ACTIVE store, whose OWNER policy was enforced for this
+      // request. Accepting another id let any owner delete foreign stores.
+      const targetStore = typeof context.restaurant === 'string' ? context.restaurant.trim() : ''
+
+      if (idStore && idStore !== targetStore) {
+        return {
+          success: false,
+          message: 'Solo puedes eliminar el comercio activo del que eres propietario.',
+          idStore: targetStore,
+          storesDeleted: 0,
+          usersDeleted: 0
+        }
+      }
 
       if (!context.User?.id) {
         return {
@@ -304,7 +337,7 @@ export const storeResolvers = {
         }
       }
 
-      return StoreServicesPublic.delete.execute(targetStore)
+      return StoreServicesPublic.delete.execute(targetStore, context.User.id)
     }
   }
 }

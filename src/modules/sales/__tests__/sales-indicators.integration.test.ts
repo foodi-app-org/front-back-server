@@ -99,6 +99,13 @@ describe('Indicadores de ventas — integración SQLite', () => {
     expect(order).toEqual({ name: 'CONCLUIDA' })
   })
 
+  it('itemsCount: unidades vendidas de cada orden, del mismo lote que settlement', async () => {
+    const context_ = context()
+    const count = (ref: string) => lazy().sales.Type.StoreOrders.itemsCount({ pCodeRef: ref, idStore: STORE }, null, context_)
+    await expect(Promise.all([count('A-1'), count('A-2')])).resolves.toEqual([2, 1])
+    await expect(lazy().sales.Type.StoreOrders.itemsCount({ pCodeRef: 'A-1', idStore: 'otra-tienda' }, null, context_)).resolves.toBeNull()
+  })
+
   it('el dashboard comercial usa los mismos números', async () => {
     const { SequelizeDashboardCommercialRepository } = require('../../dashboard_commercial/infrastructure/repositories/sequelize.dashboard.repository')
     const summary = await new SequelizeDashboardCommercialRepository(sandbox.db.tenant).getSummary({ ...day() })

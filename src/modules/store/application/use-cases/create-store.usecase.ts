@@ -17,7 +17,27 @@ export interface CreateStoreDTO {
   emailStore: string
   storePhone: string
   catStore: string
+  cId?: string | null
+  dId?: string | null
+  ctId?: string | null
+  storeOwner?: string | null
+  socialRaz?: string | null
+  documentIdentifier?: string | null
+  NitStore?: string | null
+  typeRegiments?: string | null
+  uPhoNum?: string | null
+  neighborhoodStore?: string | null
+  Viaprincipal?: string | null
+  secVia?: string | null
+  ULocation?: string | null
+  addressStore?: string | null
 }
+
+/** Optional registration fields copied as-is onto the store row. */
+const OPTIONAL_STORE_FIELDS = [
+  'cId', 'dId', 'ctId', 'storeOwner', 'socialRaz', 'documentIdentifier', 'NitStore',
+  'typeRegiments', 'uPhoNum', 'neighborhoodStore', 'Viaprincipal', 'secVia', 'ULocation', 'addressStore'
+] as const satisfies ReadonlyArray<keyof CreateStoreDTO>
 
 /**
  * Normalized, locale-independent outcome codes for store registration.
@@ -114,7 +134,13 @@ export class CreateStoreUseCase {
         return response
       }
 
+      const optional = Object.fromEntries(
+        OPTIONAL_STORE_FIELDS
+          .filter(key => input[key] !== undefined && input[key] !== null && input[key] !== '')
+          .map(key => [key, input[key]])
+      )
       const store = {
+        ...optional,
         emailStore,
         storeName,
         deliveryTimeMinutes: 0,

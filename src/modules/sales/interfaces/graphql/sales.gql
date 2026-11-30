@@ -68,6 +68,8 @@ type Query {
 extend type StoreOrders {
   "Financial state derived from refunds; the operational status keeps its own value."
   settlement: SaleSettlement
+  "Units sold (sum of the sale's line quantities); 0 when the order has no lines. Null only when the order is not this store's."
+  itemsCount: Int
 }
 
 enum FinancialActivityKind { REFUND_PENDING REFUND_COMPLETED REFUND_REJECTED ORDER_CANCELLED_UNPAID }

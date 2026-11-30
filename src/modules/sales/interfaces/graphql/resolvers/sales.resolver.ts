@@ -48,9 +48,10 @@ const settlementDto = (s: SaleSettlement) => ({
  * Per-request batch: every StoreOrders.settlement in one response is resolved
  * with a single query instead of one per order.
  */
-type Batch = { refs: Set<string>; closed: boolean; result: Promise<Map<string, SaleSettlement>> }
+type SaleView = { settlement: SaleSettlement; soldUnits: number }
+type Batch = { refs: Set<string>; closed: boolean; result: Promise<Map<string, SaleView>> }
 const batches = new WeakMap<object, Map<string, Batch>>()
-const loadSettlement = async (context: GraphQLContext, idStore: string, reference: string): Promise<SaleSettlement | null> => {
+const loadSale = async (context: GraphQLContext, idStore: string, reference: string): Promise<SaleView | null> => {
   const perRequest = batches.get(context) ?? new Map<string, Batch>()
   batches.set(context, perRequest)
   let batch = perRequest.get(idStore)
@@ -64,7 +65,7 @@ const loadSettlement = async (context: GraphQLContext, idStore: string, referenc
         next.closed = true
         const facts = await SalesServicesFactory(idStore).facts.byReferences([...refs])
 
-        return new Map(facts.map(f => [f.saleReference, settleSale(f)]))
+        return new Map(facts.map(f => [f.saleReference, { settlement: settleSale(f), soldUnits: f.soldUnits }]))
       })
     }
     perRequest.set(idStore, next)
@@ -74,6 +75,8 @@ const loadSettlement = async (context: GraphQLContext, idStore: string, referenc
 
   return (await batch.result).get(reference) ?? null
 }
+const loadSettlement = async (context: GraphQLContext, idStore: string, reference: string): Promise<SaleSettlement | null> =>
+  (await loadSale(context, idStore, reference))?.settlement ?? null
 
 export const salesResolvers = {
   Type: {
@@ -85,6 +88,14 @@ export const salesResolvers = {
         const settlement = await loadSettlement(context, idStore, parent.pCodeRef)
 
         return settlement ? settlementDto(settlement) : null
+      },
+      /** Units sold (sum of line quantities), from the same batch as `settlement`: no extra query per order. */
+      itemsCount: async (parent: { pCodeRef?: string | null; idStore?: string | null }, _: unknown, context: GraphQLContext) => {
+        if (!parent?.pCodeRef) return null
+        const idStore = storeOf(context)
+        if (parent.idStore && parent.idStore !== idStore) return null
+
+        return (await loadSale(context, idStore, parent.pCodeRef))?.soldUnits ?? null
       },
       /** The backend decides the board column; the client only renders it. */
       boardColumnId: async (parent: { pCodeRef?: string | null; idStore?: string | null; idStatus?: string | null; boardStatusId?: string | null },

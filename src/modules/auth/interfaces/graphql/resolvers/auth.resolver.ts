@@ -9,9 +9,9 @@ import { AuthUserInput, CreateUserInput } from '../inputs'
 
 const clientKey = (context?: GraphQLContext): string => String(context?.req?.ip ?? 'unknown')
 
-const limitOrThrow = (name: string, key: string, limit: number, windowMinutes = 15): void => {
+const limitOrThrow = async (name: string, key: string, limit: number, windowMinutes = 15): Promise<void> => {
   if (!key) return
-  const result = authRateLimiter.consume(`${name}:${key}`, limit, windowMinutes * 60_000)
+  const result = await authRateLimiter.consume(`${name}:${key}`, limit, windowMinutes * 60_000)
   if (!result.allowed) {
     throw new GraphQLError('Demasiados intentos. Espera unos minutos e inténtalo de nuevo.', {
       extensions: { code: 'RATE_LIMITED', retryAfterSeconds: result.retryAfterSeconds }
@@ -29,8 +29,8 @@ export const authResolvers = {
         uPassword: password
       }= args
       // Same brute-force limits as POST /api/auth/password.
-      limitOrThrow('login:ip', clientKey(context), 20)
-      limitOrThrow('login:email', String(email ?? '').trim().toLowerCase(), 8)
+      await limitOrThrow('login:ip', clientKey(context), 20)
+      await limitOrThrow('login:email', String(email ?? '').trim().toLowerCase(), 8)
       return await AuthServices.loginUser.execute(String(email ?? '').trim().toLowerCase(), password)
     },
     registerUser: async (_: GraphQLResolveInfo, args: CreateUserInput, context?: GraphQLContext) => {
@@ -39,7 +39,7 @@ export const authResolvers = {
         email,
         password
       } = args
-      limitOrThrow('register:ip', clientKey(context), 10, 60)
+      await limitOrThrow('register:ip', clientKey(context), 10, 60)
       const result = await AuthServices.createUser.execute(name, String(email ?? '').trim().toLowerCase(), password)
       if (result.user?.id) {
         await AuthCollaborators.userSecurityRepository.markPasswordSet(String(result.user.id), new Date())

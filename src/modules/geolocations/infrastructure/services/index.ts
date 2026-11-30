@@ -9,13 +9,17 @@ import { SequelizeDepartmentsRepository } from "../repositories/sequelize.depart
 import { GetAllCitiesByDepartmentUseCase } from "@modules/geolocations/application/use-cases/get-cities-by-department.usecase"
 import { CitiesRepository } from "@modules/geolocations/domain/repositories/cities.repository"
 import { SequelizeCitiesRepository } from "../repositories/sequelize.cities.controller.repository"
+import { GetAllTypeRoadsUseCase } from "@modules/geolocations/application/use-cases/get-all-type-roads.usecase"
+import { SequelizeTypeRoadRepository } from "../repositories/sequelize.type-road.repository"
 
 const countriesRepository: CountriesRepository = new SequelizeCountriesRepository(MigrationFolder.Public)
 const departmentsRepository: DepartmentsRepository = new SequelizeDepartmentsRepository(MigrationFolder.Public)
 const citiesRepository: CitiesRepository = new SequelizeCitiesRepository(MigrationFolder.Public)
+const typeRoadRepository = new SequelizeTypeRoadRepository(MigrationFolder.Public)
 
 export const GeolocationServices = {
     getAllCountries: new GetAllICountriesUseCase(countriesRepository),
     getAllDepartmentsByCountryId: new GetAllDepartmentsByCountryUseCase(departmentsRepository),
-    getAllCitiesByDepartmentId:  new GetAllCitiesByDepartmentUseCase(citiesRepository)
+    getAllCitiesByDepartmentId:  new GetAllCitiesByDepartmentUseCase(citiesRepository),
+    getAllTypeRoads: new GetAllTypeRoadsUseCase(typeRoadRepository)
 }

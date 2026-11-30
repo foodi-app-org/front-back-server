@@ -30,6 +30,12 @@ const resolveSecret = (): string => {
   return secret || 'dev-only-insecure-jwt-secret'
 }
 
+/** Access-token lifetime in seconds: ACCESS_TOKEN_TTL_SECONDS (60..86400), default 900. */
+export const accessTokenTtlSeconds = (env: NodeJS.ProcessEnv = process.env): number => {
+  const value = Number(env.ACCESS_TOKEN_TTL_SECONDS)
+  return Number.isFinite(value) && value >= 60 && value <= 86_400 ? Math.floor(value) : 15 * 60
+}
+
 export class JwtTokenService implements TokenGenerator {
   private readonly secret: Secret
   private readonly refreshSecret: Secret
@@ -42,7 +48,10 @@ export class JwtTokenService implements TokenGenerator {
     // not verify as an access token (and vice versa), even without `type`.
     this.refreshSecret = process.env.JWT_REFRESH_SECRET ||
       createHmac('sha256', String(this.secret)).update('venty:refresh-token').digest('hex')
-    this.expiresIn = '1d'
+    // Short-lived access token (default 15 min): the client refreshes it with
+    // the HttpOnly refresh cookie. A stolen access token (e.g. via XSS, it is
+    // mirrored in a JS-readable cookie) is only useful for minutes.
+    this.expiresIn = String(accessTokenTtlSeconds())
     this.refreshExpiresInSeconds = Number(process.env.REFRESH_TOKEN_EXPIRY ?? 60 * 60 * 24 * 7)
   }
 
@@ -54,7 +63,7 @@ export class JwtTokenService implements TokenGenerator {
    */
   generate(payload: TokenPayload, overrides?: { expiresInSeconds?: number }): string {
     try {
-      const expiresIn = overrides?.expiresInSeconds ?? (this.expiresIn as unknown as number)
+      const expiresIn = overrides?.expiresInSeconds ?? Number(this.expiresIn)
       const options: SignOptions = { expiresIn, algorithm: ALGORITHM }
       return jwt.sign({ ...payload, type: 'access' as TokenType }, this.secret, options)
     } catch (error) {

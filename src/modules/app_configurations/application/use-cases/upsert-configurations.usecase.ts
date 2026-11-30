@@ -1,4 +1,7 @@
 import {
+  assertValidConfigurationValue
+} from '../../domain/configuration-schema'
+import {
   ConfigurationRepository
 } from '../../domain/repositories/app-configuration.repository'
 
@@ -37,6 +40,7 @@ export class UpsertConfigurationsUseCase {
       }
 
       identities.add(identity)
+      assertValidConfigurationValue(input)
     }
 
     return this.repository.upsertMany(inputs)

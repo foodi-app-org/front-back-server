@@ -245,6 +245,52 @@ describe('Configuraciones por alcance', () => {
     }, c)
     expect(store.success).toBe(false)
   })
+
+  it('la configuración general (STORE) es exclusiva del propietario aunque el rol tenga settings:update', async () => {
+    const { appConfigurationResolvers } = require('@modules/app_configurations/interfaces/graphql/resolvers/app-configuration.resolver')
+    const roleSettings = await createRole(STORE_A, 'AJUSTES', { settings: ['read', 'update'] })
+    await createActiveEmployee(STORE_A, 'settings-1', roleSettings)
+    const input = { scope: 'STORE', componentName: 'StoreSettings', key: 'taxRate', value: 19 }
+
+    const employeeCtx = ctx('settings-1', STORE_A)
+    await app.enforcePolicy(app.M.upsertConfiguration, employeeCtx)
+    expect((employeeCtx.access as { isOwner?: boolean } | undefined)?.isOwner).toBe(false)
+    const employee = await appConfigurationResolvers.Mutation.upsertConfiguration({}, { input }, employeeCtx)
+    expect(employee.success).toBe(false)
+    expect(employee.message).toMatch(/propietario/)
+
+    const ownerCtx = ctx(OWNER_A, STORE_A)
+    await app.enforcePolicy(app.M.upsertConfiguration, ownerCtx)
+    const owner = await appConfigurationResolvers.Mutation.upsertConfiguration({}, { input }, ownerCtx)
+    expect(owner.success).toBe(true)
+    expect(owner.data.value).toBe(19)
+  })
+
+  it('valida tipo, rango y llaves de los componentes conocidos', async () => {
+    const { appConfigurationResolvers } = require('@modules/app_configurations/interfaces/graphql/resolvers/app-configuration.resolver')
+    const owner = ctx(OWNER_A, STORE_A)
+    await app.enforcePolicy(app.M.upsertConfiguration, owner)
+    const upsert = (input: Record<string, unknown>) =>
+      appConfigurationResolvers.Mutation.upsertConfiguration({}, { input }, owner)
+
+    const rejected = async (input: Record<string, unknown>, message: RegExp) => {
+      const result = await upsert(input)
+      expect(result.success).toBe(false)
+      expect(result.message).toMatch(message)
+    }
+    await rejected({ scope: 'STORE', componentName: 'StoreSettings', key: 'taxRate', value: 'abc' }, /número/)
+    await rejected({ scope: 'STORE', componentName: 'StoreSettings', key: 'taxRate', value: 150 }, /entre 0 y 100/)
+    await rejected({ scope: 'STORE', componentName: 'StoreSettings', key: 'inventada', value: true }, /no existe/)
+    expect((await upsert({ scope: 'USER', componentName: 'StoreSettings', key: 'taxRate', value: 5 })).success).toBe(false)
+    expect((await upsert({ scope: 'USER', componentName: 'UserPreferences', key: 'quietHoursFrom', value: '25:00' })).success).toBe(false)
+
+    const mine = await upsert({ scope: 'USER', componentName: 'UserPreferences', key: 'startPage', value: '/sales' })
+    expect(mine.success).toBe(true)
+
+    // Read back decodes top-level strings (no '"/sales"').
+    const read = await appConfigurationResolvers.Query.getConfigurations({}, { scope: 'USER', componentName: 'UserPreferences' }, owner)
+    expect(read.find((item: { key: string }) => item.key === 'startPage')?.value).toBe('/sales')
+  })
 })
 
 describe('Menú lateral desde el backend', () => {
@@ -750,5 +796,382 @@ describe('Tiempo real de caja: membresía en cada evento', () => {
     await pubsub.publish(cashTopic(STORE_A), { eventId: 'e1', storeId: STORE_A, topics: ['sessions'], kind: 'CHANGED' })
 
     await expect(iterator.next()).rejects.toBeTruthy()
+  })
+})
+
+describe('Eliminar comercio (V0, V1, V2)', () => {
+  const STORE_X = 'del-store-x'
+  const OWNER_X = 'del-owner-x'
+
+  const makeStore = async (idStore: string, ownerId: string) => {
+    await app.models.User.schema('public').create({ id: ownerId, email: `${ownerId}@test.local`, name: ownerId, idStore })
+      .catch(() => undefined)
+    await app.models.Store.schema('public').create({
+      idStore, id: ownerId, storeName: idStore, deliveryTimeMinutes: 0, emailStore: `${ownerId}@test.local`, storePhone: '3000000009'
+    })
+    const { getTenantName } = require('@shared/utils/tenant.utils')
+    await (await sandbox.db.umzug.createUmzugMigrator(getTenantName(idStore))).up()
+  }
+  const deleteStore = (args: { idStore?: string }, context: Ctx) =>
+    require('@modules/store/interfaces/graphql/resolvers/store.resolver').storeResolvers.Mutation.deleteStore({}, args, context)
+
+  beforeAll(async () => { await makeStore(STORE_X, OWNER_X) })
+
+  it('V0: el dueño de otro comercio no puede borrar un comercio ajeno pasando su id', async () => {
+    const result = await deleteStore({ idStore: STORE_X }, ctx(OWNER_B, STORE_B))
+    expect(result).toMatchObject({ success: false })
+    expect(await app.models.Store.schema('public').count({ where: { idStore: STORE_X } })).toBe(1)
+    expect(await app.models.Store.schema('public').count({ where: { idStore: STORE_B } })).toBe(1)
+  })
+
+  it('V0: con el comercio ajeno como activo, el caso de uso exige ser el dueño', async () => {
+    const { StoreServicesPublic } = require('@modules/store/infrastructure/services')
+    const result = await StoreServicesPublic.delete.execute(STORE_X, OWNER_B)
+    expect(result).toMatchObject({ success: false })
+    expect(await app.models.Store.schema('public').count({ where: { idStore: STORE_X } })).toBe(1)
+  })
+
+  it('V1+V2: el dueño borra su comercio; su cuenta y la de sus empleados siguen, y se limpia todo lo del comercio', async () => {
+    // Empleado de X que además es empleado de A; invitación pendiente en X.
+    const role = await createRole(STORE_X, 'CAJA-X', { orders: ['read', 'create'] })
+    await createActiveEmployee(STORE_X, 'cashier-1', role)
+    await app.Membership.schema('public').create({ userId: 'cashier-1', idStore: STORE_X, eId: 'e-x', status: 'ACTIVE' })
+    const service = await employeesService(OWNER_X, STORE_X)
+    await service.invite({ name: 'Pia', email: 'pia@example.com', idRole: role, channel: 'EMAIL' })
+
+    const result = await deleteStore({}, ctx(OWNER_X, STORE_X))
+    expect(result).toMatchObject({ success: true, storesDeleted: 1, usersDeleted: 0 })
+
+    // V1: las cuentas no se borran; el dueño queda sin comercio asignado.
+    const owner = await app.models.User.schema('public').findOne({ where: { id: OWNER_X }, raw: true })
+    expect(owner).toBeTruthy()
+    expect(owner.idStore ?? null).toBeNull()
+    expect(await app.models.User.schema('public').count({ where: { id: 'cashier-1' } })).toBe(1)
+
+    // V2: nada del comercio queda en public ni en el tenant.
+    const PendingIndex = require('@modules/employees/infrastructure/db/sequelize/models/sequelize-pending-invitation.model').SequelizePendingInvitationModel
+    expect(await app.Membership.schema('public').count({ where: { idStore: STORE_X } })).toBe(0)
+    expect(await PendingIndex.schema('public').count({ where: { idStore: STORE_X } })).toBe(0)
+    const [tables] = await sandbox.db.connect().query(`SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'tenant_${STORE_X}.%'`)
+    expect(tables).toEqual([])
+
+    // El empleado conserva su acceso al otro comercio.
+    await expect(app.enforcePolicy(app.M.createOrder, ctx('cashier-1', STORE_A))).resolves.toBeUndefined()
+    const { listUserStores } = require('@shared/infrastructure/authorization/access-resolver')
+    expect((await listUserStores('cashier-1')).map((s: { idStore: string }) => s.idStore)).not.toContain(STORE_X)
+  })
+})
+
+describe('Límite de invitaciones (V6)', () => {
+  const limited = async (limits: { storePerHour: number, whatsappPerHour: number, personPerHour: number }) => {
+    const access = await app.loadAccess(ctx(OWNER_B, STORE_B))
+    return new app.EmployeesService({
+      access, gateway: fakeGateway, whatsapp: new app.WhatsappSessionsService(access, fakeGateway), email: fakeEmail, limits
+    })
+  }
+  let roleB: string
+  beforeAll(async () => { roleB = await createRole(STORE_B, 'CAJA-B', { orders: ['read', 'create'] }) })
+
+  it('reenviar a la misma persona más de lo permitido por hora se rechaza con un mensaje claro', async () => {
+    const service = await limited({ storePerHour: 100, whatsappPerHour: 100, personPerHour: 2 })
+    const { eId } = await service.invite({ name: 'Rosa', email: 'rosa@example.com', idRole: roleB, channel: 'EMAIL' })
+    await service.resend(eId, 'EMAIL')
+    await expect(service.resend(eId, 'EMAIL')).rejects.toMatchObject({
+      extensions: { code: 'RATE_LIMITED' },
+      message: expect.stringContaining('última hora')
+    })
+  })
+
+  it('el comercio no puede superar su límite por hora (cuenta envíos y reenvíos)', async () => {
+    const used = await app.Invitation.schema(app.tenant(STORE_B)).count({ where: { idStore: STORE_B } })
+    const service = await limited({ storePerHour: used + 1, whatsappPerHour: 100, personPerHour: 100 })
+    await service.invite({ name: 'Uno', email: 'uno-b@example.com', idRole: roleB, channel: 'EMAIL' })
+    await expectCode(service.invite({ name: 'Dos', email: 'dos-b@example.com', idRole: roleB, channel: 'EMAIL' }), 'RATE_LIMITED')
+    // No se creó nada para el envío rechazado.
+    expect(await app.Employee.schema(app.tenant(STORE_B)).count({ where: { eEmail: 'dos-b@example.com' } })).toBe(0)
+    expect(await app.Invitation.schema(app.tenant(STORE_B)).count({ where: { idStore: STORE_B } })).toBe(used + 1)
+  })
+
+  it('WhatsApp tiene su propio límite (protege el número de un bloqueo) y se revisa antes de preparar el remitente', async () => {
+    const employee = await app.Employee.schema(app.tenant(STORE_B)).create({
+      idStore: STORE_B, name: 'Wen', eEmail: 'wen@example.com', ePhone: '573001234567', idRole: roleB, status: 'INVITED', eState: 1
+    })
+    await app.Invitation.schema(app.tenant(STORE_B)).create({
+      eId: employee.eId, idStore: STORE_B, tokenHash: 'h-wa-1', channel: 'WHATSAPP', senderType: 'USER', recipient: '573001234567',
+      status: 'SENT', expiresAt: new Date(Date.now() + 3600_000), createdBy: OWNER_B
+    })
+    const service = await limited({ storePerHour: 100, whatsappPerHour: 1, personPerHour: 100 })
+    // Sin sesión de WhatsApp lista: si el límite no se revisara primero, el error sería SENDER_NOT_AVAILABLE.
+    await expectCode(service.resend(employee.eId, 'WHATSAPP'), 'RATE_LIMITED')
+    // El correo sigue disponible.
+    await expect(service.resend(employee.eId, 'EMAIL')).resolves.toMatchObject({ channel: 'EMAIL' })
+  })
+
+  it('los límites por defecto son 30 por comercio, 15 por WhatsApp y 3 por persona por hora', () => {
+    const { invitationLimits } = require('@modules/employees/application/employees.service')
+    expect(invitationLimits({})).toEqual({ storePerHour: 30, whatsappPerHour: 15, personPerHour: 3 })
+    expect(invitationLimits({ INVITE_LIMIT_STORE_PER_HOUR: '50', INVITE_LIMIT_PERSON_PER_HOUR: '0' })).toMatchObject({ storePerHour: 50, personPerHour: 3 })
+  })
+})
+
+describe('Transferir la propiedad del comercio (F1)', () => {
+  const { StoreOwnershipService } = require('@modules/employees/application/store-ownership.service')
+  const makeStore = async (idStore: string, ownerId: string, storeName: string) => {
+    await app.models.User.schema('public').create({ id: ownerId, email: `${ownerId}@test.local`, name: ownerId, idStore }).catch(() => undefined)
+    await app.models.Store.schema('public').create({
+      idStore, id: ownerId, storeName, deliveryTimeMinutes: 0, emailStore: `${ownerId}@test.local`, storePhone: '3000000010'
+    })
+    const { getTenantName } = require('@shared/utils/tenant.utils')
+    await (await sandbox.db.umzug.createUmzugMigrator(getTenantName(idStore))).up()
+  }
+  const events: Array<{ userId: string, kind: string, reason: string }> = []
+  const audit: Array<{ type: string, userId?: string, actorId?: string }> = []
+  const okProof = async () => undefined
+  const badProof = async () => { throw new Error('bad') }
+  const ownership = async (userId: string, idStore: string, proveOwner = okProof) => new StoreOwnershipService({
+    access: await app.loadAccess(ctx(userId, idStore)),
+    proveOwner,
+    events: { publish: async (event: { userId: string, kind: string, reason: string }) => { events.push(event) } },
+    audit: { record: async (event: { type: string }) => { audit.push(event) } }
+  })
+  const owner = async (idStore: string) => (await app.models.Store.schema('public').findOne({ where: { idStore }, raw: true })).id
+
+  describe('validaciones (nada cambia si fallan)', () => {
+    const STORE = 'own-val'
+    let cashierEId: string
+    let roleCaja: string
+    beforeAll(async () => {
+      await makeStore(STORE, 'own-val-owner', 'Tienda Val')
+      roleCaja = await createRole(STORE, 'CAJA', { orders: ['read', 'create'] })
+      cashierEId = (await createActiveEmployee(STORE, 'own-val-cashier', roleCaja)).eId
+      await createActiveEmployee(STORE, 'own-val-suspended', roleCaja, 'SUSPENDED')
+    })
+
+    it('solo el propietario: un gerente o cajero no pasa la política OWNER', async () => {
+      await expectCode(app.enforcePolicy(app.M.transferStoreOwnership, ctx('own-val-cashier', STORE)), 'FORBIDDEN')
+      await expect(app.enforcePolicy(app.M.transferStoreOwnership, ctx('own-val-owner', STORE))).resolves.toBeUndefined()
+      await expectCode((await ownership('own-val-cashier', STORE)).transfer({ eId: cashierEId, confirmStoreName: 'Tienda Val', password: 'x' }), 'FORBIDDEN')
+    })
+
+    it('exige escribir el nombre exacto del comercio y confirmar la identidad', async () => {
+      const service = await ownership('own-val-owner', STORE)
+      await expectCode(service.transfer({ eId: cashierEId, confirmStoreName: 'Otra', password: 'x' }), 'BAD_USER_INPUT')
+      await expectCode(service.transfer({ eId: cashierEId, confirmStoreName: 'tienda val' }), 'INVALID_CREDENTIALS')
+      await expectCode((await ownership('own-val-owner', STORE, badProof)).transfer({ eId: cashierEId, confirmStoreName: 'Tienda Val', password: 'mala' }), 'INVALID_CREDENTIALS')
+      expect(await owner(STORE)).toBe('own-val-owner')
+    })
+
+    it('el nuevo dueño debe ser un empleado activo, no uno mismo, y no dueño de otro comercio', async () => {
+      const service = await ownership('own-val-owner', STORE)
+      const suspended = await app.Employee.schema(app.tenant(STORE)).findOne({ where: { idUser: 'own-val-suspended' } })
+      await expectCode(service.transfer({ eId: suspended.eId, confirmStoreName: 'Tienda Val', password: 'x' }), 'BAD_USER_INPUT')
+      await expectCode(service.transfer({ eId: 'no-existe', confirmStoreName: 'Tienda Val', password: 'x' }), 'BAD_USER_INPUT')
+
+      // Empleado que ya es dueño de otro comercio.
+      await app.models.Store.schema('public').create({ idStore: 'own-val-other', id: 'own-val-cashier', storeName: 'Otra', deliveryTimeMinutes: 0, emailStore: 'otra@test.local', storePhone: '1' })
+      await expectCode(service.transfer({ eId: cashierEId, confirmStoreName: 'Tienda Val', password: 'x' }), 'BAD_USER_INPUT')
+      await app.models.Store.schema('public').destroy({ where: { idStore: 'own-val-other' } })
+      expect(await owner(STORE)).toBe('own-val-owner')
+    })
+
+    it('el dueño anterior no puede quedarse con SUPERADMIN (reservado al dueño)', async () => {
+      const superadmin = await app.models.Role.schema(app.tenant(STORE)).findOne({ where: { name: 'SUPERADMIN' } })
+      await expectCode((await ownership('own-val-owner', STORE)).transfer({ eId: cashierEId, previousOwnerRole: superadmin.idRole, confirmStoreName: 'Tienda Val', password: 'x' }), 'ROLE_NOT_ASSIGNABLE')
+      expect(await owner(STORE)).toBe('own-val-owner')
+    })
+
+    it('si algo falla a mitad de la transferencia, no cambia nada (todo o nada)', async () => {
+      const membership = require('@modules/employees/infrastructure/db/sequelize/models/sequelize-store-membership.model').SequelizeStoreMembershipModel
+      const spy = jest.spyOn(membership, 'schema').mockReturnValue({
+        findOne: async () => { throw new Error('fallo simulado') },
+        create: async () => { throw new Error('fallo simulado') },
+        destroy: async () => { throw new Error('fallo simulado') }
+      } as never)
+      try {
+        await expect((await ownership('own-val-owner', STORE)).transfer({ eId: cashierEId, confirmStoreName: 'Tienda Val', password: 'x' })).rejects.toThrow('fallo simulado')
+      } finally {
+        spy.mockRestore()
+      }
+      expect(await owner(STORE)).toBe('own-val-owner')
+      const cashier = await app.Employee.schema(app.tenant(STORE)).findOne({ where: { eId: cashierEId } })
+      expect(cashier.idRole).toBe(roleCaja)
+      const newOwnerUser = await app.models.User.schema('public').findOne({ where: { id: 'own-val-cashier' }, raw: true })
+      expect(newOwnerUser.idStore ?? null).toBeNull()
+    })
+  })
+
+  it('transfiere y el dueño anterior se queda como empleado con el rol elegido', async () => {
+    const STORE = 'own-keep'
+    await makeStore(STORE, 'own-keep-owner', 'Tienda Keep')
+    const roleCaja = await createRole(STORE, 'CAJA', { orders: ['read', 'create'] })
+    const roleGerente = await createRole(STORE, 'GERENTE', { orders: ['read', 'create', 'update', 'cancel'], employees: ['read'] })
+    const target = await createActiveEmployee(STORE, 'own-keep-next', roleCaja)
+    events.length = 0; audit.length = 0
+
+    const result = await (await ownership('own-keep-owner', STORE)).transfer({
+      eId: target.eId, previousOwnerRole: roleGerente, confirmStoreName: 'Tienda Keep', password: 'x'
+    })
+    expect(result).toMatchObject({ success: true, idStore: STORE, newOwner: { userId: 'own-keep-next' }, previousOwnerKeepsAccess: true })
+
+    // Propiedad: tabla pública + correo del comercio.
+    const store = await app.models.Store.schema('public').findOne({ where: { idStore: STORE }, raw: true })
+    expect(store).toMatchObject({ id: 'own-keep-next', emailStore: 'own-keep-next@test.local' })
+
+    // Permisos: el nuevo dueño tiene acceso total (puede borrar el comercio); el anterior ya no.
+    await expect(app.enforcePolicy(app.M.deleteStore, ctx('own-keep-next', STORE))).resolves.toBeUndefined()
+    await expectCode(app.enforcePolicy(app.M.deleteStore, ctx('own-keep-owner', STORE)), 'FORBIDDEN')
+    // El anterior trabaja con el rol GERENTE: puede anular ventas, pero no administrar roles.
+    await expect(app.enforcePolicy(app.M.cancelUnpaidSaleOrder, ctx('own-keep-owner', STORE))).resolves.toBeUndefined()
+    const previousAccess = await app.loadAccess(ctx('own-keep-owner', STORE))
+    expect(previousAccess).toMatchObject({ isOwner: false, role: { name: 'GERENTE' } })
+
+    // Cuentas y "mis comercios".
+    const users = app.models.User.schema('public')
+    expect((await users.findOne({ where: { id: 'own-keep-next' }, raw: true })).idStore).toBe(STORE)
+    expect((await users.findOne({ where: { id: 'own-keep-owner' }, raw: true })).idStore ?? null).toBeNull()
+    const { listUserStores } = require('@shared/infrastructure/authorization/access-resolver')
+    expect(await listUserStores('own-keep-next')).toEqual([expect.objectContaining({ idStore: STORE, isOwner: true })])
+    expect(await listUserStores('own-keep-owner')).toEqual([expect.objectContaining({ idStore: STORE, isOwner: false })])
+
+    // Aviso en tiempo real a ambos y auditoría.
+    expect(events).toEqual(expect.arrayContaining([
+      expect.objectContaining({ userId: 'own-keep-next', kind: 'CHANGED', reason: 'OWNERSHIP_TRANSFERRED' }),
+      expect.objectContaining({ userId: 'own-keep-owner', kind: 'CHANGED', reason: 'OWNERSHIP_TRANSFERRED' })
+    ]))
+    expect(audit).toEqual([expect.objectContaining({ type: 'STORE_OWNERSHIP_TRANSFERRED', userId: 'own-keep-next', actorId: 'own-keep-owner' })])
+
+    // El nuevo dueño no puede ser suspendido ni modificado por el anterior (ahora gerente).
+    const asManager = await employeesService('own-keep-owner', STORE)
+    await expect(asManager.setStatus([target.eId], 'SUSPENDED')).rejects.toBeTruthy()
+  })
+
+  it('transfiere y el dueño anterior queda sin acceso al comercio', async () => {
+    const STORE = 'own-out'
+    await makeStore(STORE, 'own-out-owner', 'Tienda Out')
+    const roleCaja = await createRole(STORE, 'CAJA', { orders: ['read', 'create'] })
+    const target = await createActiveEmployee(STORE, 'own-out-next', roleCaja)
+    events.length = 0
+
+    const result = await (await ownership('own-out-owner', STORE)).transfer({ eId: target.eId, confirmStoreName: '  tienda out ', password: 'x' })
+    expect(result).toMatchObject({ success: true, previousOwnerKeepsAccess: false })
+
+    expect(await app.loadAccess(ctx('own-out-owner', STORE))).toBeNull()
+    await expectCode(app.enforcePolicy(app.M.createOrder, ctx('own-out-owner', STORE)), 'TENANT_ACCESS_DENIED')
+    await expect(app.enforcePolicy(app.M.createOrder, ctx('own-out-next', STORE))).resolves.toBeUndefined()
+    const { listUserStores } = require('@shared/infrastructure/authorization/access-resolver')
+    expect(await listUserStores('own-out-owner')).toEqual([])
+    expect(events).toEqual(expect.arrayContaining([
+      expect.objectContaining({ userId: 'own-out-owner', kind: 'REVOKED', reason: 'OWNERSHIP_TRANSFERRED' })
+    ]))
+
+    // El nuevo dueño puede devolverle el acceso invitándolo de nuevo como empleado normal.
+    const asNewOwner = await employeesService('own-out-next', STORE)
+    await expect(asNewOwner.invite({ name: 'Ex dueño', email: 'own-out-owner@test.local', idRole: roleCaja, channel: 'EMAIL' })).resolves.toMatchObject({ eId: expect.any(String) })
+  })
+
+  it('por GraphQL: exige ser el dueño y una contraseña real de su cuenta', async () => {
+    const STORE = 'own-gql'
+    await makeStore(STORE, 'own-gql-owner', 'Tienda GQL')
+    const roleCaja = await createRole(STORE, 'CAJA', { orders: ['read', 'create'] })
+    const target = await createActiveEmployee(STORE, 'own-gql-next', roleCaja)
+    const { employeesResolvers } = require('@modules/employees/interfaces/graphql/resolvers/employees.resolver')
+    const resolverCtx = (userId: string) => ({ ...ctx(userId, STORE), pubsub: { publish: async () => undefined } })
+    const input = { eId: target.eId, confirmStoreName: 'Tienda GQL', password: 'no-es-la-clave' }
+
+    await expectCode(employeesResolvers.Mutation.transferStoreOwnership({}, { input }, resolverCtx('own-gql-next')), 'FORBIDDEN')
+    await expectCode(employeesResolvers.Mutation.transferStoreOwnership({}, { input }, resolverCtx('own-gql-owner')), 'INVALID_CREDENTIALS')
+    expect(await owner(STORE)).toBe('own-gql-owner')
+  })
+})
+
+describe('Auditoría de acciones sobre empleados (F3)', () => {
+  const STORE = 'audit-store'
+  const OWNER = 'audit-owner'
+  let roleCaja: string
+  let roleGerente: string
+  const realAudit = () => require('@modules/auth/infrastructure/services/security-audit.service').securityAudit
+  const audited = async (userId: string, now?: () => Date) => {
+    const access = await app.loadAccess(ctx(userId, STORE))
+    return new app.EmployeesService({ access, gateway: fakeGateway, whatsapp: new app.WhatsappSessionsService(access, fakeGateway), email: fakeEmail, audit: realAudit(), now })
+  }
+  const { listEmployeeActivity } = require('@modules/employees/application/employee-activity')
+
+  beforeAll(async () => {
+    await app.models.User.schema('public').create({ id: OWNER, email: 'audit-owner@test.local', name: 'Dueña Auditoría', idStore: STORE })
+    await app.models.Store.schema('public').create({ idStore: STORE, id: OWNER, storeName: 'Tienda Audit', deliveryTimeMinutes: 0, emailStore: 'audit-owner@test.local', storePhone: '3000000011' })
+    const { getTenantName } = require('@shared/utils/tenant.utils')
+    await (await sandbox.db.umzug.createUmzugMigrator(getTenantName(STORE))).up()
+    roleCaja = await createRole(STORE, 'CAJA', { orders: ['read', 'create'] })
+    roleGerente = await createRole(STORE, 'GERENTE', { orders: ['read', 'create', 'update'], employees: ['read'] })
+  })
+
+  it('registra el ciclo completo de un empleado: quién, qué, a quién y cuándo', async () => {
+    const service = await audited(OWNER)
+    const { eId } = await service.invite({ name: 'Lía', email: 'lia@example.com', idRole: roleCaja, channel: 'EMAIL' })
+    await service.resend(eId, 'EMAIL')
+    const token = tokenFrom(sentEmails.at(-1)!.html)
+    await new app.InvitationAcceptanceService(fakeHasher, undefined, undefined, realAudit()).accept(token, { password: 'secreta123' })
+    await service.updateRole(eId, roleGerente)
+    await service.setStatus([eId], 'SUSPENDED')
+    await service.setStatus([eId], 'ACTIVE')
+    await service.remove([eId])
+
+    const { data, total } = await listEmployeeActivity(STORE, { eId })
+    expect(total).toBe(7)
+    expect([...data.map((item: { type: string }) => item.type)].sort()).toEqual([
+      'EMPLOYEE_INVITATION_ACCEPTED',
+      'EMPLOYEE_INVITATION_RESENT',
+      'EMPLOYEE_INVITED',
+      'EMPLOYEE_REACTIVATED',
+      'EMPLOYEE_REMOVED',
+      'EMPLOYEE_ROLE_CHANGED',
+      'EMPLOYEE_SUSPENDED'
+    ])
+    // Más reciente primero (acciones en el mismo milisegundo pueden empatar).
+    const times = data.map((item: { at: Date }) => item.at.getTime())
+    expect(times).toEqual([...times].sort((a, b) => b - a))
+    const roleChange = data.find((item: { type: string }) => item.type === 'EMPLOYEE_ROLE_CHANGED')
+    expect(roleChange).toMatchObject({ actorName: 'Dueña Auditoría', employeeName: 'Lía', employeeEmail: 'lia@example.com', details: { from: 'CAJA', to: 'GERENTE' } })
+    const accepted = data.find((item: { type: string }) => item.type === 'EMPLOYEE_INVITATION_ACCEPTED')
+    expect(accepted).toMatchObject({ details: { channel: 'EMAIL', method: 'link' } })
+    expect(data.find((item: { type: string }) => item.type === 'EMPLOYEE_INVITED')).toMatchObject({ details: { role: 'CAJA', channel: 'EMAIL', delivery: 'SENT' } })
+  })
+
+  it('nunca guarda enlaces, tokens ni contraseñas en la auditoría', async () => {
+    const { SequelizeSecurityEventModel } = require('@modules/auth/infrastructure/db/sequelize/models/sequelize-session-audit.models')
+    const rows = await SequelizeSecurityEventModel.schema('public').findAll({ where: { idStore: STORE }, raw: true })
+    const text = JSON.stringify(rows)
+    expect(text).not.toMatch(/invitation\/|secreta123|token|https?:\/\//i)
+  })
+
+  it('el historial del comercio no muestra acciones de otro comercio', async () => {
+    const service = await employeesService(OWNER_A, STORE_A)
+    await service.invite({ name: 'Ajeno', email: 'ajeno-audit@example.com', idRole: roleCashier, channel: 'EMAIL' })
+    const { data } = await listEmployeeActivity(STORE, { max: 100 })
+    expect(data.some((item: { employeeEmail: string | null }) => item.employeeEmail === 'ajeno-audit@example.com')).toBe(false)
+  })
+
+  it('pagina el historial (lo más reciente primero)', async () => {
+    const first = await listEmployeeActivity(STORE, { max: 3, page: 1 })
+    const second = await listEmployeeActivity(STORE, { max: 3, page: 2 })
+    expect(first.data).toHaveLength(3)
+    expect(second.data[0].at.getTime()).toBeLessThanOrEqual(first.data[2].at.getTime())
+    expect(first.total).toBe(second.total)
+  })
+
+  it('si la auditoría falla, la acción igual se completa', async () => {
+    const access = await app.loadAccess(ctx(OWNER, STORE))
+    const service = new app.EmployeesService({
+      access, gateway: fakeGateway, whatsapp: new app.WhatsappSessionsService(access, fakeGateway), email: fakeEmail,
+      audit: { record: async () => { throw new Error('auditoría caída') } }
+    })
+    await expect(service.invite({ name: 'Sin audit', email: 'sin-audit@example.com', idRole: roleCaja, channel: 'EMAIL' })).resolves.toMatchObject({ eId: expect.any(String) })
+  })
+
+  it('solo quien puede ver empleados accede al historial', async () => {
+    await createActiveEmployee(STORE, 'audit-cashier', roleCaja)
+    await expectCode(app.enforcePolicy(app.Q.employeeActivity, ctx('audit-cashier', STORE)), 'FORBIDDEN')
+    await expect(app.enforcePolicy(app.Q.employeeActivity, ctx(OWNER, STORE))).resolves.toBeUndefined()
+    await expectCode(app.enforcePolicy(app.Q.employeeActivity, ctx(null, STORE)), 'UNAUTHENTICATED')
   })
 })

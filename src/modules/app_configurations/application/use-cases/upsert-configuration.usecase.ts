@@ -7,6 +7,9 @@ import {
 } from '../../domain/entities/configuration-event.entity'
 
 import {
+  assertValidConfigurationValue
+} from '../../domain/configuration-schema'
+import {
   ConfigurationRepository
 } from '../../domain/repositories/app-configuration.repository'
 
@@ -20,7 +23,6 @@ export class UpsertConfigurationUseCase {
     source?: ConfigurationEventSource
     correlationId?: string
   }) {
-    console.log({input})
     if (!input.ownerId) {
       throw new Error('El propietario de la configuración es requerido')
     }
@@ -39,6 +41,8 @@ export class UpsertConfigurationUseCase {
     ) {
       throw new Error('El valor de configuración no es válido')
     }
+
+    assertValidConfigurationValue(input)
 
     return this.repository.upsert(input)
   }

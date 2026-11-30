@@ -77,6 +77,10 @@ const temporarySessionRepository = new SequelizeTemporarySessionRepository()
 const createTemporarySessionUseCase = new CreateTemporarySessionUseCase(temporarySessionRepository, tokenService, securityAudit)
 const revokeTemporarySessionUseCase = new RevokeTemporarySessionUseCase(temporarySessionRepository, securityAudit, forgetTemporarySession)
 
+/** Account-link security e-mails (link created / account entered). Default OFF. */
+export const accountLinkEmailsEnabled = (env: NodeJS.ProcessEnv = process.env): boolean =>
+  env.ACCOUNT_LINK_EMAILS === 'true'
+
 const accountLinkService = new AccountLinkService({
   accounts: accountRepository,
   identities: identityRepository,
@@ -85,15 +89,31 @@ const accountLinkService = new AccountLinkService({
   verifyPassword: async (email, password) => (await loginUserUseCase.execute(email, password)).user,
   listStores: listUserStores,
   audit: securityAudit,
-  notify: async (account, linkedEmail) => {
-    await mailer.send({
-      to: account.email,
-      subject: 'Se vinculó otra cuenta a tu cuenta de Venty',
-      html: `<p>Hola ${escapeHtml(account.name || '')},</p>
-<p>Tu cuenta se vinculó con <strong>${escapeHtml(linkedEmail)}</strong>. Desde esa cuenta ahora se puede cambiar a tus comercios sin volver a iniciar sesión.</p>
-<p>Si no fuiste tú, cambia tu contraseña: eso anula el vínculo de inmediato.</p>`
-    })
-  }
+  // Security e-mails are OFF unless ACCOUNT_LINK_EMAILS=true (e-mail delivery
+  // is out of scope for now). Without them linking and switching work the same.
+  ...(accountLinkEmailsEnabled()
+    ? {
+      notify: async (account, linkedEmail) => {
+        await mailer.send({
+          to: account.email,
+          subject: 'Se vinculó otra cuenta a tu cuenta de Venty',
+          html: `<p>Hola ${escapeHtml(account.name || '')},</p>
+    <p>Tu cuenta se vinculó con <strong>${escapeHtml(linkedEmail)}</strong>. Desde esa cuenta ahora se puede cambiar a tus comercios sin volver a iniciar sesión.</p>
+    <p>Si no fuiste tú, cambia tu contraseña: eso anula el vínculo de inmediato.</p>`
+        })
+      },
+      notifySwitch: async (account, fromEmail, at) => {
+        const when = new Intl.DateTimeFormat('es-CO', { dateStyle: 'long', timeStyle: 'short', timeZone: 'America/Bogota' }).format(at)
+        await mailer.send({
+          to: account.email,
+          subject: 'Alguien entró a tu cuenta de Venty desde una cuenta vinculada',
+          html: `<p>Hola ${escapeHtml(account.name || '')},</p>
+    <p>El ${escapeHtml(when)} se entró a tu cuenta desde la cuenta vinculada <strong>${escapeHtml(fromEmail)}</strong>, usando el selector de comercios.</p>
+    <p>Si fuiste tú, no tienes que hacer nada. Si no lo reconoces, cambia tu contraseña de inmediato: eso cierra tus sesiones y anula todos tus vínculos.</p>`
+        })
+      }
+      }
+    : {})
 })
 
 export const AuthServices = {

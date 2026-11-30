@@ -32,7 +32,12 @@ export class DeleteStoreUseCase {
    * @param idStore - UUID of the store/tenant to delete.
    * @returns A result describing the outcome.
    */
-  async execute(idStore: string): Promise<DeleteStoreResult> {
+  /**
+   * @param idStore - store to delete (the caller's ACTIVE store).
+   * @param requesterId - signed-in account; must be the store owner
+   *   (defense in depth on top of the OWNER policy).
+   */
+  async execute(idStore: string, requesterId?: string | null): Promise<DeleteStoreResult> {
     try {
       if (!idStore) {
         return {
@@ -48,7 +53,11 @@ export class DeleteStoreUseCase {
 
       const existing = await this.storeRepository.findById(idStore)
       if (!existing) {
-        this.logger.info(`Store ${idStore} not found. Attempting schema/user cleanup anyway.`)
+        return { success: false, message: 'El comercio no existe.', idStore, storesDeleted: 0, usersDeleted: 0 }
+      }
+      if (!requesterId || String((existing as { id?: unknown }).id ?? '') !== requesterId) {
+        this.logger.info(`Rejected deletion of store ${idStore}: requester is not the owner.`)
+        return { success: false, message: 'Solo el propietario puede eliminar el comercio.', idStore, storesDeleted: 0, usersDeleted: 0 }
       }
 
       const { storesDeleted, usersDeleted } = await this.storeRepository.deleteStoreCompletely(idStore)
@@ -59,7 +68,7 @@ export class DeleteStoreUseCase {
 
       return {
         success: true,
-        message: `Comercio ${idStore} eliminado correctamente. Ya puedes volver a crearlo desde 0.`,
+        message: 'Comercio eliminado. Tu cuenta sigue activa: puedes crear otro comercio o seguir en los comercios donde eres empleado.',
         idStore,
         storesDeleted,
         usersDeleted

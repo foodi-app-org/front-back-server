@@ -30,6 +30,9 @@ import SequelizeStockHistory from '@modules/stock/infrastructure/db/sequelize/mo
 import { SequelizeCitiesModel } from '@modules/geolocations/infrastructure/db/sequelize/models/sequelize-cities.model'
 import { SequelizeCountriesModel } from '@modules/geolocations/infrastructure/db/sequelize/models/sequelize-countries.model'
 import { SequelizeDepartmentsModel } from '@modules/geolocations/infrastructure/db/sequelize/models/sequelize-deparments.model'
+import { SequelizeTypeRoadModel } from '@modules/geolocations/infrastructure/db/sequelize/models/sequelize-type-road.model'
+import { SequelizeEconomicActivityModel } from '@modules/merchant_legal/infrastructure/db/sequelize/models/sequelize-economic-activity.model'
+import { SequelizeStoreEconomicActivityModel, SequelizeStoreLegalProfileModel } from '@modules/merchant_legal/infrastructure/db/sequelize/models/sequelize-store-legal-profile.model'
 import { FILTER_CONFIG_MODEL, SequelizeFilterConfigModel } from '../../../../../modules/filter_config/infrastructure/repositories/sequelize-filter-config.model'
 import SequelizeReportJobModel, { REPORT_JOB_MODEL } from '../../../../../modules/reports/infrastructure/db/sequelize/models/sequelize-report-job.model'
 import { REFRESH_TOKEN_MODEL, SequelizeRefreshTokenModel } from '../../../../../modules/auth/infrastructure/db/sequelize/models/sequelize-refresh-token.model'
@@ -80,6 +83,12 @@ export const models = {
   Countries: SequelizeCountriesModel,
   Cities: SequelizeCitiesModel,
   Departments: SequelizeDepartmentsModel,
+  TypeRoad: SequelizeTypeRoadModel,
+
+  // Merchant legal (vinculación)
+  EconomicActivity: SequelizeEconomicActivityModel,
+  StoreLegalProfile: SequelizeStoreLegalProfileModel,
+  StoreEconomicActivity: SequelizeStoreEconomicActivityModel,
 
   // FilterConfig
   FilterConfig: SequelizeFilterConfigModel,

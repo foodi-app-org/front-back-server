@@ -1,8 +1,15 @@
 import { MigrationFolder } from '../../../../shared/infrastructure/db/sequelize/migrations/umzug.config'
+import { QueryTypes } from 'sequelize'
+
 import connect from '../../../../shared/infrastructure/db/sequelize/sequelize.connect'
 import { models } from '../../../../shared/infrastructure/db/sequelize/orm/models'
 import { getTenantName } from '../../../../shared/utils/tenant.utils'
 import { SequelizeUserModel } from '../../../user/infrastructure/db/sequelize/models/sequelize-user.model'
+import { SequelizeTemporarySessionModel } from '../../../auth/infrastructure/db/sequelize/models/sequelize-session-audit.models'
+import { forgetTemporarySession } from '../../../auth/infrastructure/services/temporary-session.guard'
+import { SequelizeEmployeeAccessCodeModel } from '../../../employees/infrastructure/db/sequelize/models/sequelize-employee-access.model'
+import { SequelizePendingInvitationModel } from '../../../employees/infrastructure/db/sequelize/models/sequelize-pending-invitation.model'
+import { SequelizeStoreMembershipModel } from '../../../employees/infrastructure/db/sequelize/models/sequelize-store-membership.model'
 import { Store } from '../../domain/entities/store.entity'
 import { StoreRepository } from '../../domain/repositories/store.repository'
 
@@ -155,6 +162,18 @@ export class SequelizeStoreRepository implements StoreRepository {
    * @param idStore - UUID of the store/tenant to delete.
    * @returns Count of public rows removed.
    */
+  /**
+   * Deletes a store and everything bound to it, never the people:
+   *  - the tenant schema (Postgres) or its `tenant_<id>.*` tables (SQLite,
+   *    where dropSchema is a no-op);
+   *  - the public store row and every public row scoped to the store
+   *    (memberships index, pending invitations, temporary sessions, QR access
+   *    codes);
+   *  - accounts are only DETACHED (`idStore = NULL`). Deleting them used to
+   *    erase the owner's account even when it was an employee elsewhere or
+   *    linked to other accounts (identities, tokens and links left orphaned).
+   * `usersDeleted` is kept for API compatibility and is always 0.
+   */
   async deleteStoreCompletely(idStore: string): Promise<{ storesDeleted: number; usersDeleted: number }> {
     if (!idStore) {
       throw new Error('idStore is required to delete a store')
@@ -164,31 +183,69 @@ export class SequelizeStoreRepository implements StoreRepository {
     const tenantName = getTenantName(idStore)
 
     try {
-      // 1. Drop the whole tenant schema (tables + records). CASCADE removes
-      // dependent objects. No-op if the schema does not exist.
-      await sequelize.dropSchema(tenantName, { cascade: true, logging: false } as never)
+      await dropTenant(sequelize, tenantName)
 
-      // 2 & 3. Remove the public rows atomically.
-      const result = await sequelize.transaction(async (transaction) => {
-        const storesDeleted = await models.Store.schema(MigrationFolder.Public).destroy({
-          where: { idStore },
-          transaction
-        })
+      const temporarySessionIds = (await SequelizeTemporarySessionModel.schema(MigrationFolder.Public).findAll({
+        attributes: ['id'], where: { idStore }, raw: true
+      }).catch(() => []) as Array<{ id: string }>).map(row => row.id)
 
-        const usersDeleted = await SequelizeUserModel.schema(MigrationFolder.Public).destroy({
-          where: { idStore },
-          transaction
-        })
+      // Dependents first (foreign keys), the store row last.
+      const storesDeleted = await sequelize.transaction(async (transaction) => {
+        await SequelizeUserModel.schema(MigrationFolder.Public).update(
+          { idStore: null } as never,
+          { where: { idStore }, transaction }
+        )
 
-        return { storesDeleted, usersDeleted }
+        for (const model of [
+          SequelizeStoreMembershipModel,
+          SequelizePendingInvitationModel,
+          SequelizeTemporarySessionModel,
+          SequelizeEmployeeAccessCodeModel
+        ]) {
+          await (model as typeof SequelizeStoreMembershipModel).schema(MigrationFolder.Public).destroy({ where: { idStore }, transaction })
+        }
+
+        return await models.Store.schema(MigrationFolder.Public).destroy({ where: { idStore }, transaction })
       })
 
-      return result
+      // Temporary sessions are cached for a few seconds: drop them now.
+      temporarySessionIds.forEach(forgetTemporarySession)
+
+      return { storesDeleted, usersDeleted: 0 }
     } catch (e) {
       if (e instanceof Error) {
         throw new Error(`Failed to delete store ${idStore}: ${e.message}`)
       }
       throw new Error(String(e))
     }
+  }
+}
+
+/**
+ * Drops a tenant. Postgres: the schema (CASCADE). SQLite has no schemas; the
+ * tenant lives in tables named `<tenant>.<table>`, dropped one by one.
+ */
+const dropTenant = async (sequelize: ReturnType<typeof connect>, tenantName: string): Promise<void> => {
+  if (sequelize.getDialect() !== 'sqlite') {
+    await sequelize.dropSchema(tenantName, { cascade: true, logging: false } as never)
+    return
+  }
+
+  const [tables] = await sequelize.query(
+    "SELECT name FROM sqlite_master WHERE type = 'table' AND substr(name, 1, :length) = :prefix",
+    { replacements: { prefix: `${tenantName}.`, length: tenantName.length + 1 }, logging: false }
+  ) as [Array<{ name: string }>, unknown]
+
+  // Tenant tables reference each other: drop them with FK checks paused
+  // (PRAGMA foreign_keys cannot change inside a transaction, none is open).
+  const [pragma] = await sequelize.query<{ foreign_keys: number }>('PRAGMA foreign_keys', { type: QueryTypes.SELECT, logging: false })
+  const previous = Number(pragma?.foreign_keys ?? 0) === 1 ? 'ON' : 'OFF'
+  await sequelize.query('PRAGMA foreign_keys = OFF', { logging: false })
+  try {
+    for (const { name } of tables) {
+      await sequelize.query(`DROP TABLE IF EXISTS "${name.replace(/"/g, '""')}"`, { logging: false })
+    }
+  } finally {
+    await sequelize.query(`PRAGMA foreign_keys = ${previous}`, { logging: false })
   }
 }

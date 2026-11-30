@@ -2,14 +2,47 @@ import Printer, { JustifyModes, PrinterImagesModes, PrinterModes } from 'esc-pos
 import { renderTable, ColDef, Row } from './escpos-usb-printer.helpers';
 import { numberFormat } from '@shared/utils/number-format';
 import { printClientData } from './escpos-usb-printer.client.helpers';
+import { wrapReceiptText } from '../../../domain/receipt-settings';
+
+export interface ReceiptLayout {
+  /** Characters per line (58 mm → 32, 80 mm → 48). */
+  width?: number;
+  /** Owner text under the store data (NIT, address, legal note). */
+  header?: string;
+  /** Closing message. */
+  footer?: string;
+  /** Store logo already downloaded as base64 (null: no logo). */
+  logoBase64?: string | null;
+}
 
 export class ReceiptPrinter {
   private readonly printer: Printer;
   private readonly formatter: (amount: number) => string;
+  private readonly width: number;
+  private readonly layout: ReceiptLayout;
 
-  constructor(printer: Printer) {
+  constructor(printer: Printer, layout: ReceiptLayout = {}) {
     this.printer = printer;
     this.formatter = (amount: number) => String(numberFormat(amount));
+    this.width = layout.width && layout.width >= 24 ? layout.width : 32;
+    this.layout = layout;
+  }
+
+  private rule(): string {
+    return '-'.repeat(this.width);
+  }
+
+  /** Product table: quantity | name (flexible) | amount. */
+  private productColumns(): ColDef[] {
+    return [
+      { width: 4, align: 'left' },
+      { width: this.width - 14, align: 'left' },
+      { width: 10, align: 'right' },
+    ];
+  }
+
+  private printWrapped(text: string) {
+    for (const line of wrapReceiptText(text, this.width)) this.printLine(line);
   }
 
   formatMoney(amount: number = 0): string {
@@ -29,10 +62,17 @@ export class ReceiptPrinter {
 
     this.printer.feed();
     this.printer.justify(JustifyModes.justifyCenter);
-    this.printer.text('¡Gracias por su compra!');
-    this.printer.feed(5);
 
-    this.printer.justify(JustifyModes.justifyCenter);
+    // Logo first (only when enabled in the settings and downloadable).
+    if (this.layout.logoBase64) {
+      try {
+        this.printer.printBase64Image(this.layout.logoBase64, PrinterImagesModes.IMG_DEFAULT);
+        this.printer.feed();
+      } catch {
+        // A logo the printer cannot render must not block the ticket.
+      }
+    }
+
     this.printer.selectPrintMode(PrinterModes.MODE_EMPHASIZED);
 
     this.printer.text(storeName);
@@ -47,9 +87,10 @@ export class ReceiptPrinter {
     if (NitStore) this.printLine(`NIT: ${NitStore}`);
     if (siteWeb) this.printLine(siteWeb);
 
-    if (sale.urlLogo) {
-      this.printer.printBase64Image(sale.urlLogo, PrinterImagesModes.IMG_DEFAULT);
+    // Owner header (Configuración › Recibos e impresión › Encabezado).
+    if (this.layout.header?.trim()) {
       this.printer.feed();
+      this.printWrapped(this.layout.header);
     }
 
     this.printer.justify(JustifyModes.justifyLeft);
@@ -57,17 +98,13 @@ export class ReceiptPrinter {
   }
   // -------------------------------------------------------------------
   printProducts(shopping: any[]) {
-    const cols: ColDef[] = [
-      { width: 4, align: 'left' },
-      { width: 18, align: 'left' },
-      { width: 10, align: 'right' },
-    ];
+    const cols = this.productColumns();
 
     // Header
     this.printLine(
-      renderTable({ cols, totalWidth: 32, rows: [['CANT', 'PRODUCTO', 'TOTAL']] })
+      renderTable({ cols, totalWidth: this.width, rows: [['CANT', 'PRODUCTO', 'TOTAL']] })
     );
-    this.printLine('-'.repeat(32));
+    this.printLine(this.rule());
 
     // Shopping products
     for (const shop of shopping) {
@@ -79,10 +116,10 @@ export class ReceiptPrinter {
       const name = prod.pName
       const subtotal = this.formatMoney(prod.ProPrice * qty);
       const rows: Row[] = [[`(${qty})`, name, subtotal]]
-      const tableString = renderTable({ cols, totalWidth: 32, rows });
+      const tableString = renderTable({ cols, totalWidth: this.width, rows });
       this.printLine(tableString)
 
-      const tableComment = renderTable({ cols, totalWidth: 32, rows: rowComment });
+      const tableComment = renderTable({ cols, totalWidth: this.width, rows: rowComment });
 
       // Extras
       const extras = prod.dataExtra || []
@@ -97,7 +134,7 @@ export class ReceiptPrinter {
       if (shop.comments && shop.comments.length > 0) {
         this.printLine(tableComment);
       }
-      this.printLine('-'.repeat(32));
+      this.printLine(this.rule());
     }
   }
 
@@ -110,7 +147,7 @@ export class ReceiptPrinter {
         `+${ext.extraName} `, // Producto con sangría + nombre
         extSubtotal
       ]];
-      const tableString = renderTable({ cols, totalWidth: 32, rows })
+      const tableString = renderTable({ cols, totalWidth: this.width, rows })
       this.printLine(tableString)
     }
   }
@@ -137,7 +174,7 @@ export class ReceiptPrinter {
 
         const parentTable = renderTable({
           cols,
-          totalWidth: 32,
+          totalWidth: this.width,
           rows: rowsParent
         });
 
@@ -157,7 +194,7 @@ export class ReceiptPrinter {
 
             const subTable = renderTable({
               cols,
-              totalWidth: 32,
+              totalWidth: this.width,
               rows: rowsSub
             });
 
@@ -189,7 +226,7 @@ export class ReceiptPrinter {
     this.printer.selectPrintMode(PrinterModes.MODE_EMPHASIZED);
     if (sale?.info?.pCodeRef) this.printLine(`Venta N°: ${sale.info.pCodeRef}`);
     this.printer.selectPrintMode(PrinterModes.MODE_FONT_A);
-    this.printLine('-'.repeat(32));
+    this.printLine(this.rule());
     this.printer.feed();
   }
 
@@ -224,11 +261,11 @@ export class ReceiptPrinter {
       } = sale;
 
       const cols: ColDef[] = [
-        { width: 20, align: 'right' },
+        { width: this.width - 12, align: 'right' },
         { width: 12, align: 'right' }
       ];
 
-      this.printLine('-'.repeat(32));
+      this.printLine(this.rule());
 
       const rows: Row[] = [];
 
@@ -326,7 +363,7 @@ export class ReceiptPrinter {
       ]);
 
 
-      this.printLine(renderTable({ cols, totalWidth: 32, rows }));
+      this.printLine(renderTable({ cols, totalWidth: this.width, rows }));
       this.printer.feed(2);
 
     } catch (err: any) {
@@ -337,12 +374,15 @@ export class ReceiptPrinter {
   };
 
 
-  printFooter(pCodeRef: string) {
+  printFooter(pCodeRef?: string | null) {
     this.printer.justify(JustifyModes.justifyCenter);
     this.printer.feed();
-    this.printer.qrCode(`${pCodeRef}`, 6);
-    this.printer.feed();
-    this.printer.text('¡Gracias por su compra!');
+    if (pCodeRef) {
+      this.printer.qrCode(`${pCodeRef}`, 6);
+      this.printer.feed();
+    }
+    const footer = this.layout.footer?.trim();
+    if (footer) this.printWrapped(footer);
     this.printer.feed(5);
   }
   // Línea helper

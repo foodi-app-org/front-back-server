@@ -20,6 +20,7 @@ import {
   SequelizeEmployeeModel
 } from '../infrastructure/db/sequelize/models/sequelize-employee.model'
 import { SequelizeStoreMembershipModel } from '../infrastructure/db/sequelize/models/sequelize-store-membership.model'
+import type { SecurityAuditPort } from '../../auth/domain/ports/security-audit.port'
 import { indexPendingInvitation, unindexPendingInvitation } from './pending-invitation-index'
 import {
   emailInvitationHtml,
@@ -51,6 +52,42 @@ export interface DeliveryResult {
   expiresAt: Date
 }
 
+/**
+ * Sending limits for invitations, counted from the invitations actually
+ * stored (works across server instances and survives restarts):
+ *  - per store: protects people from spam sent through the platform;
+ *  - WhatsApp per store: many messages in a row get the number banned;
+ *  - per invited person: avoids flooding one inbox/phone with resends.
+ * Overridable with INVITE_LIMIT_STORE_PER_HOUR, INVITE_LIMIT_WHATSAPP_PER_HOUR
+ * and INVITE_LIMIT_PERSON_PER_HOUR.
+ */
+export interface InvitationLimits {
+  storePerHour: number
+  whatsappPerHour: number
+  personPerHour: number
+}
+
+const limitFromEnv = (value: string | undefined, fallback: number): number => {
+  const parsed = Number(value)
+  return Number.isFinite(parsed) && parsed >= 1 && parsed <= 10_000 ? Math.floor(parsed) : fallback
+}
+
+export const invitationLimits = (env: NodeJS.ProcessEnv = process.env): InvitationLimits => ({
+  storePerHour: limitFromEnv(env.INVITE_LIMIT_STORE_PER_HOUR, 30),
+  whatsappPerHour: limitFromEnv(env.INVITE_LIMIT_WHATSAPP_PER_HOUR, 15),
+  personPerHour: limitFromEnv(env.INVITE_LIMIT_PERSON_PER_HOUR, 3)
+})
+
+/** Employee actions recorded in the security audit trail. */
+export type EmployeeAuditType =
+  | 'EMPLOYEE_INVITED'
+  | 'EMPLOYEE_INVITATION_RESENT'
+  | 'EMPLOYEE_INVITATION_REVOKED'
+  | 'EMPLOYEE_ROLE_CHANGED'
+  | 'EMPLOYEE_SUSPENDED'
+  | 'EMPLOYEE_REACTIVATED'
+  | 'EMPLOYEE_REMOVED'
+
 export interface EmployeesDeps {
   access: StoreMembership
   whatsapp: WhatsappSessionsService
@@ -59,6 +96,10 @@ export interface EmployeesDeps {
   /** Real-time access events (optional: tests and scripts run without it). */
   events?: AccessEventsPort
   now?: () => Date
+  /** Sending limits (defaults: invitationLimits()). */
+  limits?: InvitationLimits
+  /** Audit trail of employee actions (optional: scripts/tests may omit it). */
+  audit?: SecurityAuditPort
 }
 
 interface RoleRow { idRole: string, name: string, state: number, permissions: unknown }
@@ -178,6 +219,25 @@ export class EmployeesService {
   }
 
   /** Pushes the change to the employee's open sessions (best effort). */
+  /**
+   * Audit entry: WHO (actor) did WHAT (type) to WHICH employee, in which store.
+   * The employee's name/e-mail at that moment are kept so the history stays
+   * readable even if the employee is later removed. Never blocks the action.
+   */
+  private async record (
+    type: EmployeeAuditType,
+    employee: SequelizeEmployeeModel,
+    details: Record<string, string | number | boolean | null> = {}
+  ): Promise<void> {
+    await this.deps.audit?.record({
+      type,
+      userId: employee.idUser ?? null,
+      actorId: this.access.userId,
+      idStore: this.access.idStore,
+      metadata: { eId: employee.eId, employeeName: employee.name ?? null, employeeEmail: employee.eEmail ?? null, ...details }
+    }).catch(() => undefined)
+  }
+
   private async notify (
     employee: SequelizeEmployeeModel,
     kind: AccessEventKind,
@@ -323,6 +383,10 @@ export class EmployeesService {
       throw new EmployeeError('EMPLOYEE_ALREADY_ACTIVE', 'Este correo ya pertenece a un empleado del comercio.')
     }
 
+    // Before touching the employee: a rejected send must not leave an
+    // "invited" employee without invitation in the list.
+    await this.assertWithinLimits(employee?.eId ?? null, input.channel)
+
     if (employee) {
       await employee.update({ name, ePhone: phone, idRole: role.idRole, status: EmployeeStatus.INVITED, invitedBy: this.access.userId })
     } else {
@@ -338,7 +402,8 @@ export class EmployeesService {
       })
     }
 
-    const delivery = await this.issueAndDeliver(employee, role, input.channel, input.sender ?? null)
+    const delivery = await this.issueAndDeliver(employee, role, input.channel, input.sender ?? null, true)
+    await this.record('EMPLOYEE_INVITED', employee, { role: role.name, channel: input.channel, delivery: delivery.status })
     return { eId: employee.eId, delivery }
   }
 
@@ -365,7 +430,9 @@ export class EmployeesService {
     }
 
     const role = await this.assignableRole(employee.idRole)
-    return await this.issueAndDeliver(employee, role, channel, sender ?? null)
+    const delivery = await this.issueAndDeliver(employee, role, channel, sender ?? null)
+    await this.record('EMPLOYEE_INVITATION_RESENT', employee, { channel, delivery: delivery.status })
+    return delivery
   }
 
   async revokeInvitation (eId: string): Promise<boolean> {
@@ -378,6 +445,7 @@ export class EmployeesService {
     await this.revokePending(employee.eId)
     await employee.update({ status: EmployeeStatus.REVOKED })
     await unindexPendingInvitation(this.access.idStore, employee.eId)
+    await this.record('EMPLOYEE_INVITATION_REVOKED', employee)
     return true
   }
 
@@ -385,8 +453,12 @@ export class EmployeesService {
     const employee = await this.findEmployee(eId)
     await this.assertManageable(employee)
     const role = await this.assignableRole(idRole)
+    const previous = employee.idRole
+      ? await models.Role.schema(this.tenant).findOne({ attributes: ['name'], where: { idRole: employee.idRole }, raw: true }) as { name: string } | null
+      : null
     await employee.update({ idRole: role.idRole })
     await this.notify(employee, 'CHANGED', 'ROLE_CHANGED')
+    await this.record('EMPLOYEE_ROLE_CHANGED', employee, { from: previous?.name ?? null, to: role.name })
     return { eId: employee.eId, role: { idRole: role.idRole, name: role.name } }
   }
 
@@ -407,6 +479,7 @@ export class EmployeesService {
       await employee.update({ status })
       if (status === EmployeeStatus.SUSPENDED) await this.notify(employee, 'REVOKED', 'SUSPENDED')
       else await this.notify(employee, 'CHANGED', 'PERMISSIONS_CHANGED')
+      await this.record(status === EmployeeStatus.SUSPENDED ? 'EMPLOYEE_SUSPENDED' : 'EMPLOYEE_REACTIVATED', employee)
       await this.syncIndex(employee)
       affected++
     }
@@ -428,6 +501,7 @@ export class EmployeesService {
       await employee.update({ status: EmployeeStatus.REVOKED, eState: 0 })
       await unindexPendingInvitation(this.access.idStore, employee.eId)
       await this.notify(employee, 'REVOKED', 'REMOVED')
+      await this.record('EMPLOYEE_REMOVED', employee)
       await this.syncIndex(employee)
       affected++
     }
@@ -454,6 +528,34 @@ export class EmployeesService {
     }
   }
 
+  /**
+   * Rejects the send when the store, its WhatsApp or the invited person
+   * already reached the hourly limit. Every invitation (first send or
+   * resend, delivered or failed) counts.
+   */
+  private async assertWithinLimits (eId: string | null, channel: InvitationChannel): Promise<void> {
+    const limits = this.deps.limits ?? invitationLimits()
+    const since = new Date(this.now().getTime() - 3600_000)
+    const recent = { idStore: this.access.idStore, createdAt: { [Op.gte]: since } }
+
+    const forPerson = eId ? await this.invitations.count({ where: { ...recent, eId } }) : 0
+    if (forPerson >= limits.personPerHour) {
+      throw new EmployeeError('RATE_LIMITED', `Ya enviaste ${forPerson} invitaciones a esta persona en la última hora. Espera un rato antes de reenviarla.`)
+    }
+
+    if (channel === InvitationChannel.WHATSAPP) {
+      const byWhatsapp = await this.invitations.count({ where: { ...recent, channel: InvitationChannel.WHATSAPP } })
+      if (byWhatsapp >= limits.whatsappPerHour) {
+        throw new EmployeeError('RATE_LIMITED', `Llegaste al límite de ${limits.whatsappPerHour} invitaciones por WhatsApp por hora (protege tu número de un bloqueo). Usa el correo o espera un rato.`)
+      }
+    }
+
+    const forStore = await this.invitations.count({ where: recent })
+    if (forStore >= limits.storePerHour) {
+      throw new EmployeeError('RATE_LIMITED', `Llegaste al límite de ${limits.storePerHour} invitaciones por hora para este comercio. Espera un rato e inténtalo de nuevo.`)
+    }
+  }
+
   private async revokePending (eId: string): Promise<void> {
     await this.invitations.update(
       { status: InvitationStatus.REVOKED },
@@ -465,11 +567,16 @@ export class EmployeesService {
     employee: SequelizeEmployeeModel,
     role: RoleRow,
     channel: InvitationChannel,
-    sender: InvitationSender | null
+    sender: InvitationSender | null,
+    /** invite() already checked the limits before creating the employee. */
+    limitsChecked = false
   ): Promise<DeliveryResult> {
     if (!Object.values(InvitationChannel).includes(channel)) {
       throw new EmployeeError('BAD_USER_INPUT', 'Canal de invitación no válido.')
     }
+
+    // Limits first: never prepare a sender or a token for a send that fails.
+    if (!limitsChecked) await this.assertWithinLimits(employee.eId, channel)
 
     // Resolve and authorize the sender before creating a token.
     let senderType = InvitationSenderType.SYSTEM

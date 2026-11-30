@@ -21,7 +21,7 @@ export function createWsServer(
       execute,
       subscribe,
       onConnect: (connectionParams, _webSocket, _context) => {
-        console.log('🛰 New WS connection attempt:', connectionParams)
+        // Never log connectionParams: they carry the Bearer access token.
 
         const restaurant =
           connectionParams?.headers?.restaurant ?? connectionParams?.restaurant
@@ -30,7 +30,6 @@ export function createWsServer(
           throw new Error('Restaurant not provided in connection params')
         }
 
-        console.log('✅ WS connected for restaurant:', restaurant)
         return { pubsub, restaurant }
       },
       onDisconnect: () => console.log('❌ WS disconnected')

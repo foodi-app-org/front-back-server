@@ -1,44 +1,28 @@
 {
   "input": [
     {
-      "id": "",
-      "pId": "e4461536-7760-4ae8-a33f-62e1df959aff",
-      "shoppingCartRefCode": "REF-I0alMvEPtkGNwMHeAhApMkDWFfhiad745UGo",
+      "pId": "4eeac15d-6751-4e33-bc58-abe880e449d4",
+      "shoppingCartRefCode": "C-T-E2EPS1BY",
       "comments": "",
-      "ProPrice": 30000,
-      "totalExtra": 0,
       "cantProducts": 2,
-      "refCodePid": "kvfbRkmHguQX7HZC4QjP",
-      "free": false,
+      "refCodePid": "R-T-E2EPS1BY",
       "dataExtra": [],
       "dataOptional": []
     }
   ],
-  "id": "",
-  "tableId": "",
-  "discount": {
-    "type": "PERCENT",
-    "value": 0
-  },
-  "pCodeRef": "T-62819473",
+  "pCodeRef": "T-E2EPS1BY",
   "change": 0,
-  "shoppingCartRefCode": "REF-I0alMvEPtkGNwMHeAhApMkDWFfhiad745UGo",
-  "payId": "3bcbb1b7-7785-49cb-9cbf-84d6c7e98f21",
-  "pickUp": 1,
-  "totalProductsPrice": 30000,
+  "shoppingCartRefCode": "C-T-E2EPS1BY",
+  "payId": "bcd79c7f-04fa-4310-920c-c2e10cded198",
+  "totalProductsPrice": 14000,
   "valueDelivery": 0,
-  "delivery": {
-    "methodId": "465b29e7-ddc7-4899-aa43-4234d90e00e3",
-    "expectedRevision": 1
-  },
-  "expectedCheckoutTotal": "30000.00",
-  "cashSessionId": "761ca327-8115-464f-8d4d-0df4efdec261",
+  "cashSessionId": "f956d599-5120-4826-a02e-a5f3b21154fc",
   "paymentInput": {
-    "methodId": "3bcbb1b7-7785-49cb-9cbf-84d6c7e98f21",
-    "amountApplied": "30000.00",
-    "cashTendered": null,
-    "expectedChange": null,
-    "idempotencyKey": "payment:T-62819473",
+    "methodId": "bcd79c7f-04fa-4310-920c-c2e10cded198",
+    "amountApplied": "14000.00",
+    "cashTendered": "14000.00",
+    "expectedChange": "0.00",
+    "idempotencyKey": "pay-T-E2EPS1BY",
     "confirmed": true
   }
 }

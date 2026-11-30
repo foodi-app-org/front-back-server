@@ -447,6 +447,10 @@ export class SequelizeAppConfigurationRepository
       raw: true
     })
 
-    return events as ConfigurationEvent[]
+    return (events as ConfigurationEvent[]).map(event => ({
+      ...event,
+      previousValue: decodeValue(event.previousValue),
+      newValue: decodeValue(event.newValue)
+    }))
   }
 }

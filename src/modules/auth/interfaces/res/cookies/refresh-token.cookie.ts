@@ -12,20 +12,48 @@ export const REFRESH_COOKIE_NAME = 'rt'
  */
 export const REFRESH_COOKIE_PATH = '/api/auth'
 
-const isProd = process.env.NODE_ENV === 'production'
+type RequestLike = { secure?: boolean, headers?: Record<string, string | string[] | undefined> } | undefined
+
+/**
+ * Whether the request reached us over HTTPS (directly or through a proxy
+ * that sets X-Forwarded-Proto).
+ */
+const servedOverHttps = (req: RequestLike): boolean => {
+  if (req?.secure) return true
+  const forwarded = req?.headers?.['x-forwarded-proto']
+  const proto = Array.isArray(forwarded) ? forwarded[0] : forwarded
+  return String(proto ?? '').split(',')[0].trim().toLowerCase() === 'https'
+}
+
+/**
+ * HTTPS-only flag of the refresh cookie.
+ *
+ * Browsers DROP `secure` cookies on plain http://, so tying it to
+ * NODE_ENV=production broke closed POS deployments served over http (no
+ * refresh → everybody logged out when the 15-min access token expires).
+ *  - COOKIE_SECURE=auto (default): secure only when the request came over HTTPS.
+ *  - COOKIE_SECURE=true / false: force it.
+ */
+export const refreshCookieSecurity = (
+  req: RequestLike,
+  mode: string | undefined = process.env.COOKIE_SECURE
+): { secure: boolean, sameSite: 'none' | 'lax' } => {
+  const value = String(mode ?? 'auto').trim().toLowerCase()
+  const secure = value === 'true' ? true : value === 'false' ? false : servedOverHttps(req)
+  // 'none' (cross-site admin/API domains) is only valid with secure.
+  return { secure, sameSite: secure ? 'none' : 'lax' }
+}
 
 /**
  * Builds cookie options for the refresh token.
  *
  * - httpOnly: not readable from JS (XSS mitigation).
- * - secure: only over HTTPS in production.
- * - sameSite: 'none' in production (cross-site admin/API domains) requires
- *   secure; 'lax' in dev over http so the cookie is still stored.
+ * - secure / sameSite: see refreshCookieSecurity.
+ * - path: only sent to the refresh/logout endpoints.
  */
-const baseOptions = (): CookieOptions => ({
+const baseOptions = (res: Response): CookieOptions => ({
   httpOnly: true,
-  secure: isProd,
-  sameSite: isProd ? 'none' : 'lax',
+  ...refreshCookieSecurity(res.req),
   path: REFRESH_COOKIE_PATH
 })
 
@@ -42,7 +70,7 @@ export const setRefreshCookie = (
   maxAgeSeconds: number
 ): void => {
   res.cookie(REFRESH_COOKIE_NAME, token, {
-    ...baseOptions(),
+    ...baseOptions(res),
     maxAge: maxAgeSeconds * 1000
   })
 }
@@ -53,5 +81,5 @@ export const setRefreshCookie = (
  * @param res - Express response.
  */
 export const clearRefreshCookie = (res: Response): void => {
-  res.clearCookie(REFRESH_COOKIE_NAME, baseOptions())
+  res.clearCookie(REFRESH_COOKIE_NAME, baseOptions(res))
 }

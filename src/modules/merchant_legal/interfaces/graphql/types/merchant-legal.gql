@@ -1,0 +1,37 @@
+# types
+type EconomicActivity {
+  eaId: ID!
+  "Código CIIU Rev. 4 A.C. (4 dígitos)"
+  eaCode: String!
+  eaName: String!
+  eaSection: String!
+  eaSectionName: String!
+  eaState: Int
+}
+
+"Datos legales para la vinculación del comercio (RUT / pasarela de pagos)"
+input IStoreLegal {
+  "NATURAL | JURIDICA"
+  personType: String!
+  "CC | CE | PPT | PA | NIT"
+  documentType: String!
+  documentNumber: String!
+  businessName: String!
+  legalRepresentative: String
+  legalRepresentativeDocument: String
+  "RESPONSABLE_IVA | NO_RESPONSABLE_IVA | REGIMEN_SIMPLE"
+  taxRegime: String!
+  "Código CIIU de la actividad principal"
+  primaryActivity: String!
+  "Códigos CIIU secundarios (máximo 3)"
+  secondaryActivities: [String!]
+  acceptTerms: Boolean!
+  acceptPrivacy: Boolean!
+  acceptFundsOrigin: Boolean!
+}
+
+# Queries
+type Query {
+  "Actividades económicas (CIIU) disponibles para el registro de comercios"
+  economicActivities(search: String): [EconomicActivity!]!
+}

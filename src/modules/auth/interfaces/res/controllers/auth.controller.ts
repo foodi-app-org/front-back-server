@@ -151,7 +151,12 @@ export class AuthController {
     try {
       const userId = await requireAccountSession(req)
       const body = (req.body ?? {}) as Record<string, unknown>
-      const other = await AuthServices.accountLinks.assertLinked(userId, String(body.userId ?? ''))
+      // Step-up: the target account must have been proven recently, or the
+      // request carries a fresh proof of it (Google ID token or password).
+      const other = await AuthServices.accountLinks.assertLinked(userId, String(body.userId ?? ''), {
+        idToken: typeof body.idToken === 'string' ? body.idToken : null,
+        password: typeof body.password === 'string' ? body.password : null
+      })
 
       // One account per browser session: the previous refresh family ends.
       await AuthServices.revokeToken.execute(readRefreshToken(req)).catch(() => undefined)
@@ -162,6 +167,9 @@ export class AuthController {
         idStore: typeof body.idStore === 'string' ? body.idStore : null,
         ip: req.ip ?? null
       })
+
+      // Security e-mail to the account being entered (throttled, never blocks).
+      void AuthServices.accountLinks.noticeSwitch(userId, other).catch(() => undefined)
 
       await this.respondWithSession(req, res, other, body.idStore)
     } catch (error) {
@@ -262,6 +270,8 @@ export class AuthController {
       }
 
       const result = await AuthServices.googleLogin.execute(idToken)
+      // A real login is a fresh proof for switching into this account.
+      await AuthServices.accountLinks.recordAuthentication(result.account.id)
       await this.respondWithSession(req, res, result.account, idStore, result.authVersion)
     } catch (error) {
       if (error instanceof GoogleVerificationError) {
@@ -320,6 +330,7 @@ export class AuthController {
       }
 
       const result = await AuthServices.loginUser.execute(email.trim().toLowerCase(), password)
+      if (result.user?.id) await AuthServices.accountLinks.recordAuthentication(String(result.user.id))
       await this.respondWithSession(req, res, result.user, idStore)
     } catch {
       // Same message for unknown email, wrong or never-set password.

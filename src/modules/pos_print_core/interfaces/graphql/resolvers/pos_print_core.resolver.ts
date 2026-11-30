@@ -4,6 +4,8 @@ import { EscposNetworkPrinterAdapter } from '@modules/pos_print_core/infrastruct
 import { ShoppingCartServicesTenantFactory } from '@modules/shopping/main/factories/shopping.factories'
 import { StatusOrderServicesTenantFactory } from '@modules/status_order/infrastructure/services'
 import { StoreServicesTenantFactory } from '@modules/store/main/factories/store-services.factory'
+import { loadLogoBase64, loadReceiptSettings } from '@modules/pos_print_core/infrastructure/receipt-settings.reader'
+import { receiptLineWidth } from '@modules/pos_print_core/domain/receipt-settings'
 import { GraphQLContext } from '@shared/types/context'
 import { convertTimezone } from '@shared/utils/convert-time-zone'
 
@@ -131,7 +133,16 @@ export const printResolvers = {
             pCodeRef
           }
         }
-        const successPrinted = await printer.print(sale)
+        // Owner receipt settings (paper, header, footer, logo, copies).
+        const settings = await loadReceiptSettings(idStore)
+        const logoBase64 = settings.showLogo ? await loadLogoBase64((store as any)?.Image) : null
+        const successPrinted = await printer.print(sale, {
+          width: receiptLineWidth(settings.paperSize),
+          header: settings.header,
+          footer: settings.footer,
+          logoBase64,
+          copies: settings.copies
+        })
         if (!successPrinted) {
           return {
             success: false,
@@ -141,7 +152,9 @@ export const printResolvers = {
         }
         return {
           success: true,
-          message: 'Ticket enviado a imprimir correctamente',
+          message: settings.copies > 1
+            ? `Ticket enviado a imprimir (${settings.copies} copias)`
+            : 'Ticket enviado a imprimir correctamente',
           data: null
         }
       } catch (err) {

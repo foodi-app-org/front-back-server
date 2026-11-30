@@ -17,6 +17,7 @@ export type AccessEventReason =
   | 'ROLE_CHANGED'
   | 'PERMISSIONS_CHANGED'
   | 'SESSION_REVOKED'
+  | 'OWNERSHIP_TRANSFERRED'
 
 export interface AccessEvent {
   userId: string
@@ -38,7 +39,8 @@ const MESSAGES: Record<AccessEventReason, string> = {
   ROLE_DISABLED: 'Tu rol fue desactivado y ya no tienes acceso a este comercio.',
   ROLE_CHANGED: 'Tu rol cambió. Actualizamos tus permisos.',
   PERMISSIONS_CHANGED: 'Los permisos de tu rol cambiaron.',
-  SESSION_REVOKED: 'Tu acceso temporal fue revocado.'
+  SESSION_REVOKED: 'Tu acceso temporal fue revocado.',
+  OWNERSHIP_TRANSFERRED: 'Cambió el propietario de este comercio. Actualizamos tus permisos.'
 }
 
 export interface AccessEventsPort {

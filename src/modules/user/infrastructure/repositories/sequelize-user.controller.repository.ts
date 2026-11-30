@@ -26,7 +26,9 @@ export class SequelizeUserRepository implements UserRepository {
    */
   async create(user: User): Promise<User> {
     const created = await SequelizeUserModel.schema(this.tenant).create({
-      id: uuid(),
+      // Keep the id chosen by the caller: generating another one here made
+      // the caller hold an id that does not exist (register → login failed).
+      id: user.id || uuid(),
       name: user.name,
       email: user.email,
       password: user.password,

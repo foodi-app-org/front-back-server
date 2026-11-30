@@ -14,6 +14,8 @@ import { WhatsappSessionsService } from '../../../../whatsapp_sessions/applicati
 import { getWhatsappGateway } from '../../../../whatsapp_sessions/infrastructure/gateway'
 import { EmployeesService, type InvitationSender, type InviteEmployeeInput } from '../../../application/employees.service'
 import { InvitationAcceptanceService } from '../../../application/invitation-acceptance.service'
+import { StoreOwnershipService, type TransferOwnershipInput } from '../../../application/store-ownership.service'
+import { listEmployeeActivity } from '../../../application/employee-activity'
 import {
   GenerateEmployeeAccessQRUseCase,
   GetEmployeeAccessQRStatusUseCase,
@@ -38,7 +40,8 @@ export const setInvitationEmailSender = (sender: EmailSenderPort): void => {
 const acceptance = new InvitationAcceptanceService(
   new BcryptEncrypterService(),
   () => new Date(),
-  new SequelizeUserSecurityRepository()
+  new SequelizeUserSecurityRepository(),
+  AuthCollaborators.audit
 )
 
 const toView = (type: 'QUERY' | 'MUTATION') => ([name, policy]: [string, OperationPolicy]) => ({
@@ -64,7 +67,8 @@ const service = (context: GraphQLContext): EmployeesService => {
     gateway,
     whatsapp: new WhatsappSessionsService(access, gateway),
     email: emailSender,
-    events: pubsubAccessEvents(context.pubsub)
+    events: pubsubAccessEvents(context.pubsub),
+    audit: AuthCollaborators.audit
   })
 }
 
@@ -74,8 +78,8 @@ const affected = (affectedCount: number) => ({ success: true, affectedCount })
 
 const clientIp = (context?: GraphQLContext): string => String(context?.req?.ip ?? 'unknown')
 
-const throttle = (bucket: string, key: string, limit: number, windowMinutes = 15): void => {
-  const result = authRateLimiter.consume(`${bucket}:${key}`, limit, windowMinutes * 60_000)
+const throttle = async (bucket: string, key: string, limit: number, windowMinutes = 15): Promise<void> => {
+  const result = await authRateLimiter.consume(`${bucket}:${key}`, limit, windowMinutes * 60_000)
   if (!result.allowed) {
     throw new EmployeeError('RATE_LIMITED', 'Demasiados intentos. Espera unos minutos e inténtalo de nuevo.')
   }
@@ -127,6 +131,15 @@ export const employeesResolvers = {
     myStores: async (_: unknown, __: unknown, context: GraphQLContext) =>
       await listUserStores(context.User!.id),
 
+    employeeActivity: async (
+      _: unknown,
+      args: { eId?: string | null, page?: number | null, max?: number | null },
+      context: GraphQLContext
+    ) => {
+      const access = context.access ?? requirePermission(context, 'employees', 'read')
+      return await listEmployeeActivity(access.idStore, args)
+    },
+
     myPendingInvitations: async (_: unknown, __: unknown, context: GraphQLContext) =>
       await acceptance.listForAccount(context.User?.id ?? null),
 
@@ -153,7 +166,7 @@ export const employeesResolvers = {
       await service(context).history(eId),
 
     employeeAccessPreview: async (_: unknown, { token }: { token: string }, context: GraphQLContext) => {
-      throttle('qr-preview:ip', clientIp(context), 60)
+      await throttle('qr-preview:ip', clientIp(context), 60)
       return await redemption.preview(token, globalSessionUser(context))
     },
 
@@ -176,8 +189,8 @@ export const employeesResolvers = {
       { token, claim }: { token: string, claim?: string | null },
       context: GraphQLContext
     ) => {
-      throttle('qr-challenge:ip', clientIp(context), 10)
-      throttle('qr-challenge:token', tokenKey(token), 3)
+      await throttle('qr-challenge:ip', clientIp(context), 10)
+      await throttle('qr-challenge:token', tokenKey(token), 3)
       return await redemption.startChallenge(token, claim, clientIp(context))
     },
 
@@ -186,8 +199,8 @@ export const employeesResolvers = {
       { input }: { input: { token: string, method: 'SESSION' | 'PASSWORD' | 'EMAIL_CODE', password?: string | null, claim?: string | null, code?: string | null } },
       context: GraphQLContext
     ) => {
-      throttle('qr-redeem:ip', clientIp(context), 20)
-      throttle('qr-redeem:token', tokenKey(input?.token), 8)
+      await throttle('qr-redeem:ip', clientIp(context), 20)
+      await throttle('qr-redeem:token', tokenKey(input?.token), 8)
 
       const proof = input.method === 'PASSWORD'
         ? { method: 'PASSWORD' as const, password: String(input.password ?? '') }
@@ -205,7 +218,7 @@ export const employeesResolvers = {
 
     requestPasswordSetupLink: async (_: unknown, __: unknown, context: GraphQLContext) => {
       const userId = context.User!.id
-      throttle('password-setup:user', userId, 3, 60)
+      await throttle('password-setup:user', userId, 3, 60)
       const account = await AuthCollaborators.accountRepository.findById(userId)
       if (account) {
         await AuthServices.requestPasswordReset.deliver(account.email, null, clientIp(context)).catch(() => false)
@@ -259,11 +272,35 @@ export const employeesResolvers = {
       context: GraphQLContext
     ) => {
       // Password checks behind a public mutation: throttle per IP.
-      const limit = authRateLimiter.consume(`accept:ip:${String(context?.req?.ip ?? 'unknown')}`, 20, 15 * 60_000)
+      const limit = await authRateLimiter.consume(`accept:ip:${String(context?.req?.ip ?? 'unknown')}`, 20, 15 * 60_000)
       if (!limit.allowed) {
         throw new EmployeeError('BAD_USER_INPUT', 'Demasiados intentos. Espera unos minutos e inténtalo de nuevo.')
       }
       return await acceptance.accept(token, { password, name }, context?.User?.id ?? null)
+    },
+
+    transferStoreOwnership: async (
+      _: unknown,
+      { input }: { input: TransferOwnershipInput },
+      context: GraphQLContext
+    ) => {
+      const access = context.access ?? await loadAccess(context)
+      if (!access?.isOwner) {
+        throw new EmployeeError('FORBIDDEN', 'Solo el propietario puede transferir el comercio.')
+      }
+      // It verifies the owner's password: same budget as a login.
+      await throttle('ownership:user', access.userId, 5)
+
+      return await new StoreOwnershipService({
+        access,
+        proveOwner: async (userId, proof) => {
+          const account = await AuthCollaborators.accountRepository.findById(userId)
+          if (!account) throw new Error('account not found')
+          await AuthServices.accountLinks.proveAccount(account, proof)
+        },
+        events: pubsubAccessEvents(context.pubsub),
+        audit: AuthCollaborators.audit
+      }).transfer(input)
     },
 
     acceptMyInvitation: async (

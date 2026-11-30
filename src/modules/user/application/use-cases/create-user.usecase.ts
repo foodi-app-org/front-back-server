@@ -38,8 +38,9 @@ export class CreateUserUseCase {
       new Date()
     )
 
+    // The repository keeps this id, so the returned user exists in the DB.
     await this.userRepository.create(user)
-  
+
     const token = this.tokenService.generate({
       sub: user.id,
       email: user.email,

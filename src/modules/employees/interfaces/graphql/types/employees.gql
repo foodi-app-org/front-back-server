@@ -162,6 +162,55 @@ type MyPendingInvitation {
   expiresAt: DateTime!
 }
 
+"Datos para transferir la propiedad del comercio activo."
+input TransferStoreOwnershipInput {
+  "Empleado ACTIVO (con cuenta) que será el nuevo propietario."
+  eId: ID!
+  "Rol con el que el propietario actual se queda como empleado. Vacío: queda sin acceso."
+  previousOwnerRole: ID
+  "Nombre exacto del comercio, para confirmar."
+  confirmStoreName: String!
+  "Confirmación de identidad del propietario actual: su contraseña..."
+  password: String
+  "...o un ID token de Google de su cuenta."
+  idToken: String
+}
+
+type TransferStoreOwnershipNewOwner {
+  userId: ID!
+  name: String!
+  email: String!
+}
+
+type TransferStoreOwnershipResult {
+  success: Boolean!
+  idStore: ID!
+  newOwner: TransferStoreOwnershipNewOwner!
+  previousOwnerKeepsAccess: Boolean!
+}
+
+"Una acción sobre empleados del comercio (auditoría)."
+type EmployeeActivityItem {
+  id: ID!
+  "EMPLOYEE_INVITED | EMPLOYEE_INVITATION_RESENT | EMPLOYEE_INVITATION_REVOKED | EMPLOYEE_INVITATION_ACCEPTED | EMPLOYEE_ROLE_CHANGED | EMPLOYEE_SUSPENDED | EMPLOYEE_REACTIVATED | EMPLOYEE_REMOVED | STORE_OWNERSHIP_TRANSFERRED"
+  type: String!
+  at: DateTime!
+  "Quién hizo la acción."
+  actorName: String
+  actorEmail: String
+  "A qué empleado (tal como se llamaba en ese momento)."
+  eId: ID
+  employeeName: String
+  employeeEmail: String
+  "Detalles (rol anterior/nuevo, canal, etc.)."
+  details: JSON
+}
+
+type EmployeeActivityResponse {
+  data: [EmployeeActivityItem!]!
+  total: Int!
+}
+
 type MyStore {
   idStore: ID!
   storeName: String!
@@ -179,6 +228,8 @@ type Query {
   myAccessStatus: String!
   "Invitaciones pendientes para el correo verificado de la sesión (sin necesidad del enlace)."
   myPendingInvitations: [MyPendingInvitation!]!
+  "Historial de acciones sobre empleados del comercio activo (opcional: de un empleado)."
+  employeeActivity(eId: ID, page: Int, max: Int): EmployeeActivityResponse!
   "Catálogo de vistas y acciones configurables en los roles."
   permissionCatalog: PermissionCatalog!
 
@@ -207,6 +258,8 @@ type Mutation {
   acceptEmployeeInvitation(token: String!, password: String, name: String): AcceptInvitationResponse!
   "Acepta una invitación de myPendingInvitations con la sesión actual (correo verificado)."
   acceptMyInvitation(idStore: ID!, eId: ID!): AcceptInvitationResponse!
+  "Transfiere la propiedad del comercio activo a un empleado activo (solo el propietario, reautenticado)."
+  transferStoreOwnership(input: TransferStoreOwnershipInput!): TransferStoreOwnershipResult!
 }
 
 # ---------------------------------------------------------------

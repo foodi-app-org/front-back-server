@@ -2,6 +2,7 @@ import { v4 as uuidv4 } from 'uuid'
 
 import { models } from '../../../shared/infrastructure/db/sequelize/orm/models'
 import { getTenantName } from '../../../shared/utils/tenant.utils'
+import type { SecurityAuditPort } from '../../auth/domain/ports/security-audit.port'
 import type { UserSecurityRepository } from '../../auth/domain/repositories/user-security.repository'
 import { EmployeeError } from '../domain/errors/employee.error'
 import { parseInvitationToken } from '../domain/invitation-token'
@@ -36,7 +37,9 @@ export class InvitationAcceptanceService {
     private readonly hasher: PasswordHasher,
     private readonly now: () => Date = () => new Date(),
     /** Global credential state (optional for legacy callers/tests). */
-    private readonly security?: UserSecurityRepository
+    private readonly security?: UserSecurityRepository,
+    /** Audit trail (optional for legacy callers/tests). */
+    private readonly audit?: SecurityAuditPort
   ) {}
 
   /** Only passwords the user chose prove ownership (not legacy Google hashes). */
@@ -179,7 +182,7 @@ export class InvitationAcceptanceService {
       if (invitation.channel === InvitationChannel.EMAIL) await this.security?.markEmailVerified(id, now)
     }
 
-    await this.activate({ store, tenant, invitation, employee, user, now })
+    await this.activate({ store, tenant, invitation, employee, user, now, method: 'link' })
 
     return { success: true, email, idStore: store.idStore, storeName: store.storeName }
   }
@@ -245,7 +248,7 @@ export class InvitationAcceptanceService {
     const { store, tenant, invitation, employee } = loaded
     this.assertUsable(invitation, employee)
 
-    await this.activate({ store, tenant, invitation, employee, user: account, now: this.now() })
+    await this.activate({ store, tenant, invitation, employee, user: account, now: this.now(), method: 'session' })
 
     return { success: true, email: account.email, idStore: store.idStore, storeName: store.storeName }
   }
@@ -305,6 +308,8 @@ export class InvitationAcceptanceService {
     employee: SequelizeEmployeeModel
     user: UserRow
     now: Date
+    /** link: from the invitation link; session: from /merchant without the link. */
+    method: 'link' | 'session'
   }): Promise<void> {
     const { store, tenant, invitation, employee, user, now } = input
 
@@ -330,6 +335,14 @@ export class InvitationAcceptanceService {
     await this.syncIndex(user.id, store.idStore, employee.eId)
 
     await unindexPendingInvitation(store.idStore, employee.eId)
+
+    await this.audit?.record({
+      type: 'EMPLOYEE_INVITATION_ACCEPTED',
+      userId: user.id,
+      actorId: user.id,
+      idStore: store.idStore,
+      metadata: { eId: employee.eId, employeeName: employee.name ?? user.name ?? null, employeeEmail: user.email, channel: invitation.channel, method: input.method }
+    }).catch(() => undefined)
   }
 
   /**
