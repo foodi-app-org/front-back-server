@@ -181,7 +181,9 @@ describe('RefreshTokenUseCase', () => {
     // First rotation succeeds.
     const rotated = await useCase.execute(refreshToken)
 
-    // Replaying the original (now rotated) token must be flagged as reuse.
+    // Replaying the original (now rotated) token after the grace window must
+    // be flagged as reuse.
+    repo.rows[0].revokedAt = new Date(Date.now() - 60_000)
     await expect(useCase.execute(refreshToken)).rejects.toMatchObject({ code: 'REUSED' })
 
     // Entire family revoked, including the freshly issued token.
@@ -213,6 +215,47 @@ describe('RefreshTokenUseCase', () => {
     })
 
     await expect(useCaseShort.execute(expiredRefresh)).rejects.toMatchObject({ code: 'EXPIRED' })
+  })
+
+  it('keeps the auth version across rotations (no logout after a password reset)', async () => {
+    mockAuthVersion = 2
+    try {
+      const { refreshToken } = await issueRefreshTokenForLogin({
+        refreshTokenRepository: repo, tokenService, userId: USER.id, email: USER.email, name: USER.name
+      })
+      const first = await useCase.execute(refreshToken)
+      const second = await useCase.execute(first.refreshToken)
+      const third = await useCase.execute(second.refreshToken)
+      expect(tokenService.verify<{ av?: number }>(third.accessToken).av).toBe(2)
+      expect(tokenService.verifyRefresh<{ av?: number }>(third.refreshToken).av).toBe(2)
+    } finally {
+      mockAuthVersion = 0
+    }
+  })
+
+  it('a replay inside the grace window (two tabs) gets a sibling token, not a logout', async () => {
+    const refreshToken = await login()
+    const first = await useCase.execute(refreshToken)
+    const replay = await useCase.execute(refreshToken)
+
+    // Both descendants stay usable: nobody is logged out.
+    await expect(useCase.execute(first.refreshToken)).resolves.toMatchObject({ userId: USER.id })
+    await expect(useCase.execute(replay.refreshToken)).resolves.toMatchObject({ userId: USER.id })
+  })
+
+  it('the grace window never revives a family ended by logout', async () => {
+    const refreshToken = await login()
+    await useCase.execute(refreshToken)
+    await repo.revokeFamily(repo.rows[0].familyId, 'logout')
+    await expect(useCase.execute(refreshToken)).rejects.toMatchObject({ code: 'REUSED' })
+  })
+
+  it('without grace (0 s) any replay is reuse', async () => {
+    const strict = new RefreshTokenUseCase(repo, tokenService, { reuseGraceSeconds: 0 })
+    const refreshToken = await login()
+    await strict.execute(refreshToken)
+    repo.rows[0].revokedAt = new Date(Date.now() - 1)
+    await expect(strict.execute(refreshToken)).rejects.toMatchObject({ code: 'REUSED' })
   })
 
   it('supports concurrent refresh calls (single rotation wins, others fail as reuse)', async () => {

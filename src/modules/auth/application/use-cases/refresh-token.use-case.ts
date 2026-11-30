@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 
+import { RefreshTokenEntity } from '../../domain/entities/refresh-token.entity'
 import { RefreshTokenRepository } from '../../domain/repositories/refresh-token.repository'
 import { currentAuthVersion, tokenAuthVersion } from '../../infrastructure/services/auth-version.service'
 import { JwtTokenService } from '../../infrastructure/services/jwt-token.service'
@@ -60,11 +61,45 @@ interface RefreshTokenPayload {
  * 5. Otherwise rotate: revoke current, issue new access + refresh, persist the
  *    new one in the same family (sliding), enforcing the absolute cap.
  */
+/**
+ * Seconds during which an already-rotated refresh token is still accepted
+ * (REFRESH_REUSE_GRACE_SECONDS, 0..120, default 30).
+ *
+ * Without it, two tabs refreshing at the same time — or a response lost on a
+ * flaky connection — replay a token that was just rotated, which reuse
+ * detection treated as theft: the whole family was revoked and every tab of
+ * the user was logged out. Inside the window the replay gets a sibling token
+ * of the same family instead; outside it, reuse detection applies as before.
+ */
+export const refreshReuseGraceSeconds = (env: NodeJS.ProcessEnv = process.env): number => {
+  const value = Number(env.REFRESH_REUSE_GRACE_SECONDS)
+  return Number.isFinite(value) && value >= 0 && value <= 120 ? Math.floor(value) : 30
+}
+
 export class RefreshTokenUseCase {
+  private readonly reuseGraceMs: number
+
   constructor(
     private readonly refreshTokenRepository: RefreshTokenRepository,
-    private readonly tokenService: JwtTokenService
-  ) {}
+    private readonly tokenService: JwtTokenService,
+    options: { reuseGraceSeconds?: number } = {}
+  ) {
+    this.reuseGraceMs = (options.reuseGraceSeconds ?? refreshReuseGraceSeconds()) * 1000
+  }
+
+  /**
+   * A rotated token replayed within the grace window, while the family is
+   * still alive (its replacement was not revoked by logout/reuse/etc.).
+   */
+  private async isBenignReplay(stored: RefreshTokenEntity, now: Date): Promise<boolean> {
+    if (stored.revokedReason !== 'rotated' || !stored.revokedAt) return false
+    if (now.getTime() - stored.revokedAt.getTime() > this.reuseGraceMs) return false
+    if (stored.absoluteExpiresAt.getTime() <= now.getTime()) return false
+    if (!stored.replacedByHash) return false
+    // The replacement may not be persisted yet when two refreshes race.
+    const child = await this.refreshTokenRepository.findByHash(stored.replacedByHash)
+    return !child || !child.revokedAt || child.revokedReason === 'rotated'
+  }
 
   async execute(rawToken: string | null | undefined, userAgent?: string | null): Promise<RefreshResult> {
     if (!rawToken) {
@@ -98,13 +133,15 @@ export class RefreshTokenUseCase {
 
     // 4. Reuse detection: a token that was already revoked/rotated is being
     //    presented again. This strongly suggests theft -> kill the family.
-    if (stored.isRevoked()) {
-      await this.refreshTokenRepository.revokeFamily(stored.familyId, 'reuse')
-      throw new RefreshTokenError('REUSED', 'Refresh token reuse detected')
-    }
-
     const now = new Date()
-    if (!stored.isActive(now)) {
+    let benignReplay = false
+    if (stored.isRevoked()) {
+      benignReplay = await this.isBenignReplay(stored, now)
+      if (!benignReplay) {
+        await this.refreshTokenRepository.revokeFamily(stored.familyId, 'reuse')
+        throw new RefreshTokenError('REUSED', 'Refresh token reuse detected')
+      }
+    } else if (!stored.isActive(now)) {
       await this.refreshTokenRepository.revoke(tokenHash, 'expired')
       throw new RefreshTokenError('EXPIRED', 'Refresh token expired')
     }
@@ -120,18 +157,18 @@ export class RefreshTokenUseCase {
     const familyId = stored.familyId
     const absoluteExpiresAt = stored.absoluteExpiresAt
 
-    const accessToken = this.tokenService.generate({
-      sub: userId,
-      email: String(payload.email ?? ''),
-      name: String(payload.name ?? '')
-    })
-
-    const newRefreshToken = this.tokenService.generateRefreshToken({
+    // Both tokens MUST carry the auth version: without `av` they belong to
+    // version 0, so for any user whose version was bumped (password reset,
+    // Google link…) the new access token was rejected right away and the next
+    // refresh revoked the family -> the user was logged out ~15 min after login.
+    const claims = {
       sub: userId,
       email: String(payload.email ?? ''),
       name: String(payload.name ?? ''),
-      familyId
-    })
+      av: authVersion
+    }
+    const accessToken = this.tokenService.generate(claims)
+    const newRefreshToken = this.tokenService.generateRefreshToken({ ...claims, familyId })
     const newRefreshHash = hashRefreshToken(newRefreshToken)
 
     const refreshExpiresInSeconds = this.tokenService.getRefreshExpiresInSeconds()
@@ -144,10 +181,17 @@ export class RefreshTokenUseCase {
     // Persist the new token first, then revoke the old one pointing to it.
     // Consume first and atomically: two concurrent refreshes with the same
     // token cannot both obtain descendants (the loser is treated as reuse).
-    const consumed = await this.refreshTokenRepository.consume(tokenHash, 'rotated', newRefreshHash)
-    if (!consumed) {
-      await this.refreshTokenRepository.revokeFamily(familyId, 'reuse')
-      throw new RefreshTokenError('REUSED', 'Refresh token reuse detected')
+    // A benign replay was already consumed: it only gets a sibling token.
+    if (!benignReplay) {
+      const consumed = await this.refreshTokenRepository.consume(tokenHash, 'rotated', newRefreshHash)
+      if (!consumed) {
+        // Lost a race against a concurrent refresh of the same token.
+        const current = await this.refreshTokenRepository.findByHash(tokenHash)
+        if (!current || !(await this.isBenignReplay(current, now))) {
+          await this.refreshTokenRepository.revokeFamily(familyId, 'reuse')
+          throw new RefreshTokenError('REUSED', 'Refresh token reuse detected')
+        }
+      }
     }
 
     await this.refreshTokenRepository.create({

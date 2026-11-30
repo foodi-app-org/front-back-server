@@ -33,6 +33,7 @@ export class RefreshTokenEntity {
   get absoluteExpiresAt(): Date { return this.props.absoluteExpiresAt }
   get revokedAt(): Date | null | undefined { return this.props.revokedAt }
   get revokedReason(): string | null | undefined { return this.props.revokedReason }
+  get replacedByHash(): string | null | undefined { return this.props.replacedByHash }
 
   /** A token is active when it has not been revoked and has not expired. */
   isActive(now: Date = new Date()): boolean {

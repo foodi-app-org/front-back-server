@@ -438,9 +438,17 @@ export class AuthController {
         }
       })
     } catch (error) {
+      // Infrastructure failure (DB down, timeout…): the session may still be
+      // valid. Keep the cookie and answer 503 so the client retries instead
+      // of logging the user out.
+      if (!(error instanceof RefreshTokenError)) {
+        res.status(503).json({ success: false, code: 'UNAVAILABLE', error: 'Session refresh temporarily unavailable' })
+        return
+      }
+
       clearRefreshCookie(res)
 
-      const code = error instanceof RefreshTokenError ? error.code : 'INVALID'
+      const code = error.code
       // Reuse detection is a security event; still return 401 to the client.
       res.status(401).json({
         success: false,
