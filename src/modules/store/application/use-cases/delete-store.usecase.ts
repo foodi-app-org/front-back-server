@@ -11,7 +11,11 @@ export interface DeleteStoreResult {
   idStore: string
   storesDeleted: number
   usersDeleted: number
+  /** D6: la tienda se borró; la limpieza de su schema quedó pendiente (registrada para reintento). */
+  schemaDropPending?: boolean
 }
+
+export const DELETE_STORE_ERROR_MESSAGE = 'No fue posible eliminar el comercio. Intenta de nuevo más tarde.'
 
 /**
  * Use case responsible for permanently deleting a store (tenant).
@@ -60,25 +64,29 @@ export class DeleteStoreUseCase {
         return { success: false, message: 'Solo el propietario puede eliminar el comercio.', idStore, storesDeleted: 0, usersDeleted: 0 }
       }
 
-      const { storesDeleted, usersDeleted } = await this.storeRepository.deleteStoreCompletely(idStore)
+      const { storesDeleted, usersDeleted, schemaDropPending } = await this.storeRepository.deleteStoreCompletely(idStore)
 
       this.logger.info(
-        `Deleted store ${idStore}. storesDeleted=${storesDeleted}, usersDeleted=${usersDeleted}`
+        `Deleted store ${idStore}. storesDeleted=${storesDeleted}, usersDeleted=${usersDeleted}, schemaDropPending=${Boolean(schemaDropPending)}`
       )
 
+      const message = 'Comercio eliminado. Tu cuenta sigue activa: puedes crear otro comercio o seguir en los comercios donde eres empleado.'
       return {
         success: true,
-        message: 'Comercio eliminado. Tu cuenta sigue activa: puedes crear otro comercio o seguir en los comercios donde eres empleado.',
+        // D6: la tienda ya no existe; solo falta limpiar datos internos (registrado para reintento).
+        message: schemaDropPending ? `${message} La limpieza de algunos datos internos terminará más tarde.` : message,
         idStore,
         storesDeleted,
-        usersDeleted
+        usersDeleted,
+        ...(schemaDropPending ? { schemaDropPending: true } : {})
       }
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e)
       this.logger.error(`Error deleting store ${idStore}: ${message}`)
+      // D6: el detalle interno (schemas, SQL) queda en el log; el usuario recibe un mensaje genérico.
       return {
         success: false,
-        message,
+        message: DELETE_STORE_ERROR_MESSAGE,
         idStore,
         storesDeleted: 0,
         usersDeleted: 0

@@ -1,5 +1,5 @@
 import { IProductOptionalExtraRepo } from '../../../product_optional_extra/domain/repositories/product-optional-extra.repository'
-import { ProductSubOptionalExtra, StateProductSubOptionalExtra } from '../../domain/entities/product-sub-optional-extra.entity'
+import { findDuplicateOption, ProductSubOptionalExtra, StateProductSubOptionalExtra } from '../../domain/entities/product-sub-optional-extra.entity'
 import { IProductSubOptionalExtraRepo } from '../../domain/repositories/product-optional-extra.repository'
 
 
@@ -19,15 +19,26 @@ export interface UseCaseResponse<T = any> {
 export class CreateProductSubOptionalUseCase {
   constructor(
     private readonly repo: IProductSubOptionalExtraRepo,
-    private readonly productOptionalRepo: IProductOptionalExtraRepo
+    // Se conserva en la firma por compatibilidad con el wiring existente.
+    _productOptionalRepo?: IProductOptionalExtraRepo
   ) { }
 
   async execute(input: CreateProductSubOptionalInput, idStore: string): Promise<UseCaseResponse> {
     try {
+      const name = String(input.OptionalSubProName ?? '').trim().replace(/\s+/g, ' ')
+      if (name.length < 2) {
+        return { success: false, message: 'El nombre de la opción debe tener al menos 2 caracteres.', errors: [{ message: 'too short', path: 'OptionalSubProName' }] }
+      }
+      // Una lista no puede repetir opciones (mismo nombre sin importar mayúsculas/espacios).
+      const siblings = await this.repo.getAllByExtraCode(String(input.exCodeOptionExtra ?? '')) ?? []
+      if (findDuplicateOption(siblings, name)) {
+        return { success: false, message: `«${name}» ya está en esta lista.`, errors: [{ message: 'duplicate', path: 'OptionalSubProName' }] }
+      }
+
       const entity = new ProductSubOptionalExtra({
         exCode: input.exCode ?? '',
         exCodeOptionExtra: input.exCodeOptionExtra ?? '',
-        OptionalSubProName: input.OptionalSubProName ?? '',
+        OptionalSubProName: name,
         pId: input.pId ?? '',
         idStore: idStore,
         state: StateProductSubOptionalExtra.ACTIVE,
@@ -35,19 +46,8 @@ export class CreateProductSubOptionalUseCase {
         updatedAt: new Date()
       })
 
-      // verify limit of sub optional extras for the given optional extra
-      const optionalExtra = await this.productOptionalRepo.findByCode(input.exCodeOptionExtra ?? '')
-      const getAllSubOptionals = await this.repo.getAllByExtraCode(input.exCodeOptionExtra ?? '') ?? []
-      console.log({getAllSubOptionals})
-      if (optionalExtra && optionalExtra.numbersOptionalOnly <= getAllSubOptionals.length) {
-        const message = `El extra opcional  ${optionalExtra.OptionalProName ?? ''} ya tiene el número máximo de sub extras (${optionalExtra.numbersOptionalOnly}) permitidos.`
-        return {
-          success: false,
-          message,
-          data: null
-        }
-      }
-
+      // `numbersOptionalOnly` es el máximo que el CLIENTE puede elegir, no un
+      // tope de opciones en la lista: una lista "elige 1" puede tener N opciones.
       const created = await this.repo.create(entity)
 
       return { success: true, message: 'Sub optional extra created', data: created }

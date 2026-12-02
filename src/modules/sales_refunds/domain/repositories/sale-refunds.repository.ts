@@ -8,6 +8,10 @@ export interface SoldRefundLine {
   soldQuantity: number
   grossMinor: bigint
   extras: { catalogExtraId: string; soldQuantity: number }[]
+  /** TAX-2.5: snapshot fiscal persistido de la línea (product_models_sold); null sin impuesto. */
+  tax?: { taxCode: string; rate: string; included: boolean; baseMinor: bigint; taxMinor: bigint
+    /** RT-03-07: impuesto fijo por unidad (PER_UNIT): se devuelve por unidad, no prorrateado por el neto. */
+    perUnit?: boolean } | null
 }
 export interface RefundOriginalPayment {
   id: string
@@ -25,6 +29,8 @@ export interface RefundSaleSnapshot {
   reference: string
   grossMinor: bigint
   netMinor: bigint
+  /** orders_statuses.taxEngineVersion; null = venta antigua. */
+  taxEngineVersion?: number | null
   lines: SoldRefundLine[]
   payment: RefundOriginalPayment
 }
@@ -40,11 +46,14 @@ export interface RefundWork {
   markCompleted(refundId: string, info: { paymentId: string; confirmedBy: string; confirmedAt: string; externalReference: string | null; confirmationKey: string | null; confirmationHash: string | null }): Promise<void>
   markCancelled(refundId: string, info: { cancelledBy: string; cancelledAt: string; cancelReason: string; cancelKey: string; cancelHash: string }): Promise<void>
   /** Cash movement and payment evidence inserted in SAME transaction. */
-  settleCash(refund: SaleRefund, original: RefundOriginalPayment, actorId: string): Promise<string>
+  /** physical: efectivo a entregar según la unidad del turno; por defecto el importe de la devolución. */
+  settleCash(refund: SaleRefund, original: RefundOriginalPayment, actorId: string, physical?: (unitMinor: bigint) => bigint): Promise<string>
   /** Called ONLY after operator has verified actual external settlement. */
   settleExternal(refund: SaleRefund, original: RefundOriginalPayment, actorId: string, externalReference: string): Promise<string>
   /** Refund-specific RESTOCK transaction with refund IDs in stock_history meta. */
   restoreStock(refund: SaleRefund, line: SoldRefundLine, refundItem: SaleRefundItem, previouslyReservedQty: number): Promise<void>
+  /** Moneda mínima vigente de una sesión de caja abierta del comercio. */
+  cashUnit(sessionId: string): Promise<bigint>
   loadDecision(refundId: string): Promise<{ status: RefundStatus; confirmationKey: string | null; confirmationHash: string | null; cancelKey: string | null; cancelHash: string | null } | null>
 }
 export interface SaleRefundsRepository {

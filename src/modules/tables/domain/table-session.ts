@@ -8,7 +8,8 @@
  * The table's operational status is DERIVED from the first two (single source of truth).
  */
 
-export const TABLE_SESSION_STATUSES = ['OPEN', 'PAYMENT_PENDING', 'CLOSED', 'CANCELLED'] as const
+/** MERGED: its lines were moved into another tab (mergedIntoSessionId); terminal, never has a sale. */
+export const TABLE_SESSION_STATUSES = ['OPEN', 'PAYMENT_PENDING', 'CLOSED', 'CANCELLED', 'MERGED'] as const
 export type TableSessionStatus = typeof TABLE_SESSION_STATUSES[number]
 export const ACTIVE_SESSION_STATUSES: readonly TableSessionStatus[] = ['OPEN', 'PAYMENT_PENDING']
 
@@ -23,7 +24,13 @@ export const TABLE_EVENT_TYPES = [
   'TABLE_SESSION_CLOSED',
   'TABLE_SESSION_CANCELLED',
   'TABLE_SESSION_TRANSFERRED',
+  'TABLE_SESSION_ASSIGNED',
   'TABLE_SALE_REGISTERED',
+  // Grouped tables ("unificar mesas") and moved lines ("separar").
+  'TABLE_SESSIONS_MERGED',
+  'TABLE_LINKED',
+  'TABLE_UNLINKED',
+  'TABLE_ITEMS_MOVED',
   // Table catalog (create / edit / activate / deactivate): devices reload the floor.
   'TABLE_CATALOG_CHANGED'
 ] as const
@@ -54,10 +61,14 @@ export interface TableSession {
   settledTotal: string | null
   cancelReason: string | null
   openedBy: string
+  /** Operational handler (who serves it now). Null on legacy rows: falls back to openedBy. */
+  assignedTo: string | null
   openedAt: string
   updatedAt: string
   closedBy: string | null
   closedAt: string | null
+  /** Set when this tab was merged into another one (status MERGED). */
+  mergedIntoSessionId?: string | null
 }
 
 export interface SessionExtra { exPid: string; name: string; unitPriceMinor: string; quantity: number }
@@ -80,7 +91,19 @@ export interface TableSessionItem {
   voidedBy: string | null
   voidedAt: string | null
   voidReason: string | null
+  /**
+   * Product fiscal category when the line was added (`taxCode|INCLUDED|ADDED`, see `fiscalKey`).
+   * Null on lines added before it was recorded: those are not compared.
+   */
+  taxKey?: string | null
 }
+
+/**
+ * Product fiscal category as a comparable key. A tab is charged with the category in force at
+ * the sale (TBL-1), so a change since the line was added must be reviewed (repriced) first.
+ */
+export const fiscalKey = (taxCode: unknown, priceIncludesTax: unknown): string =>
+  `${taxCode == null ? '' : String(taxCode)}|${priceIncludesTax == null ? '' : priceIncludesTax ? 'INCLUDED' : 'ADDED'}`
 
 export const isActiveSession = (status: TableSessionStatus): boolean => ACTIVE_SESSION_STATUSES.includes(status)
 
@@ -97,7 +120,9 @@ export function assertActive (session: TableSession | null | undefined): asserts
   if (!isActiveSession(session!.status)) {
     failSession('TABLE_SESSION_NOT_ACTIVE', session!.status === 'CLOSED'
       ? 'La cuenta ya fue cobrada y cerrada'
-      : 'La cuenta fue cancelada')
+      : session!.status === 'MERGED'
+        ? 'Esta cuenta se unió a otra mesa. Recarga el salón.'
+        : 'La cuenta fue cancelada')
   }
 }
 
@@ -189,4 +214,42 @@ export function sameConsumption (
   for (const [key, quantity] of session) if (sale.get(key) !== quantity) return false
 
   return true
+}
+
+
+/* ------------------------- unificar / separar -------------------------- */
+
+export const MAX_GUESTS = 99
+const NOTE_MAX = 500
+
+/**
+ * New order numbers for lines moved into a tab: each source order keeps its identity (its lines
+ * stay together) and is appended after the target's last order, in the original order.
+ */
+export function renumberOrders (nextOrderNumber: number, items: readonly Pick<TableSessionItem, 'orderNumber'>[]): {
+  orderMap: Map<number, number>
+  nextOrderNumber: number
+} {
+  const orders = [...new Set(items.map(item => item.orderNumber))].sort((a, b) => a - b)
+  const orderMap = new Map(orders.map((order, index) => [order, nextOrderNumber + index]))
+
+  return { orderMap, nextOrderNumber: nextOrderNumber + orders.length }
+}
+
+/**
+ * Header of the target tab after merging other tabs into it. The target keeps its client and
+ * handler; guests add up (capped); notes are kept, distinct; a requested bill is no longer valid
+ * (its lines changed), so the tab goes back to OPEN.
+ */
+export function mergeSessionFields (
+  target: Pick<TableSession, 'guests' | 'note' | 'status'>,
+  sources: ReadonlyArray<Pick<TableSession, 'guests' | 'note'>>
+): Pick<TableSession, 'guests' | 'note' | 'status'> {
+  const all = [target, ...sources]
+  const counted = all.map(session => session.guests).filter((guests): guests is number => guests != null)
+  const guests = counted.length === 0 ? null : Math.min(MAX_GUESTS, counted.reduce((sum, value) => sum + value, 0))
+  const notes = [...new Set(all.map(session => session.note?.trim() ?? '').filter(note => note !== ''))]
+  const note = notes.length === 0 ? null : notes.join(' · ').slice(0, NOTE_MAX)
+
+  return { guests, note, status: sources.length > 0 ? 'OPEN' : target.status }
 }

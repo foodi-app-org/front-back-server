@@ -51,6 +51,13 @@ type ProductFood {
   minStock: Int
   maxStock: Int
   vat: Float
+  # Impuestos: null → hereda el default de la tienda
+  taxCode: String
+  priceIncludesTax: Boolean
+  # R5.07: BIEN | SERVICIO (solo dato). Sin valor guardado → default por actividad (CIIU 56 → SERVICIO; otro → BIEN).
+  itemType: String
+  # Vista previa base/impuesto del ProPrice; null si la tienda no tiene impuestos activos
+  taxPreview: ProductTaxPreview
   # color: Color
   getStore: Store
   ExtProductFoodsAll: [ExtProductFood]
@@ -60,6 +67,10 @@ type ProductFood {
   getOneTags: TagsProduct
   product_availables: [AvailableProduct]
   stockStatus: ProductStockStatus
+  # Solo en productFoodsAll: unidades vendidas netas (concluidas − devueltas).
+  totalSold: Int
+  # Solo en productFoodsAll: adicionales activos (extras + opcionales).
+  extrasCount: Int
 }
 
 enum ProductStockStatus {
@@ -111,6 +122,10 @@ input InputProductFood {
   stock: Int
   ProVoltaje: String
   vat: Float
+  taxCode: String
+  priceIncludesTax: Boolean
+  # R5.07: BIEN | SERVICIO; null → default por actividad.
+  itemType: String
   ProBarCode: String
   pState: Int
   sTateLogistic: Int
@@ -152,7 +167,42 @@ type ProductFoodsResultAll {
 }
 
 # Queries
+type ProductTaxChange {
+  id: ID!
+  pId: ID!
+  "taxCode | priceIncludesTax"
+  field: String!
+  "null = heredaba de la tienda"
+  previousValue: String
+  nextValue: String
+  actorId: String
+  "CREATE | EDIT | BULK"
+  source: String!
+  createdAt: String!
+}
+
+type ProductTaxChangePage {
+  total: Int!
+  page: Int!
+  max: Int!
+  items: [ProductTaxChange!]!
+}
+
+"R4.01 (PRD-19): productos sin taxCode propio; heredan inheritedTaxCode del perfil fiscal de la tienda."
+type UnclassifiedProductsPage {
+  total: Int!
+  page: Int!
+  max: Int!
+  inheritedTaxCode: String
+  taxEnabled: Boolean!
+  products: [ProductFood!]!
+}
+
 type Query {
+  "R2.07: historial de cambios fiscales del producto (más reciente primero)."
+  productTaxChanges(pId: ID!, page: Int, max: Int): ProductTaxChangePage!
+  "R4.01: productos sin categoría fiscal propia."
+  unclassifiedProducts(page: Int, max: Int): UnclassifiedProductsPage!
   "Consulta todos los productFood"
   getProductFoods: [ProductFood]
   productFoods: [ProductFood]
@@ -178,6 +228,8 @@ type Query {
     priceMax: Float
     "Orden dinámico, formato 'CAMPO:ASC' o 'CAMPO:DESC' (ej. 'ProPrice:ASC')"
     orderBy: [String]
+    "R4.01: solo productos sin categoría fiscal propia (taxCode null)"
+    taxUnclassified: Boolean
   ): ProductFoodsResultAll
   productFoodsLogis(
     pId: ID

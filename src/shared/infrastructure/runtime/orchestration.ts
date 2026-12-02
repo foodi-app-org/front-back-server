@@ -1,0 +1,144 @@
+import { readFileSync } from 'node:fs'
+import { isIPv4 } from 'node:net'
+
+/**
+ * Contract between this backend and the process that launches it (the
+ * desktop shell). Everything is opt-in through environment variables so a
+ * standalone `npm start` keeps its previous behaviour.
+ *
+ * - PORT=0                  → the OS assigns a free port (no check-then-bind race).
+ * - POS_BIND_HOST         → listen address (the desktop shell passes 127.0.0.1).
+ * - POS_ALLOWED_ORIGINS   → extra CORS origins (comma separated), e.g. the dynamic Next.js origin.
+ * - POS_PUBLIC_ORIGIN     → origin users open (invitation links).
+ * - POS_ORCHESTRATED=1    → print one `POS_READY {json}` line on stdout once listening.
+ */
+
+export const READY_PREFIX = 'POS_READY '
+
+export interface ReadyPayload {
+  service: 'backend'
+  pid: number
+  host: string
+  port: number
+  graphqlPath: string
+  printManagerPort: number | null
+}
+
+export const isOrchestrated = (env: NodeJS.ProcessEnv = process.env): boolean =>
+  env.POS_ORCHESTRATED === '1'
+
+/** Undefined keeps Node's default (all interfaces), the historical behaviour. */
+export const bindHost = (env: NodeJS.ProcessEnv = process.env): string | undefined => {
+  const host = env.POS_BIND_HOST?.trim()
+  return host ? host : undefined
+}
+
+/** `PORT` may be 0 (OS-assigned). Invalid values fall back to the configured default. */
+export const listenPort = (fallback: number, env: NodeJS.ProcessEnv = process.env): number => {
+  const raw = env.PORT?.trim()
+  if (raw === undefined || raw === '') return fallback
+  const port = Number(raw)
+  return Number.isInteger(port) && port >= 0 && port <= 65535 ? port : fallback
+}
+
+const normalizeOrigin = (value: string): string | null => {
+  try {
+    const url = new URL(value.trim())
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return null
+    return url.origin
+  } catch {
+    return null
+  }
+}
+
+export const runtimeAllowedOrigins = (env: NodeJS.ProcessEnv = process.env): string[] =>
+  (env.POS_ALLOWED_ORIGINS ?? '')
+    .split(',')
+    .map(normalizeOrigin)
+    .filter((origin): origin is string => origin !== null)
+
+export const publicOrigin = (env: NodeJS.ProcessEnv = process.env): string | null => {
+  if (isOrchestrated(env) && env.POS_SERVICES_FILE) {
+    try {
+      const state = JSON.parse(readFileSync(env.POS_SERVICES_FILE, 'utf8'))
+      const lan = state.instance === env.POS_INSTANCE_ID ? state.services?.lan : undefined
+      if (lan?.status === 'ready' && typeof lan.host === 'string' && isIPv4(lan.host) &&
+          Number.isInteger(lan.port) && lan.port > 0 && lan.port < 65536) {
+        return `http://${lan.host}:${lan.port}`
+      }
+    } catch {
+      // Keep local links available while the registry is being created.
+    }
+  }
+  return env.POS_PUBLIC_ORIGIN ? normalizeOrigin(env.POS_PUBLIC_ORIGIN) : null
+}
+
+export const formatReadyLine = (payload: ReadyPayload): string =>
+  `${READY_PREFIX}${JSON.stringify(payload)}\n`
+
+/** Tells the launcher the effective endpoints. Only called after `listen` succeeded. */
+export const announceReady = (payload: ReadyPayload, env: NodeJS.ProcessEnv = process.env): void => {
+  if (!isOrchestrated(env)) return
+  process.stdout.write(formatReadyLine(payload))
+}
+
+export interface RuntimeHealth {
+  service: 'backend'
+  status: 'ok'
+  /** Opaque id given by the launcher; lets it recognise its own instance. */
+  instance: string | null
+}
+
+export const runtimeHealth = (env: NodeJS.ProcessEnv = process.env): RuntimeHealth => ({
+  service: 'backend',
+  status: 'ok',
+  instance: env.POS_INSTANCE_ID ?? null
+})
+
+/**
+ * The launcher keeps our stdin open; when it dies (even SIGKILL) the pipe
+ * closes and we shut down instead of lingering as an orphan.
+ */
+export const watchParent = (
+  onParentGone: () => void,
+  env: NodeJS.ProcessEnv = process.env,
+  stdin: NodeJS.ReadableStream = process.stdin
+): boolean => {
+  if (!isOrchestrated(env) || env.POS_WATCH_PARENT === '0') return false
+  let fired = false
+  const fire = (): void => {
+    if (fired) return
+    fired = true
+    onParentGone()
+  }
+  stdin.on('end', fire)
+  stdin.on('close', fire)
+  stdin.on('error', fire)
+  stdin.resume()
+  return true
+}
+
+export interface ShutdownSteps {
+  /** Synchronous, must not throw (flags, subscriptions). */
+  cleanup: () => void
+  /** Drains in-flight work (print jobs) and closes listeners; bounded by the caller. */
+  stop: () => Promise<unknown>
+  exit: () => void
+}
+
+/**
+ * Single, idempotent shutdown for signals and the parent watcher. On Windows
+ * `process.kill(pid, 'SIGTERM')` terminates without running handlers, so the
+ * watcher must call this directly instead of signalling itself.
+ */
+export const createShutdown = ({ cleanup, stop, exit }: ShutdownSteps): (() => void) => {
+  let started = false
+  return () => {
+    if (started) return
+    started = true
+    cleanup()
+    void stop()
+      .catch(() => undefined)
+      .finally(exit)
+  }
+}

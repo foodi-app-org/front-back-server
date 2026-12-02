@@ -1,3 +1,4 @@
+import { DateTime } from 'luxon'
 import { verifyPayments } from '../../payments/domain/services/payment-verification'
 import type { PaymentEvidenceBatch } from './payment-reconciliation'
 import { computePersistedSaleTotals, computeCartTotals, resolvePersistedDiscount, assertDeliveryFinancialTerms, minor, formatMinor } from 'exact-cart-totals'
@@ -11,7 +12,7 @@ export interface SaleSnapshot extends Header {
 export type AuditStatus = 'MATCHED' | 'MISMATCH' | 'UNVERIFIABLE'
 export const MAX_SALES = 2000
 export const MAX_DAYS = 31
-const DAY = 86400000
+const DEFAULT_TIMEZONE = 'America/Bogota'
 const has = (v: unknown) => v !== undefined && v !== null && v !== ''
 const signed = (n: bigint) => n < 0n ? `-${formatMinor(-n)}` : formatMinor(n)
 const read = (v: unknown): bigint | null => { try { return has(v) ? minor(v) : null } catch { return null } }
@@ -19,21 +20,30 @@ const amount = (v: bigint | null) => v === null ? null : signed(v)
 const add = (a: bigint | null,b: bigint | null) => a === null || b === null ? null : a+b
 const safeIssue = (s: string) => /^[A-Z][A-Z0-9_]*$/.test(s) ? s : s.startsWith('RECONSTRUCTION_FAILED') ? 'RECONSTRUCTION_FAILED' : s.startsWith('COURTESY_ORIGINAL_UNKNOWN') ? 'COURTESY_ORIGINAL_UNKNOWN' : 'ENGINE_WARNING'
 
-export function dateRange(from: string, to: string) {
-  function parse(v:string) { if (!/^\d{4}-\d{2}-\d{2}$/.test(v)) throw new Error('INVALID_DATE'); const d = new Date(`${v}T00:00:00.000Z`); if (!Number.isFinite(+d) || d.toISOString().slice(0,10)!==v) throw new Error('INVALID_DATE'); return +d }
-  const a=parse(from), b=parse(to); if (b<a || (b-a)/DAY+1>MAX_DAYS) throw new Error('INVALID_RANGE')
-  return {from,to,start:new Date(a+5*3600000),endExclusive:new Date(b+DAY+5*3600000),timezone:'America/Bogota'}
+/**
+ * D8: rango [from 00:00, to+1 00:00) en la zona del comercio (por defecto America/Bogota), con la
+ * utilidad de zona (Luxon) en lugar de restar 5 h a mano (otras zonas y horario de verano).
+ */
+export function dateRange(from: string, to: string, timezone: string = DEFAULT_TIMEZONE) {
+  const zone = DateTime.local().setZone(timezone).isValid ? timezone : DEFAULT_TIMEZONE
+  function parse(v:string) { if (!/^\d{4}-\d{2}-\d{2}$/.test(v)) throw new Error('INVALID_DATE'); const d = DateTime.fromISO(v, { zone }).startOf('day'); if (!d.isValid || d.toISODate()!==v) throw new Error('INVALID_DATE'); return d }
+  const a=parse(from), b=parse(to); const days=Math.round(b.diff(a,'days').days)+1; if (b<a || days>MAX_DAYS) throw new Error('INVALID_RANGE')
+  return {from,to,start:a.toUTC().toJSDate(),endExclusive:b.plus({ days: 1 }).toUTC().toJSDate(),timezone:zone}
 }
-export function bogotaDay(date:string) { const n=Date.parse(date); if (!Number.isFinite(n)) throw new Error('INVALID_SALE_DATE'); return new Date(n-5*3600000).toISOString().slice(0,10) }
+/** Día civil (YYYY-MM-DD) del instante en la zona dada (por defecto America/Bogota). */
+export function bogotaDay(date:string, timezone: string = DEFAULT_TIMEZONE) { const n=Date.parse(date); if (!Number.isFinite(n)) throw new Error('INVALID_SALE_DATE'); const d=DateTime.fromMillis(n,{ zone: timezone }); return (d.isValid ? d : DateTime.fromMillis(n,{ zone: DEFAULT_TIMEZONE })).toISODate() as string }
 
-export function inspectSale(s: SaleSnapshot) {
+export function inspectSale(s: SaleSnapshot, timezone: string = DEFAULT_TIMEZONE) {
   const issues = new Set((s.sourceIssues??[]).map(safeIssue)); const recordedGross=read(s.totalProductsPrice), recordedDiscount=read(s.discountAmount), recordedNet=read(s.netTotal)
   // Existing contract: absent delivery/tip mean zero; malformed present values do not.
   const delivery=has(s.valueDelivery)?read(s.valueDelivery):0n, tip=has(s.tip)?read(s.tip):0n
   const change=read(s.change); const recordedPayable=add(add(recordedNet,delivery),tip)
   const complete=recordedGross!==null&&recordedDiscount!==null&&recordedNet!==null&&delivery!==null&&tip!==null
   if (!complete) issues.add('HEADER_INCOMPLETE_OR_INVALID')
-  const internallyInvalid=complete && (recordedDiscount!>recordedGross!||recordedGross! - recordedDiscount! !== recordedNet)
+  // TAX-2.3: netTotal = gross − discount + taxAdded (impuesto excluido de ventas versionadas; 0 en las antiguas).
+  const recordedTaxAdded=has(s.taxAdded)?read(s.taxAdded):0n
+  if(recordedTaxAdded===null)issues.add('HEADER_INCOMPLETE_OR_INVALID')
+  const internallyInvalid=complete && recordedTaxAdded!==null && (recordedDiscount!>recordedGross!||recordedGross! - recordedDiscount! + recordedTaxAdded !== recordedNet)
   if (internallyInvalid) issues.add('HEADER_ARITHMETIC_MISMATCH')
   if (!s.lines.length) issues.add('NO_SOLD_LINES')
   let calculated: ReturnType<typeof computeCartTotals>|null=null
@@ -80,7 +90,7 @@ export function inspectSale(s: SaleSnapshot) {
   const status:AuditStatus=definite?'MISMATCH':comparisonTrusted&&!issues.size?'MATCHED':'UNVERIFIABLE'
   const delta=comparisonTrusted ? recordedPayable!-calcPayable! : null
   const paymentAudit = verifyPayments(recordedPayable,s.paymentEvidence?.payments??[],s.paymentEvidence?.movements??[])
-  return {paymentAudit,id:s.stPId,reference:s.pCodeRef,createdAt:s.createdAt,day:bogotaDay(s.createdAt),payId:s.payId,paymentName:s.paymentName??'Sin medio identificado',paymentKind:kind,status,settlement,deliveryVerified,deliveryIssues:deliveryVerified?[]:[...new Set([...deliveryIssues,...(deliveryConflict?['DELIVERY_POS_CHARGE_MISMATCH']:[]),...(deliveryIssues.length?[]:[s.deliverySnapshotIssue??(s.deliveryTerms?'DELIVERY_NOT_VERIFIED':'DELIVERY_SNAPSHOT_MISSING')])])],issues:[...issues],paymentIssues,comparisonTrusted,
+  return {paymentAudit,id:s.stPId,reference:s.pCodeRef,createdAt:s.createdAt,day:bogotaDay(s.createdAt,timezone),payId:s.payId,paymentName:s.paymentName??'Sin medio identificado',paymentKind:kind,status,settlement,deliveryVerified,deliveryIssues:deliveryVerified?[]:[...new Set([...deliveryIssues,...(deliveryConflict?['DELIVERY_POS_CHARGE_MISMATCH']:[]),...(deliveryIssues.length?[]:[s.deliverySnapshotIssue??(s.deliveryTerms?'DELIVERY_NOT_VERIFIED':'DELIVERY_SNAPSHOT_MISSING')])])],issues:[...issues],paymentIssues,comparisonTrusted,
     recorded:{gross:amount(recordedGross),discount:amount(recordedDiscount),net:amount(recordedNet),delivery:amount(delivery),tip:amount(tip),payable:amount(recordedPayable),change:amount(change)},
     calculated:calculated?{gross:amount(calcGross),discount:amount(calcDiscount),net:amount(calcNet),payable:amount(calcPayable),courtesy:calculated.exact.courtesyAmount??null,extras:calculated.exact.extraGross??null}:null,delta:amount(delta)}
 }
@@ -103,9 +113,10 @@ export function summarize(rows:readonly AuditRow[]) {
   }
   return {sales:rows.length,classifiedSales,unclassifiedSales:rows.length-classifiedSales,knownCostSales,unclassifiedRecordedCount,unclassifiedRecordedPayable:signed(unclassifiedRecorded),classifiedMerchandiseNet:signed(classifiedNet),classifiedCheckoutTotal:signed(classifiedPos),classifiedTip:signed(classifiedTip),classifiedCustomerTotal:signed(classifiedCustomer),classifiedMerchantRevenue:signed(classifiedMerchantRevenue),classifiedDeliveryRevenue:signed(classifiedDeliveryRevenue),classifiedThirdPartyPayable:signed(classifiedThirdPartyPayable),classifiedExternalCharge:signed(classifiedExternalCharge),classifiedMerchantCost:signed(classifiedMerchantCost),matched,mismatch,unverifiable,paymentWarnings,recordedCount,headerCount,compared,recordedPayable:signed(recorded),recordedGross:signed(recordedGross),recordedDiscount:signed(recordedDiscount),recordedNet:signed(recordedNet),recordedDelivery:signed(recordedDelivery),recordedTip:signed(recordedTip),comparedRecorded:signed(comparedRecorded),expected:signed(expected),delta:signed(comparedRecorded-expected),absoluteDelta:signed(absolute),overRecorded:signed(positive),underRecorded:signed(negative)}
 }
-export function makeReport(sales:readonly SaleSnapshot[],range:{from:string;to:string},channel:number) {
+export function makeReport(sales:readonly SaleSnapshot[],range:{from:string;to:string;timezone?:string},channel:number) {
+  const timezone=range.timezone??DEFAULT_TIMEZONE
   if(sales.length>MAX_SALES)throw new Error('REPORT_LIMIT')
   const ids=new Set<string>(),refs=new Set<string>();for(const s of sales){if(ids.has(s.stPId)||refs.has(s.pCodeRef))throw new Error('DUPLICATE_SALE');ids.add(s.stPId);refs.add(s.pCodeRef)}
-  const rows=sales.map(inspectSale); const group=(key:(r:AuditRow)=>string,label:(r:AuditRow)=>string)=>{const m=new Map<string,AuditRow[]>();for(const row of rows){const k=key(row);const list=m.get(k)??[];list.push(row);m.set(k,list)}return [...m.entries()].map(([key,list])=>({key,label:label(list[0]),...summarize(list)})).sort((a,b)=>a.key.localeCompare(b.key))}
-  return {from:range.from,to:range.to,timezone:'America/Bogota',channel,currency:'COP',scope:'CONCLUIDA',generatedAt:new Date().toISOString(),summary:summarize(rows),byPayment:group(r=>r.payId??'__unknown__',r=>r.paymentName),byDay:group(r=>r.day,r=>r.day),byDelivery:group(r=>r.deliveryVerified&&r.settlement?.mode?r.settlement.mode:"UNKNOWN",r=>r.deliveryVerified&&r.settlement?.mode?r.settlement.mode:"UNKNOWN"),rows}
+  const rows=sales.map(s=>inspectSale(s,timezone)); const group=(key:(r:AuditRow)=>string,label:(r:AuditRow)=>string)=>{const m=new Map<string,AuditRow[]>();for(const row of rows){const k=key(row);const list=m.get(k)??[];list.push(row);m.set(k,list)}return [...m.entries()].map(([key,list])=>({key,label:label(list[0]),...summarize(list)})).sort((a,b)=>a.key.localeCompare(b.key))}
+  return {from:range.from,to:range.to,timezone,channel,currency:'COP',scope:'CONCLUIDA',generatedAt:new Date().toISOString(),summary:summarize(rows),byPayment:group(r=>r.payId??'__unknown__',r=>r.paymentName),byDay:group(r=>r.day,r=>r.day),byDelivery:group(r=>r.deliveryVerified&&r.settlement?.mode?r.settlement.mode:"UNKNOWN",r=>r.deliveryVerified&&r.settlement?.mode?r.settlement.mode:"UNKNOWN"),rows}
 }

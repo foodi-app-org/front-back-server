@@ -1,0 +1,62 @@
+"Venta del POS guardada en espera para retomarla después (no es una venta)."
+type PendingSale {
+  id: ID!
+  ticket: String!
+  "PENDING | IN_PROGRESS | COMPLETED | CANCELLED"
+  status: String!
+  reference: String
+  customerName: String
+  customerPhone: String
+  customerDocument: String
+  itemCount: Int!
+  total: String!
+  "Carrito serializado (JSON) que restaura el POS."
+  snapshot: String!
+  version: Int!
+  createdBy: String!
+  claimedBy: String
+  "true si la orden está en curso por otro usuario."
+  lockedByOther: Boolean!
+  saleReference: String
+  createdAt: DateTime!
+  updatedAt: DateTime!
+  completedAt: DateTime
+}
+
+input PendingSaleInput {
+  id: ID!
+  ticket: String!
+  reference: String
+  customerName: String
+  customerPhone: String
+  customerDocument: String
+  itemsSummary: String
+  itemCount: Int!
+  total: String!
+  snapshot: String!
+  "Versión que el cliente editó: si la orden cambió en otro dispositivo, se rechaza (CONFLICT)."
+  expectedVersion: Int
+}
+
+type PendingSaleResult {
+  success: Boolean!
+  message: String!
+  code: String
+  pendingSale: PendingSale
+}
+
+extend type Query {
+  "Órdenes en espera del comercio (por defecto PENDING e IN_PROGRESS)."
+  pendingSales(statuses: [String!], search: String, limit: Int): [PendingSale!]!
+}
+
+extend type Mutation {
+  "Guarda o actualiza (por id) una venta en espera. Idempotente."
+  savePendingSale(input: PendingSaleInput!): PendingSaleResult!
+  "Retoma la orden para este usuario (atómico: evita que dos cajeros la tomen)."
+  claimPendingSale(id: ID!): PendingSaleResult!
+  "Cancela (CANCELLED) o libera (PENDING) una orden."
+  setPendingSaleStatus(id: ID!, status: String!): PendingSaleResult!
+  setPendingSaleReference(id: ID!, reference: String): PendingSaleResult!
+  deletePendingSale(id: ID!): PendingSaleResult!
+}

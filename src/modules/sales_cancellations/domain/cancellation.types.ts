@@ -24,6 +24,8 @@ export interface CancelSaleInput {
   cashSessionId?: string | null
   /** Optional disposition per remaining sold line; must cover ALL remaining lines. */
   lineDispositions?: Array<{ shoppingCartId: string; disposition: CancellationDisposition }> | null
+  /** Efectivo cotizado que vio el cajero; la devolución se rechaza si cambió. */
+  expectedCashMinor?: string | null
 }
 export interface CompleteExternalCancellationInput {
   refundId: string
@@ -110,6 +112,8 @@ export interface CancellationCashProof {
   paymentStatus: string | null
   paymentDirection: string | null
   paymentAmountMinor: string | null
+  /** Efectivo entregado (difiere del importe al revertir un cobro redondeado). */
+  paymentSettlementMinor?: string | null
   movementId: string | null
   movementType: string | null
   movementDirection: string | null

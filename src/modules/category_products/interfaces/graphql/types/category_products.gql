@@ -5,6 +5,9 @@ type catProducts {
   pName: String
   ProDescription: String
   ProImage: String
+  # R5.01/R5.02: impuesto por defecto y unidad de negocio (actividad CIIU); null = hereda.
+  taxCode: String
+  eaId: ID
   pState: Int
   createdAt: DateTime
   updatedAt: DateTime
@@ -17,6 +20,8 @@ type catProductsWithProduct {
   totalCount: Int
   ProDescription: String
   ProImage: String
+  taxCode: String
+  eaId: ID
   pState: Int
   createdAt: DateTime
   updatedAt: DateTime
@@ -41,7 +46,23 @@ input InputCatProducts {
 
 input ILineItemsIds { idProduct: ID }
 input LineItemsIdPro { setData: [ILineItemsIds] idCat: ID }
-type ResponseCategoryProduct { success: Boolean message: String errors: [errors] }
+type ResponseCategoryProduct { success: Boolean message: String errors: [errors] data: catProducts }
+
+input SetImageCategoryProductInput {
+  carProId: ID!
+  image: Upload!
+}
+
+type CategoryProductImage {
+  carProId: ID!
+  ProImage: String!
+}
+
+type ResponseCategoryProductImage {
+  success: Boolean!
+  message: String!
+  data: CategoryProductImage
+}
 
 # Use unique names to avoid duplicate types defined by the product module.
 type CategoryPaginationMeta {

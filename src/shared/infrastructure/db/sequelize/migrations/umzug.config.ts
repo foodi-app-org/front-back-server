@@ -1,9 +1,7 @@
 import { register } from 'ts-node'
 
 
-register({
-  transpileOnly: true,
-})
+if (__filename.endsWith('.ts')) register({ transpileOnly: true })
 
 import glob from 'fast-glob'
 import path from 'path'
@@ -30,6 +28,18 @@ export enum MigrationType {
 }
 
 /**
+ * Orden de ejecución: por basename (el timestamp `YYYYMMDDhhmmss-…` del nombre) y, a igual nombre, por ruta.
+ * `fast-glob` devuelve el orden de `readdir`, que en ext4 es por hash: sin ordenar, "165000 antes que 170000"
+ * dependería del sistema de archivos. No cambia nada en tenants existentes: Umzug ya registra por nombre lo
+ * aplicado y solo corre lo pendiente (ahora en orden).
+ */
+export const sortMigrationPaths = (paths: readonly string[]): string[] =>
+  [...paths].sort((a, b) => {
+    const byName = path.basename(a).localeCompare(path.basename(b), 'en')
+    return byName !== 0 ? byName : a.localeCompare(b, 'en')
+  })
+
+/**
  * Get migration paths for all modules by type (ddl or dml).
  *
  * @param type - Migration type: 'ddl' | 'dml' | 'public'
@@ -37,8 +47,9 @@ export enum MigrationType {
  */
 export const getMigrationPaths = async (type: MigrationType): Promise<string[]> => {
   const normalize = (p: string) => p.replace(/\\/g, '/')
+  const extension = path.extname(__filename)
   const resolvePattern = (segment: string) =>
-    path.resolve(__dirname, `../../../../../modules/**/infrastructure/db/sequelize/migrations/${segment}/*.ts`)
+    path.resolve(__dirname, `../../../../../modules/**/infrastructure/db/sequelize/migrations/${segment}/*${extension}`)
 
   // Test/spec files pueden convivir junto a las migraciones (ej. una prueba de
   // integración del índice que instala una migración). NO son migraciones: si
@@ -46,8 +57,8 @@ export const getMigrationPaths = async (type: MigrationType): Promise<string[]> 
   // que depende de globales de Jest (`describe`/`it`), lanzando
   // "describe is not defined" al correr las migraciones del tenant. Los
   // excluimos en el origen para que el runner solo vea migraciones reales.
-  const ignore = ['**/*.test.ts', '**/*.spec.ts', '**/*.d.ts']
-  const globMigrations = (pattern: string) => glob(pattern, { ignore })
+  const ignore = ['**/*.test.*', '**/*.spec.*', '**/*.d.ts']
+  const globMigrations = async (pattern: string) => sortMigrationPaths(await glob(pattern, { ignore }))
 
   if (type === MigrationType.All) {
     // concat DDL + DML
@@ -65,6 +76,7 @@ export const getMigrationPaths = async (type: MigrationType): Promise<string[]> 
       resolvePattern(`${MigrationType.PUBLIC}/${MigrationType.DML}`),
     ].map(normalize)
 
+    // Cada pase ordenado por timestamp; public/ddl siempre antes que public/dml.
     const results = await Promise.all(patterns.map(p => globMigrations(p)))
     return results.flat()
   }
@@ -126,9 +138,13 @@ export const createUmzugMigrator = async (
 
   return new Umzug<QueryInterface>({
     migrations: migrationFiles.map(file => {
-      const migration = require(file)
+      // Compiled migrations are included by pkg's build/**/*.js script glob.
+      const migration = (require as (id: string, pkgHint: string) => {
+        up: (context: QueryInterface, schema: string) => Promise<void>
+        down: (context: QueryInterface, schema: string) => Promise<void>
+      })(file, 'must-exclude')
       return {
-        name: path.basename(file, '.ts'),
+        name: path.basename(file, path.extname(file)),
         up: async ({ context }: { context: QueryInterface }) =>
           migration.up(context, schemaName),
         down: async ({ context }: { context: QueryInterface }) =>

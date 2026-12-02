@@ -2,6 +2,7 @@ import {
   DocumentType,
   PersonType,
   StoreLegalInput,
+  StoreLegalProfileUpdateInput,
   TaxRegime
 } from '../entities/store-legal-profile.entity'
 
@@ -80,6 +81,9 @@ export const validateStoreLegalInput = (input: StoreLegalInput | null | undefine
 
   if (!isOneOf(TaxRegime, input.taxRegime)) {
     errors.push('Régimen tributario inválido')
+  } else if (input.personType === PersonType.JURIDICA && input.taxRegime === TaxRegime.NO_RESPONSABLE_IVA) {
+    // ONB-14: la no responsabilidad de IVA es solo para personas naturales (art. 437 par. 3 ET).
+    errors.push('Una persona jurídica no puede ser no responsable de IVA')
   }
 
   const primary = String(input.primaryActivity ?? '').trim()
@@ -109,3 +113,33 @@ export const activityCodesOf = (input: StoreLegalInput): string[] => [
   String(input.primaryActivity).trim(),
   ...(input.secondaryActivities ?? []).map(c => String(c).trim()).filter(Boolean)
 ]
+
+/** Tolerancia de reloj para `effectiveFrom` "ahora" enviado por el cliente. */
+export const EFFECTIVE_FROM_CLOCK_SKEW_MS = 5 * 60 * 1000
+
+/**
+ * R4.02/R4.04: valida el cambio del perfil fiscal. `effectiveFrom` futuro = cambio programado;
+ * pasado se rechaza (las ventas emitidas conservan su snapshot y no se reprocesan).
+ * @returns errores y la vigencia normalizada (ahora si no se envía).
+ */
+export const validateLegalProfileUpdate = (
+  input: Partial<StoreLegalProfileUpdateInput> | null | undefined,
+  now: Date
+): { errors: string[], effectiveFrom: Date } => {
+  const errors: string[] = []
+  if (!input) return { errors: ['Datos del perfil requeridos'], effectiveFrom: now }
+  if (!(Object.values(TaxRegime) as string[]).includes(String(input.taxRegime))) errors.push('Régimen tributario no válido')
+  if (typeof input.isFranchise !== 'boolean') errors.push('Indica si el comercio opera como franquicia')
+  const reason = String(input.reason ?? '').trim()
+  if (!reason) errors.push('El motivo del cambio es obligatorio')
+  if (reason.length > 255) errors.push('El motivo no puede superar 255 caracteres')
+  if (String(input.tradeName ?? '').trim().length > 150) errors.push('El nombre comercial no puede superar 150 caracteres')
+  let effectiveFrom = now
+  if (input.effectiveFrom) {
+    const parsed = new Date(input.effectiveFrom)
+    if (Number.isNaN(parsed.getTime())) errors.push('Fecha de vigencia no válida')
+    else if (parsed.getTime() < now.getTime() - EFFECTIVE_FROM_CLOCK_SKEW_MS) errors.push('La vigencia no puede ser retroactiva')
+    else effectiveFrom = parsed.getTime() < now.getTime() ? now : parsed
+  }
+  return { errors, effectiveFrom }
+}

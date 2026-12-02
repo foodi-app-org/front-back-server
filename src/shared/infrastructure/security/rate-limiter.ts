@@ -12,6 +12,10 @@ export interface RateLimitStore {
    * attempts inside the window BEFORE this one, oldest first.
    */
   hit (key: string, limit: number, windowMs: number, now: number): Promise<number[]>
+  /** Timestamps inside the window, oldest first, without recording anything. */
+  recent (key: string, windowMs: number, now: number): Promise<number[]>
+  /** Forgets every attempt of these keys. */
+  clear (keys: string[]): Promise<void>
 }
 
 /** Per-process store (tests, and fallback when the database is unavailable). */
@@ -31,6 +35,14 @@ export class MemoryRateLimitStore implements RateLimitStore {
 
   reset (): void {
     this.hits.clear()
+  }
+
+  async recent (key: string, windowMs: number, now: number): Promise<number[]> {
+    return (this.hits.get(key) ?? []).filter(at => now - at < windowMs)
+  }
+
+  async clear (keys: string[]): Promise<void> {
+    for (const key of keys) this.hits.delete(key)
   }
 
   private prune (windowMs: number, now: number): void {
@@ -78,6 +90,30 @@ export class DatabaseRateLimitStore implements RateLimitStore {
     }
     return recent
   }
+
+  async recent (key: string, windowMs: number, now: number): Promise<number[]> {
+    /* eslint-disable @typescript-eslint/no-require-imports */
+    const { SequelizeRateLimitHitModel } = require('../../../modules/auth/infrastructure/db/sequelize/models/sequelize-rate-limit-hit.model')
+    const { Op } = require('sequelize')
+    /* eslint-enable @typescript-eslint/no-require-imports */
+    const rows = await SequelizeRateLimitHitModel.schema('public').findAll({
+      attributes: ['at'],
+      where: { key: createHash('sha256').update(key).digest('hex'), at: { [Op.gt]: new Date(now - windowMs) } },
+      order: [['at', 'ASC']],
+      raw: true
+    }) as Array<{ at: Date | string }>
+    return rows.map(row => new Date(row.at).getTime())
+  }
+
+  async clear (keys: string[]): Promise<void> {
+    if (keys.length === 0) return
+    /* eslint-disable @typescript-eslint/no-require-imports */
+    const { SequelizeRateLimitHitModel } = require('../../../modules/auth/infrastructure/db/sequelize/models/sequelize-rate-limit-hit.model')
+    /* eslint-enable @typescript-eslint/no-require-imports */
+    await SequelizeRateLimitHitModel.schema('public').destroy({
+      where: { key: keys.map(key => createHash('sha256').update(key).digest('hex')) }
+    })
+  }
 }
 
 /**
@@ -96,7 +132,7 @@ export class RateLimiter {
   ) {}
 
   /** Records a hit; `allowed: false` when `limit` was already reached in the window. */
-  async consume (key: string, limit: number, windowMs: number): Promise<{ allowed: boolean, retryAfterSeconds: number }> {
+  async consume (key: string, limit: number, windowMs: number): Promise<{ allowed: boolean, retryAfterSeconds: number, remaining: number }> {
     const now = this.now()
     let recent: number[]
     try {
@@ -106,9 +142,26 @@ export class RateLimiter {
     }
 
     if (recent.length >= limit) {
-      return { allowed: false, retryAfterSeconds: Math.max(1, Math.ceil((recent[0] + windowMs - now) / 1000)) }
+      return { allowed: false, retryAfterSeconds: Math.max(1, Math.ceil((recent[0] + windowMs - now) / 1000)), remaining: 0 }
     }
-    return { allowed: true, retryAfterSeconds: 0 }
+    // `recent` excludes the hit just recorded.
+    return { allowed: true, retryAfterSeconds: 0, remaining: Math.max(0, limit - recent.length - 1) }
+  }
+
+  /** Whether `key` is at its limit now, and for how long (records nothing). */
+  async peek (key: string, limit: number, windowMs: number): Promise<{ blocked: boolean, retryAfterSeconds: number }> {
+    const now = this.now()
+    const recent = await this.store.recent(key, windowMs, now).catch(async () => await this.fallback.recent(key, windowMs, now))
+    if (recent.length < limit) return { blocked: false, retryAfterSeconds: 0 }
+    // A slot frees when the (length - limit + 1)-th oldest attempt leaves the window.
+    const freeing = recent[recent.length - limit]
+    return { blocked: true, retryAfterSeconds: Math.max(1, Math.ceil((freeing + windowMs - now) / 1000)) }
+  }
+
+  /** Forgets the attempts of these keys in both stores. */
+  async clear (keys: string[]): Promise<void> {
+    await this.fallback.clear(keys)
+    await this.store.clear(keys)
   }
 
   /** Clears the in-memory stores (tests). */
@@ -164,9 +217,17 @@ export const rateLimit = (rules: RateRule[], limiter: RateLimiter = authRateLimi
       const result = await limiter.consume(`${rule.name}:${key}`, rule.limit, rule.windowMs)
       if (!result.allowed) {
         res.setHeader('Retry-After', String(result.retryAfterSeconds))
-        res.status(429).json({ success: false, error: 'Demasiados intentos. Espera unos minutos e inténtalo de nuevo.' })
+        res.status(429).json({
+          success: false,
+          error: 'Demasiados intentos. Espera unos minutos e inténtalo de nuevo.',
+          // Which bucket ("login:email", "login:ip"…) and for how long: the client explains it.
+          limit: rule.name,
+          retryAfterSeconds: result.retryAfterSeconds
+        })
         return
       }
+      // Attempts left per bucket after this one, for handlers that report it.
+      if (res.locals) res.locals.rateRemaining = { ...(res.locals.rateRemaining ?? {}), [rule.name]: result.remaining }
     }
     next()
   }

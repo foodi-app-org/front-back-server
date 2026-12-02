@@ -4,6 +4,8 @@ type ExtProductFood {
 	exPid: ID
 	exState: Int
 	extraName: String
+	"Nombre del archivo de imagen del complemento (servido por /api/images)"
+	extraImage: String
 	extraPrice: Float
 	manageStock: Boolean
 	stock: Int
@@ -24,6 +26,7 @@ type ExtProductFoodOptional {
 	code: String
 	required: Int
 	numbersOptionalOnly: Int
+	numbersOptionalMin: Int
 	createdAt: DateTime
 	updatedAt: DateTime
 	ExtProductFoodsSubOptionalAll: [ExtProductFoodSubOptional]
@@ -65,6 +68,7 @@ input InputExtProductFoodOptional {
 	state: Int
 	required: Int
 	numbersOptionalOnly: Int
+	numbersOptionalMin: Int
 }
 # Inputs
 input InputExtProductFood {
@@ -92,6 +96,7 @@ input EditExtProductFoodOptionalInput {
 	code: String
 	required: Int
 	numbersOptionalOnly: Int
+	numbersOptionalMin: Int
 	updatedAt: DateTime
 	ExtProductFoodsSubOptionalAll: [EditExtProductFoodSubOptionalInput]
 }

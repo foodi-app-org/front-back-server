@@ -24,6 +24,8 @@ export interface SaleRefund {
   cancelReason: string | null
   cancelledBy: string | null
   cancelledAt: string | null
+  /** TAX-2.5: versión fiscal de la venta devuelta; ausente/null = venta antigua (regla contable anterior). */
+  taxEngineVersion?: number | null
 }
 export interface SaleRefundItem {
   id: string
@@ -33,6 +35,11 @@ export interface SaleRefundItem {
   quantity: number
   amountMinor: string
   disposition: RefundDisposition
+  /** TAX-2.5 (solo ventas con versión fiscal): reparto de amountMinor = taxBaseMinor + taxAmountMinor. */
+  taxCode?: string | null
+  taxRate?: string | null
+  taxBaseMinor?: string | null
+  taxAmountMinor?: string | null
 }
 export interface RefundLineRequest {
   shoppingCartId: string
@@ -47,6 +54,8 @@ export interface RequestSaleRefundInput {
   cashSessionId?: string | null
   reason: string
   idempotencyKey: string
+  /** Efectivo cotizado que vio el cajero; si el servidor calcula otro, se rechaza. */
+  expectedCashMinor?: string | null
 }
 export interface ConfirmExternalSaleRefundInput {
   refundId: string

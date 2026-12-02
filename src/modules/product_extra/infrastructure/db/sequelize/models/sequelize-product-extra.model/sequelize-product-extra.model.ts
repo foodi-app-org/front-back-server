@@ -30,6 +30,8 @@ export interface IProductExtraAttributes {
   pId?: string
   idStore: string
   extraName: string
+  /** File name of the extra's image inside PATH_EXTERNAL_OS (null = no image). */
+  extraImage?: string | null
   exState?: StateProductExtra
   required?: number
   pCodeRef?: string
@@ -58,6 +60,7 @@ export class SequelizeProductExtra
   declare pId: string
   declare idStore: string
   declare extraName: string
+  declare extraImage?: string | null
   declare exState: StateProductExtra
   declare required: number
   declare manageStock?: boolean
@@ -98,6 +101,10 @@ export const columnsProductExtra = {
   extraName: {
     type: STRING,
     allowNull: false
+  },
+  extraImage: {
+    type: STRING,
+    allowNull: true
   },
   required: {
     type: INTEGER,

@@ -42,6 +42,8 @@ type DashboardRange {
 type DashboardSummary {
   "Ingreso neto: ventas concluidas menos devoluciones confirmadas en el periodo."
   revenue: DashboardKpiMetric!
+  "Ingreso sin impuestos (ACC-1): ingreso neto (mercancía) menos el impuesto recaudado sobre la mercancía (incluido y excluido) neto de devoluciones. El impuesto del domicilio no se resta: el neto no incluye el domicilio."
+  revenueExcludingTax: DashboardKpiMetric!
   "Ventas concluidas antes de devoluciones."
   grossRevenue: DashboardKpiMetric!
   "Devoluciones completadas de ventas concluidas, por fecha de confirmación."

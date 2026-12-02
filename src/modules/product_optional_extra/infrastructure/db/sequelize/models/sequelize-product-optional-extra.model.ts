@@ -34,7 +34,10 @@ export interface IProductOptionalExtraAttributes {
   code?: string
   pCodeRef?: string // New field for sold model
   originalExtraId?: string // New field for sold model
+  /** Máximo de opciones que el cliente puede elegir en la lista. */
   numbersOptionalOnly?: number
+  /** Mínimo de opciones a elegir (0 = opcional; >= 1 = obligatorio). */
+  numbersOptionalMin?: number
   state?: StateProductOptionalExtra
   required?: number
   createdAt?: Date
@@ -46,7 +49,7 @@ export interface IProductOptionalExtraAttributes {
  */
 export type IProductOptionalExtraCreationAttributes = Optional<
   IProductOptionalExtraAttributes,
-  'opExPid' | 'createdAt' | 'updatedAt' | 'state' | 'required'
+  'opExPid' | 'createdAt' | 'updatedAt' | 'state' | 'required' | 'numbersOptionalMin'
 >
 
 /**
@@ -63,6 +66,7 @@ export class SequelizeProductOptionalExtra
   declare originalExtraId?: string // New field for sold model
   declare pCodeRef?: string // New field for sold model
   declare numbersOptionalOnly: number
+  declare numbersOptionalMin: number
   declare state: StateProductOptionalExtra
   declare required: number
   declare createdAt?: Date
@@ -104,6 +108,11 @@ export const columnsProductOptionalExtra = {
   numbersOptionalOnly: {
     type: INTEGER,
     allowNull: true
+  },
+  numbersOptionalMin: {
+    type: INTEGER,
+    allowNull: false,
+    defaultValue: 0
   },
   state: {
     type: INTEGER,

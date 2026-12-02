@@ -95,7 +95,10 @@ export async function up (qi: QueryInterface, schemaName: string): Promise<void>
         addedAt: { type: DataTypes.DATE, allowNull: false },
         voidedBy: { type: DataTypes.STRING(100), allowNull: true },
         voidedAt: { type: DataTypes.DATE, allowNull: true },
-        voidReason: { type: DataTypes.STRING(500), allowNull: true }
+        voidReason: { type: DataTypes.STRING(500), allowNull: true },
+        // TBL-2 (also added by 20261201090000 to tenants created before it): declared here so a new
+        // tenant gets it whatever order the glob yields the two migrations in.
+        taxKey: { type: DataTypes.STRING(64), allowNull: true }
       }, { transaction })
       await qi.addIndex(items, ['sessionId', 'status'], { name: `${ix}_items`, transaction })
     }

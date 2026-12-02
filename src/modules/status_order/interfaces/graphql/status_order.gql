@@ -43,6 +43,7 @@ type SaleCalculatedExact {
   subtotal: String!
   productGross: String!
   extraGross: String!
+  """Impuesto sumado encima del precio (con snapshot fiscal = taxAdded). No incluye el impuesto incluido."""
   totalVat: String!
   totalDiscounts: String!
   grandTotal: String!
@@ -67,8 +68,46 @@ type SaleCalculatedExtra {
   net: Float!
 }
 
+"""TAX-2.3: impuesto de una línea vendida (snapshot persistido o recalculado desde él, nunca del catálogo)."""
+type SaleLineTax {
+  """Código EFECTIVO resuelto al vender (IVA_19, INC_8…)."""
+  code: String!
+  """PERCENT | PER_UNIT"""
+  kind: String!
+  rate: Float!
+  base: Float!
+  amount: Float!
+  """true: el impuesto estaba incluido en el precio; false: se cobró encima."""
+  included: Boolean!
+}
+
+"""TAX-2.3: desglose fiscal persistido por tarifa (tabla sale_tax_lines)."""
+type SaleTaxLine {
+  taxCode: String!
+  taxKind: String!
+  rate: Float!
+  base: Float!
+  tax: Float!
+  lineCount: Int!
+}
+
+type SaleTaxExact {
+  includedTotal: String!
+  addedTotal: String!
+}
+
+"""TAX-2.3: totales fiscales persistidos de la venta (null en ventas sin taxEngineVersion)."""
+type SaleTaxTotals {
+  engineVersion: Int!
+  includedTotal: Float!
+  """Impuesto excluido cobrado encima: ya forma parte de netTotal y payableTotal."""
+  addedTotal: Float!
+  exact: SaleTaxExact!
+}
+
 type SaleCalculatedLine {
   id: ID!
+  tax: SaleLineTax
   unitPrice: Float!
   quantity: Float!
   extrasTotal: Float!
@@ -91,6 +130,7 @@ type SaleCalculatedLine {
 type SaleCalculatedTotals {
   subtotal: Float!
   totalExtras: Float!
+  """Impuesto sumado encima del precio (con snapshot fiscal = taxAdded). No incluye el impuesto incluido."""
   totalVat: Float!
   totalDiscounts: Float!
   grandTotal: Float!
@@ -134,6 +174,7 @@ type SaleFinancials {
   exact: SaleFinancialExact!
   calculated: SaleCalculatedTotals
   summary: [SaleSummaryRow!]!
+  tax: SaleTaxTotals
 }
 
 # Stores
@@ -163,9 +204,20 @@ type StoreOrders {
   discountType: String
   discountValue: Int
   discountAmount: Float
+  """Neto de mercancía. En ventas con taxEngineVersion incluye el impuesto excluido (taxAddedTotal)."""
   netTotal: Float
   valueDelivery: Float
   tip: Float
+  """TAX-2.3: versión de la regla fiscal; null = venta sin snapshot fiscal (verificación antigua)."""
+  taxEngineVersion: Int
+  """Impuesto contenido en los precios (no cambia el total)."""
+  taxIncludedTotal: Float
+  """Impuesto excluido cobrado encima (incluido en netTotal)."""
+  taxAddedTotal: Float
+  """H5: impuesto contenido en el domicilio propio (ya está en el desglose por tarifa; no en taxIncludedTotal)."""
+  taxDeliveryTotal: Float
+  """Desglose persistido por tarifa. Solo se resuelve en la consulta de una venta (getOneSalesStore); null en listados."""
+  taxSummary: [SaleTaxLine!]
   unidProducts: Int
   createdAt: DateTime
   updatedAt: DateTime
@@ -183,6 +235,21 @@ type StoreOrders {
   statusOrder: OrderStatusType
   paymentMethod: PaymentMethod
   financials: SaleFinancials
+  """Redondeo de efectivo del cobro. La venta no cambia: la diferencia va a la cuenta 5395. Null si no hubo cobro en efectivo."""
+  cashRounding: SaleCashRounding
+}
+"""Redondeo de efectivo de una venta (montos en unidades menores)."""
+type SaleCashRounding {
+  "true si se cobró en efectivo menos que el total de la venta."
+  applied: Boolean!
+  "Total de la venta (no cambia con el redondeo)."
+  saleTotalMinor: String!
+  "Efectivo que entró a la caja."
+  collectedMinor: String!
+  "collected - total: 0 o negativo."
+  roundingMinor: String!
+  "Explicación para mostrar; null si no hubo redondeo."
+  message: String
 }
 type OrderPapu {
   id: String

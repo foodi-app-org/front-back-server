@@ -62,6 +62,24 @@ export class UpdateProductOptionalUseCase {
                 : Boolean(existing.manageStock)
             const targetStock = input.stock !== undefined ? Number(input.stock) : undefined
 
+            // Editing can only RAISE the stock (an inventory entry recorded in the
+            // kardex). Lowering it here would bypass sales/adjustments, the stock
+            // history and accounting, so it is rejected instead of silently ignored.
+            // Also when stock control is being turned on: the stored stock column
+            // is the base, so only an entry (target >= current) is accepted.
+            if (
+                willManageStock &&
+                targetStock !== undefined &&
+                Number.isFinite(targetStock) &&
+                targetStock < previousStock
+            ) {
+                return {
+                    success: false,
+                    message: `No puedes bajar el stock de ${previousStock} a ${targetStock} desde la edición. Para disminuirlo registra una venta o un ajuste de inventario.`,
+                    data: null
+                }
+            }
+
             const updated = await this.repo.update(String(existing.exPid), patch)
 
             if (!updated) {

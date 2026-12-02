@@ -10,7 +10,7 @@ import { PubSub } from 'graphql-subscriptions'
  * Dynamically loads all subscribers following pattern:
  */
 export const registerSubscribersFromModules = (baseDir: string, pubsub: PubSub): void => {
-  const modulesDir = path.join(baseDir, 'src', 'modules')
+  const modulesDir = path.join(baseDir, __filename.endsWith('.ts') ? 'src' : 'build', 'modules')
   if (!fs.existsSync(modulesDir)) return
 
   const modules = fs.readdirSync(modulesDir, { withFileTypes: true })
@@ -24,7 +24,8 @@ export const registerSubscribersFromModules = (baseDir: string, pubsub: PubSub):
     const files = fs.readdirSync(subDir).filter(f => /Subscriber\.(ts|js)$/.test(f))
     files.forEach(file => {
       const full = path.join(subDir, file)
-      const mod = require(full)
+      // Compiled subscribers are included by pkg's build/**/*.js script glob.
+      const mod = (require as (id: string, pkgHint: string) => unknown)(full, 'must-exclude') as Record<string, unknown>
       Object.values(mod).forEach((exp) => {
         const executedSub = (typeof exp === 'function') ? exp(pubsub) : exp as Partial<DomainSubscriber>
         if (executedSub?.eventName && executedSub?.handler) {

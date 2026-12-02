@@ -1,3 +1,6 @@
+import { request as httpRequest } from 'node:http'
+import { request as httpsRequest } from 'node:https'
+
 import type {
   RemoteSessionState,
   SendResult,
@@ -35,18 +38,33 @@ export class HttpWhatsappGateway implements WhatsappGatewayPort {
     const timer = setTimeout(() => controller.abort(), TIMEOUT_MS)
 
     try {
-      const response = await fetch(`${this.baseUrl}${path}`, {
-        method,
-        signal: controller.signal,
-        headers: {
-          'content-type': 'application/json',
-          ...(this.token ? { 'x-api-key': this.token } : {})
-        },
-        body: body === undefined ? undefined : JSON.stringify(body)
+      const url = new URL(`${this.baseUrl}${path}`)
+      const request = url.protocol === 'https:' ? httpsRequest : httpRequest
+      return await new Promise((resolve, reject) => {
+        const outgoing = request(url, {
+          method,
+          signal: controller.signal,
+          headers: {
+            'content-type': 'application/json',
+            ...(this.token ? { 'x-api-key': this.token } : {})
+          }
+        }, (response) => {
+          let json = ''
+          response.setEncoding('utf8')
+          response.on('data', (chunk: string) => {
+            json += chunk
+            if (json.length > 128 * 1024) response.destroy(new Error('WhatsApp response too large'))
+          })
+          response.on('error', reject)
+          response.on('end', () => {
+            let data: T | null = null
+            try { data = JSON.parse(json) as T } catch { /* The response may have no JSON body. */ }
+            resolve({ status: response.statusCode ?? 503, data })
+          })
+        })
+        outgoing.on('error', reject)
+        outgoing.end(body === undefined ? undefined : JSON.stringify(body))
       })
-
-      const data = await response.json().catch(() => null) as T | null
-      return { status: response.status, data }
     } catch {
       return { status: 503, data: null }
     } finally {

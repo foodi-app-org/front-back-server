@@ -5,7 +5,7 @@ import { GoogleVerificationError } from '../../../domain/interfaces/google-id-to
 import { listUserStores } from '../../../../../shared/infrastructure/authorization/access-resolver'
 import { StoreServicesPublic } from '../../../../store/infrastructure/services'
 import { issueRefreshTokenForLogin, RefreshTokenError } from '../../../application/use-cases/refresh-token.use-case'
-import { AuthCollaborators, AuthServices } from '../../../infrastructure/services'
+import { AuthCollaborators, AuthServices, passwordRecoveryOptions } from '../../../infrastructure/services'
 import { AccountLinkError } from '../../../application/use-cases/account-link.use-case'
 import { currentAuthVersion, tokenAuthVersion } from '../../../infrastructure/services/auth-version.service'
 import {
@@ -13,6 +13,7 @@ import {
   REFRESH_COOKIE_NAME,
   setRefreshCookie
 } from '../cookies/refresh-token.cookie'
+import { clearAccessLocks, clearLoginAttempts, LOGIN_EMAIL_LIMIT } from '../../../infrastructure/services/access-locks'
 
 /**
  * Reads the refresh token from the HttpOnly cookie, falling back to the body
@@ -331,10 +332,17 @@ export class AuthController {
 
       const result = await AuthServices.loginUser.execute(email.trim().toLowerCase(), password)
       if (result.user?.id) await AuthServices.accountLinks.recordAuthentication(String(result.user.id))
+      // Only failures count towards the account lock: a correct password resets it.
+      await clearLoginAttempts(email).catch(() => undefined)
       await this.respondWithSession(req, res, result.user, idStore)
     } catch {
-      // Same message for unknown email, wrong or never-set password.
-      res.status(401).json({ success: false, error: 'Correo o contraseña incorrectos.' })
+      // Same message (and counter) for unknown email, wrong or never-set password.
+      const left = (res.locals.rateRemaining as Record<string, number> | undefined)?.[LOGIN_EMAIL_LIMIT.name]
+      res.status(401).json({
+        success: false,
+        error: 'Correo o contraseña incorrectos.',
+        ...(typeof left === 'number' ? { attemptsLeft: left } : {})
+      })
     }
   }
 
@@ -351,6 +359,39 @@ export class AuthController {
     })
   }
 
+  /** GET /api/auth/password/recovery-options → channels the client may offer. */
+  passwordRecoveryOptions = (_req: Request, res: Response): void => {
+    res.status(200).json({ success: true, ...passwordRecoveryOptions() })
+  }
+
+  /**
+   * POST /api/auth/password/whatsapp/start  { email, phone }
+   * Sends a 6-digit code from the store's WhatsApp to the number registered
+   * for that account. Unknown email or other number: same NOT_MATCHED answer.
+   */
+  startWhatsappRecovery = async (req: Request, res: Response): Promise<void> => {
+    try {
+      const { email, phone } = (req.body ?? {}) as Record<string, unknown>
+      const result = await AuthServices.whatsappPasswordRecovery.start({ email, phone, ip: req.ip ?? null })
+      res.status(200).json({ success: result.status === 'CODE_SENT', ...result })
+    } catch (error) {
+      console.error('[PasswordRecovery] start failed:', error instanceof Error ? error.message : error)
+      res.status(500).json({ success: false, error: 'No pudimos procesar la solicitud. Intenta de nuevo.' })
+    }
+  }
+
+  /** POST /api/auth/password/whatsapp/verify  { challenge, code } → reset token when valid. */
+  verifyWhatsappRecovery = async (req: Request, res: Response): Promise<void> => {
+    try {
+      const { challenge, code } = (req.body ?? {}) as Record<string, unknown>
+      const result = await AuthServices.whatsappPasswordRecovery.verify({ challenge, code, ip: req.ip ?? null })
+      res.status(200).json({ success: result.status === 'VERIFIED', ...result })
+    } catch (error) {
+      console.error('[PasswordRecovery] verify failed:', error instanceof Error ? error.message : error)
+      res.status(500).json({ success: false, error: 'No pudimos verificar el código. Intenta de nuevo.' })
+    }
+  }
+
   /** POST /api/auth/password/reset/check  { token } → { valid } (does not consume). */
   checkResetToken = async (req: Request, res: Response): Promise<void> => {
     const valid = await AuthServices.resetPassword.check((req.body ?? {}).token).catch(() => false)
@@ -364,7 +405,9 @@ export class AuthController {
   resetPassword = async (req: Request, res: Response): Promise<void> => {
     try {
       const { token, password } = (req.body ?? {}) as Record<string, unknown>
-      await AuthServices.resetPassword.execute({ token, password })
+      const reset = await AuthServices.resetPassword.execute({ token, password })
+      // A new password ends any retry lock of the account (password and recovery codes).
+      await clearAccessLocks(reset.email, null).catch(() => undefined)
       clearRefreshCookie(res)
       res.status(200).json({ success: true, message: 'Contraseña actualizada. Inicia sesión con tu nueva contraseña.' })
     } catch (error) {

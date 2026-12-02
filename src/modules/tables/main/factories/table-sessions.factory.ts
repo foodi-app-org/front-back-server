@@ -3,9 +3,10 @@ import { randomUUID } from 'node:crypto'
 import type { Transaction } from 'sequelize'
 
 import type { TableSessionSettlement } from '@modules/status_order/application/register-sale/register-sale.ports'
+import { handlesTab } from '@shared/infrastructure/authorization/visibility-scope'
 
 import { TableSessionService } from '../../application/table-sessions.service'
-import type { TableEventType } from '../../domain/table-session'
+import { failSession, type TableEventType } from '../../domain/table-session'
 import { SequelizeSessionCatalog } from '../../infrastructure/catalog/sequelize-session-catalog'
 import { busTableActivityPublisher } from '../../infrastructure/realtime/table-activity'
 import { SequelizeTableSessionRepository } from '../../infrastructure/repositories/sequelize-table-session.repository'
@@ -20,21 +21,55 @@ export function TableSessionsFactory (storeId: string): TableSessionService {
  * Its audit events are written in that transaction; realtime is published by the sale
  * after commit (publishTableSale), never before.
  */
-export function tableSessionSettlement (storeId: string): TableSessionSettlement {
+export function tableSessionSettlement (storeId: string, viewer?: { id: string; scope: 'ALL' | 'OWN' }): TableSessionSettlement {
   const repository = new SequelizeTableSessionRepository(storeId)
   const catalog = new SequelizeSessionCatalog(storeId)
 
   return {
-    consume: async (input, tx) => { await TableSessionService.consume(repository.bind(tx), input) },
+    consume: async (input, tx) => {
+      const bound = repository.bind(tx)
+      // OWN scope cannot charge another employee's tab (visibility policy, anti-IDOR). The row lock
+      // serializes with assignTableSession: a reassignment cannot slip between this check and the charge.
+      if (viewer?.scope === 'OWN') {
+        const session = await bound.lockSession(input.sessionId)
+        if (session && !handlesTab(session, viewer.id)) failSession('TABLE_SESSION_FORBIDDEN', 'Esta cuenta la atiende otro empleado')
+      }
+      // Clear, early rejections (prices changed, inactive product, empty tab) before the sale prices its lines.
+      await TableSessionService.assertChargeable(bound, {
+        ...input,
+        currentPrice: pId => catalog.productPriceIn(pId, tx as Transaction),
+        currentExtraPrice: (pId, exPid) => catalog.extraPriceIn(pId, exPid, tx as Transaction),
+        currentTaxKey: pId => catalog.productTaxKeyIn(pId, tx as Transaction)
+      })
+      await TableSessionService.consume(bound, input)
+    },
+    // Sale snapshot of a grouped tab: "Mesa 1 + Mesa 4" (the column holds 100 characters).
+    groupName: async (sessionId, tx) => {
+      const bound = repository.bind(tx)
+      const links = await bound.listLinks([sessionId])
+      if (links.length === 0) return null
+      const session = await bound.findSession(sessionId)
+      if (!session) return null
+      const tables = await Promise.all([session.tableId, ...links.map(link => link.tableId)].map(tableId => bound.findTable(tableId)))
+
+      return tables.map(table => table?.tableName ?? 'Mesa').join(' + ').slice(0, 100)
+    },
+    // A table joined to another table's tab ("unificar mesas") is charged through that tab too.
+    hasOpenTab: async (tableId, tx) => {
+      const bound = repository.bind(tx)
+
+      return (await bound.findActiveByTable(tableId)) !== null || (await bound.findActiveLink(tableId)) !== null
+    },
     settle: async (input, tx) => {
       const { session, events } = await TableSessionService.settle(repository.bind(tx), {
         ...input,
         storeId,
         currentPrice: pId => catalog.productPriceIn(pId, tx as Transaction),
-        currentExtraPrice: (pId, exPid) => catalog.extraPriceIn(pId, exPid, tx as Transaction)
+        currentExtraPrice: (pId, exPid) => catalog.extraPriceIn(pId, exPid, tx as Transaction),
+        currentTaxKey: pId => catalog.productTaxKeyIn(pId, tx as Transaction)
       })
 
-      return { version: session.version, events: events.map(event => ({ eventId: event.eventId, type: event.type, version: event.version, occurredAt: event.occurredAt })) }
+      return { version: session.version, events: events.map(event => ({ eventId: event.eventId, type: event.type, version: event.version, occurredAt: event.occurredAt, tableId: event.tableId })) }
     }
   }
 }
@@ -51,12 +86,13 @@ export function publishTableSaleActivity (event: {
   saleReference: string
   version: number | null
   actorId: string | null
-  sessionEvents?: Array<{ eventId: string; type: string; version: number; occurredAt: string }>
+  sessionEvents?: Array<{ eventId: string; type: string; version: number; occurredAt: string; tableId?: string }>
 }): void {
   const actorId = event.actorId ?? 'system'
   for (const persisted of event.sessionEvents ?? []) {
     busTableActivityPublisher.publish({
-      eventId: persisted.eventId, eventType: persisted.type as TableEventType, storeId: event.storeId, tableId: event.tableId,
+      // Joined tables freed by the sale carry their own table: every floor refreshes it.
+      eventId: persisted.eventId, eventType: persisted.type as TableEventType, storeId: event.storeId, tableId: persisted.tableId ?? event.tableId,
       sessionId: event.sessionId, saleId: event.saleId, version: persisted.version, occurredAt: persisted.occurredAt, actorId
     })
   }

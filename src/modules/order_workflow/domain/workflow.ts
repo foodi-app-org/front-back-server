@@ -6,7 +6,7 @@
  *  - FINANCIAL: CONCLUIDA (state 4) and RECHAZADA (state 5). They carry money and
  *    accounting consequences and are governed by the sale/cancellation flows,
  *    never by this workflow. The derived DEVUELTAS column is financial too.
- *  - INTERNAL: every other status (system ESPERA…LISTOS or created by the store).
+ *  - INTERNAL: every other status (seeded ESPERA…LISTOS, which the store owns, or created by it).
  *    Purely operational; the store decides the transitions between them.
  */
 export const FINANCIAL_STATES = new Set([4, 5])

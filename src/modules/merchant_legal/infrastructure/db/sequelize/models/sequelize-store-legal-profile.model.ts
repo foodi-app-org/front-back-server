@@ -29,6 +29,9 @@ export class SequelizeStoreLegalProfileModel
   declare legalRepresentative: string | null
   declare legalRepresentativeDocument: string | null
   declare taxRegime: TaxRegime
+  declare isFranchise: boolean
+  declare incResponsible: boolean | null
+  declare tradeName: string | null
   declare termsVersion: string
   declare acceptedTermsAt: Date
   declare acceptedPrivacyAt: Date
@@ -48,6 +51,10 @@ export const columnsStoreLegalProfile = {
   legalRepresentative: { type: STRING(150), allowNull: true },
   legalRepresentativeDocument: { type: STRING(20), allowNull: true },
   taxRegime: { type: STRING(30), allowNull: false },
+  isFranchise: { type: BOOLEAN, allowNull: false, defaultValue: false },
+  // D-11 (RT-03-01): responsable de INC; null = sin declarar (migración public 20261201141000).
+  incResponsible: { type: BOOLEAN, allowNull: true },
+  tradeName: { type: STRING(150), allowNull: true },
   termsVersion: { type: STRING(20), allowNull: false },
   acceptedTermsAt: { type: DataTypes.DATE, allowNull: false },
   acceptedPrivacyAt: { type: DataTypes.DATE, allowNull: false },

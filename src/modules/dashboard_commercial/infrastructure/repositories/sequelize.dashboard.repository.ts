@@ -22,7 +22,7 @@ import {
   resolveGranularity,
   toStoredUtcFormat
 } from '../../../../shared/utils/period-range.utils'
-import { buildKpiMetric, roundMoney } from '../../application/kpi.math'
+import { buildKpiMetric, revenueExcludingTaxMinor, roundMoney, toMinor } from '../../application/kpi.math'
 import { RECENT_ORDERS_SORT_ALLOWLIST } from '../../application/filters.validator'
 import {
   CategorySalesSlice,
@@ -363,6 +363,61 @@ implements IDashboardCommercialRepository {
     return Number(minor) / 100
   }
 
+  /**
+   * ACC-1: impuesto recaudado neto del periodo, en centavos. Suma el snapshot fiscal de las ventas
+   * concluidas creadas en el periodo (IVA/INC incluido + excluido) y resta el impuesto devuelto en
+   * las devoluciones completadas confirmadas en el periodo (misma regla de periodo que el neto).
+   * NO resta `taxDeliveryTotal`: el neto de la venta (`netTotal`, ORIGINAL_MINOR_SQL) es solo
+   * mercancía y no incluye el domicilio; restar su impuesto subestimaría el ingreso (o lo volvería
+   * negativo). Fechas: ventas en el formato de `createdAt` y devoluciones en ISO, igual que
+   * loadRevenueEvents (cada columna se compara en su propio formato de texto en SQLite).
+   * Ventas sin versión fiscal: columnas NULL → 0.
+   */
+  async taxCollectedMinor(startAt: string, endAt: string): Promise<bigint> {
+    const sequelize = this.getSequelize()
+    const [sales, refunds] = await Promise.all([
+      sequelize.query<{ taxMinor: number | string | null }>(
+        `
+        SELECT COALESCE(SUM(CAST(ROUND(100 * (
+          COALESCE(o."taxIncludedTotal", 0) + COALESCE(o."taxAddedTotal", 0)
+        )) AS BIGINT)), 0) AS "taxMinor"
+        FROM ${this.table(STATUS_ORDER_MODEL)} o
+        INNER JOIN ${this.table(ORDER_STATUS_TYPE_MODEL)} t ON o."idStatus" = t."idStatus"
+        WHERE t."state" = :concluded
+          AND o."createdAt" >= :startAt
+          AND o."createdAt" < :endAt;
+        `,
+        {
+          type: QueryTypes.SELECT,
+          replacements: { concluded: ORDER_STATE_CONCLUDED, startAt: toStoredUtcFormat(startAt), endAt: toStoredUtcFormat(endAt) }
+        }
+      ),
+      sequelize.query<{ taxMinor: number | string | null }>(
+        `
+        SELECT COALESCE(SUM(COALESCE(i."taxAmountMinor", 0)), 0) AS "taxMinor"
+        FROM ${this.table('sale_refund_items')} i
+        INNER JOIN ${this.table('sale_refunds')} r ON r."id" = i."refundId"
+        INNER JOIN ${this.table(STATUS_ORDER_MODEL)} o ON o."stPId" = r."saleId"
+        INNER JOIN ${this.table(ORDER_STATUS_TYPE_MODEL)} t ON o."idStatus" = t."idStatus"
+        WHERE r."status" = :completed
+          AND t."state" = :concluded
+          AND r."confirmedAt" >= :startAt
+          AND r."confirmedAt" < :endAt;
+        `,
+        {
+          type: QueryTypes.SELECT,
+          replacements: {
+            completed: REFUND_STATUS_COMPLETED,
+            concluded: ORDER_STATE_CONCLUDED,
+            startAt: new Date(startAt).toISOString(),
+            endAt: new Date(endAt).toISOString()
+          }
+        }
+      )
+    ])
+    return toMinor(sales[0]?.taxMinor) - toMinor(refunds[0]?.taxMinor)
+  }
+
   async getSummary(
     filter: DashboardFilter
   ): Promise<DashboardSummary> {
@@ -376,7 +431,9 @@ implements IDashboardCommercialRepository {
       current,
       prev,
       catalogProducts,
-      activeClients
+      activeClients,
+      currentTaxMinor,
+      prevTaxMinor
     ] = await Promise.all([
       this.loadRevenueEvents(
         filter.startAt,
@@ -387,7 +444,9 @@ implements IDashboardCommercialRepository {
       // that period must not rewrite its count (it already shows in today's refunds).
       this.indicators(previous.startAt, previous.endAt, 'PERIOD_CLOSE'),
       this.countCatalogProducts(),
-      this.countClients()
+      this.countClients(),
+      this.taxCollectedMinor(filter.startAt, filter.endAt),
+      this.taxCollectedMinor(previous.startAt, previous.endAt)
     ])
     const cop = SequelizeDashboardCommercialRepository.cop
 
@@ -400,6 +459,11 @@ implements IDashboardCommercialRepository {
       revenue: buildKpiMetric(
         cop(current.netSalesAmountMinor),
         cop(prev.netSalesAmountMinor)
+      ),
+
+      revenueExcludingTax: buildKpiMetric(
+        cop(revenueExcludingTaxMinor(current.netSalesAmountMinor, currentTaxMinor)),
+        cop(revenueExcludingTaxMinor(prev.netSalesAmountMinor, prevTaxMinor))
       ),
 
       grossRevenue: buildKpiMetric(
@@ -545,7 +609,10 @@ implements IDashboardCommercialRepository {
           o."stPId" AS "orderId",
           o."shoppingCartRefCode" AS "shoppingCartRefCode",
           o."pCodeRef" AS "pCodeRef",
-          o."netTotal" AS "netTotal",
+          -- Neto de MERCANCÍA: netTotal incluye el impuesto excluido (taxAddedTotal, TAX-2.3), que no es
+          -- venta de producto. Así Σ por producto/categoría = mercancía sin impuesto excluido. NULL se conserva
+          -- (venta legacy → reconstrucción por discountAmount). El KPI de ingresos sigue siendo lo cobrado.
+          o."netTotal" - COALESCE(o."taxAddedTotal", 0) AS "netTotal",
           COALESCE(o."discountAmount", 0) AS "discountAmount"
         FROM ${this.table(STATUS_ORDER_MODEL)} o
         INNER JOIN ${this.table(ORDER_STATUS_TYPE_MODEL)} t
@@ -767,7 +834,10 @@ implements IDashboardCommercialRepository {
           o."stPId" AS "orderId",
           o."shoppingCartRefCode" AS "shoppingCartRefCode",
           o."pCodeRef" AS "pCodeRef",
-          o."netTotal" AS "netTotal",
+          -- Neto de MERCANCÍA: netTotal incluye el impuesto excluido (taxAddedTotal, TAX-2.3), que no es
+          -- venta de producto. Así Σ por producto/categoría = mercancía sin impuesto excluido. NULL se conserva
+          -- (venta legacy → reconstrucción por discountAmount). El KPI de ingresos sigue siendo lo cobrado.
+          o."netTotal" - COALESCE(o."taxAddedTotal", 0) AS "netTotal",
           COALESCE(o."discountAmount", 0) AS "discountAmount"
         FROM ${this.table(STATUS_ORDER_MODEL)} o
         INNER JOIN ${this.table(ORDER_STATUS_TYPE_MODEL)} t

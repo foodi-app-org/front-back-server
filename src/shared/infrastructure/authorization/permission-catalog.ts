@@ -13,7 +13,9 @@ export const PERMISSION_ACTIONS = [
   'delete',
   'approve',
   'cancel',
-  'export'
+  'export',
+  // Visibility scope: without it an employee only sees what they handle (OWN).
+  'read_all'
 ] as const
 
 export type PermissionAction = typeof PERMISSION_ACTIONS[number]
@@ -25,7 +27,8 @@ export const ACTION_LABELS: Record<PermissionAction, string> = {
   delete: 'Eliminar',
   approve: 'Aprobar',
   cancel: 'Anular',
-  export: 'Exportar'
+  export: 'Exportar',
+  read_all: 'Ver lo de otros empleados'
 }
 
 export interface PermissionViewDefinition {
@@ -38,10 +41,13 @@ const CRUD: readonly PermissionAction[] = ['read', 'create', 'update', 'delete']
 
 export const PERMISSION_VIEWS: readonly PermissionViewDefinition[] = Object.freeze([
   { view: 'dashboard', label: 'Inicio', actions: ['read', 'update'] },
-  { view: 'orders', label: 'Ventas', actions: ['read', 'create', 'update', 'delete', 'cancel'] },
+  // read_all: ver y tomar pendientes de otros empleados (sin él: solo los propios o tomados).
+  // approve (D-12): cortesías y descuentos por encima de StoreSettings.maxDiscountPercent.
+  { view: 'orders', label: 'Ventas', actions: ['read', 'create', 'update', 'delete', 'cancel', 'approve', 'read_all'] },
   // read: ver salón · create: abrir cuenta · update: pedidos, comensales, pedir cuenta, trasladar
   // cancel: cancelar cuenta vacía · approve: cancelar una cuenta con consumos
-  { view: 'tables', label: 'Mesas y salón', actions: ['read', 'create', 'update', 'cancel', 'approve'] },
+  // read_all: ver y operar cuentas que atiende otro empleado (sin él: solo las asignadas a uno).
+  { view: 'tables', label: 'Mesas y salón', actions: ['read', 'create', 'update', 'cancel', 'approve', 'read_all'] },
   { view: 'refunds', label: 'Devoluciones y anulaciones', actions: ['read', 'create', 'approve', 'cancel'] },
   { view: 'finance', label: 'Caja y contabilidad', actions: ['read', 'create', 'update', 'approve', 'export'] },
   { view: 'products', label: 'Productos', actions: CRUD },

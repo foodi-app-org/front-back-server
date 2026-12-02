@@ -14,8 +14,11 @@ describe('receipt settings', () => {
       { key: 'receiptShowLogo', value: false },
       { key: 'receiptCopies', value: 9 },
       { key: 'receiptHeader', value: 'NIT 900.123\r\nCalle 1' },
-      { key: 'receiptFooter', value: '  Vuelve pronto  ' }
-    ])).toEqual({ paperSize: '58', showLogo: false, copies: 5, header: 'NIT 900.123\nCalle 1', footer: 'Vuelve pronto' })
+      { key: 'receiptFooter', value: '  Vuelve pronto  ' },
+      { key: 'numberFormat', value: 'en-US' },
+      { key: 'dateFormat', value: 'YYYY-MM-DD' },
+      { key: 'timezone', value: 'Europe/Madrid' }
+    ])).toEqual({ ...DEFAULT_RECEIPT_SETTINGS, paperSize: '58', showLogo: false, copies: 5, header: 'NIT 900.123\nCalle 1', footer: 'Vuelve pronto', numberFormat: 'en-US', dateFormat: 'YYYY-MM-DD', timezone: 'Europe/Madrid' })
     expect(normalizeReceiptSettings([
       { key: 'receiptPaperSize', value: 'A3' },
       { key: 'receiptCopies', value: 'dos' },
@@ -34,5 +37,12 @@ describe('receipt settings', () => {
       .toEqual(['NIT 900.123.456-7', 'Calle 10 # 20-30', 'Barrio Centro Bogotá'])
     expect(wrapReceiptText('x'.repeat(25), 10)).toEqual(['xxxxxxxxxx', 'xxxxxxxxxx', 'xxxxx'])
     expect(wrapReceiptText('', 10)).toEqual([])
+  })
+})
+
+describe('moneda del recibo', () => {
+  it('lee la moneda regional; valores inválidos caen a COP', () => {
+    expect(normalizeReceiptSettings([{ key: 'currency', value: 'USD' }]).currency).toBe('USD')
+    expect(normalizeReceiptSettings([{ key: 'currency', value: 'pesos' }]).currency).toBe('COP')
   })
 })

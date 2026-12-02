@@ -16,12 +16,17 @@ export interface PostedEntry {
 const dialect = (): Dialect => (connect().getDialect() === 'postgres' ? 'postgres' : 'sqlite')
 
 /** Stable fingerprint of what the entry says (not of when or by whom it was retried). */
-function fingerprint (draft: EntryDraft): string {
+export function fingerprint (draft: EntryDraft): string {
   const body = {
     sourceType: draft.sourceType,
     sourceId: draft.sourceId,
     accountingDate: draft.accountingDate,
-    lines: draft.lines.map(line => [line.concept, line.debitMinor.toString(), line.creditMinor.toString()])
+    lines: draft.lines.map(line => {
+      const facts = [line.concept, line.debitMinor.toString(), line.creditMinor.toString()]
+      // Keep the original hash for entries recorded before the third-party dimension existed.
+      if (line.thirdPartyId != null) facts.push(line.thirdPartyId)
+      return facts
+    })
   }
   return createHash('sha256').update(JSON.stringify(body)).digest('hex')
 }
@@ -62,6 +67,16 @@ async function findBySource (tx: TransactionPort, store: string, sourceType: str
 async function insertEntry (tx: TransactionPort, store: string, draft: EntryDraft, hash: string,
   accountIds: readonly string[], reversalOf: string | null): Promise<PostedEntry> {
   const id = randomUUID()
+  // H4 (lote 5): orden ÚNICO de locks por tienda = mapeo → contador, en todo asiento (postEntry y reverseEntry).
+  // Una transacción puede contabilizar varios asientos (venta con varios cobros, apertura + movimientos):
+  // si solo algunos tomaran el mapeo, quedaría contador → mapeo frente a mapeo → contador de
+  // reclassifyUnclassifiedCharges/updateAccountingMapping, y Postgres abortaría una por deadlock.
+  // Costo: en Postgres un bloqueo de fila sin escritura (FOR UPDATE); la serialización no cambia, porque
+  // nextNumber ya serializa todos los asientos de la tienda en su fila.
+  // N24: así todo débito a 2815 (la reclasificación y, por excepción, una venta legacy con cargo negativo:
+  // credit() < 0 pasa al débito y exact-cart-totals `minor` no rechaza negativos) espera a una reclasificación
+  // en curso, que lee el saldo con este lock; ningún débito concurrente invalida su tope.
+  await lockStoreMappings(tx, store)
   const number = await nextNumber(tx, store)
   const at = new Date().toISOString()
   await tx.exec(
@@ -72,17 +87,44 @@ async function insertEntry (tx: TransactionPort, store: string, draft: EntryDraf
       description: draft.description.slice(0, 300), reversalOf, createdBy: draft.createdBy, at })
   let lineNo = 0
   for (const line of draft.lines) {
+    // Existing cash and sale postings also work during a rolling schema upgrade.
+    const hasThirdParty = line.thirdPartyId != null
     await tx.exec(
       `INSERT INTO ${tx.table('journal_entry_lines')} ("id","idStore","entryId","lineNo","accountId","debitMinor","creditMinor",
-         "memo","sessionId","registerId","paymentId","movementId","saleId")
-       VALUES (:id,:store,:entryId,:lineNo,:accountId,:debit,:credit,:memo,:sessionId,:registerId,:paymentId,:movementId,:saleId)`,
+         "memo","sessionId","registerId","paymentId","movementId","saleId"${hasThirdParty ? ',"thirdPartyId"' : ''})
+       VALUES (:id,:store,:entryId,:lineNo,:accountId,:debit,:credit,:memo,:sessionId,:registerId,:paymentId,:movementId,:saleId${hasThirdParty ? ',:thirdPartyId' : ''})`,
       { id: randomUUID(), store, entryId: id, lineNo: lineNo + 1, accountId: accountIds[lineNo],
         debit: line.debitMinor.toString(), credit: line.creditMinor.toString(), memo: line.memo?.slice(0, 1000) ?? null,
         sessionId: line.sessionId ?? null, registerId: line.registerId ?? null, paymentId: line.paymentId ?? null,
-        movementId: line.movementId ?? null, saleId: line.saleId ?? null })
+        movementId: line.movementId ?? null, saleId: line.saleId ?? null, thirdPartyId: line.thirdPartyId ?? null })
     lineNo++
   }
   return { id, number, sourceType: draft.sourceType, sourceId: draft.sourceId, replayed: false }
+}
+
+/**
+ * H3/H14/N24: bloqueo por tienda sobre una fila fija (mapeo de UNCLASSIFIED_CHARGES). Re-entrante dentro de la
+ * transacción. Siempre se toma ANTES de nextNumber (ver insertEntry), nunca después.
+ * N34: en Postgres es `SELECT … FOR UPDATE` (bloqueo de fila sin escribir tupla ni WAL); SQLite no tiene
+ * FOR UPDATE y bloquea la base entera al escribir, así que conserva el UPDATE no-op.
+ * Exige exactamente una fila: sin ella el lock no tomaría nada y el orden mapeo → contador se perdería en
+ * silencio. La fila solo falta por corrupción: ensureAccountingSchema (que corre antes en postEntry y en
+ * accounting-mappings) re-siembra todo mapeo ausente, y la cuenta 2815 sembrada no se puede borrar (FK RESTRICT
+ * de accounting_mappings); por eso se falla con ACCOUNTING_MAPPING_MISSING en vez de sembrar aquí.
+ */
+export async function lockStoreMappings (tx: TransactionPort, store: string, d: Dialect = dialect()): Promise<void> {
+  const mappings = tx.table('accounting_mappings')
+  const where = `"idStore"=:store AND "concept"='UNCLASSIFIED_CHARGES'`
+  let rows: unknown[]
+  if (d === 'postgres') {
+    rows = await tx.query(`SELECT 1 AS "locked" FROM ${mappings} WHERE ${where} FOR UPDATE`, { store })
+  } else {
+    await tx.exec(`UPDATE ${mappings} SET "updatedAt"="updatedAt" WHERE ${where}`, { store })
+    rows = await tx.query(`SELECT 1 AS "locked" FROM ${mappings} WHERE ${where}`, { store })
+  }
+  if (rows.length !== 1) {
+    throw new AccountingError('ACCOUNTING_MAPPING_MISSING', 'Falta el mapeo contable de cargos por clasificar: no se puede contabilizar')
+  }
 }
 
 /**
@@ -141,7 +183,8 @@ export async function reverseEntry (tx: TransactionPort, store: string, input: {
       registerId: line.registerId,
       paymentId: line.paymentId,
       movementId: line.movementId,
-      saleId: line.saleId
+      saleId: line.saleId,
+      thirdPartyId: line.thirdPartyId
     }))
   })
   const hash = createHash('sha256').update(JSON.stringify({ reversalOf: original.id, sourceId: input.sourceId })).digest('hex')

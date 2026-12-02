@@ -7,6 +7,7 @@ import { models } from '../../../../shared/infrastructure/db/sequelize/orm/model
 import { Table } from '../../domain/entities/tables.entity'
 import { TableRepository } from '../../domain/repositories/shopping.repository'
 import { SequelizeTableModel } from '../db/sequelize/models/sequelize-table.model'
+import { linksTableExists } from './sequelize-table-session.repository'
 
 export class SequelizeTableRepository implements TableRepository {
   private readonly tenant: string = MigrationFolder.Public
@@ -59,6 +60,31 @@ export class SequelizeTableRepository implements TableRepository {
     await row.update({ ...patch, updatedAt: new Date() })
 
     return this.toDomain(row)
+  }
+
+  async deactivateIfFree (tableId: string): Promise<'ok' | 'busy' | 'missing'> {
+    const sequelize = models.Table.sequelize!
+    const pg = sequelize.getDialect() === 'postgres'
+    const tables = pg ? `"${this.tenant}"."store_tables"` : `"${this.tenant}.store_tables"`
+    const sessions = pg ? `"${this.tenant}"."table_sessions"` : `"${this.tenant}.table_sessions"`
+
+    return sequelize.transaction(async transaction => {
+      await sequelize.query(`UPDATE ${tables} SET "tableState"="tableState" WHERE "tableId"=:tableId`, { replacements: { tableId }, transaction })
+      const found = await sequelize.query(`SELECT "tableId" FROM ${tables} WHERE "tableId"=:tableId`, { type: QueryTypes.SELECT, replacements: { tableId }, transaction })
+      if (found.length === 0) return 'missing'
+      const open = await sequelize.query(`SELECT 1 AS "x" FROM ${sessions} WHERE "tableId"=:tableId AND "status" IN ('OPEN','PAYMENT_PENDING') LIMIT 1`,
+        { type: QueryTypes.SELECT, replacements: { tableId }, transaction })
+      if (open.length > 0) return 'busy'
+      // Joined to another table's tab ("unificar mesas"): it is serving that tab.
+      const links = pg ? `"${this.tenant}"."table_session_tables"` : `"${this.tenant}.table_session_tables"`
+      const hasLinks = await linksTableExists(async (sql, params) => await sequelize.query(sql, { type: QueryTypes.SELECT, replacements: params, transaction }) as Array<{ n?: unknown }>, links)
+      const joined = !hasLinks ? [] : await sequelize.query(`SELECT 1 AS "x" FROM ${links} WHERE "tableId"=:tableId AND "unlinkedAt" IS NULL LIMIT 1`,
+        { type: QueryTypes.SELECT, replacements: { tableId }, transaction })
+      if (joined.length > 0) return 'busy'
+      await sequelize.query(`UPDATE ${tables} SET "tableState"=0,"updatedAt"=CURRENT_TIMESTAMP WHERE "tableId"=:tableId`, { replacements: { tableId }, transaction })
+
+      return 'ok'
+    })
   }
 
   async hasActiveSession (tableId: string): Promise<boolean> {

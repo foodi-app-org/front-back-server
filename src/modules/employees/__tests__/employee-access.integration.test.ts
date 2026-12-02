@@ -19,6 +19,15 @@ jest.setTimeout(180_000)
 let m: Record<string, any>
 const mails: Array<{ to: string, subject: string, html: string }> = []
 const mailer = { send: async (mail: { to: string, subject: string, html: string }) => { mails.push(mail) } }
+const whatsappMessages: Array<{ idStore: string, phone: string, text: string }> = []
+let whatsappOutcome: 'SENT' | 'NO_SENDER' | 'RATE_LIMITED' | 'FAILED' = 'SENT'
+let emailEnabled = true
+const whatsapp = {
+  send: async (idStore: string, phone: string, text: string) => {
+    whatsappMessages.push({ idStore, phone, text })
+    return whatsappOutcome
+  }
+}
 const fakeHasher = { hash: async (v: string) => `h:${v}`, compare: async (v: string, h: string) => h === `h:${v}` }
 
 let clock = Date.now()
@@ -126,7 +135,9 @@ beforeAll(async () => {
     audit: securityAudit,
     createSession: new temp.CreateTemporarySessionUseCase(sessions, tokenService, securityAudit, now),
     resets,
-    now
+    now,
+    emailEnabled: () => emailEnabled,
+    whatsapp
   })
 
   cashierRole = await createRole(STORE_A, 'CAJERO', { orders: ['read', 'create'], products: ['read'] })
@@ -152,6 +163,9 @@ afterAll(() => sandbox.teardown())
 
 beforeEach(() => {
   mails.length = 0
+  whatsappMessages.length = 0
+  whatsappOutcome = 'SENT'
+  emailEnabled = true
   clock = Date.now()
 })
 
@@ -317,7 +331,7 @@ describe('Usuario de Google sin contraseña (desafío por correo verificado)', (
     const token = tokenOf(qr.url)
 
     const preview = await m.redeem.preview(token, null)
-    expect(preview.methods).toEqual({ session: false, password: false, emailCode: true })
+    expect(preview.methods).toEqual({ session: false, password: false, emailCode: true, whatsappCode: false })
     expect(preview.maskedEmail).toMatch(/^em\*+@test\.local$/)
 
     const challenge = await m.redeem.startChallenge(token)
@@ -336,6 +350,7 @@ describe('Usuario de Google sin contraseña (desafío por correo verificado)', (
     clock += 150_000
     const result = await m.redeem.execute(token, { method: 'EMAIL_CODE', claim: challenge.claim, code }, { sessionUserId: null })
     expect(result).toMatchObject({ hasPassword: false })
+    // Code delivered by e-mail: proves the e-mail, so the first password can be set.
     expect(result.passwordSetupToken).toMatch(/^[A-Za-z0-9_-]{43}$/)
 
     await m.resetPassword.execute({ token: result.passwordSetupToken, password: 'mi-primera-clave' })
@@ -352,6 +367,78 @@ describe('Usuario de Google sin contraseña (desafío por correo verificado)', (
       await expectCode(m.redeem.execute(token, { method: 'EMAIL_CODE', claim, code: wrong }, { sessionUserId: null }), 'IDENTITY_NOT_VERIFIED')
     }
     await expectCode(m.redeem.execute(token, { method: 'EMAIL_CODE', claim, code }, { sessionUserId: null }), 'ACCESS_CODE_REVOKED')
+  })
+})
+
+describe('Código por WhatsApp (sin proveedor de correo)', () => {
+  it('sin correo configurado no ofrece el código por correo y lo envía al WhatsApp registrado', async () => {
+    emailEnabled = false
+    await employees.google.update({ ePhone: '573001112233' })
+    const qr = await generate(employees.google.eId)
+    const token = tokenOf(qr.url)
+
+    const preview = await m.redeem.preview(token, null)
+    expect(preview.methods).toMatchObject({ session: false, emailCode: false, whatsappCode: true })
+    expect(preview.maskedEmail).toBeNull()
+    expect(preview.maskedPhone).toBe('+57 ••• 2233')
+
+    await expectCode(m.redeem.startChallenge(token), 'CHALLENGE_UNAVAILABLE')
+    const challenge = await m.redeem.startChallenge(token, undefined, null, 'WHATSAPP')
+    expect(challenge).toMatchObject({ destination: '+57 ••• 2233', channel: 'WHATSAPP' })
+    expect(mails).toHaveLength(0)
+    expect(whatsappMessages[0]).toMatchObject({ idStore: STORE_A, phone: '573001112233' })
+    expect(whatsappMessages[0].text).not.toContain(token)
+
+    const code = /\*(\d{6})\*/.exec(whatsappMessages[0].text)![1]
+    const result = await m.redeem.execute(token, { method: 'EMAIL_CODE', claim: challenge.claim, code }, { sessionUserId: null })
+    expect(result.idStore).toBe(STORE_A)
+    await employees.google.update({ ePhone: null })
+  })
+
+  it('el código por WhatsApp no prueba el correo: sin token de primera contraseña ni aviso por correo; auditoría con canal', async () => {
+    await createUser('emp-wa-nopass', { verified: true })
+    const employee = await createEmployee(STORE_A, 'emp-wa-nopass', cashierRole)
+    await employee.update({ ePhone: '573007778899' })
+    const qr = await generate(employee.eId)
+    const token = tokenOf(qr.url)
+
+    const challenge = await m.redeem.startChallenge(token, undefined, null, 'WHATSAPP')
+    const code = /\*(\d{6})\*/.exec(whatsappMessages[0].text)![1]
+    const wrong = code === '000000' ? '111111' : '000000'
+    await expectCode(m.redeem.execute(token, { method: 'EMAIL_CODE', claim: challenge.claim, code: wrong }, { sessionUserId: null }), 'IDENTITY_NOT_VERIFIED')
+    const result = await m.redeem.execute(token, { method: 'EMAIL_CODE', claim: challenge.claim, code }, { sessionUserId: null })
+    expect(result).toMatchObject({ idStore: STORE_A, hasPassword: false, passwordSetupToken: null })
+    expect(mails).toHaveLength(0)
+
+    const events = await m.models.SecurityEvent.schema('public').findAll({ where: { userId: 'emp-wa-nopass' }, raw: true }) as Array<{ type: string, metadata: unknown }>
+    const meta = (type: string) => events.filter(event => event.type === type).map(event => typeof event.metadata === 'string' ? JSON.parse(event.metadata) : event.metadata)
+    expect(meta('EMPLOYEE_QR_REDEEMED')[0]).toMatchObject({ method: 'EMAIL_CODE', channel: 'WHATSAPP' })
+    expect(meta('EMPLOYEE_QR_REDEEM_FAILED')[0]).toMatchObject({ reason: 'WRONG_CODE', channel: 'WHATSAPP' })
+  })
+
+  it('sin WhatsApp del comercio libera el QR para otro método', async () => {
+    await employees.pass.update({ ePhone: '573004445566' })
+    const qr = await generate(employees.pass.eId)
+    const token = tokenOf(qr.url)
+
+    whatsappOutcome = 'NO_SENDER'
+    await expectCode(m.redeem.startChallenge(token, undefined, null, 'WHATSAPP'), 'CHALLENGE_UNAVAILABLE')
+
+    // Store quota used up: nothing was sent, specific message, QR released.
+    whatsappOutcome = 'RATE_LIMITED'
+    await expect(m.redeem.startChallenge(token, undefined, null, 'WHATSAPP')).rejects.toThrow(/límite de envíos/)
+
+    // El QR no quedó reclamado: otro método (contraseña) sigue disponible.
+    const result = await m.redeem.execute(token, { method: 'PASSWORD', password: 'clave-segura-1' }, { sessionUserId: null })
+    expect(result.idStore).toBe(STORE_A)
+    await employees.pass.update({ ePhone: null })
+  })
+
+  it('sin número registrado no se puede pedir el código por WhatsApp', async () => {
+    const qr = await generate(employees.pass.eId)
+    const token = tokenOf(qr.url)
+    expect((await m.redeem.preview(token, null)).methods.whatsappCode).toBe(false)
+    await expectCode(m.redeem.startChallenge(token, undefined, null, 'WHATSAPP'), 'CHALLENGE_UNAVAILABLE')
   })
 })
 

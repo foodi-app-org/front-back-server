@@ -14,6 +14,10 @@ export class SequelizeStockHistory extends Model {
   declare delta: number
   declare type: string
   declare meta: string
+  declare unitCostMinor: string | number | null
+  declare valueDeltaMinor: string | number | null
+  declare sourceDocType: string | null
+  declare sourceDocId: string | null
   declare readonly createdAt: Date
   declare readonly updatedAt: Date
 }
@@ -54,7 +58,13 @@ export const columnsStockHistory = {
 
 
 SequelizeStockHistory.init(
-  columnsStockHistory,
+  {
+    ...columnsStockHistory,
+    unitCostMinor: { type: DataTypes.BIGINT, allowNull: true },
+    valueDeltaMinor: { type: DataTypes.BIGINT, allowNull: true },
+    sourceDocType: { type: DataTypes.STRING(40), allowNull: true },
+    sourceDocId: { type: DataTypes.STRING(36), allowNull: true }
+  },
   {
     sequelize,
     modelName: STOCK_HISTORY_MODEL,

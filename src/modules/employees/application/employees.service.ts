@@ -87,6 +87,7 @@ export type EmployeeAuditType =
   | 'EMPLOYEE_SUSPENDED'
   | 'EMPLOYEE_REACTIVATED'
   | 'EMPLOYEE_REMOVED'
+  | 'EMPLOYEE_ACCESS_UNLOCKED'
 
 export interface EmployeesDeps {
   access: StoreMembership
@@ -96,6 +97,11 @@ export interface EmployeesDeps {
   /** Real-time access events (optional: tests and scripts run without it). */
   events?: AccessEventsPort
   now?: () => Date
+  /** Retry locks of the employee's account (password attempts, recovery codes). */
+  accessLocks?: {
+    read: (email: string | null, phone: string | null) => Promise<Array<{ reason: string, retryAt: Date }>>
+    clear: (email: string | null, phone: string | null) => Promise<void>
+  }
   /** Sending limits (defaults: invitationLimits()). */
   limits?: InvitationLimits
   /** Audit trail of employee actions (optional: scripts/tests may omit it). */
@@ -187,6 +193,20 @@ export class EmployeesService {
 
     if (!employee) throw new EmployeeError('EMPLOYEE_NOT_FOUND', 'El empleado no existe.')
     return employee
+  }
+
+  /**
+   * Owner only: clears the retry counters (password attempts, WhatsApp
+   * recovery codes) of an employee's account. Audited.
+   */
+  async unlockAccess (eId: string): Promise<number> {
+    if (!this.access.isOwner) throw new EmployeeError('FORBIDDEN', 'Solo el propietario puede desbloquear accesos.')
+    const employee = await this.findEmployee(eId)
+    if (!this.deps.accessLocks || !employee.eEmail) return 0
+    const before = await this.deps.accessLocks.read(employee.eEmail, employee.ePhone)
+    await this.deps.accessLocks.clear(employee.eEmail, employee.ePhone)
+    await this.record('EMPLOYEE_ACCESS_UNLOCKED', employee, { reasons: before.map(lock => lock.reason).join(',') || 'NONE' })
+    return 1
   }
 
   /** Employee of this store the actor may administer (same guards as edits). */
@@ -311,9 +331,13 @@ export class EmployeesService {
     }) as { id: string | null } | null
 
     const totalPages = Math.max(1, Math.ceil(count / max))
+    const locks = await Promise.all(rows.map(async row =>
+      row.eEmail && this.deps.accessLocks
+        ? await this.deps.accessLocks.read(row.eEmail, row.ePhone).catch(() => [])
+        : []))
 
     return {
-      data: rows.map(row => {
+      data: rows.map((row, index) => {
         const role = row.idRole ? rolesById.get(row.idRole) : undefined
         const invitation = lastInvitation.get(row.eId)
         return {
@@ -327,7 +351,8 @@ export class EmployeesService {
           role: role ? { idRole: role.idRole, name: role.name } : null,
           acceptedAt: row.acceptedAt,
           createdAt: row.createdAt,
-          lastInvitation: invitation ? this.invitationView(invitation) : null
+          lastInvitation: invitation ? this.invitationView(invitation) : null,
+          accessLocks: locks[index]
         }
       }),
       pagination: { totalRecords: count, totalPages, currentPage: Math.min(page, totalPages) }

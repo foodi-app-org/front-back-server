@@ -16,17 +16,22 @@ import { StatusOrderTypesServicesTenantFactory } from '@modules/status_order_typ
 import { StockServicesTenantFactory } from '@modules/stock/main/factories/stock.factory'
 import { StoreServicesPublic } from '@modules/store/infrastructure/services'
 import { models } from '@shared/infrastructure/db/sequelize/orm/models'
+import { resolveLineTax } from '@modules/taxes/domain/resolve-line-tax'
+import { loadTaxProfile } from '@modules/taxes/infrastructure/load-tax-profile'
 import { getTenantName } from '@shared/utils/tenant.utils'
 import { StatusTypeOrder } from '@shared/constants/statusTypeOrder'
 import connect from '@shared/infrastructure/db/sequelize/sequelize.connect'
 import type { PubSub } from 'graphql-subscriptions'
 
 import type { RegisterSaleCommand, RegisterSaleDeps, SalePaymentPort, TableSaleEvent, TableSessionSettlement } from '../../application/register-sale/register-sale.ports'
-import { RegisterSaleUseCase } from '../../application/register-sale/register-sale.usecase'
+import { RegisterSaleUseCase, saleFailure } from '../../application/register-sale/register-sale.usecase'
+import { isTenantSchemaOutdated, TENANT_SCHEMA_OUTDATED } from '../../../../shared/infrastructure/db/sequelize/migrations/tenant-runner'
 import { SalePaymentRegistration } from '../../application/sale-payment-registration'
 import { StatusOrderServicesTenantFactory } from '../../infrastructure/services'
 import { SequelizeSalePricingRepository } from '../../infrastructure/repositories/sequelize-sale-pricing.repository'
 import { shoppingCartItemSchema, statusOrderSchema } from '../../infrastructure/validators'
+import { SALE_DISCOUNT_FORBIDDEN, SaleValidationError } from '../../application/sale-pricing-policy'
+import { loadMaxDiscountPercent } from '../../infrastructure/max-discount-percent.reader'
 
 type Details = Array<{ message: string; path: Array<string | number>; type: string; context?: unknown }>
 const toDetails = (details: Details) => details.map(({ message, path, type, context }) => ({ message, path, type, context }))
@@ -48,6 +53,8 @@ export function RegisterSaleFactory (options: {
   publishTableSale?: (event: TableSaleEvent) => Promise<void>
   /** Closes table sessions inside the sale transaction (phase 2). */
   tableSessions?: (db: ReturnType<typeof connect>) => TableSessionSettlement
+  /** Completes the charged POS waitlist order inside the sale transaction. */
+  pendingSales?: () => NonNullable<RegisterSaleDeps['pendingSales']>
   pubsub?: PubSub
 }): RegisterSaleUseCase {
   const { idStore } = options
@@ -76,6 +83,10 @@ export function RegisterSaleFactory (options: {
     },
     runInTransaction: work => db.transaction(tx => work(tx)),
     storeExists: async () => Boolean(await StoreServicesPublic.findById.execute(idStore)),
+    // D-12: sin leer el tope no se aplica un descuento sin permiso (rechazo definitivo, nada escrito).
+    maxDiscountPercent: async () => await loadMaxDiscountPercent(idStore).catch(() => {
+      throw new SaleValidationError('No fue posible leer el descuento máximo de la tienda', SALE_DISCOUNT_FORBIDDEN)
+    }),
     orders: {
       findByReference: ref => orders.getOneByCodeRef.execute(ref) as never,
       create: (sale, tx) => orders.create.execute(sale as never, asTx(tx)) as never
@@ -89,7 +100,37 @@ export function RegisterSaleFactory (options: {
       lockExtras: (exPids, tx) => pricing.lockExtras(exPids, asTx(tx)),
       getProduct: (pId, tx) => pricing.getProduct(pId, asTx(tx)),
       getExtras: (pId, selections, tx) => pricing.getExtras(pId, selections, asTx(tx)),
-      readSoldRows: (cartRef, pCodeRef, tx) => pricing.readSoldRows(cartRef, pCodeRef, asTx(tx))
+      readSoldRows: (cartRef, pCodeRef, tx) => pricing.readSoldRows(cartRef, pCodeRef, asTx(tx)),
+      getOptionalRules: async (pId, tx) => {
+        const tenant = getTenantName(idStore)
+        const groups = await models.ProductOptionalExtra.schema(tenant).findAll({
+          where: { pId, state: 1 },
+          attributes: ['opExPid', 'code', 'OptionalProName', 'numbersOptionalOnly', 'numbersOptionalMin', 'required'],
+          transaction: asTx(tx)
+        })
+        if (groups.length === 0) return []
+        // Una lista sin opciones activas no puede exigir selección.
+        const withOptions = new Set((await models.ProductSubOptionalExtra.schema(tenant).findAll({
+          where: { exCodeOptionExtra: groups.map(group => group.code), state: 1 },
+          attributes: ['exCodeOptionExtra'],
+          transaction: asTx(tx)
+        })).map(sub => sub.exCodeOptionExtra))
+        return groups
+          .filter(group => withOptions.has(group.code))
+          .map(group => {
+            const max = Math.max(1, Number(group.numbersOptionalOnly) || 1)
+            // required=1 con mínimo 0 es un dato antiguo: equivale a mínimo 1.
+            const legacyMin = Number(group.required) === 1 ? 1 : 0
+            const min = Math.min(max, Math.max(legacyMin, Number(group.numbersOptionalMin ?? legacyMin)))
+            return { opExPid: String(group.opExPid), code: String(group.code), name: group.OptionalProName, min, max }
+          })
+      }
+    },
+    taxes: {
+      loadProfile: (at) => loadTaxProfile(idStore, undefined, at),
+      resolveLineTax,
+      recordLineTaxes: (lines, tx) => pricing.recordLineTaxes(lines, asTx(tx)),
+      recordSaleTaxLines: (input, tx) => pricing.recordSaleTaxLines(input, asTx(tx))
     },
     stock: {
       decrementProduct: async (pId, quantity, tx) => { await parentStock.decrement(pId, quantity, idStore, asTx(tx)) },
@@ -114,6 +155,7 @@ export function RegisterSaleFactory (options: {
       }
     },
     ...(options.tableSessions ? { tableSessions: options.tableSessions(db) } : {}),
+    ...(options.pendingSales ? { pendingSales: options.pendingSales() } : {}),
     delivery: {
       validateQuote: raw => validateQuote(raw as never) as never,
       quote: (input, tx) => delivery.quote.execute(input as never, asTx(tx)) as never,
@@ -136,5 +178,9 @@ export function RegisterSaleFactory (options: {
     ...(options.publishTableSale ? { publishTableSale: options.publishTableSale } : {})
   }
 
-  return new RegisterSaleUseCase(deps)
+  const useCase = new RegisterSaleUseCase(deps)
+  // N30 (lote 5): tenant con migraciones fallidas → rechazo claro, no "column does not exist" a mitad de la venta.
+  const execute = useCase.execute.bind(useCase)
+  useCase.execute = async (command, actor) => isTenantSchemaOutdated(idStore) ? saleFailure(TENANT_SCHEMA_OUTDATED) : await execute(command, actor)
+  return useCase
 }

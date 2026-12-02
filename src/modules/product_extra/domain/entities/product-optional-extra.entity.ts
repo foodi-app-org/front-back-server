@@ -15,6 +15,7 @@ export class ProductExtra {
   public pId?: string
   public readonly idStore?: string
   public readonly extraName: string
+  public readonly extraImage?: string | null
   public readonly extraPrice?: number
   public readonly exState?: StateProductExtra
   public readonly required: number
@@ -28,6 +29,7 @@ export class ProductExtra {
     pId: string
     idStore: string
     extraName: string
+    extraImage?: string | null
     extraPrice?: number
     exState?: StateProductExtra
     required?: number
@@ -41,6 +43,7 @@ export class ProductExtra {
     this.pId = props.pId
     this.idStore = props.idStore
     this.extraName = props.extraName
+    this.extraImage = props.extraImage ?? null
     this.extraPrice = props.extraPrice
     this.exState = props.exState ?? StateProductExtra.ACTIVE
     this.required = props.required ?? 0

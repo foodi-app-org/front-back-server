@@ -1,6 +1,13 @@
 import { getTenantName } from '@shared/utils/tenant.utils'
+import { DEFAULT_STORE_TIMEZONE, loadStoreTimezoneSetting } from '@modules/app_configurations/infrastructure/store-timezone.reader'
+import { TAX_REPORT_TIMEZONE } from '@modules/taxes/infrastructure/tax-report.query'
+
+/** Reportes cuyo periodo es fiscal (hora legal de Colombia). */
+export const FISCAL_REPORT_IDS: ReadonlySet<string> = new Set(['financial.taxes', 'financial.taxesDetail', 'financial.profit'])
 import { PubSub } from 'graphql-subscriptions'
 
+import type { PermissionMap } from '@shared/infrastructure/authorization/permission-catalog'
+import { canAccessReport } from '../domain/catalog/report-catalog'
 import { ReportExportRequest, ReportJob } from '../domain/types'
 import { SequelizeReportJobRepository } from '../infrastructure/repositories/sequelize-report-job.repository'
 import { ReportStorageService } from '../infrastructure/storage/report-storage.service'
@@ -8,6 +15,7 @@ import { ReportNotificationService } from './report-notification.service'
 import { ReportQueueService } from './report-queue.service'
 import {
   estimateWeight,
+  ReportForbiddenError,
   validateExportRequest
 } from './report-request.validation'
 
@@ -25,6 +33,8 @@ const DEFAULT_HISTORY = 5
 export interface ReportActor {
   idStore: string
   idUser: string | null
+  /** Effective permissions of the membership (context.access); null = no membership. */
+  permissions: PermissionMap | null
 }
 
 /**
@@ -57,7 +67,16 @@ export class ReportRequestService {
    * @returns The created (or already-processed) job.
    */
   async request(input: ReportExportRequest): Promise<ReportJob> {
-    const validated = validateExportRequest(input)
+    // D8: el día civil de los reportes es el de la zona regional del comercio (StoreSettings.timezone);
+    // la del cliente solo aplica si el comercio no tiene una configurada; si ninguna, America/Bogota.
+    // Un exporte con reportes fiscales usa la hora legal de Colombia para todos sus reportes
+    // (decisión documentada en TAX_REPORT_TIMEZONE), para que byDay cuadre con el fiscal.
+    // H1: cada informe exige el permiso de datos de su query equivalente; si falta uno,
+    // se rechaza el exporte completo antes de crear el job.
+    this.assertReportAccess(input.reportIds ?? [])
+    const fiscal = (input.reportIds ?? []).some(id => FISCAL_REPORT_IDS.has(id))
+    const storeTimezone = fiscal ? TAX_REPORT_TIMEZONE : await loadStoreTimezoneSetting(this.actor.idStore)
+    const validated = validateExportRequest({ ...input, timezone: storeTimezone ?? input.timezone })
 
     const job = await this.repo.create({
       idStore: this.actor.idStore,
@@ -67,7 +86,7 @@ export class ReportRequestService {
       format: validated.format,
       startDate: validated.startDate,
       endDate: validated.endDate,
-      timezone: validated.timezone ?? 'America/Bogota',
+      timezone: validated.timezone ?? DEFAULT_STORE_TIMEZONE,
       status: 'PENDING',
       expiresAt: null
     })
@@ -132,6 +151,9 @@ export class ReportRequestService {
     if (!job || !this.ownsJob(job)) {
       return { success: false, message: 'Solicitud no encontrada.' }
     }
+    if (!job.reportIds.every(id => canAccessReport(this.actor.permissions, id))) {
+      return { success: false, message: 'No tienes permiso para descargar este reporte.' }
+    }
     if (job.status !== 'COMPLETED') {
       return { success: false, message: 'El reporte aún no está disponible.' }
     }
@@ -186,6 +208,9 @@ export class ReportRequestService {
     if (job.status !== 'FAILED') {
       return { success: false, message: 'Solo se pueden reintentar reportes fallidos.' }
     }
+    if (!job.reportIds.every(id => canAccessReport(this.actor.permissions, id))) {
+      return { success: false, message: 'No tienes permiso para exportar uno o más de estos reportes.' }
+    }
     const newJob = await this.request({
       reportIds: job.reportIds,
       format: job.format,
@@ -195,6 +220,15 @@ export class ReportRequestService {
       filters: job.filters ?? {}
     })
     return { success: true, message: 'Reintento en proceso.', job: newJob }
+  }
+
+  /**
+   * Throws {@link ReportForbiddenError} when the actor lacks the data permission
+   * of any requested report.
+   */
+  private assertReportAccess(reportIds: readonly string[]): void {
+    const denied = reportIds.filter(id => !canAccessReport(this.actor.permissions, id))
+    if (denied.length > 0) throw new ReportForbiddenError(denied)
   }
 
   /**

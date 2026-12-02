@@ -53,3 +53,17 @@ describe('normalizeDashboardFilter', () => {
     expect(() => normalizeDashboardFilter({ search: 'x'.repeat(200) })).toThrow(DashboardFilterError)
   })
 })
+
+describe('D8: zona del comercio en el dashboard', () => {
+  it('la zona del comercio manda sobre la del cliente; sin ella, la del cliente; sin ninguna, Bogotá', () => {
+    const custom = { preset: 'custom', from: '2026-12-31', to: '2026-12-31' } as const
+    const madrid = normalizeDashboardFilter({ ...custom, timezone: 'America/Lima' }, 'Europe/Madrid')
+    expect(madrid.timezone).toBe('Europe/Madrid')
+    expect(madrid.startAt).toBe('2026-12-30T23:00:00.000Z')
+    expect(normalizeDashboardFilter({ ...custom, timezone: 'America/Lima' }, null).timezone).toBe('America/Lima')
+    const bogota = normalizeDashboardFilter(custom)
+    expect(bogota.timezone).toBe('America/Bogota')
+    expect(bogota.startAt).toBe('2026-12-31T05:00:00.000Z')
+  })
+})
+

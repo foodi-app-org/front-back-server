@@ -1,5 +1,11 @@
+import { GraphQLError } from 'graphql'
+
 import { CashError, signedDecimal } from '@modules/cash_management/domain/services/cash-money'
 import { sessionActor } from '@modules/cash_management/infrastructure/validators/cash-access'
+import { resolveMembership } from '@shared/infrastructure/authorization/access-resolver'
+import { AUTH_ERRORS, enforcePolicy } from '@shared/infrastructure/authorization/authorize'
+import { QUERY_POLICIES } from '@shared/infrastructure/authorization/operation-policies'
+import { visibilityScope } from '@shared/infrastructure/authorization/visibility-scope'
 import type { GraphQLContext } from '@shared/types/context'
 import { LogDanger } from '@shared/utils/logger.utils'
 
@@ -7,6 +13,8 @@ import type { FloorEntry, SessionView } from '../../../application/table-session
 import { TableSessionError } from '../../../domain/table-session'
 import { TableSessionsFactory } from '../../../main/factories/table-sessions.factory'
 import { printTableTicket } from '../../../infrastructure/print/table-ticket.printer'
+import { sessionProductLoader, type SessionProductRow } from '../../../infrastructure/queries/session-products'
+import { canHandleTables, listTableAssignees } from '../../../infrastructure/queries/table-assignees'
 
 const print = async (context: GraphQLContext, build: (storeId: string) => Promise<Parameters<typeof printTableTicket>[1]>, done: string) => {
   try {
@@ -26,8 +34,10 @@ const print = async (context: GraphQLContext, build: (storeId: string) => Promis
 
 const money = (minor: bigint | string): string => signedDecimal(BigInt(minor))
 
-export const sessionToGraphQL = ({ session, items, totals }: SessionView) => ({
+export const sessionToGraphQL = ({ session, items, totals, tables }: SessionView) => ({
   ...session,
+  mergedIntoSessionId: session.mergedIntoSessionId ?? null,
+  tables: tables ?? null,
   orderCount: totals.orderCount,
   itemCount: totals.itemCount,
   consumedTotal: money(totals.consumedMinor),
@@ -41,17 +51,20 @@ export const sessionToGraphQL = ({ session, items, totals }: SessionView) => ({
   }))
 })
 
-const floorToGraphQL = ({ table, status, session }: FloorEntry) => ({
+const floorToGraphQL = ({ table, status, session, restricted, linkedTo }: FloorEntry) => ({
   ...table,
   status,
-  session: session ? sessionToGraphQL(session) : null
+  session: session ? sessionToGraphQL(session) : null,
+  restricted,
+  linkedTo
 })
 
 /** The store comes ONLY from the authenticated session; the actor is recorded on every write. */
-const actorOf = (context: GraphQLContext) => {
+export const actorOf = (context: GraphQLContext) => {
   const actor = sessionActor(context)
 
-  return { id: actor.id, storeId: actor.storeId }
+  // Visibility policy: OWN only reaches the tabs assigned to this employee (tables.read_all or owner = ALL).
+  return { id: actor.id, storeId: actor.storeId, scope: visibilityScope(context.access, actor.storeId, 'tables') }
 }
 
 const canApprove = (context: GraphQLContext): boolean => {
@@ -62,11 +75,13 @@ const canApprove = (context: GraphQLContext): boolean => {
   return access.isOwner || ((access.permissions as Record<string, string[]>)?.tables ?? []).includes('approve')
 }
 
-type Write = (context: GraphQLContext) => Promise<SessionView>
+type Write = (context: GraphQLContext) => Promise<SessionView | null>
 
 const mutate = async (context: GraphQLContext, message: string, write: Write) => {
   try {
-    return { success: true, message, code: null, session: sessionToGraphQL(await write(context)) }
+    const view = await write(context)
+
+    return { success: true, message, code: null, session: view ? sessionToGraphQL(view) : null }
   } catch (error) {
     if (error instanceof TableSessionError) {
       return { success: false, message: error.message, code: error.code, details: error.details, session: null }
@@ -83,16 +98,62 @@ const mutate = async (context: GraphQLContext, message: string, write: Write) =>
 type Input<T> = { input: T }
 const service = (context: GraphQLContext) => TableSessionsFactory(actorOf(context).storeId)
 
+/**
+ * Field resolvers are not wrapped by applyAuthorization (only Query/Mutation are): a role with
+ * tables.read alone must not read catalog/inventory data (prices, stock) through a tab line.
+ * Same policy as the product catalog queries; any denial reads as "no product data".
+ */
+const canReadCatalog = async (context: GraphQLContext): Promise<boolean> => {
+  try {
+    await enforcePolicy(QUERY_POLICIES.productFoodsOne, context)
+
+    return true
+  } catch (error) {
+    const code = error instanceof GraphQLError ? error.extensions?.code : undefined
+    // An authorization denial is the expected "no access"; anything else is a failure worth a trace.
+    if (!(typeof code === 'string' && code in AUTH_ERRORS)) {
+      LogDanger(`table session catalog access check failed: ${error instanceof Error ? error.message : String(error)}`)
+    }
+
+    return false
+  }
+}
+
+/** Catalog product of a line; a lookup failure degrades to "no product data", never breaks the tab. */
+const lineProduct = async (parent: { pId?: string | null }, context: GraphQLContext): Promise<SessionProductRow | null> => {
+  if (!parent?.pId) return null
+  if (!(await canReadCatalog(context))) return null
+  try {
+    return await sessionProductLoader(context, actorOf(context).storeId).load(String(parent.pId))
+  } catch (error) {
+    LogDanger(`table session product lookup failed: ${error instanceof Error ? error.message : String(error)}`)
+
+    return null
+  }
+}
+
 export const tableSessionsResolvers = {
+  TableSessionItem: {
+    product: (parent: { pId?: string | null }, _: unknown, context: GraphQLContext) => lineProduct(parent, context),
+    productCategory: async (parent: { pId?: string | null }, _: unknown, context: GraphQLContext) => (await lineProduct(parent, context))?.categoryName ?? null
+  },
   Query: {
-    tableFloor: async (_: unknown, __: unknown, context: GraphQLContext) => (await service(context).floor()).map(floorToGraphQL),
+    tableFloor: async (_: unknown, __: unknown, context: GraphQLContext) => (await service(context).floor(actorOf(context))).map(floorToGraphQL),
     tableSession: async (_: unknown, args: { sessionId: string }, context: GraphQLContext) => {
-      const view = await service(context).get(args.sessionId)
+      let view: SessionView | null
+      try {
+        view = await service(context).get(args.sessionId, actorOf(context))
+      } catch (error) {
+        // Another employee's tab reads as missing: no existence oracle by id.
+        if (error instanceof TableSessionError && error.code === 'TABLE_SESSION_FORBIDDEN') return null
+        throw error
+      }
 
       return view ? sessionToGraphQL(view) : null
     },
     tableSessionHistory: async (_: unknown, args: { tableId?: string | null; limit?: number | null }, context: GraphQLContext) =>
-      (await service(context).history(args.tableId ?? null, args.limit ?? 20)).map(sessionToGraphQL)
+      (await service(context).history(args.tableId ?? null, args.limit ?? 20, actorOf(context))).map(sessionToGraphQL),
+    tableSessionAssignees: async (_: unknown, __: unknown, context: GraphQLContext) => listTableAssignees(actorOf(context).storeId)
   },
   Mutation: {
     openTableSession: (_: unknown, { input }: Input<Parameters<ReturnType<typeof TableSessionsFactory>['open']>[0]>, context: GraphQLContext) =>
@@ -109,10 +170,23 @@ export const tableSessionsResolvers = {
       mutate(context, 'Cuenta reabierta.', ctx => service(ctx).reopen(input, actorOf(ctx))),
     transferTableSession: (_: unknown, { input }: Input<Parameters<ReturnType<typeof TableSessionsFactory>['transfer']>[0]>, context: GraphQLContext) =>
       mutate(context, 'Cuenta trasladada.', ctx => service(ctx).transfer(input, actorOf(ctx))),
+    joinTables: (_: unknown, { input }: Input<Parameters<ReturnType<typeof TableSessionsFactory>['joinTables']>[0]>, context: GraphQLContext) =>
+      mutate(context, 'Mesas unificadas.', ctx => service(ctx).joinTables(input, actorOf(ctx))),
+    unlinkTable: (_: unknown, { input }: Input<Parameters<ReturnType<typeof TableSessionsFactory>['unlinkTable']>[0]>, context: GraphQLContext) =>
+      mutate(context, 'Mesa separada del grupo.', ctx => service(ctx).unlinkTable(input, actorOf(ctx))),
+    moveTableSessionItems: (_: unknown, { input }: Input<Parameters<ReturnType<typeof TableSessionsFactory>['moveItems']>[0]>, context: GraphQLContext) =>
+      mutate(context, 'Productos movidos.', ctx => service(ctx).moveItems(input, actorOf(ctx))),
+    assignTableSession: async (_: unknown, { input }: Input<Parameters<ReturnType<typeof TableSessionsFactory>['assign']>[0]>, context: GraphQLContext) => {
+      // The new handler must be an active member of THIS store whose role can operate tables.
+      const storeId = actorOf(context).storeId
+      const member = typeof input?.assignee === 'string' ? await resolveMembership(input.assignee.trim(), storeId) : null
+      if (!canHandleTables(member)) return { success: false, message: 'El empleado no existe, no está activo en esta tienda o su rol no atiende mesas.', code: 'TABLE_SESSION_INVALID_ASSIGNEE', details: null, session: null }
+      return mutate(context, 'Cuenta asignada.', ctx => service(ctx).assign(input, actorOf(ctx)))
+    },
     printTableBill: (_: unknown, args: { sessionId: string }, context: GraphQLContext) =>
-      print(context, storeId => TableSessionsFactory(storeId).ticket(args.sessionId, 'PRE_BILL'), 'Precuenta enviada a la impresora'),
+      print(context, storeId => TableSessionsFactory(storeId).ticket(args.sessionId, 'PRE_BILL', null, actorOf(context)), 'Precuenta enviada a la impresora'),
     printTableOrder: (_: unknown, args: { sessionId: string; orderNumber: number }, context: GraphQLContext) =>
-      print(context, storeId => TableSessionsFactory(storeId).ticket(args.sessionId, 'KITCHEN_ORDER', args.orderNumber), `Comanda #${args.orderNumber} enviada a la impresora`),
+      print(context, storeId => TableSessionsFactory(storeId).ticket(args.sessionId, 'KITCHEN_ORDER', args.orderNumber, actorOf(context)), `Comanda #${args.orderNumber} enviada a la impresora`),
     repriceTableSession: (_: unknown, { input }: Input<Parameters<ReturnType<typeof TableSessionsFactory>['reprice']>[0]>, context: GraphQLContext) =>
       mutate(context, 'Precios de la cuenta actualizados.', ctx => service(ctx).reprice(input, actorOf(ctx))),
     cancelTableSession: (_: unknown, { input }: Input<Parameters<ReturnType<typeof TableSessionsFactory>['cancel']>[0]>, context: GraphQLContext) =>

@@ -169,9 +169,40 @@ export const storeResolvers = {
         }
       }
       // The owner is the session account, never the email sent by the client.
-      const result = await StoreServicesPublic.create.execute(storeInput, context.User?.id ?? null)
+      const ownerId = context.User?.id ?? null
+      const result = await StoreServicesPublic.create.execute(storeInput, ownerId)
       if (result?.success && result.idStore && legal) {
-        await MerchantLegalServices.saveStoreLegalProfile.execute(result.idStore, legal, legalCheck.activities)
+        // R2.10 (ONB-14): el alta crea el schema del tenant (DDL + migraciones) y el perfil legal vive
+        // en otra transacción, así que no caben en una sola tx: se COMPENSA. Si el perfil falla, se
+        // elimina el comercio recién creado para no dejar una tienda huérfana sin perfil legal.
+        try {
+          await MerchantLegalServices.saveStoreLegalProfile.execute(result.idStore, legal, legalCheck.activities)
+        } catch (error) {
+          const rollback = await StoreServicesPublic.delete.execute(result.idStore, ownerId)
+            .catch((cause: unknown) => {
+              console.error('newRegisterStore: compensación lanzó excepción', { idStore: result.idStore, error: cause instanceof Error ? cause.message : String(cause) })
+              return { success: false, message: 'No fue posible eliminar el comercio.' }
+            })
+          console.error('newRegisterStore: perfil legal no guardado; compensación', {
+            idStore: result.idStore, rolledBack: rollback.success, error: error instanceof Error ? error.message : String(error)
+          })
+          // D6: la respuesta dice si la compensación se completó. ROLLED_BACK = la tienda ya no existe
+          // (aunque la limpieza del schema quede pendiente): no se devuelve su id. FAILED = la tienda
+          // sigue creada sin perfil legal: se devuelve su id para completarlo o eliminarlo. El mensaje
+          // al usuario nunca incluye detalles internos.
+          return {
+            success: false,
+            code: 'STORE_LEGAL_SAVE_FAILED',
+            compensation: rollback.success ? 'ROLLED_BACK' : 'FAILED',
+            message: rollback.success
+              ? 'No se pudo guardar el perfil legal; el registro del comercio se revirtió. Intenta de nuevo.'
+              : 'No se pudo guardar el perfil legal y no fue posible revertir el comercio creado. Completa el perfil legal o contacta a soporte.',
+            idStore: rollback.success ? '' : result.idStore,
+            token: '',
+            admin: false,
+            isVerifyEmail: false
+          }
+        }
       }
       return result
     },

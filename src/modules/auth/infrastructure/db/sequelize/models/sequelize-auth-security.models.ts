@@ -83,6 +83,8 @@ export class SequelizePasswordResetModel extends Model {
   declare expiresAt: Date
   declare usedAt: Date | null
   declare requestIp: string | null
+  /** False when the token was issued without proving the e-mail (WhatsApp OTP). */
+  declare provesEmail: boolean
   declare createdAt: Date
   declare updatedAt: Date
 }
@@ -94,6 +96,7 @@ export const passwordResetColumns = {
   expiresAt: { type: DataTypes.DATE, allowNull: false },
   usedAt: { type: DataTypes.DATE, allowNull: true },
   requestIp: { type: DataTypes.STRING(64), allowNull: true },
+  provesEmail: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: true },
   createdAt: { type: DataTypes.DATE, defaultValue: DataTypes.NOW },
   updatedAt: { type: DataTypes.DATE, defaultValue: DataTypes.NOW }
 }

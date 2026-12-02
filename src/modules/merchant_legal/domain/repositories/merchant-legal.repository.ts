@@ -1,5 +1,5 @@
 import { EconomicActivity } from '../entities/economic-activity.entity'
-import { StoreLegalProfile } from '../entities/store-legal-profile.entity'
+import { StoreFiscalChangeResult, StoreFiscalSnapshot, StoreLegalProfile, StoreTaxProfileVersion } from '../entities/store-legal-profile.entity'
 
 export interface EconomicActivityRepository {
   /** Actividades activas; filtra por código o nombre si se pasa `search`. */
@@ -16,4 +16,19 @@ export interface StoreLegalProfileRepository {
     profile: Omit<StoreLegalProfile, 'slpId' | 'createdAt' | 'updatedAt'>,
     activities: Array<{ eaId: string, isPrimary: boolean }>
   ): Promise<StoreLegalProfile>
+
+  /**
+   * R4.02/R4.04: registra una versión del perfil fiscal (append-only) y, si ya rige
+   * (`effectiveFrom <= now`), actualiza el perfil vigente en la misma transacción.
+   * Un cambio inmediato reemplaza las versiones programadas pendientes (H5).
+   * Lanza si la tienda no tiene perfil legal.
+   */
+  applyFiscalChange(
+    idStore: string,
+    snapshot: StoreFiscalSnapshot,
+    meta: { effectiveFrom: Date, actorId: string, reason: string },
+    now: Date
+  ): Promise<StoreFiscalChangeResult>
+  /** H5: cancela una versión programada pendiente (`effectiveFrom > now`) de la tienda. Lanza si no existe. */
+  cancelScheduledVersion(idStore: string, stpvId: string, now: Date): Promise<StoreTaxProfileVersion>
 }

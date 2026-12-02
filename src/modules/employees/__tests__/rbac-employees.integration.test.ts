@@ -1,5 +1,7 @@
 /** @jest-environment node */
 import { createTenantSandbox } from '../../cash_management/__tests__/support/tenant-sandbox'
+import { MemoryRateLimitStore, RateLimiter } from '../../../shared/infrastructure/security/rate-limiter'
+import { clearAccessLocks, LOGIN_EMAIL_LIMIT, readAccessLocks } from '../../auth/infrastructure/services/access-locks'
 
 /**
  * RBAC + empleados + invitaciones sobre SQLite con migraciones reales.
@@ -86,6 +88,9 @@ const createActiveEmployee = async (store: string, userId: string, idRole: strin
   })
 }
 
+let lockClock = Date.parse('2026-12-02T10:00:00Z')
+const lockLimiter = new RateLimiter(() => lockClock, new MemoryRateLimitStore())
+
 const employeesService = async (userId: string, store: string, now?: () => Date) => {
   const access = await app.loadAccess(ctx(userId, store))
   return new app.EmployeesService({
@@ -93,7 +98,11 @@ const employeesService = async (userId: string, store: string, now?: () => Date)
     gateway: fakeGateway,
     whatsapp: new app.WhatsappSessionsService(access, fakeGateway),
     email: fakeEmail,
-    now
+    now,
+    accessLocks: {
+      read: async (email: string | null, phone: string | null) => await readAccessLocks(email, phone, lockLimiter, () => lockClock),
+      clear: async (email: string | null, phone: string | null) => { await clearAccessLocks(email, phone, lockLimiter) }
+    }
   })
 }
 
@@ -495,6 +504,30 @@ describe('Reglas de asignación y administración', () => {
     await expectCode(app.enforcePolicy(app.M.createOrder, ctx('cashier-1', STORE_A)), 'TENANT_ACCESS_DENIED')
     await expect(owner.setStatus([byUser['cashier-1']], 'ACTIVE')).resolves.toBe(1)
     await expect(app.enforcePolicy(app.M.createOrder, ctx('cashier-1', STORE_A))).resolves.toBeUndefined()
+  })
+
+  it('bloqueo por reintentos: se ve en el listado con su hora de fin y solo el dueño lo quita', async () => {
+    const email = 'cashier-1@test.local'
+    for (let i = 0; i < LOGIN_EMAIL_LIMIT.limit; i++) await lockLimiter.consume(`login:email:${email}`, LOGIN_EMAIL_LIMIT.limit, LOGIN_EMAIL_LIMIT.windowMs)
+
+    const owner = await employeesService(OWNER_A, STORE_A)
+    const rowOf = async (svc: any) => (await svc.list({})).data.find((row: any) => row.email === email)
+    const locked = await rowOf(owner)
+    expect(locked.accessLocks).toEqual([{ reason: 'PASSWORD_ATTEMPTS', retryAt: new Date(lockClock + LOGIN_EMAIL_LIMIT.windowMs) }])
+    // Otro empleado sin intentos: sin bloqueos.
+    expect((await owner.list({})).data.find((row: any) => row.email === 'manager-1@test.local').accessLocks).toEqual([])
+
+    const manager = await employeesService('manager-1', STORE_A)
+    await expectCode(manager.unlockAccess(locked.eId), 'FORBIDDEN')
+    expect((await rowOf(owner)).accessLocks).toHaveLength(1)
+
+    await expect(owner.unlockAccess(locked.eId)).resolves.toBe(1)
+    expect((await rowOf(owner)).accessLocks).toEqual([])
+
+    // Cuando vence la ventana se libera solo.
+    for (let i = 0; i < LOGIN_EMAIL_LIMIT.limit; i++) await lockLimiter.consume(`login:email:${email}`, LOGIN_EMAIL_LIMIT.limit, LOGIN_EMAIL_LIMIT.windowMs)
+    lockClock += LOGIN_EMAIL_LIMIT.windowMs + 1
+    expect((await rowOf(owner)).accessLocks).toEqual([])
   })
 
   it('el listado de un comercio no muestra empleados de otro', async () => {

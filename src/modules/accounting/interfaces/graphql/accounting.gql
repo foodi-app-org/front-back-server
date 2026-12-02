@@ -106,3 +106,25 @@ extend type Query {
   "General ledger (libro mayor) of one account."
   generalLedger(accountId: ID!, from: String, to: String, limit: Int): GeneralLedger!
 }
+
+"R7.10: cambia la cuenta de un concepto. Solo afecta asientos futuros; queda en la bitácora de mapeos."
+input UpdateAccountingMappingInput {
+  concept: String!
+  accountId: ID!
+  reason: String!
+}
+
+"R7.10: reclasifica saldo de cargos por clasificar (2815) con un asiento de ajuste."
+input ReclassifyUnclassifiedChargesInput {
+  "DELIVERY_REVENUE | THIRD_PARTY_PAYABLE | TIPS_PAYABLE"
+  target: String!
+  "Decimal exacto, p. ej. \"5000.00\"."
+  amount: String!
+  reason: String!
+  idempotencyKey: String!
+}
+
+extend type Mutation {
+  updateAccountingMapping(input: UpdateAccountingMappingInput!): [AccountingAccount!]!
+  reclassifyUnclassifiedCharges(input: ReclassifyUnclassifiedChargesInput!): JournalEntry!
+}

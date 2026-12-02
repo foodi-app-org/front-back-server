@@ -3,6 +3,12 @@ import {
   ReportCategory,
   ReportDefinition
 } from '../types'
+import { TAX_CATALOG } from '@modules/taxes/domain/tax-catalog'
+import {
+  hasPermission,
+  type PermissionAction,
+  type PermissionMap
+} from '@shared/infrastructure/authorization/permission-catalog'
 
 /**
  * Human readable labels for each report category.
@@ -72,6 +78,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
       }
     ],
     availableFields: [
+      { key: 'kind', label: 'Tipo', type: 'string' },
       { key: 'code', label: 'Código', type: 'string' },
       { key: 'date', label: 'Fecha', type: 'datetime' },
       { key: 'total', label: 'Total', type: 'currency' },
@@ -84,7 +91,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
   {
     id: 'sales.byDay',
     name: 'Ventas por día',
-    description: 'Ingreso y número de ventas confirmadas agrupadas por día local.',
+    description: 'Ventas confirmadas menos devoluciones (por su fecha de confirmación), agrupadas por día local.',
     category: 'SALES',
     enabled: true,
     supportedFormats: BOTH_FORMATS,
@@ -93,13 +100,14 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
     availableFields: [
       { key: 'day', label: 'Día', type: 'date' },
       { key: 'orders', label: 'Ventas', type: 'number' },
-      { key: 'total', label: 'Total', type: 'currency' }
+      { key: 'refunds', label: 'Devoluciones', type: 'currency' },
+      { key: 'total', label: 'Total neto', type: 'currency' }
     ]
   },
   {
     id: 'sales.byPaymentMethod',
     name: 'Ventas por método de pago',
-    description: 'Totales de ventas confirmadas agrupadas por método de pago.',
+    description: 'Pagos confirmados de ventas concluidas por método de pago: cobrado menos devuelto (montos aplicados) y redondeo de efectivo aparte. Un pago mixto suma en cada medio.',
     category: 'SALES',
     enabled: true,
     supportedFormats: BOTH_FORMATS,
@@ -108,7 +116,10 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
     availableFields: [
       { key: 'paymentMethod', label: 'Método de pago', type: 'string' },
       { key: 'orders', label: 'Ventas', type: 'number' },
-      { key: 'total', label: 'Total', type: 'currency' }
+      { key: 'collected', label: 'Cobrado', type: 'currency' },
+      { key: 'refunds', label: 'Devuelto', type: 'currency' },
+      { key: 'total', label: 'Total neto', type: 'currency' },
+      { key: 'cashRounding', label: 'Redondeo efectivo', type: 'currency' }
     ]
   },
   {
@@ -331,18 +342,75 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
     availableFields: []
   },
   {
-    id: 'financial.profit',
-    name: 'Utilidad bruta y margen',
+    // TAX-2.7: misma fuente que la query GraphQL taxReport (sale_tax_lines, ventas concluidas).
+    id: 'financial.taxes',
+    name: 'Impuestos por tarifa',
     description:
-      'Costo de mercancía vendida, utilidad y margen por producto/categoría.',
+      'Base e impuesto (IVA/INC/bolsa) por tarifa de las ventas concluidas del periodo menos las devoluciones confirmadas en el periodo, desde el snapshot fiscal.',
     category: 'FINANCIAL',
-    enabled: false,
-    disabledReason:
-      'Pendiente: no existe un costo de adquisición confiable asociado a los productos vendidos.',
+    enabled: true,
     supportedFormats: BOTH_FORMATS,
     supportsMultipleSelection: true,
     filters: [],
-    availableFields: []
+    availableFields: [
+      { key: 'label', label: 'Tarifa', type: 'string' },
+      { key: 'family', label: 'Tributo', type: 'string' },
+      { key: 'rate', label: 'Tasa', type: 'number' },
+      { key: 'salesBase', label: 'Base ventas', type: 'currency' },
+      { key: 'salesTax', label: 'Impuesto ventas', type: 'currency' },
+      { key: 'refundBase', label: 'Base devoluciones', type: 'currency' },
+      { key: 'refundTax', label: 'Impuesto devoluciones', type: 'currency' },
+      { key: 'netBase', label: 'Base neta', type: 'currency' },
+      { key: 'netTax', label: 'Impuesto neto', type: 'currency' },
+      { key: 'saleCount', label: 'Ventas', type: 'number' }
+    ]
+  },
+  {
+    // R3.08 (RPT-10): drill-down tarifa → venta → asiento.
+    id: 'financial.taxesDetail',
+    name: 'Impuestos por tarifa — detalle por venta',
+    description:
+      'Cada venta y devolución que compone «Impuestos por tarifa», con su base, su impuesto y el número de asiento contable.',
+    category: 'FINANCIAL',
+    enabled: true,
+    supportedFormats: BOTH_FORMATS,
+    supportsMultipleSelection: true,
+    filters: [
+      {
+        key: 'taxCode',
+        label: 'Tarifa',
+        type: 'TAX_CODE',
+        multiple: true,
+        options: Object.values(TAX_CATALOG).map((tax) => ({ value: tax.code, label: tax.label }))
+      }
+    ],
+    availableFields: [
+      { key: 'kind', label: 'Tipo', type: 'string' },
+      { key: 'date', label: 'Fecha', type: 'datetime' },
+      { key: 'code', label: 'Venta', type: 'string' },
+      { key: 'label', label: 'Tarifa', type: 'string' },
+      { key: 'rate', label: 'Tasa', type: 'number' },
+      { key: 'base', label: 'Base', type: 'currency' },
+      { key: 'tax', label: 'Impuesto', type: 'currency' },
+      { key: 'entries', label: 'Asientos', type: 'string' },
+      { key: 'saleId', label: 'Id de venta', type: 'string' }
+    ]
+  },
+  {
+    // R3.04 (ACC-4): estado de resultados desde el libro diario.
+    id: 'financial.profit',
+    name: 'Estado de resultados (P&G)',
+    description:
+      'Ingresos, devoluciones, costo de ventas, gastos y utilidad del periodo desde el libro diario. Impuestos y propinas no son ingreso; el margen no está disponible mientras no haya costo registrado.',
+    category: 'FINANCIAL',
+    enabled: true,
+    supportedFormats: BOTH_FORMATS,
+    supportsMultipleSelection: true,
+    filters: [],
+    availableFields: [
+      { key: 'line', label: 'Concepto', type: 'string' },
+      { key: 'amount', label: 'Valor', type: 'currency' }
+    ]
   }
 ]
 
@@ -383,3 +451,57 @@ export const getCatalogGroupedByCategory = (): ReportCatalogCategory[] => {
     }))
     .filter((group) => group.reports.length > 0)
 }
+
+/** Par (vista, acción) del catálogo de permisos, igual que los `Grant` de operation-policies. */
+export type ReportGrant = readonly [view: string, action: PermissionAction]
+
+const FINANCE_READ: ReportGrant = ['finance', 'read']
+const ORDERS_READ: ReportGrant = ['orders', 'read']
+
+/**
+ * Permiso de datos que exige cada informe, además de `reports.export`/`reports.read`.
+ * Basta uno de la lista (misma semántica `anyOf` que operation-policies) y replica la
+ * política de la query equivalente: ventas → getAllSalesStore; productos → catálogo;
+ * inventario → productStockMovements; clientes → getAllClients; anulaciones →
+ * getSaleCancellation; caja, compras, gastos, facturación y financieros → `finance.read`
+ * (profitAndLoss, taxReport, cash_management).
+ */
+const REPORT_CATEGORY_GRANTS: Record<ReportCategory, readonly ReportGrant[]> = {
+  SALES: [ORDERS_READ],
+  PRODUCTS: [['products', 'read'], ['orders', 'create'], ['inventory', 'read']],
+  INVENTORY: [['inventory', 'read'], ['products', 'read']],
+  PURCHASES: [FINANCE_READ],
+  EXPENSES: [FINANCE_READ],
+  CASH: [FINANCE_READ],
+  BILLING: [FINANCE_READ],
+  CLIENTS: [['clients', 'read'], ['orders', 'create']],
+  EMPLOYEES: [['employees', 'read']],
+  FINANCIAL: [FINANCE_READ]
+}
+
+/** Excepciones por informe al permiso de su categoría. */
+const REPORT_GRANT_OVERRIDES: Readonly<Record<string, readonly ReportGrant[]>> = {
+  'sales.cancelled': [['refunds', 'read'], ORDERS_READ],
+  'products.lowStock': [['inventory', 'read']]
+}
+
+/**
+ * Permisos aceptados para un informe; un id desconocido no tiene permisos (deny by default).
+ *
+ * @param reportId - Id del informe.
+ * @returns Lista `anyOf` de permisos, vacía si el informe no existe.
+ */
+export const reportGrants = (reportId: string): readonly ReportGrant[] => {
+  const def = findReportDefinition(reportId)
+  if (!def) return []
+  return REPORT_GRANT_OVERRIDES[reportId] ?? REPORT_CATEGORY_GRANTS[def.category]
+}
+
+/**
+ * Indica si los permisos del actor alcanzan para generar/descargar el informe.
+ *
+ * @param permissions - Mapa de permisos efectivos del miembro (null = sin membresía).
+ * @param reportId - Id del informe.
+ */
+export const canAccessReport = (permissions: PermissionMap | null | undefined, reportId: string): boolean =>
+  !!permissions && reportGrants(reportId).some(([view, action]) => hasPermission(permissions, view, action))

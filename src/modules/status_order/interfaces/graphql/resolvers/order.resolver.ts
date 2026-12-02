@@ -1,4 +1,7 @@
+import { canApproveDiscount, visibilityScope } from '@shared/infrastructure/authorization/visibility-scope'
 import { scheduleInventoryFlush } from '@modules/stock/infrastructure/outbox/inventory-outbox.relay'
+import { pendingSaleSettlement } from '@modules/pending_sales/main/factories/pending-sales.factory'
+import { publishPendingSalesActivity } from '@modules/pending_sales/infrastructure/realtime/pending-sales-activity'
 import { publishTableSaleActivity, tableSessionSettlement } from '@modules/tables/main/factories/table-sessions.factory'
 import { DeliveryServicesTenantFactory } from '@modules/delivery/main/factories/delivery-services.factory'
 import { validateQuote } from '@modules/delivery/infrastructure/validators/delivery.validator'
@@ -18,6 +21,8 @@ import { StoreServicesTenantFactory } from '@modules/store/main/factories/store-
 import { convertTimezone } from '@shared/utils/convert-time-zone'
 import { computePersistedSaleTotals, deliveryTermsFromMinor, moneyNumber, productMinor, type DeliveryFinancialTerms } from 'exact-cart-totals'
 import { mapLegacyTotals, mapSaleFinancials } from '../mappers/sale-financials.mapper'
+import { hasTaxSnapshot, soldLineTax, withPersistedLineTax } from '@modules/taxes/domain/sale-tax-snapshot'
+import { readSaleTaxSummary, saleTaxSummaryLoader } from '../../../infrastructure/queries/sale-tax-summary'
 import { PaymentMethodServicesFactory } from '@modules/payment_method/main/factories'
 import type { Maybe, ResponseSalesStore } from 'generated/graphql'
 import { LogDanger, LogInfo, LogWarning } from '@shared/utils/logger.utils'
@@ -26,6 +31,9 @@ import { ContextValidator } from '@shared/utils/context-validator'
 import { authorizedCash, cashEnabled } from '@modules/cash_management/infrastructure/validators/cash-access'
 import { CashError, requireRule } from '@modules/cash_management/domain/services/cash-money'
 import { SequelizeCashRepository } from '@modules/cash_management/infrastructure/repositories/sequelize-cash.repository'
+import { listPaymentEvidence } from '@modules/payments/application/use-cases/register-sale-payment'
+import { saleCashRounding, type SaleCashRoundingView } from '@modules/payments/domain/services/sale-cash-rounding'
+import type { SalePayment } from '@modules/payments/domain/entities/sale-payment.entity'
 import type { FinancialSaleRequest } from '../../../application/sale-payment-registration'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -125,6 +133,8 @@ const toGraphQLResponse = (result: SaleResult): Maybe<ResponseSalesStore> =>
   result as unknown as Maybe<ResponseSalesStore>
 
 const mapShoppingCart = (cart: CartLine): CartLineWithProduct & {
+  tax: { code: string; kind: string; rate: number; base: number; amount: number; included: boolean } | null
+} & {
   products: SoldProduct & {
     ExtProductFoodsAll?: SoldExtra[]
     ExtProductFoodOptional?: Record<string, unknown>[]
@@ -134,8 +144,17 @@ const mapShoppingCart = (cart: CartLine): CartLineWithProduct & {
   // su firma de dominio todavía no declara la propiedad `products`.
   const line = cart as CartLineWithProduct
   const product = line.products
+  const productRow = product as unknown as Record<string, unknown> | undefined
+  const taxSnapshot = soldLineTax(productRow)
   return {
     ...line,
+    // TAX-2.3: persisted per-line tax (null when the line was sold without tax).
+    tax: taxSnapshot
+      ? {
+          code: taxSnapshot.code, kind: taxSnapshot.kind, rate: Number(taxSnapshot.rate),
+          base: Number(productRow?.taxBase ?? 0), amount: Number(productRow?.taxAmount ?? 0), included: taxSnapshot.included
+        }
+      : null,
     products: {
       ...product,
       ExtProductFoodsAll: product?.dataExtra?.map(extra => ({
@@ -184,9 +203,77 @@ const publishSale = async (
   }
 }
 
+/**
+ * True only when the database proves nothing was persisted for this sale reference (no sale
+ * header and no payment with its idempotency key). Any doubt (lookup failure) answers false.
+ * @param idStore - Store.
+ * @param reference - Sale reference (pCodeRef).
+ * @returns Whether the attempt certainly charged nothing.
+ */
+async function nothingCommitted (idStore: string, reference: string): Promise<boolean> {
+  if (!reference.trim()) return false
+  try {
+    return await new SequelizeCashRepository(idStore).read(async tx => {
+      const sale = await tx.query(`SELECT 1 AS "x" FROM ${tx.table('orders_statuses')} WHERE "pCodeRef"=:reference LIMIT 1`, { reference })
+      if (sale.length > 0) return false
+      const payment = await tx.query(`SELECT 1 AS "x" FROM ${tx.table('sale_payments')} WHERE "idempotencyKey" IN (:keys) LIMIT 1`,
+        { keys: [`payment:${reference}`, `pay-${reference}`] })
+
+      return payment.length === 0
+    })
+  } catch {
+    return false
+  }
+}
+
+
+/** Evidencia de pagos por venta resuelta una sola vez por request (cashPaymentEvidence y cashRounding la comparten). */
+const saleEvidenceCache = new WeakMap<object, WeakMap<object, Promise<SalePayment[] | null>>>()
+
+/**
+ * Pagos registrados de la venta (sale_payments), solo si el cliente pide los campos que los usan.
+ * Dato complementario: sin caja habilitada, sin permiso de caja o ante un error de lectura devuelve
+ * null y deja un aviso; la venta se devuelve igual.
+ */
+function saleEvidence (parent: { idStore?: string | null, pCodeRef?: string | null }, context: GraphQLContext): Promise<SalePayment[] | null> {
+  // Caché por request (context) y venta: nunca se comparte entre usuarios aunque se reutilice el objeto.
+  const perRequest = saleEvidenceCache.get(context) ?? new WeakMap<object, Promise<SalePayment[] | null>>()
+  saleEvidenceCache.set(context, perRequest)
+  const cached = perRequest.get(parent)
+  if (cached) return cached
+  const read = (async (): Promise<SalePayment[] | null> => {
+    const idStore = parent.idStore ?? null
+    const pCodeRef = parent.pCodeRef ?? null
+    if (!idStore || !pCodeRef) return null
+    try {
+      const actor = authorizedCash(context, 'read')
+      // Se lee siempre con la tienda del actor; una venta de otro comercio no se consulta.
+      if (actor.storeId !== idStore || !cashEnabled(actor.storeId)) return null
+      return await new SequelizeCashRepository(actor.storeId).read(tx => listPaymentEvidence(tx, actor.storeId, pCodeRef))
+    } catch (error) {
+      // Sin permiso de caja o caja deshabilitada es lo normal para algunos roles: no es un error.
+      const code = (error as { code?: unknown } | null)?.code
+      if (code !== 'FORBIDDEN' && code !== 'CASH_STORE_DISABLED') {
+        LogWarning(`Sale payment evidence unavailable for ${pCodeRef}: ${error instanceof Error ? error.message : String(error)}`)
+      }
+      return null
+    }
+  })()
+  perRequest.set(parent, read)
+  return read
+}
+
 export const orderResolvers = {
   Type: {
     StoreOrders: {
+      // TAX-2.7: getOneSalesStore already resolves it; listings batch it per request (no N+1).
+      taxSummary: async (parent: { taxSummary?: unknown, stPId?: string | null, taxEngineVersion?: number | null, idStore?: string | null }, _args: Record<string, unknown>, context: GraphQLContext) => {
+        if (parent.taxSummary !== undefined) return parent.taxSummary
+        if (!hasTaxSnapshot(parent) || !parent.stPId) return null
+        const idStore = context.access?.idStore ?? context.restaurant
+        if (!idStore) return null
+        return await saleTaxSummaryLoader(context, String(idStore)).load(String(parent.stPId))
+      },
       // Table fields come from the row itself (snapshot at sale time): no extra query, no N+1,
       // and the history survives renames or deactivation of the table.
       tableId: (parent: TableParent) => tableField(parent, 'tableId'),
@@ -199,6 +286,18 @@ export const orderResolvers = {
           tableId,
           tableName: tableField(parent, 'tableNameSnapshot'),
           section: tableField(parent, 'tableSectionSnapshot')
+        }
+      },
+      cashPaymentEvidence: async (parent: { idStore?: string | null, pCodeRef?: string | null }, _args: Record<string, unknown>, context: GraphQLContext) =>
+        await saleEvidence(parent, context),
+      cashRounding: async (parent: { idStore?: string | null, pCodeRef?: string | null }, _args: Record<string, unknown>, context: GraphQLContext): Promise<SaleCashRoundingView | null> => {
+        const payments = await saleEvidence(parent, context)
+        if (!payments) return null
+        try {
+          return saleCashRounding(payments)
+        } catch (error) {
+          LogWarning(`Sale cash rounding inconsistent for ${parent.pCodeRef ?? '?'}: ${error instanceof Error ? error.message : String(error)}`)
+          return null
         }
       },
       refundSummary: async (parent, _args, context) => {
@@ -360,19 +459,29 @@ export const orderResolvers = {
         if (!(error instanceof DeliveryError) || error.code !== 'INVALID_DELIVERY') throw error
         deliverySnapshotIssue = 'DELIVERY_SNAPSHOT_INVALID'
       }
-      const lines = shopping ?? []
+      // TAX-2.3: versioned sales are verified with each line's persisted tax snapshot and the
+      // header's taxAddedTotal; unversioned sales exactly as before (no tax fields read).
+      const taxHeader = response.data as { taxEngineVersion?: number | null; taxIncludedTotal?: unknown; taxAddedTotal?: unknown; taxDeliveryTotal?: unknown }
+      const persistedTax = withPersistedLineTax((shopping ?? []) as unknown as Array<Record<string, unknown>>, taxHeader,
+        line => line.products as Record<string, unknown> | null)
+      const lines = persistedTax.lines
       const financials = computePersistedSaleTotals(
         lines as unknown as Parameters<typeof computePersistedSaleTotals>[0],
         {
           totalProductsPrice: headerTotalProductsPrice, discountType, discountValue,
-          discountAmount, netTotal, discount, valueDelivery, tip, deliveryTerms, deliverySnapshotIssue
+          discountAmount, netTotal, discount, valueDelivery, tip, deliveryTerms, deliverySnapshotIssue,
+          ...(persistedTax.taxAdded !== undefined ? { taxAdded: persistedTax.taxAdded } : {})
         },
         { lang: 'es', includeLines: true }
       )
       const financialView = mapSaleFinancials(financials, {
         totalProductsPrice: headerTotalProductsPrice, discountType, discountValue,
-        discountAmount, netTotal, discount, valueDelivery, tip, change
+        discountAmount, netTotal, discount, valueDelivery, tip, change,
+        taxEngineVersion: taxHeader.taxEngineVersion ?? null, taxIncludedTotal: taxHeader.taxIncludedTotal, taxAddedTotal: taxHeader.taxAddedTotal
       })
+      const taxSummary = hasTaxSnapshot(taxHeader)
+        ? await readSaleTaxSummary(idStore, String(response.data.stPId))
+        : null
       if (!financials.valid) {
         // Historical mismatch is a reconciliation task, not permission to overwrite a sale.
         LogWarning(`Sale financial reconciliation: ${financials.issues.join(', ')}`)
@@ -410,7 +519,13 @@ export const orderResolvers = {
         tip: financialView.tip,
         change: financialView.change,
         totals: mapLegacyTotals(financials.totals),
-        financials: financialView
+        financials: financialView,
+        // TAX-2.3 persisted fiscal snapshot (null on unversioned sales).
+        taxEngineVersion: taxHeader.taxEngineVersion ?? null,
+        taxIncludedTotal: hasTaxSnapshot(taxHeader) ? Number(taxHeader.taxIncludedTotal ?? 0) : null,
+        taxAddedTotal: hasTaxSnapshot(taxHeader) ? Number(taxHeader.taxAddedTotal ?? 0) : null,
+        taxDeliveryTotal: hasTaxSnapshot(taxHeader) ? Number(taxHeader.taxDeliveryTotal ?? 0) : null,
+        taxSummary
       }
 
       return { success: true, message: response.message, data: sale }
@@ -524,16 +639,28 @@ export const orderResolvers = {
 
           return publishSale(context, order)
         },
-        tableSessions: () => tableSessionSettlement(idStore),
+        // Visibility policy: with OWN scope only the tabs/orders the cashier handles can be charged.
+        tableSessions: () => tableSessionSettlement(idStore, { id: String(context.User?.id ?? ''), scope: visibilityScope(context.access, idStore, 'tables') }),
+        pendingSales: () => pendingSaleSettlement(idStore, visibilityScope(context.access, idStore, 'orders')),
         // Post-commit only; never throws (the sale is already committed).
         publishTableSale: async event => {
           try { publishTableSaleActivity(event) } catch { LogDanger('registerSalesStore: table activity not published') }
         }
       })
       try {
-        const result = await sale.execute(args as unknown as RegisterSaleCommand, { userId: context.User?.id ?? null })
+        // D-12 (RT-06-02): cortesías y descuentos > StoreSettings.maxDiscountPercent exigen dueño u orders.approve.
+        const result = await sale.execute(args as unknown as RegisterSaleCommand, {
+          userId: context.User?.id ?? null, canApproveDiscount: canApproveDiscount(context.access, idStore)
+        })
         if (result.success) {
           LogInfo(`RegisterSalesStore executed in ${((Date.now() - startedAt) / 1000).toFixed(2)} seconds for store ${idStore}`)
+          const pendingSaleId = (args as { pendingSaleId?: string | null }).pendingSaleId
+          if (typeof pendingSaleId === 'string' && pendingSaleId.trim() !== '') {
+            // Post-commit: the waitlist order left every device's list.
+            await publishPendingSalesActivity(context.pubsub, {
+              eventType: 'COMPLETED', storeId: idStore, pendingSaleId, ticket: null, actorId: context.User?.id ?? null
+            })
+          }
         }
 
         return toGraphQLResponse(result)
@@ -543,6 +670,14 @@ export const orderResolvers = {
           return toGraphQLResponse(failure(error.message, [{ message: error.message, path: ['paymentInput'], type: error.code }]))
         }
         LogDanger(`Error in registerSalesStore: ${errorMessage(error)}`)
+
+        // An unexpected error is only "unknown" if something may have been committed. The sale and
+        // its payment are written in one transaction: when neither exists for this reference the
+        // attempt provably charged nothing, so answer a definitive rejection (with the real cause)
+        // instead of the cautious "verify the original payment", which the POS would keep retrying.
+        if (financialEnabled && await nothingCommitted(idStore, String((args as { pCodeRef?: unknown }).pCodeRef ?? ''))) {
+          return toGraphQLResponse(failure(`No se registró la venta: ${errorMessage(error)}`))
+        }
 
         return toGraphQLResponse(failure(financialEnabled
           ? 'Verifica el pago original: no fue posible confirmar el resultado'

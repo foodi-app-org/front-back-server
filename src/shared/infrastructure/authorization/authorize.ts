@@ -113,6 +113,13 @@ export const loadAccess = async (
  * Used by application services that require
  * additional resource-level authorization.
  */
+/**
+ * Mismo criterio que la configuración STORE (app_configurations): `settings:update` y propietario.
+ * R2.08: lo exige el cambio de la fiscalidad del producto (taxCode/priceIncludesTax).
+ */
+export const canManageStoreSettings = (context: GraphQLContext): boolean =>
+  Boolean(context.access?.isOwner && hasPermission(context.access.permissions, 'settings', 'update'))
+
 export const requirePermission = (
   context: GraphQLContext,
   view: string,

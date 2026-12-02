@@ -8,7 +8,6 @@ import { SequelizeCategoryProductRepository } from '../../../category_products/i
 import { RegisterAvailableProductUseCase } from '../../application/use-cases/create-available-product.usecase'
 import { GetAvailableProductsUseCase } from '../../application/use-cases/get-available-products.usecase'
 import { UpdateAvailableProductUseCase } from '../../application/use-cases/update-available-product.usecase'
-import { SetImageProductUseCase } from '../../application/use-cases/create-image-product.usecase'
 import { CreateProductTypeUseCase } from '../../application/use-cases/create-products.usecase'
 import { EditProductUseCase } from '../../application/use-cases/edit-products.usecase'
 import { FindProductByBarcodeUseCase } from '../../application/use-cases/find-products-by-ProBarCode.usecase'
@@ -49,6 +48,9 @@ export const ProductServicesTenantFactory = (tenant: string) => {
 
     edit: new EditProductUseCase(productRepository),
 
+    /** R2.07/R4.01: lecturas fiscales del catálogo (historial y sin clasificar). */
+    repository: productRepository,
+
     findById: new FindProductByIdUseCase(productRepository),
 
     findByBarcode: new FindProductByBarcodeUseCase(productRepository),
@@ -57,7 +59,6 @@ export const ProductServicesTenantFactory = (tenant: string) => {
       productRepository
     ),
 
-    setImageProduct: new SetImageProductUseCase(productRepository),
 
     registerAvailableProduct: new RegisterAvailableProductUseCase(
       productRepository

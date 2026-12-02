@@ -3,7 +3,8 @@ import { Op } from 'sequelize'
 import { models } from '../../../../shared/infrastructure/db/sequelize/orm/models'
 import { MigrationFolder } from '@shared/infrastructure/db/sequelize/migrations/umzug.config'
 import { EconomicActivity } from '../../domain/entities/economic-activity.entity'
-import { StoreLegalProfile } from '../../domain/entities/store-legal-profile.entity'
+import { LegalProfileError } from '../../domain/errors/legal-profile.error'
+import { StoreFiscalChangeResult, StoreFiscalSnapshot, StoreLegalProfile, StoreTaxProfileVersion } from '../../domain/entities/store-legal-profile.entity'
 import {
   EconomicActivityRepository,
   StoreLegalProfileRepository
@@ -44,6 +45,15 @@ export class SequelizeEconomicActivityRepository implements EconomicActivityRepo
   }
 }
 
+const parseFiscalSnapshot = (value: unknown): StoreFiscalSnapshot | null => {
+  const parsed = typeof value === 'string' ? JSON.parse(value) as unknown : value
+  return parsed && typeof parsed === 'object' ? parsed as StoreFiscalSnapshot : null
+}
+
+const sameFiscal = (row: StoreLegalProfile, snapshot: StoreFiscalSnapshot): boolean =>
+  row.taxRegime === snapshot.taxRegime && (row.isFranchise === true) === (snapshot.isFranchise === true) &&
+  (row.tradeName ?? null) === (snapshot.tradeName ?? null) && (row.incResponsible ?? null) === (snapshot.incResponsible ?? null)
+
 export class SequelizeStoreLegalProfileRepository implements StoreLegalProfileRepository {
   constructor(private readonly tenant: string = MigrationFolder.Public) { }
 
@@ -68,6 +78,81 @@ export class SequelizeStoreLegalProfileRepository implements StoreLegalProfileRe
         { transaction }
       )
       return saved.get({ plain: true }) as StoreLegalProfile
+    })
+  }
+
+  /**
+   * Reglas (R4.04, H4/H5):
+   * - La versión vigente en `now` es la de mayor `effectiveFrom <= now` no reemplazada (desempate: la
+   *   creada después), igual que `readLegal` en `taxes/infrastructure/load-tax-profile.ts`.
+   * - `store_legal_profiles` se materializa perezosamente: si una programada ya entró en vigencia, se
+   *   copia a la fila aquí, bajo el lock, antes de registrar el cambio nuevo.
+   * - `previousSnapshot` es el perfil vigente en `now` (no la fila, que puede estar atrasada).
+   * - Un cambio inmediato reemplaza (`supersededAt`/`supersededBy`) las programadas pendientes: si no,
+   *   el día de su vigencia revertirían la corrección en silencio. Un programado no reemplaza a otro.
+   */
+  async applyFiscalChange(
+    idStore: string,
+    snapshot: StoreFiscalSnapshot,
+    meta: { effectiveFrom: Date, actorId: string, reason: string },
+    now: Date
+  ): Promise<StoreFiscalChangeResult> {
+    const Profile = models.StoreLegalProfile.schema(this.tenant)
+    const Version = models.StoreTaxProfileVersion.schema(this.tenant)
+    const db = models.StoreLegalProfile.sequelize
+    if (!db) throw new Error('Database connection not initialized')
+
+    return db.transaction(async transaction => {
+      // Bloqueo de fila: dos cambios simultáneos no leen el mismo `previousSnapshot`.
+      const existing = await Profile.findOne({ where: { idStore }, transaction, lock: transaction.LOCK.UPDATE })
+      if (!existing) throw new LegalProfileError('El comercio no tiene perfil legal registrado')
+      const current = existing.get({ plain: true }) as StoreLegalProfile
+      const effective = await Version.findOne({
+        where: { idStore, effectiveFrom: { [Op.lte]: now }, supersededAt: null },
+        order: [['effectiveFrom', 'DESC'], ['createdAt', 'DESC']],
+        transaction
+      })
+      const effectiveSnapshot = effective ? parseFiscalSnapshot(effective.get('snapshot')) : null
+      const previousSnapshot: StoreFiscalSnapshot = effectiveSnapshot ?? {
+        taxRegime: current.taxRegime,
+        isFranchise: current.isFranchise === true,
+        tradeName: current.tradeName ?? null,
+        incResponsible: current.incResponsible ?? null
+      }
+      const immediate = meta.effectiveFrom.getTime() <= now.getTime()
+      if (!immediate && effectiveSnapshot && !sameFiscal(current, effectiveSnapshot)) {
+        await existing.update({ ...effectiveSnapshot, updatedAt: now }, { transaction })
+      }
+      const version = await Version.create({ idStore, ...meta, snapshot, previousSnapshot }, { transaction })
+      let supersededCount = 0
+      if (immediate) {
+        await existing.update({ ...snapshot, updatedAt: now }, { transaction })
+        const stpvId = version.get('stpvId') as string
+        ;[supersededCount] = await Version.update(
+          { supersededAt: now, supersededBy: stpvId },
+          { where: { idStore, effectiveFrom: { [Op.gt]: now }, supersededAt: null, stpvId: { [Op.ne]: stpvId } }, transaction }
+        )
+      }
+      return { version: version.get({ plain: true }) as StoreTaxProfileVersion, supersededCount }
+    })
+  }
+
+  async cancelScheduledVersion(idStore: string, stpvId: string, now: Date): Promise<StoreTaxProfileVersion> {
+    const Profile = models.StoreLegalProfile.schema(this.tenant)
+    const Version = models.StoreTaxProfileVersion.schema(this.tenant)
+    const db = models.StoreLegalProfile.sequelize
+    if (!db) throw new Error('Database connection not initialized')
+
+    return db.transaction(async transaction => {
+      // Mismo lock que applyFiscalChange: no se cancela mientras otro cambio lee las pendientes.
+      await Profile.findOne({ where: { idStore }, transaction, lock: transaction.LOCK.UPDATE })
+      const pending = await Version.findOne({
+        where: { stpvId, idStore, effectiveFrom: { [Op.gt]: now }, supersededAt: null },
+        transaction
+      })
+      if (!pending) throw new LegalProfileError('No existe un cambio programado pendiente con ese identificador')
+      await pending.update({ supersededAt: now, supersededBy: null }, { transaction })
+      return pending.get({ plain: true }) as StoreTaxProfileVersion
     })
   }
 }

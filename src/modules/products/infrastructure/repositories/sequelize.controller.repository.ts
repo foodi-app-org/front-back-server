@@ -1,7 +1,10 @@
-import { fn, col, Op } from 'sequelize'
+import { fn, col, Op, QueryTypes } from 'sequelize'
 import { v4 as uuidv4 } from 'uuid'
 
 import { DuplicateBarcodeError } from '../../domain/errors/duplicate-barcode.error'
+import type { ProductTaxAudit, ProductTaxChangeRecord } from '../../domain/services/product-tax-audit'
+import { PRODUCT_TAX_CHANGES_TABLE } from '../db/sequelize/migrations/ddl/20261201100000-create-product-tax-changes'
+import type { Transaction } from 'sequelize'
 
 import { MigrationFolder } from '../../../../shared/infrastructure/db/sequelize/migrations/umzug.config'
 import { models } from '../../../../shared/infrastructure/db/sequelize/orm/models'
@@ -19,6 +22,76 @@ import {
 import { normalizeBarcode } from '../../domain/services/barcode.service'
 import { parseSkuSequence } from '../../domain/services/sku.service'
 import { StateProductAvailable } from '../db/sequelize/models/sequelize-available-product.model'
+import { SHOPPING_CART_MODEL } from '../../../shopping/infrastructure/db/sequelize/models/sequelize-shopping-cart.model'
+import { STATUS_ORDER_MODEL } from '../../../status_order/infrastructure/db/sequelize/models/sequelize-status_orders.model'
+import { ORDER_STATUS_TYPE_MODEL } from '../../../status_order_types/infrastructure/db/sequelize/models/sequelize-status_orders_types.model'
+import { EXTRA_PRODUCT_MODEL } from '../../../product_extra/infrastructure/db/sequelize/models/sequelize-product-extra.model/sequelize-product-extra.model'
+import { PRODUCT_OPTIONAL_EXTRA_MODEL } from '../../../product_optional_extra/infrastructure/db/sequelize/models/sequelize-product-optional-extra.model'
+import {
+  ALL_PRODUCT_LIST_METRICS,
+  type ProductListMetrics,
+  type ProductListMetricsSelection
+} from '../../domain/repositories/products.repository'
+
+/** Pedido concluido (order_status_types.state), misma regla que reportes y dashboard. */
+const ORDER_STATE_CONCLUDED = 4
+/** Estado activo de extras (exState) y opcionales (state). */
+const EXTRA_STATE_ACTIVE = 1
+
+/** Nombre de tabla calificado por tenant: `"<tenant>.<tabla>"`. */
+const tenantTable = (tenant: string, table: string) => `"${tenant}.${table}"`
+
+/**
+ * SQL de unidades vendidas netas por `pId` (pedidos concluidos − devoluciones
+ * completadas). Replacements: `concluded`, `ids`. Exportado para test de integración.
+ */
+export const listMetricsSoldSql = (tenant: string): string => {
+  const t = (table: string) => tenantTable(tenant, table)
+  return `
+        SELECT "pId", SUM("units") AS "units"
+        FROM (
+          SELECT sc."pId" AS "pId", sc."cantProducts" AS "units"
+          FROM ${t(STATUS_ORDER_MODEL)} o
+          INNER JOIN ${t(ORDER_STATUS_TYPE_MODEL)} ty ON ty."idStatus" = o."idStatus"
+          INNER JOIN ${t(SHOPPING_CART_MODEL)} sc ON sc."shoppingCartRefCode" = o."shoppingCartRefCode"
+          WHERE ty."state" = :concluded AND sc."pId" IN (:ids)
+          UNION ALL
+          SELECT sc."pId" AS "pId", -i."quantity" AS "units"
+          FROM ${t('sale_refunds')} r
+          INNER JOIN ${t('sale_refund_items')} i ON i."refundId" = r."id"
+          INNER JOIN ${t(STATUS_ORDER_MODEL)} o ON o."stPId" = r."saleId"
+          INNER JOIN ${t(ORDER_STATUS_TYPE_MODEL)} ty ON ty."idStatus" = o."idStatus"
+          INNER JOIN ${t(SHOPPING_CART_MODEL)} sc ON sc."shoppingCartId" = i."shoppingCartId"
+          WHERE r."status" = 'COMPLETED' AND ty."state" = :concluded AND sc."pId" IN (:ids)
+        ) lines
+        GROUP BY "pId";
+        `
+}
+
+/**
+ * SQL de adicionales activos por `pId` (extras exState + opcionales state).
+ * Replacements: `active`, `ids`. Exportado para test de integración.
+ */
+export const listMetricsExtrasSql = (tenant: string): string => {
+  const t = (table: string) => tenantTable(tenant, table)
+  return `
+        SELECT "pId", SUM("total") AS "total"
+        FROM (
+          SELECT "pId", COUNT(*) AS "total" FROM ${t(EXTRA_PRODUCT_MODEL)}
+          WHERE "exState" = :active AND "pId" IN (:ids) GROUP BY "pId"
+          UNION ALL
+          SELECT "pId", COUNT(*) AS "total" FROM ${t(PRODUCT_OPTIONAL_EXTRA_MODEL)}
+          WHERE "state" = :active AND "pId" IN (:ids) GROUP BY "pId"
+        ) extras
+        GROUP BY "pId";
+        `
+}
+
+/** Replacements de cada consulta de métricas (exportados para el test). */
+export const LIST_METRICS_REPLACEMENTS = Object.freeze({
+  concluded: ORDER_STATE_CONCLUDED,
+  active: EXTRA_STATE_ACTIVE
+})
 import type { SequelizeProductModel } from '../db/sequelize/models/sequelize-product.model'
 import { QueryProductFoodsAllArgs } from 'generated/graphql'
 
@@ -41,20 +114,95 @@ export class SequelizeProductRepository implements ProductRepository {
   }
 
 
-  async create(data: Product): Promise<Product | null> {
+  async create(data: Product, taxAudit?: ProductTaxAudit): Promise<Product | null> {
     try {
-      const created = await models.Product.schema(this.tenant).create({
-        ...data,
-        pCode: data.pCode ?? uuidv4(),
-        pName: String(data.pName),
-        pState: data.pState ?? StateProduct.ACTIVE,
-        createdAt: new Date(),
-        updatedAt: new Date()
-      })
-      return created
+      return await this.withTaxAudit(taxAudit, async transaction => {
+        const created = await models.Product.schema(this.tenant).create({
+          ...data,
+          pCode: data.pCode ?? uuidv4(),
+          pName: String(data.pName),
+          pState: data.pState ?? StateProduct.ACTIVE,
+          createdAt: new Date(),
+          updatedAt: new Date()
+        }, { transaction })
+        // R7.01 (INV-12): el saldo inicial entra al kardex en la misma transacción (stock = Σ delta).
+        const initialStock = Number(created.get('stock') ?? 0)
+        if (created.get('manageStock') && initialStock !== 0) {
+          await models.StockHistory.schema(this.tenant).create({
+            pId: String(created.get('pId')),
+            delta: initialStock,
+            type: 'RESTOCK',
+            meta: JSON.stringify({ initial: true, reason: 'initial-stock' }),
+            createdAt: new Date(),
+            updatedAt: new Date()
+          }, { transaction, returning: false })
+        }
+        return { result: created, pId: created?.pId ?? null }
+      }, true)
     } catch (e) {
       return rethrowProductWriteError(e)
     }
+  }
+
+  /**
+   * R2.07: ejecuta la escritura del producto y, si hay cambios fiscales, inserta su historial en
+   * la MISMA transacción (o se guardan ambos o ninguno). Sin cambios fiscales ni `transactional`
+   * no abre transacción.
+   */
+  private async withTaxAudit<T>(
+    taxAudit: ProductTaxAudit | undefined,
+    write: (transaction?: Transaction) => Promise<{ result: T, pId: string | null }>,
+    transactional = false
+  ): Promise<T> {
+    if (!taxAudit?.changes.length && !transactional) return (await write()).result
+    const sequelize = models.Product.sequelize
+    if (!sequelize) throw new Error('Sequelize instance is not available for Product')
+    return sequelize.transaction(async transaction => {
+      const { result, pId } = await write(transaction)
+      if (pId && taxAudit?.changes.length) {
+        const createdAt = new Date()
+        await sequelize.getQueryInterface().bulkInsert(
+          { tableName: PRODUCT_TAX_CHANGES_TABLE, schema: this.tenant },
+          taxAudit.changes.map(change => ({
+            id: uuidv4(), pId, ...change, actorId: taxAudit.actorId, source: taxAudit.source, createdAt
+          })),
+          { transaction }
+        )
+      }
+      return result
+    })
+  }
+
+  /** R2.07: historial fiscal del producto, del más reciente al más antiguo. */
+  async listTaxChanges(pId: string, page: { page: number, max: number }): Promise<{ total: number, rows: ProductTaxChangeRecord[] }> {
+    const sequelize = models.Product.sequelize
+    if (!sequelize) throw new Error('Sequelize instance is not available for Product')
+    const table = tenantTable(this.tenant, PRODUCT_TAX_CHANGES_TABLE)
+    const [rows, counted] = await Promise.all([
+      sequelize.query<ProductTaxChangeRecord>(
+        `SELECT * FROM ${table} WHERE "pId" = :pId ORDER BY "createdAt" DESC LIMIT :limit OFFSET :offset`,
+        { type: QueryTypes.SELECT, replacements: { pId, limit: page.max, offset: (page.page - 1) * page.max } }
+      ),
+      sequelize.query<{ total: number | string }>(
+        `SELECT COUNT(*) AS "total" FROM ${table} WHERE "pId" = :pId`,
+        { type: QueryTypes.SELECT, replacements: { pId } }
+      )
+    ])
+    return { total: Number(counted[0]?.total ?? 0), rows }
+  }
+
+  /**
+   * R4.01 (PRD-19): productos activos o inactivos (no archivados) sin categoría fiscal propia
+   * (`taxCode` null): heredan el impuesto por defecto de la tienda.
+   */
+  async listUnclassified(page: { page: number, max: number }): Promise<{ total: number, rows: Product[] }> {
+    const { count, rows } = await models.Product.schema(this.tenant).findAndCountAll({
+      where: { taxCode: null, pState: { [Op.ne]: StateProduct.ARCHIVED } },
+      order: [['pName', 'ASC']],
+      limit: page.max,
+      offset: (page.page - 1) * page.max
+    })
+    return { total: count, rows }
   }
 
   /**
@@ -162,6 +310,11 @@ export class SequelizeProductRepository implements ProductRepository {
     // Categories → carProId IN (...)
     if (Array.isArray(filters.categories) && filters.categories.length > 0) {
       where.carProId = { [Op.in]: filters.categories }
+    }
+
+    // R4.01 (PRD-19): solo productos sin categoría fiscal propia (heredan la de la tienda).
+    if (filters.taxUnclassified === true) {
+      where.taxCode = null
     }
 
     // Explicit state override (otherwise the caller default applies)
@@ -379,38 +532,23 @@ export class SequelizeProductRepository implements ProductRepository {
     }
   }
 
-  async update(id: string, data: Partial<Product>): Promise<Product | null> {
+  async update(id: string, data: Partial<Product>, taxAudit?: ProductTaxAudit): Promise<Product | null> {
     try {
-      const [affectedCount, updatedRows] = await models.Product.schema(this.tenant).update(data, {
-        where: { pId: id },
-        returning: true
+      return await this.withTaxAudit(taxAudit, async transaction => {
+        const [affectedCount, updatedRows] = await models.Product.schema(this.tenant).update(data, {
+          where: { pId: id },
+          returning: true,
+          transaction
+        })
+        if (!affectedCount || !updatedRows || updatedRows.length === 0) {
+          return { result: null, pId: id }
+        }
+        return { result: updatedRows[0], pId: id }
       })
-      if (!affectedCount || !updatedRows || updatedRows.length === 0) {
-        return null
-      }
-      return updatedRows[0]
     } catch (e) {
       return rethrowProductWriteError(e)
     }
   }
-  async updateImage(id: string, image: string): Promise<Product | null> {
-    try {
-      const [affectedCount, updatedRows] = await models.Product.schema(this.tenant).update({ ProImage: image }, {
-        where: { pId: id },
-        returning: true
-      })
-      if (!affectedCount || !updatedRows || updatedRows.length === 0) {
-        return null
-      }
-      return updatedRows[0]
-    } catch (e) {
-      if (e instanceof Error) {
-        throw new Error(e.message)
-      }
-      throw new Error(String(e))
-    }
-  }
-
   async findByProductAndStore(pId: string, idStore: string): Promise<Product | null> {
     try {
       const product = await models.Product.schema(this.tenant).findOne({
@@ -443,6 +581,71 @@ export class SequelizeProductRepository implements ProductRepository {
       }
       throw new Error(String(e))
     }
+  }
+
+  /**
+   * Métricas del listado para una página de productos, sin N+1: hasta tres
+   * consultas agrupadas por `pId` (vendidas, adicionales, disponibilidad), solo
+   * las marcadas en `selection` (default: todas). Sin ninguna, no consulta.
+   * Vendidas = unidades en pedidos concluidos − unidades devueltas en
+   * devoluciones completadas (misma regla que el reporte "Más vendidos").
+   * `idStore` acota la disponibilidad igual que `getAvailableProductsByProduct`.
+   */
+  async getListMetrics(
+    pIds: string[],
+    selection: ProductListMetricsSelection = ALL_PRODUCT_LIST_METRICS,
+    idStore?: string
+  ): Promise<Map<string, ProductListMetrics>> {
+    const metrics = new Map<string, ProductListMetrics>()
+    const ids = [...new Set(pIds.filter(Boolean))]
+    if (ids.length === 0) return metrics
+    if (!selection.sold && !selection.extras && !selection.availability) return metrics
+    for (const id of ids) metrics.set(id, { totalSold: 0, extrasCount: 0, availability: [] })
+
+    const sequelize = models.Product.sequelize
+    if (!sequelize) throw new Error('Sequelize instance is not available')
+
+    const availabilityWhere: Record<string, unknown> = {
+      pId: { [Op.in]: ids },
+      state: StateProductAvailable.ACTIVE
+    }
+    if (idStore) availabilityWhere.idStore = idStore
+
+    const [soldRows, extraRows, availability] = await Promise.all([
+      selection.sold
+        ? sequelize.query<{ pId: string; units: number | string | null }>(
+          listMetricsSoldSql(this.tenant),
+          { type: QueryTypes.SELECT, replacements: { concluded: LIST_METRICS_REPLACEMENTS.concluded, ids } }
+        )
+        : Promise.resolve([]),
+      selection.extras
+        ? sequelize.query<{ pId: string; total: number | string | null }>(
+          listMetricsExtrasSql(this.tenant),
+          { type: QueryTypes.SELECT, replacements: { active: LIST_METRICS_REPLACEMENTS.active, ids } }
+        )
+        : Promise.resolve([]),
+      selection.availability
+        ? models.AvailableProduct.schema(this.tenant).findAll({
+          where: availabilityWhere,
+          order: [['dayAvailable', 'ASC'], ['startDate', 'ASC']],
+          raw: true
+        }) as unknown as Promise<AvailableProduct[]>
+        : Promise.resolve([] as AvailableProduct[])
+    ])
+
+    for (const row of soldRows) {
+      const entry = metrics.get(row.pId)
+      if (entry) entry.totalSold = Math.max(0, Number(row.units ?? 0))
+    }
+    for (const row of extraRows) {
+      const entry = metrics.get(row.pId)
+      if (entry) entry.extrasCount = Number(row.total ?? 0)
+    }
+    for (const row of availability ?? []) {
+      const entry = row.pId ? metrics.get(String(row.pId)) : undefined
+      if (entry) entry.availability.push(row)
+    }
+    return metrics
   }
 
   /**

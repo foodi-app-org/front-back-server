@@ -118,7 +118,30 @@ input ReportExportInput {
   filters: JSON
 }
 
+"""R3.04: estado de resultados desde el libro diario. Montos decimales exactos; margen en % (null sin costo)."""
+type ProfitAndLoss {
+  from: String!
+  to: String!
+  operatingRevenue: String!
+  salesReturns: String!
+  netRevenue: String!
+  costOfSales: String!
+  costRecorded: Boolean!
+  grossProfit: String!
+  expenses: String!
+  operatingProfit: String!
+  otherIncome: String!
+  netProfit: String!
+  grossMargin: String
+  """true mientras el resultado no sea una utilidad definitiva (p. ej. sin costo de ventas registrado)."""
+  incomplete: Boolean!
+  """Motivos de incomplete (vacío si está completo)."""
+  incompleteReasons: [String!]!
+}
+
 type Query {
+  """Estado de resultados (P&G) del periodo [from, to] (fechas contables YYYY-MM-DD)."""
+  profitAndLoss(from: String!, to: String!): ProfitAndLoss!
   """Returns the backend-owned, dynamic report catalog grouped by category."""
   getAvailableReports: ReportCatalogResponse!
   """Returns the most recent report requests for the authenticated user."""

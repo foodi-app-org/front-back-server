@@ -14,13 +14,13 @@ export class SequelizePasswordResetRepository implements PasswordResetRepository
     return SequelizePasswordResetModel.schema('public')
   }
 
-  async issue ({ userId, tokenHash, expiresAt, requestIp }: { userId: string, tokenHash: string, expiresAt: Date, requestIp: string | null }): Promise<void> {
+  async issue ({ userId, tokenHash, expiresAt, requestIp, provesEmail = true }: { userId: string, tokenHash: string, expiresAt: Date, requestIp: string | null, provesEmail?: boolean }): Promise<void> {
     await connect().transaction(async transaction => {
       await this.resets().update(
         { usedAt: new Date() },
         { where: { userId, usedAt: null }, transaction }
       )
-      await this.resets().create({ userId, tokenHash, expiresAt, requestIp } as never, { transaction })
+      await this.resets().create({ userId, tokenHash, expiresAt, requestIp, provesEmail } as never, { transaction })
     })
   }
 
@@ -58,7 +58,8 @@ export class SequelizePasswordResetRepository implements PasswordResetRepository
       await security.update(
         {
           passwordSetAt: now,
-          emailVerifiedAt: now,
+          // Only a token that reached the person by e-mail proves the e-mail.
+          ...(row.provesEmail ? { emailVerifiedAt: now } : {}),
           authVersion: Sequelize.literal('"authVersion" + 1') as unknown as number
         },
         { where: { userId }, transaction }

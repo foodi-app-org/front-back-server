@@ -21,6 +21,7 @@ import {
 } from '../infrastructure/db/sequelize/models/sequelize-employee-access.model'
 import { EmployeeStatus, SequelizeEmployeeModel } from '../infrastructure/db/sequelize/models/sequelize-employee.model'
 import type { EmployeesService } from './employees.service'
+import { maskPhone, normalizeRecoveryPhone } from '../../auth/application/use-cases/whatsapp-password-recovery.use-case'
 
 /* ------------------------------------------------------------------ */
 /* Policy                                                              */
@@ -276,8 +277,9 @@ export interface AccessPreview {
   sessionMatches: boolean
   /** Signed in as someone else (e.g. the admin who generated it). */
   sessionMismatch: boolean
-  methods: { session: boolean, password: boolean, emailCode: boolean }
+  methods: { session: boolean, password: boolean, emailCode: boolean, whatsappCode: boolean }
   maskedEmail: string | null
+  maskedPhone: string | null
   claimed: boolean
 }
 
@@ -290,7 +292,13 @@ interface RedemptionDeps {
   createSession: CreateTemporarySessionUseCase
   resets: PasswordResetRepository
   now?: () => Date
+  /** Real e-mail delivery configured (SMTP). Without it the e-mail code is not offered. */
+  emailEnabled?: () => boolean
+  /** Sends from the store's own WhatsApp (code to the number the store registered). */
+  whatsapp?: { send (idStore: string, phone: string, text: string): Promise<'SENT' | 'NO_SENDER' | 'RATE_LIMITED' | 'FAILED'> }
 }
+
+export type ChallengeChannel = 'EMAIL' | 'WHATSAPP'
 
 export interface RedeemResult {
   token: string
@@ -318,6 +326,10 @@ export class RedeemEmployeeAccessQRUseCase {
     this.now = deps.now ?? (() => new Date())
   }
 
+  private emailEnabled (): boolean {
+    return this.deps.emailEnabled ? this.deps.emailEnabled() : true
+  }
+
   private async findByToken (token: unknown): Promise<CodeRow | null> {
     if (typeof token !== 'string' || !TOKEN_PATTERN.test(token)) return null
     return await codes().findOne({ where: { tokenHash: sha256(token) } })
@@ -327,7 +339,7 @@ export class RedeemEmployeeAccessQRUseCase {
     const row = await this.findByToken(token)
     const empty: AccessPreview = {
       status: 'INVALID', storeName: '', roleName: '', employeeName: '', expiresAt: null,
-      sessionMatches: false, sessionMismatch: false, methods: { session: false, password: false, emailCode: false }, maskedEmail: null, claimed: false
+      sessionMatches: false, sessionMismatch: false, methods: { session: false, password: false, emailCode: false, whatsappCode: false }, maskedEmail: null, maskedPhone: null, claimed: false
     }
     if (!row) return empty
 
@@ -337,7 +349,9 @@ export class RedeemEmployeeAccessQRUseCase {
 
     const state = await this.deps.security.get(row.userId)
     const membership = await resolveMembership(row.userId, row.idStore)
-    const employee = await SequelizeEmployeeModel.schema(getTenantName(row.idStore)).findOne({ attributes: ['name'], where: { eId: row.eId }, raw: true }) as { name?: string } | null
+    const employee = await SequelizeEmployeeModel.schema(getTenantName(row.idStore)).findOne({ attributes: ['name', 'ePhone'], where: { eId: row.eId }, raw: true }) as { name?: string, ePhone?: string | null } | null
+    const emailCode = this.emailEnabled() && Boolean(state.emailVerifiedAt)
+    const phone = this.deps.whatsapp ? normalizeRecoveryPhone(employee?.ePhone) : null
 
     return {
       status,
@@ -350,18 +364,22 @@ export class RedeemEmployeeAccessQRUseCase {
       methods: {
         session: sessionUserId === row.userId,
         password: Boolean(state.passwordSetAt),
-        emailCode: Boolean(state.emailVerifiedAt)
+        emailCode,
+        whatsappCode: Boolean(phone)
       },
-      maskedEmail: state.emailVerifiedAt ? maskEmail(account.email) : null,
+      maskedEmail: emailCode ? maskEmail(account.email) : null,
+      maskedPhone: phone ? maskPhone(phone) : null,
       claimed: Boolean(row.claimHash)
     }
   }
 
   /**
-   * Sends a 6-digit code to the employee's VERIFIED email and binds the QR
-   * to this device (claim secret). A second device cannot start another one.
+   * Sends a 6-digit code to the employee's VERIFIED email, or (without an
+   * e-mail provider) from the store's WhatsApp to the number the store
+   * registered for this employee, and binds the QR to this device (claim
+   * secret). A second device cannot start another one.
    */
-  async startChallenge (token: unknown, claim?: unknown, ip?: string | null): Promise<{ claim: string, destination: string, expiresAt: Date }> {
+  async startChallenge (token: unknown, claim?: unknown, ip?: string | null, channel: ChallengeChannel = 'EMAIL'): Promise<{ claim: string, destination: string, expiresAt: Date, channel: ChallengeChannel }> {
     const row = await this.findByToken(token)
     if (!row) throw INVALID()
 
@@ -371,8 +389,19 @@ export class RedeemEmployeeAccessQRUseCase {
 
     const account = await this.deps.accounts.findById(row.userId)
     const state = await this.deps.security.get(row.userId)
-    if (!account || !state.emailVerifiedAt) {
-      throw new EmployeeError('CHALLENGE_UNAVAILABLE', 'Tu cuenta no tiene un correo verificado. Ingresa con tu contraseña o con tu sesión.')
+    if (!account) throw INVALID()
+
+    let phone: string | null = null
+    if (channel === 'WHATSAPP') {
+      const employee = this.deps.whatsapp
+        ? await SequelizeEmployeeModel.schema(getTenantName(row.idStore)).findOne({ attributes: ['ePhone'], where: { eId: row.eId }, raw: true }) as { ePhone?: string | null } | null
+        : null
+      phone = normalizeRecoveryPhone(employee?.ePhone)
+      if (!phone) {
+        throw new EmployeeError('CHALLENGE_UNAVAILABLE', 'No hay un WhatsApp registrado para ti en este comercio. Ingresa con tu contraseña o pide al administrador que lo actualice.')
+      }
+    } else if (!this.emailEnabled() || !state.emailVerifiedAt) {
+      throw new EmployeeError('CHALLENGE_UNAVAILABLE', 'El envío por correo no está disponible. Ingresa con tu contraseña o con tu sesión.')
     }
 
     const resend = typeof claim === 'string' && CLAIM_PATTERN.test(claim) && row.claimHash && sameHash(row.claimHash, sha256(claim))
@@ -387,7 +416,7 @@ export class RedeemEmployeeAccessQRUseCase {
     const challengeExpiresAt = new Date(now.getTime() + CHALLENGE_MINUTES * 60_000)
 
     const [changed] = await codes().update(
-      { claimHash: sha256(nextClaim), challengeHash: otpHash(row.id, code), challengeExpiresAt },
+      { claimHash: sha256(nextClaim), challengeHash: otpHash(row.id, code), challengeExpiresAt, challengeChannel: channel },
       {
         where: resend
           ? { id: row.id, status: AccessCodeStatus.GENERATED, claimHash: row.claimHash }
@@ -396,20 +425,37 @@ export class RedeemEmployeeAccessQRUseCase {
     )
     if (changed !== 1) throw new EmployeeError('ACCESS_CODE_IN_USE', 'Este código ya se está usando en otro dispositivo.')
 
-    try {
-      await this.deps.mailer.send({
-        to: account.email,
-        subject: 'Tu código de acceso a Venty',
-        html: challengeEmail(firstName(account.name), code, await storeName(row.idStore))
-      })
-    } catch (error) {
-      // Release the claim so the employee can retry (or use another method).
-      if (!resend) await codes().update({ claimHash: null, challengeHash: null, challengeExpiresAt: null }, { where: { id: row.id } })
-      throw new EmployeeError('CHALLENGE_UNAVAILABLE', 'No pudimos enviar el código. Usa otro método o inténtalo de nuevo.')
+    // Release the claim so the employee can retry (or use another method).
+    const release = async (message: string): Promise<never> => {
+      if (!resend) await codes().update({ claimHash: null, challengeHash: null, challengeExpiresAt: null, challengeChannel: null }, { where: { id: row.id } })
+      throw new EmployeeError('CHALLENGE_UNAVAILABLE', message)
     }
 
-    await this.deps.audit.record({ type: 'EMPLOYEE_QR_CHALLENGE_SENT', userId: row.userId, idStore: row.idStore, ip, metadata: { codeId: row.id, resend: Boolean(resend) } })
-    return { claim: nextClaim, destination: maskEmail(account.email), expiresAt: challengeExpiresAt }
+    const name = await storeName(row.idStore)
+    if (phone) {
+      const outcome = await this.deps.whatsapp!.send(row.idStore, phone, accessCodeText(name, code)).catch(() => 'FAILED' as const)
+      if (outcome === 'NO_SENDER') await release(`${name} no tiene su WhatsApp conectado. Ingresa con tu contraseña o pide al administrador que lo conecte.`)
+      if (outcome === 'RATE_LIMITED') await release('El WhatsApp del comercio alcanzó su límite de envíos por ahora. Intenta en una hora o pide otro método.')
+      if (outcome === 'FAILED') await release('No pudimos enviarte el código por WhatsApp. Inténtalo de nuevo o usa otro método.')
+    } else {
+      try {
+        await this.deps.mailer.send({
+          to: account.email,
+          subject: 'Tu código de acceso',
+          html: challengeEmail(firstName(account.name), code, name)
+        })
+      } catch {
+        await release('No pudimos enviar el código. Usa otro método o inténtalo de nuevo.')
+      }
+    }
+
+    await this.deps.audit.record({ type: 'EMPLOYEE_QR_CHALLENGE_SENT', userId: row.userId, idStore: row.idStore, ip, metadata: { codeId: row.id, resend: Boolean(resend), channel } })
+    return {
+      claim: nextClaim,
+      destination: phone ? maskPhone(phone) : maskEmail(account.email),
+      expiresAt: challengeExpiresAt,
+      channel
+    }
   }
 
   async execute (token: unknown, proof: AccessProof, context: { sessionUserId: string | null, ip?: string | null }): Promise<RedeemResult> {
@@ -417,6 +463,10 @@ export class RedeemEmployeeAccessQRUseCase {
     if (!row) throw INVALID()
 
     const now = this.now()
+    // Where the identity code went (only for the code method). Only EMAIL proves the e-mail.
+    const channel: ChallengeChannel | null = proof.method === 'EMAIL_CODE'
+      ? (row.challengeChannel === 'EMAIL' ? 'EMAIL' : 'WHATSAPP')
+      : null
     const fail = async (reason: string, error: EmployeeError): Promise<never> => {
       await this.deps.audit.record({
         type: 'EMPLOYEE_QR_REDEEM_FAILED',
@@ -424,7 +474,7 @@ export class RedeemEmployeeAccessQRUseCase {
         actorId: context.sessionUserId,
         idStore: row.idStore,
         ip: context.ip ?? null,
-        metadata: { codeId: row.id, method: proof.method, reason }
+        metadata: { codeId: row.id, method: proof.method, reason, ...(channel ? { channel } : {}) }
       })
       throw error
     }
@@ -514,12 +564,13 @@ export class RedeemEmployeeAccessQRUseCase {
       actorId: row.userId,
       idStore: row.idStore,
       ip: context.ip ?? null,
-      metadata: { codeId: row.id, method: proof.method, sessionId: session.id }
+      metadata: { codeId: row.id, method: proof.method, sessionId: session.id, ...(channel ? { channel } : {}) }
     })
 
-    // Email ownership was just proven: allow creating the first password now.
+    // Only a code delivered by e-mail proves the e-mail: then the first
+    // password can be created now. A WhatsApp code proves the number only.
     let passwordSetupToken: string | null = null
-    if (proof.method === 'EMAIL_CODE' && !state.passwordSetAt) {
+    if (channel === 'EMAIL' && !state.passwordSetAt) {
       passwordSetupToken = randomBytes(32).toString('base64url')
       await this.deps.resets.issue({
         userId: account.id,
@@ -530,11 +581,14 @@ export class RedeemEmployeeAccessQRUseCase {
     }
 
     const name = await storeName(row.idStore)
-    this.deps.mailer.send({
-      to: account.email,
-      subject: 'Se inició una sesión temporal en Venty',
-      html: sessionNoticeEmail(firstName(account.name), name, session.expiresAt)
-    }).catch(() => undefined)
+    // The notice goes by e-mail; with a WhatsApp code the e-mail is unproven.
+    if (channel !== 'WHATSAPP') {
+      this.deps.mailer.send({
+        to: account.email,
+        subject: 'Se inició una sesión temporal en Venty',
+        html: sessionNoticeEmail(firstName(account.name), name, session.expiresAt)
+      }).catch(() => undefined)
+    }
 
     return {
       token: accessToken,
@@ -559,6 +613,11 @@ const layout = (body: string): string => `<!doctype html>
 <html lang="es"><body style="margin:0;padding:24px;background:#f5f5f5;font-family:Arial,sans-serif;color:#282828">
   <table role="presentation" width="100%" style="max-width:520px;margin:0 auto;background:#ffffff;border-radius:8px;padding:32px"><tr><td>${body}</td></tr></table>
 </body></html>`
+
+/** WhatsApp text for the QR identity code (no product name). */
+const accessCodeText = (store: string, code: string): string =>
+  `Tu código para ingresar a ${store} es *${code}*. Vence en ${CHALLENGE_MINUTES} minutos. ` +
+  'Si no estás intentando ingresar, ignora este mensaje y no lo compartas con nadie.'
 
 const challengeEmail = (name: string, code: string, store: string): string => layout(`
   <h1 style="font-size:20px;margin:0 0 16px">Hola ${escapeHtml(name)}</h1>

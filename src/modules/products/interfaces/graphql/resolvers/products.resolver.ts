@@ -1,4 +1,5 @@
-import { GraphQLResolveInfo } from 'graphql'
+import { CatalogImagesServiceFactory } from '../../../../catalog_images/main/catalog-images.factory'
+import { GraphQLResolveInfo, Kind, SelectionSetNode } from 'graphql'
 import { resolveStockStatus, type StockSnapshot } from '../../../domain/services/stock-status.service'
 import { loadLowStockThreshold } from '../../../infrastructure/low-stock-threshold.reader'
 
@@ -11,6 +12,85 @@ import { CreateMultipleProducts, CreateStatusTypeOrderInput } from '../inputs'
 import { QueryProductFoodsAllArgs } from 'generated/graphql'
 import { IProduct } from '@modules/products/domain'
 import { ContextValidator } from '@shared/utils/context-validator'
+import { canManageStoreSettings } from '@shared/infrastructure/authorization/authorize'
+import { loadTaxProfile } from '@modules/taxes/infrastructure/load-tax-profile'
+import { GraphQLError } from 'graphql'
+import { diffProductTax } from '../../../domain/services/product-tax-audit'
+import { PRODUCT_TAX_FORBIDDEN_MESSAGE } from '../../../application/use-cases/edit-products.usecase'
+
+/** R2.08: FORBIDDEN de campo (HTTP 200), igual que authorize.ts. */
+const forbidProductTax = (): never => {
+  throw new GraphQLError(PRODUCT_TAX_FORBIDDEN_MESSAGE, { extensions: { code: 'FORBIDDEN' } })
+}
+
+/** R2.08: crear con fiscalidad explícita (no null/'') exige el criterio de StoreSettings. */
+const assertCanSetProductTax = (inputs: Array<Record<string, unknown>>, context: GraphQLContext): void => {
+  if (inputs.some(input => diffProductTax(null, input).length > 0) && !canManageStoreSettings(context)) forbidProductTax()
+}
+
+const blankToNull = (value: unknown): string | null => typeof value === 'string' && value.trim() ? value.trim() : null
+
+/**
+ * RT-06-03 (R2.08): un producto sin taxCode propio hereda el impuesto de su categoría (taxCode o
+ * actividad eaId); moverlo a una categoría con otra fiscalidad cambia su impuesto efectivo y exige
+ * el mismo criterio que editar el impuesto. Mover entre categorías sin diferencia fiscal, o en una tienda
+ * sin impuestos activos (taxEnabled=false), no lo exige.
+ */
+const assertCanMoveProductCategory = async (store: string, pId: unknown, carProId: unknown, context: GraphQLContext): Promise<void> => {
+  if (!pId || carProId == null || canManageStoreSettings(context)) return
+  // Sin impuestos activos la categoría no cambia ningún impuesto efectivo: no se exige el permiso fiscal.
+  if (!(await loadTaxProfile(store))?.taxEnabled) return
+  const found = await ProductServicesTenantFactory(store).findById.execute(String(pId))
+  const product = (found?.data ?? null) as { taxCode?: string | null, carProId?: string | null } | null
+  if (!product || String(product.carProId ?? '') === String(carProId) || blankToNull(product.taxCode) !== null) return
+  const categories = CategoryProductRepositoryServicesTenantFactory(store)
+  const [before, after] = await Promise.all([
+    product.carProId ? categories.getOne.execute(String(product.carProId)) : null,
+    categories.getOne.execute(String(carProId))
+  ])
+  const fiscal = (category: { taxCode?: string | null, eaId?: string | null } | null | undefined) =>
+    `${blankToNull(category?.taxCode) ?? ''}|${blankToNull(category?.eaId) ?? ''}`
+  if (fiscal(before) !== fiscal(after)) forbidProductTax()
+}
+
+const pageArgs = (args: { page?: number | null, max?: number | null }) => ({
+  page: Math.max(1, Math.trunc(Number(args.page) || 1)),
+  max: Math.min(100, Math.max(1, Math.trunc(Number(args.max) || 20)))
+})
+import type { ProductListMetricsSelection } from '../../../domain/repositories/products.repository'
+
+/**
+ * selectionSets de los campos `name` (por nombre, no alias) de un selectionSet,
+ * expandiendo fragments inline y con nombre.
+ */
+const collectFieldNodes = (
+  selectionSet: SelectionSetNode | undefined,
+  info: GraphQLResolveInfo,
+  name: string
+): SelectionSetNode[] => {
+  const found: SelectionSetNode[] = []
+  for (const selection of selectionSet?.selections ?? []) {
+    if (selection.kind === Kind.FIELD) {
+      if (selection.name.value === name) found.push(selection.selectionSet ?? { kind: Kind.SELECTION_SET, selections: [] })
+    } else if (selection.kind === Kind.INLINE_FRAGMENT) {
+      found.push(...collectFieldNodes(selection.selectionSet, info, name))
+    } else {
+      found.push(...collectFieldNodes(info.fragments?.[selection.name.value]?.selectionSet, info, name))
+    }
+  }
+  return found
+}
+
+/**
+ * Métricas de `productFoodsAll` que el cliente pidió bajo `data`. Sin `info`
+ * (llamada directa) devuelve todas, igual que el default del caso de uso.
+ */
+export const requestedListMetrics = (info?: GraphQLResolveInfo): ProductListMetricsSelection => {
+  if (!info?.fieldNodes) return { sold: true, extras: true, availability: true }
+  const dataSets = info.fieldNodes.flatMap(node => collectFieldNodes(node.selectionSet, info, 'data'))
+  const has = (field: string) => dataSets.some(set => collectFieldNodes(set, info, field).length > 0)
+  return { sold: has('totalSold'), extras: has('extrasCount'), availability: has('getAllAvailableProduct') }
+}
 
 export const productResolvers = {
   ProductFood: {
@@ -20,10 +100,15 @@ export const productResolvers = {
       return resolveStockStatus(source, await loadLowStockThreshold(context.restaurant ?? ''))
     },
     getOneTags: async (
-      parent: { tgId?: string | null },
+      parent: { tgId?: string | null; getOneTags?: unknown },
       _args: unknown,
       context: GraphQLContext
     ) => {
+      // Respect a pre-resolved tag object (batched by the parent query, e.g. a tab's lines).
+      // A null/missing value falls through: other parents set `getOneTags: null` as a placeholder.
+      if (parent?.getOneTags && typeof parent.getOneTags === 'object') {
+        return parent.getOneTags
+      }
       const tgId = parent?.tgId
       if (!tgId || !context.restaurant) {
         return null
@@ -81,6 +166,21 @@ export const productResolvers = {
     }
   },
   Query: {
+    /** R2.07: historial de cambios de taxCode/priceIncludesTax del producto. */
+    productTaxChanges: async (_: unknown, args: { pId: string, page?: number, max?: number }, context: GraphQLContext) => {
+      const repository = ProductServicesTenantFactory(context.restaurant ?? '').repository
+      const page = pageArgs(args)
+      const { total, rows } = await repository.listTaxChanges(args.pId, page)
+      return { total, page: page.page, max: page.max, items: rows.map(row => ({ ...row, createdAt: new Date(row.createdAt).toISOString() })) }
+    },
+    /** R4.01 (PRD-19): productos sin categoría fiscal propia y el código que heredan. */
+    unclassifiedProducts: async (_: unknown, args: { page?: number, max?: number }, context: GraphQLContext) => {
+      const store = context.restaurant ?? ''
+      const repository = ProductServicesTenantFactory(store).repository
+      const page = pageArgs(args)
+      const [{ total, rows }, profile] = await Promise.all([repository.listUnclassified(page), loadTaxProfile(store)])
+      return { total, page: page.page, max: page.max, inheritedTaxCode: profile.defaultTaxCode, taxEnabled: profile.taxEnabled, products: rows }
+    },
     productFoodsOne: async (_: GraphQLResolveInfo, args: { pId: string }, context: GraphQLContext) => {
       const { pId } = args ?? {
         pId: ''
@@ -143,8 +243,10 @@ export const productResolvers = {
         priceMin?: number | null
         priceMax?: number | null
         orderBy?: Array<string | null> | null
+        taxUnclassified?: boolean | null
       },
-      context: GraphQLContext
+      context: GraphQLContext,
+      info?: GraphQLResolveInfo
     ) => {
       try {
         const {
@@ -155,7 +257,8 @@ export const productResolvers = {
           pState,
           priceMin,
           priceMax,
-          orderBy
+          orderBy,
+          taxUnclassified
         } = args ?? {}
         const pagination = {
           max, // Máximo número de registros por página
@@ -172,8 +275,10 @@ export const productResolvers = {
             pState: typeof pState === 'number' ? pState : undefined,
             priceMin: typeof priceMin === 'number' ? priceMin : undefined,
             priceMax: typeof priceMax === 'number' ? priceMax : undefined,
-            orderBy: (orderBy ?? []).filter(Boolean) as string[]
-          }
+            orderBy: (orderBy ?? []).filter(Boolean) as string[],
+            taxUnclassified: taxUnclassified === true
+          },
+          requestedListMetrics(info)
         )
       } catch (err) {
         return {
@@ -251,11 +356,11 @@ export const productResolvers = {
     updateProductFoods: async (_: GraphQLResolveInfo, args: { input: CreateStatusTypeOrderInput }, context: GraphQLContext) => {
       const validator = new ContextValidator(context)
       const idStore = validator.validateUserSession()
-      const values = {
-        ...args.input,
-        manageStock: true,
-        stock: Number((args.input as { stock?: number })?.stock) || 1
-      }
+      assertCanSetProductTax([args.input as unknown as Record<string, unknown>], context)
+      // R7.01/N25: se respeta lo enviado (stock 0 queda en 0, manageStock false no se fuerza);
+      // los defaults son los del alta (productSchema: manageStock true, stock 0). Forzar `|| 1`
+      // dejaba un RESTOCK inicial fantasma de +1 en el kardex.
+      const values = { ...args.input }
       const { error, value } = productSchema.validate({
         ...values,
         idStore: idStore ?? ''
@@ -274,7 +379,7 @@ export const productResolvers = {
         }
       }
       const services = ProductServicesTenantFactory(context.restaurant ?? '')
-      return await services.create.execute(value)
+      return await services.create.execute(value, { actorId: context.User?.id ?? null, source: 'CREATE' })
     },
     editProductFoods: async (
       _: GraphQLResolveInfo,
@@ -289,13 +394,19 @@ export const productResolvers = {
             message: 'El identificador del producto (pId) es requerido'
           }
         }
+        await assertCanMoveProductCategory(context.restaurant ?? '', pId, (rest as { carProId?: unknown }).carProId, context)
         const services = ProductServicesTenantFactory(context.restaurant ?? '')
-        const result = await services.edit.execute({ pId, ...rest })
+        const result = await services.edit.execute({ pId, ...rest }, {
+          actorId: context.User?.id ?? null,
+          canEditTax: canManageStoreSettings(context)
+        })
+        if (result?.code === 'FORBIDDEN') forbidProductTax()
         return {
           success: result?.success ?? false,
           message: result?.message ?? 'No se pudo actualizar el producto'
         }
       } catch (err) {
+        if (err instanceof GraphQLError) throw err
         return {
           success: false,
           message: err instanceof Error ? err.message : 'Error inesperado al actualizar el producto'
@@ -309,8 +420,13 @@ export const productResolvers = {
     ) => {
       const { pId, image } = args.input
       try {
-        const services = ProductServicesTenantFactory(context.restaurant ?? '')
-        return await services.setImageProduct.execute({ pId, image })
+        // Single-image API on top of the gallery: replaces (or sets) the cover.
+        const result = await CatalogImagesServiceFactory(context.restaurant ?? '').replaceCover('PRODUCT', pId, image)
+        return {
+          success: result.success,
+          message: result.message,
+          data: result.success ? { pId, ProImage: result.fileName } : null
+        }
       } catch (err) {
         return {
           success: false,
@@ -323,6 +439,8 @@ export const productResolvers = {
       // Un ResponseProduct por fila y en el MISMO orden del input (también las que
       // fallan), para que el cliente sepa cuáles se crearon sin depender del SKU,
       // que ahora genera el backend ({CAT}-{NNNNNN}).
+      // R2.08: si alguna fila fija la fiscalidad sin permiso, se rechaza el lote completo (nada se crea).
+      assertCanSetProductTax((args.input ?? []) as unknown as Array<Record<string, unknown>>, context)
       const services = ProductServicesTenantFactory(context.restaurant ?? '')
       const results: Array<{
         success: boolean
@@ -352,7 +470,7 @@ export const productResolvers = {
           continue
         }
         try {
-          const response = await services.create.execute(value)
+          const response = await services.create.execute(value, { actorId: context.User?.id ?? null, source: 'BULK' })
           results.push({
             success: Boolean(response?.success && response?.data),
             message: response?.message ?? '',
@@ -446,6 +564,8 @@ export const productResolvers = {
       args: { pId: string; carProId: string },
       context: GraphQLContext
     ) => {
+      // Fuera del try: el FORBIDDEN fiscal no debe convertirse en { success: false }.
+      await assertCanMoveProductCategory(context.restaurant ?? '', args?.pId, args?.carProId, context)
       try {
         const { pId, carProId } = args ?? {}
 

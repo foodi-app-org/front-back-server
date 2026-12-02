@@ -1,12 +1,12 @@
 {
   "name": "front-back-server",
-  "version": "1.0.5",
+  "version": "1.0.6",
   "description": "",
   "author": "",
   "license": "ISC",
-  "main": "build/app.js",
+  "main": "build/server.js",
   "bin": {
-    "server": "build/app.js"
+    "server": "build/server.js"
   },
   "dependencies": {
     "@apollo/server": "5.0.0",
@@ -27,7 +27,7 @@
     "escpos": "3.0.0-alpha.6",
     "escpos-network": "3.0.0-alpha.5",
     "escpos-usb": "3.0.0-alpha.4",
-    "exact-cart-totals": "15.0.0",
+    "exact-cart-totals": "16.0.0",
     "express": "4.17.3",
     "googleapis": "160.0.0",
     "graphql": "16.11.0",
@@ -124,20 +124,24 @@
   },
   "scripts": {
     "babel-node": "babel-node --presets=@babel/preset-env",
-    "build": "tsc --project .",
+    "build": "tsc --project . && node scripts/resolve-build-imports.cjs",
     "prepare-build": "npm run build && npm run postbuild:copy:gql",
     "postbuild:copy:gql": "cpy \"src/**/*.{gql,graphql}\" build --parents",
     "clean-install": "rm -rf node_modules && npm install",
     "commitlint": "commitlint -E HUSKY_GIT_PARAMS",
     "migration:run:public": "node -r ts-node/register -r tsconfig-paths/register src/shared/infrastructure/db/sequelize/migrations/public/cli.ts",
-    "migration:tenants:run": "npm run babel-node src/api/lib/utils/migrate-tenants.js",
+    "migration:tenants:run": "node -r ts-node/register -r tsconfig-paths/register src/shared/infrastructure/db/sequelize/migrations/tenant-cli.ts",
     "migration:down": "npx sequelize-cli db:migrate:undo",
+    "tax:diagnostics": "node -r ts-node/register -r tsconfig-paths/register scripts/tax-diagnostics.ts",
+    "repair:unique-indexes": "node -r ts-node/register -r tsconfig-paths/register scripts/repair-unique-indexes.ts",
     "lint": "eslint . --ext .ts",
     "lint:fix": "eslint . --ext .ts --fix",
     "lint:promises": "eslint -c eslint.promises.config.mjs src",
     "migrate": "npx sequelize-cli db:migrate",
     "start": "node -r tsconfig-paths/register build/server.js",
     "build:pkg": "pkg . --out-path dist",
+    "build:pkg:mac-arm64": "pkg . --targets node16-macos-arm64 --output dist/front-back-server-mac-arm64 && codesign --force --sign - dist/front-back-server-mac-arm64",
+    "build:pkg:mac-x64": "pkg . --targets node16-macos-x64 --output dist/front-back-server-mac-x64 && codesign --force --sign - dist/front-back-server-mac-x64",
     "build:all": "concurrently \"npm run build\" \"npm run build:pkg\"",
     "build:electron": "electron-builder",
     "package": "electron-forge package",
@@ -148,6 +152,12 @@
     "test:watch": "jest --watch",
     "test:coverage": "jest --coverage",
     "test:clear": "jest --clearCache",
+    "test:financial": "jest --runInBand --forceExit '/rt0[1-9]-' 'money\\.redteam'",
+    "test:accounting": "jest --runInBand --forceExit src/modules/accounting src/modules/reports",
+    "test:tax": "jest --runInBand --forceExit src/modules/taxes src/modules/merchant_legal rt03-tax-matrix sale-taxes.integration brief-cases.integration",
+    "test:financial:reconciliation": "jest --runInBand --forceExit rt02-reference rt02-posting-matrix rt03-tax-report tax-report.reconciliation stock-reconciliation src/modules/sales_reconciliation brief-cases.integration",
+    "test:financial:stress": "RT05_STRESS=${RT05_STRESS:-10000} RT05_SEQS=${RT05_SEQS:-500} RT05_STEPS=${RT05_STEPS:-8} RT05_SEED=${RT05_SEED:-20261201} jest --runInBand --forceExit rt05-model-stress",
+    "test:financial:properties": "npm --prefix ../exact-cart-totals run test:properties:redteam && jest --runInBand --forceExit 'money\\.redteam'",
     "codegen": "graphql-codegen --config codegen.ts"
   },
   "build": {
@@ -171,10 +181,10 @@
       "uploads/**/*",
       "config/**/*",
       ".env",
-      "src/api/lib/types/**/*",
-      "build/api/lib/types/**/*",
       "node_modules/sequelize/lib/**/*.js",
-      "node_modules/sqlite3/**/*"
+      "node_modules/sqlite3/**/*",
+      "src/**/*.gql",
+      "src/**/*.graphql"
     ],
     "files": [
       "build/**/*",

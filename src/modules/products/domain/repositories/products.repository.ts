@@ -1,6 +1,31 @@
 import { QueryProductFoodsAllArgs } from 'generated/graphql'
 import { AvailableProduct } from '../entities/available_product.entity'
 import { Product, ProductPagination } from '../entities/products.entity'
+import type { ProductTaxAudit, ProductTaxChangeRecord } from '../services/product-tax-audit'
+
+/** Métricas por producto que enriquecen el listado (una consulta agrupada por página). */
+export interface ProductListMetrics {
+  /** Unidades vendidas netas: pedidos concluidos menos devoluciones completadas. */
+  totalSold: number
+  /** Adicionales activos: extras + opcionales. */
+  extrasCount: number
+  /** Disponibilidad horaria activa (días y rangos). */
+  availability: AvailableProduct[]
+}
+
+/** Qué métricas del listado calcular; cada una es una consulta aparte. */
+export interface ProductListMetricsSelection {
+  sold: boolean
+  extras: boolean
+  availability: boolean
+}
+
+/** Default para callers sin selección explícita: todas (comportamiento previo). */
+export const ALL_PRODUCT_LIST_METRICS: ProductListMetricsSelection = Object.freeze({
+  sold: true,
+  extras: true,
+  availability: true
+})
 
 export interface ProductListFilters {
   categories?: string[]
@@ -8,13 +33,16 @@ export interface ProductListFilters {
   priceMin?: number
   priceMax?: number
   orderBy?: string[]
+  /** R4.01: solo productos con taxCode null (heredan el impuesto por defecto). */
+  taxUnclassified?: boolean
 }
 
 /**
  * Repository contract for Product operations.
  */
 export interface ProductRepository {
-  create(data: Product): Promise<Product | null>
+  /** R2.07: `taxAudit` se inserta en la misma transacción que el producto. */
+  create(data: Product, taxAudit?: ProductTaxAudit): Promise<Product | null>
   findCode(pCodeRef: string): Promise<Product | null>
   /** Mayor consecutivo de SKU generado (formato {CAT}-{NNNNNN}); 0 si no hay. */
   getLastSkuSequence(): Promise<number>
@@ -33,7 +61,13 @@ export interface ProductRepository {
 
   getAllByCategoryId(categoryId: string): Promise<Product[] | null>
 
-  update(id: string, data: Partial<Product>): Promise<Product | null>
+  update(id: string, data: Partial<Product>, taxAudit?: ProductTaxAudit): Promise<Product | null>
+
+  /** R2.07: historial de cambios fiscales del producto. */
+  listTaxChanges?(pId: string, page: { page: number, max: number }): Promise<{ total: number, rows: ProductTaxChangeRecord[] }>
+
+  /** R4.01: productos no archivados sin `taxCode` propio. */
+  listUnclassified?(page: { page: number, max: number }): Promise<{ total: number, rows: Product[] }>
 
   /**
    * Actualiza únicamente el estado del producto.
@@ -45,8 +79,6 @@ export interface ProductRepository {
     pState: number
   ): Promise<Product | null>
 
-  updateImage(id: string, image: string): Promise<Product | null>
-
   findByProductAndStore(pId: string, idStore: string): Promise<Product | null>
 
   createAvailableProduct(data: Partial<AvailableProduct>): Promise<AvailableProduct | null>
@@ -55,6 +87,16 @@ export interface ProductRepository {
     pId: string,
     idStore?: string
   ): Promise<AvailableProduct[]>
+
+  /**
+   * Métricas del listado para los productos de una página (opcional en dobles de test).
+   * Solo consulta las métricas de `selection`; `idStore` acota la disponibilidad.
+   */
+  getListMetrics?(
+    pIds: string[],
+    selection?: ProductListMetricsSelection,
+    idStore?: string
+  ): Promise<Map<string, ProductListMetrics>>
 
   syncAvailableProductSchedule(
     pId: string,

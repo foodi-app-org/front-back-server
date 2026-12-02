@@ -1,7 +1,8 @@
-import Printer, { PrinterModes } from "esc-pos-printer"
+import { PrinterModes } from "esc-pos-printer"
+import type { PrinterLike } from "./receipt-printer"
 import { separatorLine } from "./escpos-usb-printer.helpers"
 
-export function printClientData(printer: Printer, sale: any) {
+export function printClientData(printer: PrinterLike, sale: any) {
   if (!sale.client) return
 
   const { clientName, clientLastName, clientNumber, clientAddress, email, ccClient } = sale.client

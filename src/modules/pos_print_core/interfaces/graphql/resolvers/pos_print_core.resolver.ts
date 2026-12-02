@@ -1,13 +1,11 @@
 import { ClientServicesTenantFactory } from '@modules/clients/main/factories/roles-services.factory'
-import { computeCartTotals } from 'exact-cart-totals'
 import { EscposNetworkPrinterAdapter } from '@modules/pos_print_core/infrastructure/adapters/escpos-usb-printer.adapter'
 import { ShoppingCartServicesTenantFactory } from '@modules/shopping/main/factories/shopping.factories'
 import { StatusOrderServicesTenantFactory } from '@modules/status_order/infrastructure/services'
 import { StoreServicesTenantFactory } from '@modules/store/main/factories/store-services.factory'
-import { loadLogoBase64, loadReceiptSettings } from '@modules/pos_print_core/infrastructure/receipt-settings.reader'
-import { receiptLineWidth } from '@modules/pos_print_core/domain/receipt-settings'
+import { loadReceiptSettings } from '@modules/pos_print_core/infrastructure/receipt-settings.reader'
+import { storeReceiptLayout } from '@modules/pos_print_core/infrastructure/adapters/helpers/store-receipt-layout'
 import { GraphQLContext } from '@shared/types/context'
-import { convertTimezone } from '@shared/utils/convert-time-zone'
 import { requirePermission } from '@shared/infrastructure/authorization/authorize'
 import { WhatsappSessionsService } from '@modules/whatsapp_sessions/application/whatsapp-sessions.service'
 import { getWhatsappGateway } from '@modules/whatsapp_sessions/infrastructure/gateway'
@@ -18,6 +16,13 @@ import {
   type ReceiptSenderScope
 } from '@modules/pos_print_core/application/use-cases/send-sale-receipt-whatsapp.usecase'
 import type { WhatsappReceiptData } from '@modules/pos_print_core/domain/services/whatsapp-receipt.service'
+import { computeSaleReceiptTotals, type ReceiptSaleHeader } from '@modules/pos_print_core/application/sale-receipt-totals'
+import { hasTaxSnapshot } from '@modules/taxes/domain/sale-tax-snapshot'
+import { readSaleTaxSummary } from '@modules/status_order/infrastructure/queries/sale-tax-summary'
+import { LogWarning } from '@shared/utils/logger.utils'
+import { SequelizeCashRepository } from '@modules/cash_management/infrastructure/repositories/sequelize-cash.repository'
+import { listPaymentEvidence } from '@modules/payments/application/use-cases/register-sale-payment'
+import type { ReceiptPayment } from '@modules/pos_print_core/infrastructure/adapters/helpers/receipt-printer'
 
 const printer = new EscposNetworkPrinterAdapter()
 
@@ -103,8 +108,8 @@ const loadSaleSnapshot = async (idStore: string, saleId: string) => {
     id: clientId,
     createdAt,
     shoppingCartRefCode,
-    discount
-  } = data as { id?: string | null, createdAt?: Date | null, shoppingCartRefCode?: string | null, discount?: unknown }
+    stPId
+  } = data as { id?: string | null, createdAt?: Date | null, shoppingCartRefCode?: string | null, stPId?: string | null }
 
   const shoppingServices = ShoppingCartServicesTenantFactory(idStore)
   const shopping = await shoppingServices.getAllByRefCode.execute(String(shoppingCartRefCode ?? ''), saleId)
@@ -115,13 +120,42 @@ const loadSaleSnapshot = async (idStore: string, saleId: string) => {
 
   const safeShopping = sanitizeShoppingNumbers(shopping as any[])
 
-  const totals = computeCartTotals(safeShopping, {
-    currencySymbol: '$',
-    includeExtras: true,
-    globalDiscountPercent: toSafeNumber(discount, 0),
-  })
+  // TAX-2.6: what was charged (persisted header + tax snapshot), never the legacy recomputation
+  // that added ProductSold.vat on top and read `discount` as a percentage.
+  const header = data as ReceiptSaleHeader
+  const taxSummary = hasTaxSnapshot(header) && stPId ? await readSaleTaxSummary(idStore, String(stPId)) : null
+  const totals = computeSaleReceiptTotals(header, (shopping ?? []) as unknown as Array<Record<string, unknown>>, taxSummary)
+  if (!totals.valid) LogWarning(`Receipt financial reconciliation: ${totals.issues.join(', ')}`)
 
-  return { createdAt: createdAt ?? null, store, client, safeShopping, totals }
+  return { createdAt: createdAt ?? null, store, client, safeShopping, totals, change: header.change ?? null }
+}
+
+const fromMinor = (value: unknown): number | null => {
+  if (value === null || value === undefined || value === '') return null
+  const n = Number(value)
+  return Number.isFinite(n) ? n / 100 : null
+}
+
+/**
+ * Confirmed collections of the sale (sale_payments) for the ticket: method, amount, cash tendered,
+ * change and authorization reference. Legacy sales without rows print only the header change.
+ */
+const loadReceiptPayments = async (idStore: string, saleRef: string): Promise<ReceiptPayment[]> => {
+  try {
+    const rows = await new SequelizeCashRepository(idStore).read(tx => listPaymentEvidence(tx, idStore, saleRef))
+    return rows
+      .filter(p => p.direction === 'COLLECTION' && p.status === 'CONFIRMED')
+      .map(p => ({
+        method: String(p.methodNameSnapshot ?? 'Pago'),
+        amount: fromMinor(p.amountAppliedMinor) ?? 0,
+        tendered: fromMinor(p.cashTenderedMinor),
+        change: fromMinor(p.cashChangeMinor),
+        reference: p.externalReference ?? null
+      }))
+  } catch (error) {
+    LogWarning(`Receipt payments unavailable for ${saleRef}: ${(error as Error).message}`)
+    return []
+  }
 }
 
 /** Factura de WhatsApp a partir de la misma venta que imprime el ticket. */
@@ -151,7 +185,6 @@ const loadWhatsappReceipt = async (idStore: string, saleId: string): Promise<Wha
       }))
     }
   })
-  const t = totals as unknown as Record<string, number>
   return {
     storeName: String((store as { storeName?: string } | null)?.storeName ?? ''),
     code: saleId,
@@ -159,12 +192,17 @@ const loadWhatsappReceipt = async (idStore: string, saleId: string): Promise<Wha
     clientName: clientName || null,
     lines,
     totals: {
-      subtotal: t.subtotal ?? 0,
-      totalExtras: t.totalExtras ?? 0,
-      totalVat: t.totalVat ?? 0,
-      totalDiscounts: t.totalDiscounts ?? 0,
-      globalDiscountValue: t.globalDiscountValue ?? 0,
-      total: t.grandTotalAfterGlobalDiscount ?? t.grandTotal ?? 0
+      subtotal: totals.subtotal,
+      totalExtras: totals.totalExtras,
+      totalVat: totals.totalVat,
+      taxAddedRows: totals.taxAddedRows,
+      totalDiscounts: totals.totalDiscounts,
+      globalDiscountValue: totals.globalDiscountValue,
+      delivery: totals.delivery,
+      tip: totals.tip,
+      taxLines: totals.taxLines,
+      pricesIncludeTax: totals.pricesIncludeTax,
+      total: totals.grandTotalAfterGlobalDiscount
     },
     header: settings.header,
     footer: settings.footer
@@ -179,7 +217,7 @@ export const printResolvers = {
     printSaleTicket: async (_: any, { saleId }: { saleId: string }, context: GraphQLContext) => {
       try { 
         const idStore = context.restaurant ?? ''
-        const { createdAt, store, client, safeShopping, totals } = await loadSaleSnapshot(idStore, saleId)
+        const { createdAt, store, client, safeShopping, totals, change } = await loadSaleSnapshot(idStore, saleId)
         const pCodeRef = saleId
         try {
           const { mkdir, writeFile } = await import('fs/promises')
@@ -192,24 +230,20 @@ export const printResolvers = {
           // ignore file save errors
         }
         const sale = {
-          date: convertTimezone(createdAt as Date),
+          date: createdAt == null ? null : new Date(createdAt),
           store,
           client: client?.data,
           products: safeShopping,
-          totals,
+          totals: { ...totals, payments: await loadReceiptPayments(idStore, saleId), change },
           info: {
             pCodeRef
           }
         }
         // Owner receipt settings (paper, header, footer, logo, copies).
         const settings = await loadReceiptSettings(idStore)
-        const logoBase64 = settings.showLogo ? await loadLogoBase64((store as any)?.Image) : null
         const successPrinted = await printer.print(sale, {
-          width: receiptLineWidth(settings.paperSize),
-          header: settings.header,
-          footer: settings.footer,
-          logoBase64,
-          copies: settings.copies
+          ...await storeReceiptLayout(idStore, settings),
+          role: 'receipt'
         })
         if (!successPrinted) {
           return {

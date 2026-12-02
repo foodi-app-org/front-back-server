@@ -14,6 +14,8 @@ input RequestSaleRefundInput {
   cashSessionId: ID
   reason: String!
   idempotencyKey: String!
+  "Efectivo cotizado (quoteSaleRefundCash) que vio el cajero; si cambió, la devolución se rechaza."
+  expectedCashMinor: String
 }
 input ConfirmExternalSaleRefundInput {
   refundId: ID!
@@ -70,8 +72,26 @@ type SaleRefundPreview {
   refundableMerchandiseMinor: String!
   lines: [SaleRefundPreviewLine!]!
 }
+input SaleRefundCashQuoteInput {
+  saleReference: String!
+  scope: SaleRefundScope!
+  defaultDisposition: SaleRefundDisposition
+  items: [SaleRefundLineInput!]
+  cashSessionId: ID!
+}
+"Efectivo exacto que entregaría una devolución en efectivo (misma lógica que requestSaleRefund, sin escribir)."
+type SaleRefundCashQuote {
+  "Importe comercial de la mercancía devuelta."
+  amountMinor: String!
+  "Efectivo físico a entregar al cliente."
+  cashMinor: String!
+  "cashMinor − amountMinor; distinto de 0 solo al revertir un cobro redondeado."
+  roundingMinor: String!
+  representable: Boolean!
+}
 extend type Query {
   getSaleRefundPreview(saleReference: String!): SaleRefundPreview!
+  quoteSaleRefundCash(input: SaleRefundCashQuoteInput!): SaleRefundCashQuote!
   getSaleRefunds(saleReference: String!): [SaleRefundView!]!
 }
 extend type Mutation {

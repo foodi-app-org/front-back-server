@@ -1,6 +1,7 @@
 import { MigrationFolder } from '@shared/infrastructure/db/sequelize/migrations/umzug.config'
 import { GetEconomicActivitiesUseCase } from '../../application/use-cases/get-economic-activities.usecase'
 import { SaveStoreLegalProfileUseCase } from '../../application/use-cases/save-store-legal-profile.usecase'
+import { UpdateStoreLegalProfileUseCase } from '../../application/use-cases/update-store-legal-profile.usecase'
 import {
   SequelizeEconomicActivityRepository,
   SequelizeStoreLegalProfileRepository
@@ -11,5 +12,6 @@ const profileRepository = new SequelizeStoreLegalProfileRepository(MigrationFold
 
 export const MerchantLegalServices = {
   getEconomicActivities: new GetEconomicActivitiesUseCase(activityRepository),
-  saveStoreLegalProfile: new SaveStoreLegalProfileUseCase(activityRepository, profileRepository)
+  saveStoreLegalProfile: new SaveStoreLegalProfileUseCase(activityRepository, profileRepository),
+  updateStoreLegalProfile: new UpdateStoreLegalProfileUseCase(profileRepository)
 }

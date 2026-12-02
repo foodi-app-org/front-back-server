@@ -49,12 +49,26 @@ const PRODUCT_CATALOG = can(['products', 'read'], SELLING, ['inventory', 'read']
 const CATEGORY_CATALOG = can(['categories', 'read'], ['products', 'read'], SELLING)
 
 export const QUERY_POLICIES: Record<string, OperationPolicy> = {
+  // catalog_images (per entity type read permission checked in the resolver)
+  catalogImages: can(['products', 'read'], ['categories', 'read']),
   // accounting
-  ...fill(['accountingAccounts', 'journalEntries', 'journalEntry', 'trialBalance', 'generalLedger'], can(['finance', 'read'])),
+  ...fill(['accountingAccounts', 'journalEntries', 'journalEntry', 'trialBalance', 'generalLedger', 'profitAndLoss'], can(['finance', 'read'])),
 
   // app_configurations (feature flags consumed by the whole UI)
   ...fill(['getConfiguration', 'getConfigurations', 'getResolvedConfiguration'], MEMBER),
   getConfigurationEvents: can(['settings', 'read']),
+  // Printer status for cashiers and admins (workstation print manager).
+  printerOverview: can(['settings', 'read'], ORDERS_READ),
+  previewReceiptTicket: can(['settings', 'read']),
+
+  // taxes: catálogo fiscal (formulario de producto) y perfil fiscal de la tienda
+  // (POS/checkout lo necesita igual que los feature flags de configuración).
+  taxCategories: PRODUCT_CATALOG,
+  storeTaxProfile: MEMBER,
+  // TAX-2.7: reporte fiscal = reporte contable (misma política que trialBalance/generalLedger).
+  taxReport: can(['finance', 'read']),
+  // R10.03: simulación del cambio de perfil fiscal (pantalla de configuración general).
+  taxProfileImpact: can(['settings', 'read']),
 
   // cash_management
   ...fill(['getPreviousCashFloat', 'cashSchemaStatus', 'getCashUnlinkedSales'], can(['finance', 'read'])),
@@ -124,7 +138,7 @@ export const QUERY_POLICIES: Record<string, OperationPolicy> = {
   ...fill([
     'features', 'areas', 'getAreas', 'getAllAvailableProduct', 'typeFeatures', 'getProductFoods',
     'productFoods', 'productFoodsOne', 'priceMin', 'priceMax', 'orderBy', 'productFoodsLogis',
-    'getMinPrice', 'findProductByBarcode', 'productFoodsAll'
+    'getMinPrice', 'findProductByBarcode', 'productFoodsAll', 'productTaxChanges', 'unclassifiedProducts'
   ], PRODUCT_CATALOG),
 
   // reports
@@ -141,7 +155,7 @@ export const QUERY_POLICIES: Record<string, OperationPolicy> = {
   // sales_cancellations / reconciliation / refunds
   ...fill(['getSaleCancellation', 'getSaleCancellationLedger'], can(['refunds', 'read'], ORDERS_READ)),
   getSalesReconciliation: can(ORDERS_READ),
-  ...fill(['getSaleRefundPreview', 'getSaleRefunds', 'getSaleRefundKardexAudit'], can(['refunds', 'read'])),
+  ...fill(['getSaleRefundPreview', 'getSaleRefunds', 'getSaleRefundKardexAudit', 'quoteSaleRefundCash'], can(['refunds', 'read'])),
   ...fill(['getSaleRefundAccounting', 'getRefundSettlementLedger'], can(['refunds', 'read'], ['finance', 'read'])),
 
   // schedule_store (open/closed state is shown everywhere)
@@ -166,13 +180,23 @@ export const QUERY_POLICIES: Record<string, OperationPolicy> = {
   // store (profile is needed before the store exists: onboarding)
   ...fill(['getStore', 'getAllStore'], AUTHENTICATED),
 
+  // POS waitlist (parked sales), shared by every device of the store.
+  // `pendingSalesActivity` is its realtime subscription (checked per event).
+  ...fill(['pendingSales', 'pendingSalesActivity'], can(SELLING)),
   // tables
   ...fill(['storeTables'], can(ORDERS_READ, ['settings', 'read'], ['tables', 'read'])),
   // table sessions (floor). `tableActivity` is the realtime subscription (checked per event).
   ...fill(['tableFloor', 'tableSession', 'tableSessionHistory', 'tableActivity'], can(['tables', 'read'])),
+  // Assignment candidates: same grant as assignTableSession (only who can reassign needs the list).
+  tableSessionAssignees: can(['tables', 'update']),
   // Realtime availability (sellers, floor staff and inventory) and who commits a unit.
   ...fill(['inventoryAvailability'], can(SELLING, ['inventory', 'read'], ['tables', 'read'])),
   ...fill(['inventoryCommitments'], can(['inventory', 'read'], ['tables', 'read'])),
+  // "N en pedidos" in the POS: sellers too; per-origin access is decided by the use case.
+  ...fill(['inventoryCommitmentLocator'], can(SELLING, ['inventory', 'read'], ['tables', 'read'])),
+  ...fill(['productStockMovements'], can(['inventory', 'read'], ['products', 'read'])),
+  // R7.01: conciliación kardex vs stock.
+  ...fill(['stockReconciliation'], can(['inventory', 'read'])),
   // Socket policy of the legacy `newStoreOrder` subscription (it had no authorization).
   newStoreOrder: can(ORDERS_READ),
 
@@ -216,11 +240,19 @@ export const MUTATION_POLICIES: Record<string, OperationPolicy> = {
   ...fill(['saveCashRegister', 'recordDeliveryCashPayout'], can(['finance', 'create'])),
   ...fill(['openCashSession', 'recordCashMovement'], can(['finance', 'create'])),
   ...fill(['reverseCashMovement', 'beginCashClose', 'submitCashCount'], can(['finance', 'update'])),
+  // R7.10: mapeos contables y reclasificación de 2815 (asientos futuros / ajuste, nunca edita el diario).
+  ...fill(['updateAccountingMapping', 'reclassifyUnclassifiedCharges'], can(['finance', 'update'])),
   ...fill(['recountCashClose', 'approveCashClose', 'finalizeCashClose'], can(['finance', 'approve'])),
 
   // category_products
+  // catalog_images: products/complements need products.update, categories need
+  // categories.update — checked per entity type in the resolver (requirePermission).
+  ...fill(['addCatalogImages', 'removeCatalogImage', 'reorderCatalogImages', 'setCatalogImageCover'],
+    can(['products', 'update'], ['categories', 'update'])),
   updatedProducts: can(['categories', 'create'], ['categories', 'update']),
-  ...fill(['editOneCategoryProduct', 'updatedCatWithProducts'], can(['categories', 'update'])),
+  // Replacing/removing the image of an existing category is an edit.
+  ...fill(['editOneCategoryProduct', 'updatedCatWithProducts', 'setImageCategoryProduct', 'removeImageCategoryProduct', 'restoreCategoryProduct'], can(['categories', 'update'])),
+  archiveCategoryProduct: can(['categories', 'delete']),
   ...fill(['deleteCatOfProducts', 'deleteCatFinalOfProducts'], can(['categories', 'delete'])),
 
   // category_store (platform catalog)
@@ -263,6 +295,10 @@ export const MUTATION_POLICIES: Record<string, OperationPolicy> = {
 
   // pos_print_core
   printSaleTicket: can(ORDERS_READ),
+  printReceiptSample: can(['settings', 'update']),
+  // Printer administration (workstation config.json). Reading is needed by cashiers to see printer status.
+  refreshPrinters: can(['settings', 'read'], ORDERS_READ),
+  ...fill(['savePrinterSettings', 'resetPrinterSettings', 'setDefaultPrinter', 'assignPrinterRole', 'printTestTicket'], can(['settings', 'update'])),
   sendSaleReceiptWhatsapp: can(ORDERS_READ),
 
   // product_optional_extra
@@ -270,7 +306,7 @@ export const MUTATION_POLICIES: Record<string, OperationPolicy> = {
     'updateExtProductFoods', 'updateMultipleExtProduct', 'editExtProductFoods', 'deleteExtraProduct',
     'editExtraProductFoods', 'DeleteExtProductFoodsOptional', 'updateExtProductOptional',
     'updateExtProductSubOptional', 'DeleteExtFoodSubsOptional', 'editExtFoodSubsOptional',
-    'editExtProductFoodOptional'
+    'editExtProductFoodOptional', 'setImageExtraProduct', 'removeImageExtraProduct'
   ], can(['products', 'update'])),
 
   // products
@@ -323,15 +359,25 @@ export const MUTATION_POLICIES: Record<string, OperationPolicy> = {
   updateStoreInfo: can(['settings', 'update']),
   ...fill(['setScheduleOpenAll', 'createDeliveryTime'], can(['schedules', 'update'])),
   deleteStore: OWNER,
+  // R4.02 (D-4): solo el propietario cambia el perfil fiscal (régimen, franquicia, nombre comercial).
+  updateStoreLegalProfile: OWNER,
+  cancelScheduledTaxProfileVersion: OWNER,
   newRegisterStore: ACCOUNT,
 
+  // POS waitlist: whoever can sell can park, resume, cancel or delete parked sales.
+  ...fill(['savePendingSale', 'claimPendingSale', 'setPendingSaleStatus', 'setPendingSaleReference', 'deletePendingSale'],
+    can(SELLING)),
   // tables
   ...fill(['updateStoreTable', 'storeTablesCreate', 'saveFloorLayout'], can(['settings', 'update'])),
   // Physical count / waste. Going below committed units additionally needs inventory.approve (checked in the use case).
   adjustInventoryStock: can(['inventory', 'update']),
+  // Anomaly release: inventory.update here; ALL scope on tables AND orders is checked in the use case.
+  releaseAnomalousCommitments: can(['inventory', 'update']),
   openTableSession: can(['tables', 'create']),
-  ...fill(['addTableSessionItems', 'updateTableSession', 'requestTableBill', 'reopenTableSession', 'transferTableSession'],
+  ...fill(['addTableSessionItems', 'updateTableSession', 'requestTableBill', 'reopenTableSession', 'transferTableSession', 'assignTableSession'],
     can(['tables', 'update'])),
+  // Unificar mesas / separar: rearranges open tabs (no stock, no money moves); the service checks who handles each tab.
+  ...fill(['joinTables', 'unlinkTable', 'moveTableSessionItems'], can(['tables', 'update'])),
   // Removing consumption or changing its price affects what is charged: supervisor only (audited).
   ...fill(['voidTableSessionItem', 'repriceTableSession'], can(['tables', 'approve'])),
   // Printing a pre-bill or a kitchen order does not change the tab.
@@ -350,6 +396,7 @@ export const MUTATION_POLICIES: Record<string, OperationPolicy> = {
   ...fill(['inviteEmployee', 'resendEmployeeInvitation'], can(['employees', 'create'])),
   ...fill(['revokeEmployeeInvitation', 'updateEmployeeRole', 'suspendEmployees', 'reactivateEmployees'], can(['employees', 'update'])),
   removeEmployees: can(['employees', 'delete']),
+  unlockEmployeeAccess: OWNER,
   acceptEmployeeInvitation: PUBLIC,
   acceptMyInvitation: ACCOUNT,
   transferStoreOwnership: OWNER,

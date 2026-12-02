@@ -16,7 +16,7 @@ interface PaymentRow {
 interface ProofRow {
   refundId: string; refundStatus: string; amountMinor: string | number
   paymentId: string | null; paymentKind: string | null; paymentStatus: string | null
-  paymentDirection: string | null; paymentAmountMinor: string | number | null
+  paymentDirection: string | null; paymentAmountMinor: string | number | null; paymentSettlementMinor?: string | number | null
   movementId: string | null; movementType: string | null
   movementDirection: string | null; movementAmountMinor: string | number | null
 }
@@ -136,6 +136,7 @@ export class SequelizeCancellationReadRepository implements CancellationReadRepo
           r."id" AS "refundId", r."status" AS "refundStatus", r."amountMinor" AS "amountMinor",
           r."paymentId" AS "paymentId", p."paymentKind", p."status" AS "paymentStatus",
           p."direction" AS "paymentDirection", p."amountAppliedMinor" AS "paymentAmountMinor",
+          p."settlementAmountMinor" AS "paymentSettlementMinor",
           m."id" AS "movementId", m."type" AS "movementType",
           m."direction" AS "movementDirection", m."amountMinor" AS "movementAmountMinor"
         FROM ${tx.table('sale_refunds')} r
@@ -150,6 +151,7 @@ export class SequelizeCancellationReadRepository implements CancellationReadRepo
       return result.map(r => ({
         ...r, amountMinor: String(r.amountMinor),
         paymentAmountMinor: r.paymentAmountMinor === null ? null : String(r.paymentAmountMinor),
+        paymentSettlementMinor: r.paymentSettlementMinor === null || r.paymentSettlementMinor === undefined ? null : String(r.paymentSettlementMinor),
         movementAmountMinor: r.movementAmountMinor === null ? null : String(r.movementAmountMinor)
       }))
     })

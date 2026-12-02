@@ -68,6 +68,8 @@ export interface TrendPoint {
 export interface DashboardSummary {
   /** NET revenue: concluded sales minus refunds confirmed in the period. */
   revenue: KpiMetric
+  /** ACC-1: NET revenue minus the tax collected in the period (taxes are not income). */
+  revenueExcludingTax: KpiMetric
   /** Concluded sales before refunds. */
   grossRevenue: KpiMetric
   /** Completed refunds of concluded sales, by confirmation date. */

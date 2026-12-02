@@ -1,8 +1,8 @@
 import bcrypt from 'bcryptjs'
-import { google } from 'googleapis'
 import jwt, { decode } from 'jsonwebtoken'
-import nodemailer from 'nodemailer'
 import os from 'os'
+
+export { sendEmail } from '../../../shared/infrastructure/mail/legacy-gmail.transport'
 
 require('dotenv').config()
 
@@ -1430,71 +1430,6 @@ export function getStatusOpenStore (dataSchedules) {
   return {
     open: open ? 1 : 0, // Convertir booleano a 1 o 0
     message // Mensaje de estado de apertura
-  }
-}
-
-const CLIENT_ID = process.env.CLIENT_ID
-const CLIENT_SECRET = process.env.CLIENT_SECRET
-const REDIRECT_URL = process.env.REDIRECT_URL
-const REFRESH_TOKEN = process.env.REFRESH_TOKEN
-
-const AuthClient = new google.auth.OAuth2(CLIENT_ID, CLIENT_SECRET, REDIRECT_URL)
-AuthClient.setCredentials({ refresh_token: REFRESH_TOKEN })
-
-export const sendEmail = async ({
-  html = '<html></html>',
-  from = process.env.EMAIL_TRANSPORT_ACCESS,
-  to,
-  subject = ''
-}) => {
-  try {
-    if (!to) {
-      throw new Error('Destinatario del correo no especificado.')
-    }
-    if (!html || typeof html !== 'string') {
-      throw new Error('Contenido HTML inválido.')
-    }
-
-    if (!subject || typeof subject !== 'string') {
-      throw new Error('Asunto del correo inválido.')
-    }
-    const htmlTemplates = await html
-    const FromEmail = await from
-    const toEmail = await to
-    const subjectEmail = await subject
-    const textEmail = await subject
-    const ascessToken = await AuthClient.getAccessToken()
-    const transport = nodemailer.createTransport({
-      service: 'gmail',
-      secure: false,
-      port: 25,
-      auth: {
-        type: 'OAuth2',
-        user: process.env.EMAIL_TRANSPORT_ACCESS,
-        clientId: CLIENT_ID,
-        clientSecret: CLIENT_SECRET,
-        refreshToken: REFRESH_TOKEN,
-        accessToken: ascessToken
-      },
-      tls: {
-        rejectUnauthorized: false
-      }
-
-    })
-    const MailOptions = {
-      from: FromEmail,
-      to: toEmail,
-      text: textEmail,
-      subject: subjectEmail,
-      html: htmlTemplates
-    }
-    const result = await transport.sendMail(MailOptions)
-    return result
-  } catch (error) {
-    if (error.response && error.response.status === 400 && error.response.data.error === 'invalid_grant') {
-      // El refresh token ha expirado, toma acciones para manejarlo
-      // handleExpiredRefreshToken()
-    }
   }
 }
 

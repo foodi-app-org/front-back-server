@@ -8,7 +8,7 @@ import { models } from '@shared/infrastructure/db/sequelize/orm/models'
 import { getTenantName } from '@shared/utils/tenant.utils'
 
 import type { SessionCatalog } from '../../application/table-sessions.ports'
-import { failSession } from '../../domain/table-session'
+import { failSession, fiscalKey } from '../../domain/table-session'
 
 /** Catalog price (decimal COP, validated by the sale's own money rule) → exact minor units. */
 const toMinor = (value: unknown, label: string): string => decimalMinor(String(money(value, label))).toString()
@@ -26,10 +26,13 @@ export class SequelizeSessionCatalog implements SessionCatalog {
 
   async product (pId: string) {
     const row = await models.Product.schema(this.tenant).findOne({ where: { pId, pState: StateProduct.ACTIVE }, raw: true }) as
-      { pId: string; pName: string; ProPrice: unknown } | null
+      { pId: string; pName: string; ProPrice: unknown; taxCode?: unknown; priceIncludesTax?: unknown } | null
     if (!row) return null
 
-    return { pId: String(row.pId), name: String(row.pName), unitPriceMinor: toMinor(row.ProPrice, `product ${pId}.ProPrice`) }
+    return {
+      pId: String(row.pId), name: String(row.pName), unitPriceMinor: toMinor(row.ProPrice, `product ${pId}.ProPrice`),
+      taxKey: fiscalKey(row.taxCode, row.priceIncludesTax)
+    }
   }
 
   async extras (pId: string, selections: readonly { exPid: string; quantity: number }[]) {
@@ -67,5 +70,13 @@ export class SequelizeSessionCatalog implements SessionCatalog {
       { ProPrice: unknown } | null
 
     return row ? toMinor(row.ProPrice, `product ${pId}.ProPrice`) : null
+  }
+
+  /** Current product fiscal category inside the sale transaction (TBL-2: re-checked when the tab is settled). */
+  async productTaxKeyIn (pId: string, transaction: Transaction): Promise<string | null> {
+    const row = await models.Product.schema(this.tenant).findOne({ where: { pId, pState: StateProduct.ACTIVE }, transaction, raw: true }) as
+      { taxCode?: unknown; priceIncludesTax?: unknown } | null
+
+    return row ? fiscalKey(row.taxCode, row.priceIncludesTax) : null
   }
 }

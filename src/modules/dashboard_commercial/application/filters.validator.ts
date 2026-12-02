@@ -88,7 +88,9 @@ const sanitizeIds = (
  * @throws {DashboardFilterError} When any field is invalid.
  */
 export const normalizeDashboardFilter = (
-  input?: RawDashboardFilterInput | null
+  input?: RawDashboardFilterInput | null,
+  /** D8: zona regional del comercio (StoreSettings.timezone); manda sobre la del cliente. */
+  storeTimezone?: string | null
 ): DashboardFilter => {
   const raw = input ?? {}
 
@@ -97,7 +99,8 @@ export const normalizeDashboardFilter = (
     throw new DashboardFilterError(`Invalid preset: ${String(raw.preset)}`)
   }
 
-  const timezone = raw.timezone?.trim() || DEFAULT_TIMEZONE
+  // Mismo orden que reports y conciliación: comercio → cliente → America/Bogota.
+  const timezone = storeTimezone?.trim() || raw.timezone?.trim() || DEFAULT_TIMEZONE
   if (!isValidTimezone(timezone)) {
     throw new DashboardFilterError(`Invalid timezone: ${String(raw.timezone)}`)
   }

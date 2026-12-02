@@ -1,11 +1,12 @@
-import Printer, { JustifyModes, PrinterImagesModes, PrinterModes } from 'esc-pos-printer';
-import { renderTable, ColDef, Row } from './escpos-usb-printer.helpers';
-import { numberFormat } from '@shared/utils/number-format';
-import { printClientData } from './escpos-usb-printer.client.helpers';
-import { wrapReceiptText } from '../../../domain/receipt-settings';
+import type Printer from 'esc-pos-printer';
+import { JustifyModes, PrinterImagesModes, PrinterModes } from 'esc-pos-printer';
+import { DEFAULT_RECEIPT_SETTINGS, NON_FISCAL_RECEIPT_LEGEND, wrapReceiptText, wrapProductName, type ReceiptAppearance, type ReceiptRegionalSettings } from '../../../domain/receipt-settings';
 
-export interface ReceiptLayout {
-  /** Characters per line (58 mm → 32, 80 mm → 48). */
+/** Public command API of esc-pos-printer; also implemented by pos_print_manager's PosPrinter. */
+export type PrinterLike = Pick<Printer, 'text' | 'feed' | 'justify' | 'selectPrintMode' | 'qrCode' | 'printBase64Image' | 'cut' | 'close' | 'setEmphasis' | 'barcode'>;
+
+export interface ReceiptLayout extends Partial<ReceiptRegionalSettings & ReceiptAppearance> {
+  /** Characters per line in Font A (58 mm → 32, 80 mm → 48; 42/44 on 180-dpi printers). */
   width?: number;
   /** Owner text under the store data (NIT, address, legal note). */
   header?: string;
@@ -13,56 +14,161 @@ export interface ReceiptLayout {
   footer?: string;
   /** Store logo already downloaded as base64 (null: no logo). */
   logoBase64?: string | null;
+  /** ISO currency of the store (Configuración › Regional › Moneda). */
+  currency?: string;
 }
 
+/** Per-line financials from exact-cart-totals (includeLines). Only the fields the ticket prints. */
+export interface ReceiptLineDetail {
+  unitPrice?: number;
+  quantity?: number;
+  free?: boolean;
+  originalProductTotal?: number | null;
+  courtesyAmount?: number | null;
+  productGross?: number;
+  commercialDiscountAmount?: number;
+  extras?: ReadonlyArray<{ quantity?: number; gross?: number }>;
+}
+
+export interface ReceiptPayment {
+  method: string;
+  amount: number;
+  tendered?: number | null;
+  change?: number | null;
+  reference?: string | null;
+}
+
+export interface ProductPrintOptions {
+  /** false for kitchen orders: quantities, names, options and notes only. */
+  prices?: boolean;
+  /** Line financials aligned with `shopping` (same order). */
+  lines?: ReadonlyArray<ReceiptLineDetail | undefined>;
+}
+
+const num = (value: unknown, fallback = 0): number => {
+  const n = typeof value === 'string' ? Number(value.replace(/[, ]+/g, '')) : Number(value);
+  return Number.isFinite(n) ? n : fallback;
+};
+const LOCALES: Record<string, string> = { COP: 'es-CO', USD: 'en-US', MXN: 'es-MX', PEN: 'es-PE', EUR: 'es-ES' };
+/** Currencies printed without cents unless the amount has them. */
+const ZERO_DECIMALS = new Set(['COP']);
+const NUMERIC_PARTS = new Set(['integer', 'group', 'decimal', 'fraction']);
+
 export class ReceiptPrinter {
-  private readonly printer: Printer;
-  private readonly formatter: (amount: number) => string;
+  private readonly printer: PrinterLike;
   private readonly width: number;
   private readonly layout: ReceiptLayout;
+  private readonly currency: string;
+  private readonly numberLocale: string;
+  private readonly dateFormatter: Intl.DateTimeFormat;
 
-  constructor(printer: Printer, layout: ReceiptLayout = {}) {
+  constructor(printer: PrinterLike, layout: ReceiptLayout = {}) {
     this.printer = printer;
-    this.formatter = (amount: number) => String(numberFormat(amount));
-    this.width = layout.width && layout.width >= 24 ? layout.width : 32;
+    this.width = layout.width && Number.isFinite(layout.width) && layout.width >= 10 ? Math.floor(layout.width) : 32;
     this.layout = layout;
+    this.currency = layout.currency && /^[A-Z]{3}$/.test(layout.currency) ? layout.currency : 'COP';
+    this.numberLocale = layout.numberFormat ?? LOCALES[this.currency] ?? 'es-CO';
+    const dateOptions: Intl.DateTimeFormatOptions = {
+      year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
+    };
+    try {
+      this.dateFormatter = new Intl.DateTimeFormat('en-GB', { ...dateOptions, timeZone: layout.timezone ?? DEFAULT_RECEIPT_SETTINGS.timezone });
+    } catch {
+      this.dateFormatter = new Intl.DateTimeFormat('en-GB', { ...dateOptions, timeZone: DEFAULT_RECEIPT_SETTINGS.timezone });
+    }
   }
 
-  private rule(): string {
-    return '-'.repeat(this.width);
+  // ------------------------------------------------------------------ format
+
+  /** "$20.000" (COP) / "$1,234.50" (USD). Item prices can request two decimal places even for whole pesos. */
+  formatMoney(amount: number = 0, showCents = false): string {
+    const value = Math.round(num(amount) * 100) / 100;
+    const decimals = !showCents && ZERO_DECIMALS.has(this.currency) && Number.isInteger(value) ? 0 : 2;
+    try {
+      const currencyLocale = LOCALES[this.currency] ?? 'es-CO';
+      const parts = new Intl.NumberFormat(currencyLocale, {
+        style: 'currency', currency: this.currency, minimumFractionDigits: decimals, maximumFractionDigits: decimals, currencyDisplay: 'narrowSymbol'
+      }).formatToParts(value);
+      const first = parts.findIndex(part => part.type === 'integer');
+      let end = first;
+      while (end < parts.length && NUMERIC_PARTS.has(parts[end].type)) end++;
+      const digits = new Intl.NumberFormat(this.numberLocale, {
+        minimumFractionDigits: decimals, maximumFractionDigits: decimals
+      }).format(Math.abs(value));
+      return [...parts.slice(0, first).map(part => part.value), digits, ...parts.slice(end).map(part => part.value)].join('').replace(/\s/g, '');
+    } catch {
+      return value.toFixed(decimals);
+    }
   }
 
-  /** Product table: quantity | name (flexible) | amount. */
-  private productColumns(): ColDef[] {
-    return [
-      { width: 4, align: 'left' },
-      { width: this.width - 14, align: 'left' },
-      { width: 10, align: 'right' },
-    ];
+  private formatQuantity(value: number): string {
+    return new Intl.NumberFormat(this.numberLocale, { maximumFractionDigits: 2 }).format(value);
+  }
+
+  private formatDate(value: Date): string {
+    if (!Number.isFinite(value.getTime())) return '';
+    const parts = new Map(this.dateFormatter.formatToParts(value).map(part => [part.type, part.value]));
+    const year = parts.get('year');
+    const month = parts.get('month');
+    const day = parts.get('day');
+    const format = this.layout.dateFormat ?? DEFAULT_RECEIPT_SETTINGS.dateFormat;
+    const date = format === 'YYYY-MM-DD' ? `${year}-${month}-${day}`
+      : format === 'MM/DD/YYYY' ? `${month}/${day}/${year}` : `${day}/${month}/${year}`;
+    return `${date} ${parts.get('hour')}:${parts.get('minute')}`;
+  }
+
+  private rule(char = this.layout.divider === 'dot' ? '.' : '-'): string {
+    return char.repeat(this.width);
+  }
+
+  /** Reserves two columns between the description and an intact right-aligned amount. */
+  private row(left: string, right = '', indent = 0, prefix = '', productName = false): void {
+    const start = ' '.repeat(indent) + prefix;
+    const continuationIndent = start.length;
+    const available = this.width - continuationIndent;
+    const text = left.trim().replace(/\s+/g, ' ');
+    const inlineWidth = available - right.length - 2;
+    const inline = right.length > 0 && inlineWidth >= Math.min(text.split(' ', 1)[0].length, available);
+    const firstWidth = inline ? inlineWidth : available;
+    const balanced = productName ? wrapProductName(text, firstWidth, available) : [];
+    const first = balanced[0] ?? wrapReceiptText(text, firstWidth)[0];
+
+    if (first) {
+      const line = start + first;
+      this.printLine(inline ? line.padEnd(this.width - right.length) + right : line);
+      const continuations = balanced.length ? balanced.slice(1) : wrapReceiptText(text.slice(first.length).trimStart(), available);
+      for (const continuation of continuations) {
+        this.printLine(' '.repeat(continuationIndent) + continuation);
+      }
+    }
+    if (right && (!inline || !first)) {
+      const lines = right.length > this.width ? wrapReceiptText(right, this.width) : [right];
+      for (const line of lines) this.printLine(line.padStart(this.width));
+    }
   }
 
   private printWrapped(text: string) {
     for (const line of wrapReceiptText(text, this.width)) this.printLine(line);
   }
 
-  formatMoney(amount: number = 0): string {
-    return this.formatter(amount);
+  /** Shared by the preview and the physical printer. */
+  printDocument(sale: any): void {
+    const hasPrices = sale.totals !== null;
+    this.printHeader(sale);
+    this.printSaleInfo(sale);
+    if (this.layout.showClient !== false) this.printClient(sale);
+    this.printProducts(sale.products, { prices: hasPrices, lines: sale.totals?.lines });
+    if (hasPrices) this.printTotals(sale.totals);
+    this.printFooter(sale.info?.pCodeRef, !hasPrices || this.layout.showQr !== false, hasPrices);
   }
+
+  // ------------------------------------------------------------------ header
+
   printHeader(sale: any) {
-    const store = sale.store ?? {};
-    const {
-      storeName = 'Comercio',
-      description,
-      addressStore,
-      emailStore,
-      storePhone,
-      NitStore,
-      siteWeb
-    } = store;
+    const store = sale?.store ?? {};
+    const { storeName = 'Comercio', description, addressStore, emailStore, storePhone, NitStore, siteWeb } = store;
 
-    this.printer.feed();
     this.printer.justify(JustifyModes.justifyCenter);
-
     // Logo first (only when enabled in the settings and downloadable).
     if (this.layout.logoBase64) {
       try {
@@ -73,326 +179,248 @@ export class ReceiptPrinter {
       }
     }
 
-    this.printer.selectPrintMode(PrinterModes.MODE_EMPHASIZED);
+    // Double height keeps the column count, so long names still fit.
+    this.printer.selectPrintMode(PrinterModes.MODE_DOUBLE_HEIGHT);
+    this.printer.setEmphasis(true);
+    this.printWrapped(String(storeName).toUpperCase());
+    this.printer.setEmphasis(false);
+    this.printer.selectPrintMode();
 
-    this.printer.text(storeName);
-    this.printer.feed();
-
-    this.printer.selectPrintMode(PrinterModes.MODE_FONT_A);
-
-    if (description) this.printLine(description);
-    if (addressStore) this.printLine(addressStore);
-    if (storePhone) this.printLine(`Tel: ${storePhone}`);
-    if (emailStore) this.printLine(emailStore);
-    if (NitStore) this.printLine(`NIT: ${NitStore}`);
-    if (siteWeb) this.printLine(siteWeb);
+    if (NitStore) this.printWrapped(`NIT ${NitStore}`);
+    if (description && String(description).trim().toUpperCase() !== String(storeName).trim().toUpperCase()) {
+      this.printWrapped(String(description));
+    }
+    if (addressStore) this.printWrapped(String(addressStore));
+    if (storePhone) this.printWrapped(`Tel. ${storePhone}`);
+    if (emailStore) this.printWrapped(String(emailStore));
+    if (siteWeb) this.printWrapped(String(siteWeb));
 
     // Owner header (Configuración › Recibos e impresión › Encabezado).
     if (this.layout.header?.trim()) {
       this.printer.feed();
       this.printWrapped(this.layout.header);
     }
-
     this.printer.justify(JustifyModes.justifyLeft);
-    this.printer.feed();
   }
-  // -------------------------------------------------------------------
-  printProducts(shopping: any[]) {
-    const cols = this.productColumns();
-
-    // Header
-    this.printLine(
-      renderTable({ cols, totalWidth: this.width, rows: [['CANT', 'PRODUCTO', 'TOTAL']] })
-    );
-    this.printLine(this.rule());
-
-    // Shopping products
-    for (const shop of shopping) {
-
-      const qty = Number(shop.cantProducts)
-      const rowComment: Row[] = [['', shop.comments, '']];
-      // Construimos las filas del producto con wrap
-      const prod = shop.products
-      const name = prod.pName
-      const subtotal = this.formatMoney(prod.ProPrice * qty);
-      const rows: Row[] = [[`(${qty})`, name, subtotal]]
-      const tableString = renderTable({ cols, totalWidth: this.width, rows });
-      this.printLine(tableString)
-
-      const tableComment = renderTable({ cols, totalWidth: this.width, rows: rowComment });
-
-      // Extras
-      const extras = prod.dataExtra || []
-      if (Array.isArray(extras) && extras.length > 0) {
-        this.printExtras(extras, cols);
-      }
-      // Optional extras
-      const optionalExtras = prod.dataOptional || []
-      if (Array.isArray(optionalExtras) && optionalExtras.length > 0) {
-        this.printOptionalExtras(optionalExtras, cols)
-      }
-      if (shop.comments && shop.comments.length > 0) {
-        this.printLine(tableComment);
-      }
-      this.printLine(this.rule());
-    }
-  }
-
-  // Extras con sangría y wrap
-  printExtras(extras: any[], cols: ColDef[]) {
-    for (const ext of extras) {
-      const extSubtotal = this.formatMoney(Number(ext.quantity) * ext.extraPrice);
-      const rows: Row[] = [[
-        `(${ext.quantity})`, // CANT vacío
-        `+${ext.extraName} `, // Producto con sangría + nombre
-        extSubtotal
-      ]];
-      const tableString = renderTable({ cols, totalWidth: this.width, rows })
-      this.printLine(tableString)
-    }
-  }
-  /**
-   * Prints optional extras and their sub-optional items with indentation.
-   * @param {any[]} optionalExtras - Parent optional extras returned by Sequelize.
-   * @param {ColDef[]} cols - Column definition for fixed-width rendering.
-   * @returns {void}
-   */
-  printOptionalExtras = (optionalExtras: any[], cols: ColDef[]): void => {
-    if (!Array.isArray(optionalExtras) || optionalExtras.length === 0) {
-      this.printLine('No extras')
-      return
-    }
-
-    for (const extra of optionalExtras) {
-      try {
-        const parentName = extra?.OptionalProName ?? 'Unknown extra';
-        const rowsParent: Row[] = [[
-          '',
-          `•${parentName}`,
-          this.formatMoney(0)
-        ]];
-
-        const parentTable = renderTable({
-          cols,
-          totalWidth: this.width,
-          rows: rowsParent
-        });
-
-        this.printLine(parentTable);
-
-        // ---------- SUB OPTIONALS ----------
-        const subItems = extra?.ExtProductFoodsSubOptionalAll ?? [];
-
-        if (Array.isArray(subItems) && subItems.length > 0) {
-          for (const sub of subItems) {
-            const childName = sub?.OptionalSubProName ?? 'Unknown sub extra';
-            const rowsSub: Row[] = [[
-              '',
-              `-${childName}`,
-              this.formatMoney(0)
-            ]];
-
-            const subTable = renderTable({
-              cols,
-              totalWidth: this.width,
-              rows: rowsSub
-            });
-
-            this.printLine(subTable);
-          }
-        }
-
-      } catch (err: any) {
-        this.printLine(`Error printing extras: ${err?.message ?? 'unknown error'}`);
-      }
-    }
-  }
-
 
   printClient(sale: any) {
-    printClientData(this.printer, sale);
-    this.printer.feed();
-  }
-
-  // ------------------------- SALE INFO -------------------------
-  printSaleInfo(sale: any) {
-    this.printer.selectPrintMode(PrinterModes.MODE_EMPHASIZED);
-    // Sales keep their title; other documents (table pre-bill, kitchen order) pass their own.
-    this.printer.text(sale?.info?.title ?? 'DETALLES DE LA VENTA');
-    this.printer.feed();
-    this.printer.selectPrintMode(PrinterModes.MODE_FONT_A);
-    this.printLine(`Fecha: ${sale.date}`);
-    if (!sale?.info?.title) this.printLine(`Fecha factura: ${new Date().toLocaleDateString()}`);
-    for (const line of (sale?.info?.lines ?? []) as string[]) this.printLine(line);
-    // bold
-    this.printer.selectPrintMode(PrinterModes.MODE_EMPHASIZED);
-    if (sale?.info?.pCodeRef) this.printLine(`${sale?.info?.referenceLabel ?? 'Venta N°'}: ${sale.info.pCodeRef}`);
-    this.printer.selectPrintMode(PrinterModes.MODE_FONT_A);
+    const client = sale?.client;
+    if (!client) return;
+    const { clientName, clientLastName, clientNumber, clientAddress, email, ccClient } = client;
+    const name = `${clientName ?? ''} ${clientLastName ?? ''}`.trim();
+    if (!name && !ccClient && !clientNumber && !email && !clientAddress) return;
     this.printLine(this.rule());
-    this.printer.feed();
+    this.printer.setEmphasis(true);
+    this.printLine('CLIENTE');
+    this.printer.setEmphasis(false);
+    if (name) this.row(name);
+    if (ccClient) this.row(`Doc: ${ccClient}`);
+    if (clientNumber) this.row(`Tel: ${clientNumber}`);
+    if (email) this.row(String(email));
+    if (clientAddress) this.row(`Dir: ${clientAddress}`);
   }
 
+  printSaleInfo(sale: any) {
+    const info = sale?.info ?? {};
+    const kitchen = sale?.totals === null;
+    this.printLine(this.rule());
+    this.printer.justify(JustifyModes.justifyCenter);
+    if (kitchen) this.printer.selectPrintMode(PrinterModes.MODE_DOUBLE_HEIGHT);
+    this.printer.setEmphasis(true);
+    // Sales keep their title; other documents (table pre-bill, kitchen order) pass their own.
+    this.printWrapped(String(info.title ?? 'COMPROBANTE DE VENTA'));
+    if (kitchen) this.printer.selectPrintMode();
+    this.printer.setEmphasis(false);
+    if (info.pCodeRef) this.printWrapped(`${info.referenceLabel ?? 'Venta N°'} ${info.pCodeRef}`);
+    this.printer.justify(JustifyModes.justifyLeft);
+    const date = sale?.date instanceof Date ? this.formatDate(sale.date) : sale?.date;
+    if (date) this.row('Fecha:', String(date));
+    for (const line of (info.lines ?? []) as string[]) this.row(String(line));
+  }
+
+  // ---------------------------------------------------------------- products
+
+  printProducts(shopping: any[], options: ProductPrintOptions = {}) {
+    const prices = options.prices !== false;
+    const items = Array.isArray(shopping) ? shopping : [];
+    const quantities = items.map((shop, index) => num(options.lines?.[index]?.quantity ?? shop?.cantProducts, 1));
+    const quantityLabels = quantities.map(quantity => this.formatQuantity(quantity));
+    const quantityWidth = quantityLabels.reduce((width, label) => Math.max(width, label.length), 1);
+    const descriptionIndent = Math.min(quantityWidth + 3, Math.floor(this.width / 3));
+
+    this.printLine(this.rule());
+    this.printer.setEmphasis(true);
+    this.row('PRODUCTOS', prices ? 'IMPORTE' : '');
+    this.printer.setEmphasis(false);
+
+    items.forEach((shop, index) => {
+      const product = shop?.products ?? {};
+      const detail = options.lines?.[index];
+      const qty = quantities[index];
+      const unit = num(detail?.unitPrice ?? product?.ProPrice, 0);
+      const flagged = (v: unknown): boolean => v === true || v === 1 || v === '1';
+      const free = detail?.free ?? (flagged(shop?.free) || flagged(product?.free));
+      const gross = num(detail?.productGross, free ? 0 : unit * qty);
+      const qtyLabel = `${quantityLabels[index]} x `;
+      const name = String(product?.pName ?? 'Producto');
+
+      if (index > 0 && this.layout.density !== 'compact') this.printer.feed();
+      this.printer.setEmphasis(true);
+      const amount = prices ? this.formatMoney(gross, true) : '';
+      if (qtyLabel.length <= descriptionIndent) {
+        this.row(name, amount, 0, qtyLabel.padStart(descriptionIndent), true);
+      } else {
+        this.printWrapped(qtyLabel.trim());
+        this.row(name, amount, descriptionIndent, '', true);
+      }
+      this.printer.setEmphasis(false);
+      if (prices && this.layout.showUnitPrice !== false && qty !== 1 && unit > 0 && !free) this.row(`${this.formatMoney(unit, true)} c/u`, '', descriptionIndent);
+
+      // Tags: courtesy and commercial line discount.
+      if (free) {
+        const original = num(detail?.originalProductTotal ?? detail?.courtesyAmount, unit * qty);
+        this.printer.setEmphasis(true);
+        this.row(prices && original > 0 ? `[CORTESÍA] antes ${this.formatMoney(original, true)}` : '[CORTESÍA]', '', descriptionIndent);
+        this.printer.setEmphasis(false);
+      }
+      const lineDiscount = num(detail?.commercialDiscountAmount, 0);
+      if (prices && lineDiscount > 0) this.row('[DESCUENTO]', `-${this.formatMoney(lineDiscount, true)}`, descriptionIndent);
+
+      // Paid extras with their own amount.
+      const extras: any[] = Array.isArray(product?.dataExtra) ? product.dataExtra : [];
+      extras.forEach((extra, i) => {
+        const eqty = num(detail?.extras?.[i]?.quantity ?? extra?.quantity, 1);
+        const eGross = num(detail?.extras?.[i]?.gross, num(extra?.newExtraPrice ?? extra?.extraPrice, 0) * eqty);
+        const label = `+ ${extra?.extraName ?? 'Extra'}${eqty !== 1 ? ` x${this.formatQuantity(eqty)}` : ''}`;
+        this.row(label, prices ? (eGross > 0 ? this.formatMoney(eGross, true) : 'Incluido') : '', descriptionIndent);
+      });
+
+      // Optional choices (not priced) and their sub-choices.
+      const optionals: any[] = Array.isArray(product?.dataOptional) ? product.dataOptional : [];
+      for (const optional of optionals) {
+        const subs: any[] = Array.isArray(optional?.ExtProductFoodsSubOptionalAll) ? optional.ExtProductFoodsSubOptionalAll : [];
+        const names = subs.map(sub => sub?.OptionalSubProName).filter(Boolean);
+        this.row(`• ${optional?.OptionalProName ?? 'Opción'}${names.length ? ':' : ''}`, '', descriptionIndent);
+        for (const subName of names) this.row(String(subName), '', descriptionIndent + 2, '- ');
+      }
+
+      const note = typeof shop?.comments === 'string' ? shop.comments.trim() : '';
+      if (note) {
+        this.printer.setEmphasis(!prices);
+        this.row(note, '', descriptionIndent, 'Nota: ');
+        this.printer.setEmphasis(false);
+      }
+    });
+    this.printLine(this.rule());
+    const units = quantities.reduce((sum, quantity) => sum + quantity, 0);
+    this.row('Artículos', this.formatQuantity(units));
+  }
+
+  // ------------------------------------------------------------------ totals
 
   /**
-   * Prints the sale totals section in a clean, well-aligned table format.
-   *
-   * @param {object} sale - Sale totals and metadata.
-   * @param {number} [sale.subtotal=0] - Subtotal before extras, VAT, and discounts.
-   * @param {number} [sale.totalExtras=0] - Additional charges applied to the sale.
-   * @param {number} [sale.totalVat=0] - VAT total.
-   * @param {number} [sale.totalDiscounts=0] - Total discounts applied per item.
-   * @param {number} [sale.globalDiscountValue=0] - Value discounted globally (e.g. 5%).
-   * @param {number} [sale.grandTotalAfterGlobalDiscount=0] - Final total after global discount.
-   * @param {string} [sale.paymentMethod='N/A'] - Payment method description.
-   * @param {number|string|null} [sale.change=null] - Change given to the customer.
-   * @returns {void}
-   * @throws {Error} If printing or formatting fails.
+   * Persisted totals (TAX-2.6): every amount comes from the verified sale financials; the
+   * breakdown never recomputes the charged total.
    */
   printTotals = (sale: any = {}): void => {
-    try {
-      const {
-        subtotal = 0,
-        totalExtras = 0,
-        totalVat = 0,
-        totalDiscounts = 0,
-        globalDiscountPercent = 0,
-        globalDiscountValue = 0,
-        grandTotalAfterGlobalDiscount = 0,
-        paymentMethod = 'N/A',
-        change = null
-      } = sale;
+    const {
+      subtotal = 0, totalVat = 0, taxAddedRows = null, globalDiscountPercent = 0, globalDiscountValue = 0,
+      grandTotalAfterGlobalDiscount = 0, delivery = 0, tip = 0, taxLines = [], pricesIncludeTax = false,
+      totalDiscounts = 0, payments = [], change = null, lines = []
+    } = sale ?? {};
+    const details: Array<ReceiptLineDetail | undefined> = Array.isArray(lines) ? lines : [];
+    const courtesy = details.reduce((n, l) => n + (l?.free ? num(l?.courtesyAmount ?? l?.originalProductTotal, 0) : 0), 0);
+    const lineDiscounts = details.reduce((n, l) => n + num(l?.commercialDiscountAmount, 0), 0);
 
-      const cols: ColDef[] = [
-        { width: this.width - 12, align: 'right' },
-        { width: 12, align: 'right' }
-      ];
-
-      this.printLine(this.rule());
-
-      const rows: Row[] = [];
-
-      /** -----------------------------
-       *  Subtotal
-       * ----------------------------- */
-      rows.push([
-        'Subtotal:',
-        this.formatMoney(subtotal)
-      ]);
-
-      /** -----------------------------
-       *  Extras (optional)
-       * ----------------------------- */
-      if (Number(totalExtras) > 0) {
-        rows.push([
-          'Extras:',
-          this.formatMoney(totalExtras)
-        ]);
-      }
-
-      /** -----------------------------
-       *  VAT
-       * ----------------------------- */
-      rows.push([
-        'IVA:',
-        this.formatMoney(totalVat)
-      ]);
-
-      /** -----------------------------
-       *  Item Discounts
-       * ----------------------------- */
-      if (Number(totalDiscounts) > 0) {
-        rows.push([
-          'Descuentos:',
-          `-${this.formatMoney(totalDiscounts)}`
-        ]);
-      }
-
-      // % APLICADO:
-      if (globalDiscountPercent && globalDiscountPercent > 0) {
-        rows.push([
-          'Descuento aplicado (%):',
-          `${(globalDiscountPercent ?? 0)}%`
-        ])
-      }
-
-      /** -----------------------------
-       *  Global Discount (5% for example)
-       * ----------------------------- */
-      if (Number(globalDiscountValue) > 0) {
-        rows.push([
-          'Descuento global:',
-          `-${this.formatMoney(globalDiscountValue)}`
-        ])
-      }
-
-
-
-      /** -----------------------------
-       *  Payment Method
-       * ----------------------------- */
-      rows.push([
-        'Método pago:',
-        paymentMethod
-      ]);
-
-      /** -----------------------------
-       *  Change (optional)
-       * ----------------------------- */
-      if (change !== null && change !== '' && !isNaN(Number(change))) {
-        rows.push([
-          'Cambio:',
-          this.formatMoney(Number(change))
-        ]);
-      }
-
-      /** -----------------------------
-       *  Savings (optional)
-       * ----------------------------- */
-      if (Number(globalDiscountValue) > 0 || Number(totalDiscounts) > 0) {
-        const totalSavings = Number(globalDiscountValue) + Number(totalDiscounts);
-        rows.push([
-          '¡Usted ahorró!:',
-          this.formatMoney(totalSavings)
-        ]);
-      }
-
-      /** -----------------------------
- *  Total to Pay
- * ----------------------------- */
-      rows.push([
-        'Total a pagar:',
-        this.formatMoney(grandTotalAfterGlobalDiscount)
-      ]);
-
-
-      this.printLine(renderTable({ cols, totalWidth: this.width, rows }));
-      this.printer.feed(2);
-
-    } catch (err: any) {
-      this.printLine(
-        `Error printing totals: ${err?.message ?? 'unknown error'}`
-      );
+    if (this.layout.density !== 'compact') this.printer.feed();
+    this.row('Subtotal', this.formatMoney(subtotal));
+    if (num(totalDiscounts) > 0) this.row('Descuentos', `-${this.formatMoney(totalDiscounts)}`);
+    if (num(globalDiscountValue) > 0) {
+      const pct = num(globalDiscountPercent);
+      this.row(pct > 0 ? `Descuento (${this.formatQuantity(pct)}%)` : 'Descuento', `-${this.formatMoney(globalDiscountValue)}`);
     }
+    // Excluded tax charged on top, labelled by family ("IVA", "INC"); legacy sales add none.
+    if (Array.isArray(taxAddedRows) && taxAddedRows.length > 0) {
+      for (const taxRow of taxAddedRows) this.row(String(taxRow.label).replace(/:$/, ''), this.formatMoney(taxRow.amount));
+    } else if (num(totalVat) > 0) {
+      this.row('Impuestos', this.formatMoney(totalVat));
+    }
+    if (num(delivery) > 0) this.row('Domicilio', this.formatMoney(delivery));
+    if (num(tip) > 0) this.row('Propina', this.formatMoney(tip));
+
+    this.printLine(this.rule('='));
+    this.printer.selectPrintMode(PrinterModes.MODE_DOUBLE_HEIGHT);
+    this.printer.setEmphasis(true);
+    this.row('TOTAL', this.formatMoney(grandTotalAfterGlobalDiscount));
+    this.printer.selectPrintMode();
+    this.printer.setEmphasis(false);
+
+    this.printPayments(Array.isArray(payments) ? payments : [], change);
+
+    const savings = num(globalDiscountValue) + num(totalDiscounts) + lineDiscounts + courtesy;
+    if (savings > 0) {
+      this.printer.feed();
+      this.printer.justify(JustifyModes.justifyCenter);
+      this.printer.setEmphasis(true);
+      this.printWrapped(`¡Ahorraste ${this.formatMoney(savings)}!`);
+      this.printer.setEmphasis(false);
+      this.printer.justify(JustifyModes.justifyLeft);
+    }
+    this.printTaxSummary(taxLines, pricesIncludeTax);
   };
 
+  /** Confirmed collections from sale_payments; legacy sales only have the header change. */
+  printPayments(payments: ReceiptPayment[], change: unknown = null) {
+    if (payments.length) {
+      this.printLine(this.rule());
+      this.printer.setEmphasis(true);
+      this.printLine(payments.length > 1 ? 'PAGOS' : 'PAGO');
+      this.printer.setEmphasis(false);
+      for (const p of payments) {
+        this.row(p.method || 'Pago', this.formatMoney(p.amount));
+        if (num(p.tendered) > 0) this.row('Recibido', this.formatMoney(num(p.tendered)), 2);
+        if (num(p.change) > 0) this.row('Cambio', this.formatMoney(num(p.change)), 2);
+        if (p.reference) this.row(`Ref: ${p.reference}`, '', 2);
+      }
+      return;
+    }
+    if (change !== null && change !== '' && num(change, NaN) > 0) this.row('Cambio', this.formatMoney(num(change)));
+  }
 
-  printFooter(pCodeRef?: string | null) {
+  /** Persisted per-rate breakdown (sale_tax_lines): one line per rate with base and tax. */
+  printTaxSummary(taxLines: Array<{ label: string; base: number; tax: number }> = [], pricesIncludeTax = false) {
+    if (!Array.isArray(taxLines) || taxLines.length === 0) return;
+    this.printLine(this.rule());
+    this.printer.setEmphasis(true);
+    this.printLine(pricesIncludeTax ? 'IMPUESTOS INCLUIDOS' : 'DETALLE DE IMPUESTOS');
+    this.printer.setEmphasis(false);
+    for (const line of taxLines) {
+      this.row(String(line.label), this.formatMoney(line.tax));
+      this.row('Base', this.formatMoney(line.base), 2);
+    }
+  }
+
+  printFooter(pCodeRef?: string | null, showQr = true, nonFiscal = false) {
+    if (nonFiscal) {
+      this.printLine(this.rule());
+      // R2.09 (UX-9): conservar la leyenda provisional en todo comprobante.
+      this.printWrapped(NON_FISCAL_RECEIPT_LEGEND);
+    }
     this.printer.justify(JustifyModes.justifyCenter);
-    this.printer.feed();
-    if (pCodeRef) {
+    if (nonFiscal || pCodeRef && showQr || this.layout.footer?.trim()) this.printer.feed();
+    if (pCodeRef && showQr) {
       this.printer.qrCode(`${pCodeRef}`, 6);
+      this.printWrapped(String(pCodeRef));
       this.printer.feed();
     }
     const footer = this.layout.footer?.trim();
     if (footer) this.printWrapped(footer);
-    this.printer.feed(5);
+    this.printer.justify(JustifyModes.justifyLeft);
+    this.printer.feed(4);
   }
-  // Línea helper
+
+  /** One text command per line (keeps long jobs far below the print manager's command limit). */
   printLine(text: string) {
-    // el printer espera cada línea
-    for (const line of text.split('\n')) {
-      this.printer.text(line);
-      this.printer.feed();
-    }
+    for (const line of String(text).split('\n')) this.printer.text(`${line}\n`);
   }
 }

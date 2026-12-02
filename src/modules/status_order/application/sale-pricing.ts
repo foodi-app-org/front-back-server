@@ -1,5 +1,5 @@
 import { computeCartTotals, computePersistedSaleTotals, type DeliveryFinancialTerms } from 'exact-cart-totals'
-import { assertSameMoney, money, normalizeSaleDiscount, type Discount } from './sale-pricing-policy'
+import { assertClientMoney, assertSameMoney, money, normalizeSaleDiscount, SaleValidationError, type Discount } from './sale-pricing-policy'
 
 export type PricingRow = Parameters<typeof computeCartTotals>[0][number]
 
@@ -16,8 +16,9 @@ export function calculateSalePricing(rows: readonly PricingRow[], request: {
   })
   // The client's totalProductsPrice is the NET merchandise amount in useSales.
   // It is an optimistic checkout assertion, never a source of prices.
-  if (request.totalProductsPrice == null) throw new Error('Missing checkout totalProductsPrice')
-  assertSameMoney(totals.exact.netTotal, request.totalProductsPrice, 'checkout.netTotal')
+  if (request.totalProductsPrice == null) throw new SaleValidationError('Missing checkout totalProductsPrice')
+  assertClientMoney(totals.exact.netTotal, request.totalProductsPrice, 'checkout.netTotal')
+  // netTotal (y el settlement/cobro) incluye el impuesto excluido; totalProductsPrice no.
   const header = {
     totalProductsPrice: money(totals.exact.subtotal, 'subtotal'),
     discountAmount: money(totals.exact.discountAmount, 'discountAmount'),
@@ -26,6 +27,12 @@ export function calculateSalePricing(rows: readonly PricingRow[], request: {
     discountType: discount?.type ?? null, discountValue: discount?.value ?? null
   }
   return { totals, header, discount }
+}
+
+const taxKey = (tax: PricingRow['tax']): string => {
+  if (!tax) return ''
+  const per = tax.kind === 'PER_UNIT' ? Math.round(Number(tax.amountPerUnit ?? 0) * 100) : 0
+  return [tax.code, tax.kind, Math.round(Number(tax.rate) * 10_000), per, tax.included === true].join('|')
 }
 
 /** Verify per-line persisted values as well as the aggregate reconciliation. */
@@ -41,6 +48,8 @@ export function assertSoldRows(expected: readonly PricingRow[], actual: readonly
     if (Number(line.cantProducts) !== Number(saved.cantProducts)) throw new Error('Persisted product quantity mismatch')
     const free = (v: unknown) => v === true || v === 1 || v === '1' || v === 'true'
     if (free(line.free) !== free(saved.free) || free(line.products?.free) !== free(saved.products?.free)) throw new Error('Persisted courtesy mismatch')
+    // TAX-2.3: el snapshot fiscal persistido debe ser exactamente la regla con la que se cobró.
+    if (taxKey(line.tax) !== taxKey(saved.tax)) throw new Error('Persisted line tax mismatch')
     const wanted = line.products?.dataExtra ?? [], recorded = saved.products?.dataExtra ?? []
     const extraById = new Map(recorded.map(extra => [extra.exPid, extra]))
     if (wanted.length !== recorded.length || extraById.size !== recorded.length) throw new Error('Persisted extras count mismatch')
@@ -53,8 +62,8 @@ export function assertSoldRows(expected: readonly PricingRow[], actual: readonly
 }
 
 /** Abort before commit if written detail cannot reconcile with the header. */
-export function verifySalePricing(rows: readonly PricingRow[], header: ReturnType<typeof calculateSalePricing>['header'], discount: Discount | null, deliveryTerms?: DeliveryFinancialTerms | null) {
-  const verified = computePersistedSaleTotals(rows, { ...header, discount, deliveryTerms }, { lang: 'es', includeLines: true })
+export function verifySalePricing(rows: readonly PricingRow[], header: ReturnType<typeof calculateSalePricing>['header'], discount: Discount | null, deliveryTerms?: DeliveryFinancialTerms | null, taxAdded?: string | null) {
+  const verified = computePersistedSaleTotals(rows, { ...header, discount, deliveryTerms, ...(taxAdded != null ? { taxAdded } : {}) }, { lang: 'es', includeLines: true })
   if (!verified.valid || (deliveryTerms && !verified.deliveryVerified)) throw new Error(`Sale financial reconciliation failed: ${verified.issues.join(', ')}`)
   assertSameMoney(header.totalProductsPrice, verified.gross, 'persisted.gross')
   assertSameMoney(header.discountAmount, verified.discountAmount, 'persisted.discountAmount')

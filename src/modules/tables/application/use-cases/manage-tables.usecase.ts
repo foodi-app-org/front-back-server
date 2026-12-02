@@ -117,12 +117,16 @@ export class ManageTablesUseCase {
     if (changes.section !== undefined && changes.section !== null) patch.section = normalizeSection(changes.section)
     if (changes.active !== undefined && changes.active !== null) {
       const next = changes.active ? TableStateEnum.ACTIVE : TableStateEnum.UNAVAILABLE
-      if (next === TableStateEnum.UNAVAILABLE && Number(current.tableState) !== TableStateEnum.UNAVAILABLE && await this.repository.hasActiveSession(tableId)) {
-        throw new TableCatalogError('TABLE_HAS_OPEN_SESSION', 'La mesa tiene una cuenta abierta. Cóbrala o cancélala antes de desactivarla.')
+      if (next === TableStateEnum.UNAVAILABLE && Number(current.tableState) !== TableStateEnum.UNAVAILABLE) {
+        // Atomic check-and-write (row lock): no open tab can slip in between.
+        const result = await this.repository.deactivateIfFree(tableId)
+        if (result === 'busy') throw new TableCatalogError('TABLE_HAS_OPEN_SESSION', 'La mesa tiene una cuenta abierta. Cóbrala o cancélala antes de desactivarla.')
+        if (result === 'missing') throw new TableCatalogError('TABLE_NOT_FOUND', 'La mesa no existe')
+      } else {
+        patch.tableState = next
       }
-      patch.tableState = next
     }
-    if (Object.keys(patch).length === 0) return current
+    if (Object.keys(patch).length === 0) return (await this.repository.findById(tableId)) ?? current
     const updated = await this.repository.update(tableId, patch)
     if (!updated) throw new TableCatalogError('TABLE_NOT_FOUND', 'La mesa no existe')
 

@@ -1,4 +1,6 @@
+import type { PermissionMap } from '@shared/infrastructure/authorization/permission-catalog'
 import {
+  canAccessReport,
   getCatalogGroupedByCategory,
   REPORT_DEFINITIONS
 } from '../domain/catalog/report-catalog'
@@ -22,11 +24,15 @@ export class ReportCatalogService {
   }
 
   /**
-   * Returns the catalog grouped by category for grouped rendering.
+   * Returns the catalog grouped by category for grouped rendering, limited to
+   * the reports whose data permission the member holds (see `reportGrants`).
    *
-   * @returns Categories with their reports.
+   * @param permissions - Effective permissions of the member (null = none).
+   * @returns Categories with their reports; empty categories are omitted.
    */
-  getGrouped(): ReportCatalogCategory[] {
+  getGrouped(permissions: PermissionMap | null | undefined): ReportCatalogCategory[] {
     return getCatalogGroupedByCategory()
+      .map(group => ({ ...group, reports: group.reports.filter(def => canAccessReport(permissions, def.id)) }))
+      .filter(group => group.reports.length > 0)
   }
 }

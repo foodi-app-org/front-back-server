@@ -13,7 +13,9 @@ import {
 } from '@modules/products/domain/services/stock-status.service'
 import { loadLowStockThreshold } from '@modules/products/infrastructure/low-stock-threshold.reader'
 import { GetSalesIndicatorsUseCase } from '@modules/sales/application/use-cases/get-sales-indicators.usecase'
-import { SequelizeSalesFactsRepository } from '@modules/sales/infrastructure/repositories/sequelize-sales-facts.repository'
+import { ORIGINAL_MINOR_SQL, SequelizeSalesFactsRepository } from '@modules/sales/infrastructure/repositories/sequelize-sales-facts.repository'
+import { formatMinor } from '@modules/accounting/application/accounting-queries'
+import { TAX_CATALOG, isTaxCode } from '@modules/taxes/domain/tax-catalog'
 
 import { PRODUCT_MODEL } from '@modules/products/infrastructure/db/sequelize/models/sequelize-product.model'
 import { PRODUCT_MODEL_SOLD } from '@modules/products/infrastructure/db/sequelize/models/sequelize-product-sold.model'
@@ -30,7 +32,21 @@ import {
   ReportFilterValues,
   ReportTable
 } from '../../domain/types'
-import { combineSalesByProductRows, reportSql, ReportSqlModels } from './report-data.helpers'
+import {
+  civilDaySql,
+  combineSalesByProductRows,
+  fixedUtcOffsetMinutes,
+  groupSalesByCivilDay,
+  minorToNumber,
+  profitAndLossRows,
+  profitAndLossLabels,
+  reportSql,
+  ReportSqlModels,
+  SalesDayEventRow,
+  toSalesByDayRow
+} from './report-data.helpers'
+import { loadEntriesBySale, loadProfitAndLoss } from './profit-and-loss'
+import { queryTaxReport, queryTaxReportUnclassified, TAX_REPORT_CONCLUDED_STATE, taxReportRange } from '@modules/taxes/infrastructure/tax-report.query'
 
 /** Model/table names passed to the shared SQL builders. */
 const SQL_MODELS: ReportSqlModels = {
@@ -40,7 +56,8 @@ const SQL_MODELS: ReportSqlModels = {
   EXTRA_PRODUCT_MODEL_SOLD,
   SHOPPING_CART_MODEL,
   STATUS_ORDER_MODEL,
-  ORDER_STATUS_TYPE_MODEL
+  ORDER_STATUS_TYPE_MODEL,
+  PAYMENT_METHOD_MODEL
 }
 
 /**
@@ -172,8 +189,100 @@ export class ReportDataService {
         return { ...base, ...(await this.inventoryMovements(range, filters)) }
       case 'clients.list':
         return { ...base, ...(await this.clientsList(range)) }
+      case 'financial.taxes':
+        return { ...base, ...(await this.taxesByRate(startDate, endDate)) }
+      case 'financial.taxesDetail':
+        return { ...base, ...(await this.taxesDetail(startDate, endDate, filters)) }
+      case 'financial.profit':
+        return { ...base, ...(await this.profitAndLoss(startDate, endDate)) }
       default:
         throw new Error(`Report not implemented: ${reportId}`)
+    }
+  }
+
+  // ---------------------------------------------------------------- TAXES
+
+  /**
+   * TAX-2.7: días civiles en America/Bogota (hora legal de Colombia, ver TAX_REPORT_TIMEZONE). El
+   * exporte que lo incluye se genera entero en esa zona (ReportRequestService), así byDay coincide.
+   */
+  private async taxesByRate(startDate: string, endDate: string): Promise<ReportTableData> {
+    const report = await queryTaxReport(this.sequelize, this.tenant, removeTenantPrefix(this.tenant), startDate, endDate)
+    // D-13 (RT-03-04): NO_GRAVADO sin clasificar aparte del no gravado legal; informativo (migración pendiente → se omite).
+    const unclassified = await queryTaxReportUnclassified(this.sequelize, this.tenant, removeTenantPrefix(this.tenant), startDate, endDate).catch(() => null)
+    return {
+      rows: report.rows.map(r => ({ ...r })),
+      summary: [
+        { label: 'Base neta', value: report.totals.netBase },
+        { label: 'Impuesto neto', value: report.totals.netTax },
+        ...report.totals.byFamily.map(f => ({ label: `Impuesto ${f.family}`, value: f.netTax })),
+        ...(unclassified ? [{ label: `${unclassified.label} (NO_GRAVADO) — base`, value: unclassified.base }, { label: `${unclassified.label} — ventas`, value: unclassified.saleCount }] : [])
+      ],
+      note: 'Devoluciones imputadas por su fecha de confirmación; solo ventas con snapshot fiscal.'
+    }
+  }
+
+  /**
+   * R3.08 (RPT-10): drill-down of financial.taxes — each sale (and each refund)
+   * of a rate with its base, tax and the journal entry that posted it. Same
+   * population, filters and Bogotá civil days as taxReport.
+   */
+  private async taxesDetail(startDate: string, endDate: string, filters: ReportFilterValues): Promise<ReportTableData> {
+    const idStore = removeTenantPrefix(this.tenant)
+    const range = taxReportRange(startDate, endDate)
+    const codes = this.asArray(filters.taxCode)
+    const codeClause = codes.length ? 'AND @."taxCode" IN (:codes)' : ''
+    const replacements = { idStore, concluded: TAX_REPORT_CONCLUDED_STATE, ...range, ...this.refundBounds(range), ...(codes.length ? { codes } : {}) }
+    const [sales, refunds] = await Promise.all([
+      this.sequelize.query<{ saleId: string, code: string | null, date: string | Date, taxCode: string, rate: number | string, base: number | string, tax: number | string }>(
+        reportSql.taxDetailSales(this.tenant, SQL_MODELS, codeClause), { type: QueryTypes.SELECT, replacements }),
+      this.sequelize.query<{ saleId: string, paymentId: string | null, code: string | null, date: string | Date, taxCode: string, rate: number | string, baseMinor: number | string, taxMinor: number | string }>(
+        reportSql.taxDetailRefunds(this.tenant, SQL_MODELS, codeClause), { type: QueryTypes.SELECT, replacements })
+    ])
+    const entries = await loadEntriesBySale(idStore, [...sales, ...refunds].map(r => r.saleId))
+    const numbers = (match: (e: { saleId: string, sourceType: string, sourceId: string }) => boolean) =>
+      entries.filter(match).map(e => `#${e.number}`).join(', ')
+    const label = (code: string) => (isTaxCode(code) ? TAX_CATALOG[code].label : code)
+    const rows = [
+      ...sales.map(r => ({
+        at: new Date(r.date instanceof Date ? r.date : String(r.date).trim().replace(' ', 'T').replace(/ ?\+00:00$/, 'Z')).getTime(),
+        row: {
+          kind: 'Venta', date: String(r.date instanceof Date ? r.date.toISOString() : r.date), code: r.code ?? '', label: label(r.taxCode),
+          rate: Number(r.rate), base: Number(r.base), tax: Number(r.tax), saleId: r.saleId,
+          entries: numbers(e => e.saleId === r.saleId && e.sourceType === 'SALE_PAYMENT')
+        }
+      })),
+      ...refunds.map(r => ({
+        at: new Date(r.date).getTime(),
+        row: {
+          kind: 'Devolución', date: String(r.date instanceof Date ? r.date.toISOString() : r.date), code: r.code ?? '', label: label(r.taxCode),
+          rate: Number(r.rate), base: -minorToNumber(BigInt(String(r.baseMinor))), tax: -minorToNumber(BigInt(String(r.taxMinor))), saleId: r.saleId,
+          entries: numbers(e => e.sourceType === 'REFUND_PAYMENT' && e.sourceId === r.paymentId)
+        }
+      }))
+    ].sort((a, b) => a.at - b.at).map(r => r.row)
+    return {
+      rows,
+      note: 'Detalle de "Impuestos por tarifa": ventas por fecha de creación y devoluciones por fecha de confirmación (hora legal de Colombia). "Asientos" = número del asiento en el libro diario.'
+    }
+  }
+
+  /** R3.04 (ACC-4): P&G from the journal; the accounting date is the Colombian civil day. */
+  private async profitAndLoss(startDate: string, endDate: string): Promise<ReportTableData> {
+    const pl = await loadProfitAndLoss(removeTenantPrefix(this.tenant), startDate, endDate)
+    return {
+      rows: profitAndLossRows(pl),
+      summary: [
+        { label: profitAndLossLabels(pl.costRecorded).net, value: minorToNumber(pl.netProfitMinor) },
+        { label: 'Margen bruto', value: pl.grossMarginBasisPoints == null ? 'No disponible' : `${formatMinor(pl.grossMarginBasisPoints)} %` },
+        // H10: el exporte lleva el mismo estado que la query profitAndLoss (incomplete / incompleteReasons).
+        { label: 'Resultado incompleto', value: pl.incompleteReasons.length > 0 ? `Sí: ${pl.incompleteReasons.join('; ')}` : 'No' }
+      ],
+      note: (pl.costRecorded
+        ? 'Desde el libro diario. Impuestos (2408/2495) y propinas (2380) no son ingreso.'
+        : 'Desde el libro diario. Sin costo registrado: la utilidad no descuenta costo de ventas y el margen no está disponible. Impuestos (2408/2495) y propinas (2380) no son ingreso.') +
+        ' Ingresos clasificados por concepto contable (ventas y domicilios = operacionales). ' +
+        'Clasificación del domicilio como ingreso operacional pendiente de validación del contador.'
     }
   }
 
@@ -248,11 +357,17 @@ export class ReportDataService {
   private async salesDetail(range: StoredRange, filters: ReportFilterValues): Promise<ReportTableData> {
     const paymentFilter = this.asArray(filters.paymentMethod)
     const payClause = paymentFilter.length ? 'AND o."payId" IN (:paymentIds)' : ''
+    const replacements = {
+      concluded: ORDER_STATE_CONCLUDED,
+      ...range,
+      ...this.refundBounds(range),
+      ...(paymentFilter.length ? { paymentIds: paymentFilter } : {})
+    }
 
     const rows = await this.sequelize.query<{
       code: string
       date: string
-      total: number | string | null
+      totalMinor: number | string | null
       discount: number | string | null
       tip: number | string | null
       paymentMethod: string | null
@@ -262,9 +377,8 @@ export class ReportDataService {
       SELECT
         o."pCodeRef" AS "code",
         o."createdAt" AS "date",
-        -- Net income per order (after the global discount). Falls back to gross
-        -- for legacy rows without a persisted netTotal.
-        COALESCE(o."netTotal", o."totalProductsPrice", 0) AS "total",
+        -- Same sale amount as "Ventas brutas" (sales-indicators ORIGINAL_MINOR_SQL).
+        ${ORIGINAL_MINOR_SQL} AS "totalMinor",
         COALESCE(o."discountAmount", o."discount", 0) AS "discount",
         COALESCE(o."tip", 0) AS "tip",
         pm."name" AS "paymentMethod",
@@ -277,78 +391,116 @@ export class ReportDataService {
         ${payClause}
       ORDER BY o."createdAt" ASC;
       `,
-      {
-        type: QueryTypes.SELECT,
-        replacements: {
-          concluded: ORDER_STATE_CONCLUDED,
-          ...range,
-          ...(paymentFilter.length ? { paymentIds: paymentFilter } : {})
-        }
-      }
+      { type: QueryTypes.SELECT, replacements }
     )
+    // R3.06 (RPT-3/RPT-7): refunds confirmed in the period are negative rows on
+    // their confirmation date, whatever the sale date (same as "Ventas netas").
+    const refunds = await this.sequelize.query<{
+      code: string
+      date: string | Date
+      refundMinor: number | string
+      paymentMethod: string | null
+      channel: number | null
+    }>(reportSql.salesDetailRefunds(this.tenant, SQL_MODELS, payClause), { type: QueryTypes.SELECT, replacements })
+
+    const instant = (value: string | Date) =>
+      value instanceof Date ? value.getTime() : new Date(String(value).trim().replace(' ', 'T').replace(/ ?\+00:00$/, 'Z')).getTime()
+    const channel = (value: number | null) => (value === 1 ? 'Cliente' : 'Tienda')
 
     return {
-      rows: rows.map((r) => ({
-        code: r.code,
-        date: r.date,
-        total: Number(r.total ?? 0),
-        discount: Number(r.discount ?? 0),
-        tip: Number(r.tip ?? 0),
-        paymentMethod: r.paymentMethod ?? 'Sin registrar',
-        channel: r.channel === 1 ? 'Cliente' : 'Tienda'
-      }))
+      rows: [
+        ...rows.map((r) => ({
+          at: instant(r.date),
+          row: {
+            kind: 'Venta',
+            code: r.code,
+            date: r.date,
+            total: minorToNumber(BigInt(String(r.totalMinor ?? 0))),
+            discount: Number(r.discount ?? 0),
+            tip: Number(r.tip ?? 0),
+            paymentMethod: r.paymentMethod ?? 'Sin registrar',
+            channel: channel(r.channel)
+          }
+        })),
+        ...refunds.map((r) => ({
+          at: instant(r.date),
+          row: {
+            kind: 'Devolución',
+            code: r.code,
+            date: r.date instanceof Date ? r.date.toISOString() : r.date,
+            total: -minorToNumber(BigInt(String(r.refundMinor))),
+            discount: 0,
+            tip: 0,
+            paymentMethod: r.paymentMethod ?? 'Sin registrar',
+            channel: channel(r.channel)
+          }
+        }))
+      ].sort((a, b) => a.at - b.at).map(r => r.row),
+      note: 'Las devoluciones aparecen como filas negativas en su fecha de confirmación; la suma del total es el neto del periodo.'
     }
   }
 
+  /**
+   * R3.06 + R3.08 (RPT-9): sales by createdAt minus refunds by confirmedAt, per
+   * civil day of the business timezone. Zones without DST (America/Bogota) are
+   * grouped in SQL with their fixed offset; zones with DST fall back to grouping
+   * the events in code, because one fixed offset would misplace the hours
+   * around each transition.
+   */
   private async salesByDay(range: StoredRange, timezone: string): Promise<ReportTableData> {
-    // Group by the local calendar day. createdAt is stored as UTC text; we group
-    // by its date part which is a reasonable per-day bucket for reporting.
-    const rows = await this.sequelize.query<{ day: string; orders: number | string; total: number | string | null }>(
-      `
-      SELECT
-        SUBSTR(o."createdAt", 1, 10) AS "day",
-        COUNT(*) AS "orders",
-        COALESCE(SUM(COALESCE(o."netTotal", o."totalProductsPrice")), 0) AS "total"
-      FROM "${this.tenant}.${STATUS_ORDER_MODEL}" o
-      INNER JOIN "${this.tenant}.${ORDER_STATUS_TYPE_MODEL}" t ON o."idStatus" = t."idStatus"
-      WHERE t."state" = :concluded
-        AND o."createdAt" >= :startAt AND o."createdAt" < :endAt
-      GROUP BY "day"
-      ORDER BY "day" ASC;
-      `,
-      { type: QueryTypes.SELECT, replacements: { concluded: ORDER_STATE_CONCLUDED, ...range } }
-    )
+    const bounds = this.refundBounds(range)
+    const replacements = { concluded: ORDER_STATE_CONCLUDED, ...range, ...bounds }
+    const offset = fixedUtcOffsetMinutes(timezone, bounds.refundStart, bounds.refundEnd)
+    const note = `Agrupado por día (zona horaria ${timezone}). Devoluciones restadas en su fecha de confirmación.`
 
+    if (offset == null) {
+      const events = await this.sequelize.query<SalesDayEventRow>(
+        reportSql.salesByDay(this.tenant, SQL_MODELS, ORIGINAL_MINOR_SQL),
+        { type: QueryTypes.SELECT, replacements }
+      )
+      return { rows: groupSalesByCivilDay(events, timezone), note }
+    }
+
+    const dialect = this.sequelize.getDialect()
+    const days = await this.sequelize.query<SalesDayEventRow & { at: string }>(
+      reportSql.salesByDay(this.tenant, SQL_MODELS, ORIGINAL_MINOR_SQL, column => civilDaySql(column, dialect, offset)),
+      { type: QueryTypes.SELECT, replacements }
+    )
+    const minor = (value: number | string | null) => BigInt(String(value ?? 0).split('.')[0] || '0')
     return {
-      rows: rows.map((r) => ({ day: r.day, orders: Number(r.orders ?? 0), total: Number(r.total ?? 0) })),
-      note: `Agrupado por día (zona horaria ${timezone}).`
+      rows: days.map(d => toSalesByDayRow(String(d.at), minor(d.orders), minor(d.saleMinor), minor(d.refundMinor))),
+      note
     }
   }
 
+  /** R3.07 (RPT-8): applied money per payment method (concluded sales, net of REFUND) + cash rounding. */
   private async salesByPaymentMethod(range: StoredRange): Promise<ReportTableData> {
-    const rows = await this.sequelize.query<{ paymentMethod: string | null; orders: number | string; total: number | string | null }>(
-      `
-      SELECT
-        COALESCE(pm."name", 'Sin registrar') AS "paymentMethod",
-        COUNT(*) AS "orders",
-        COALESCE(SUM(COALESCE(o."netTotal", o."totalProductsPrice")), 0) AS "total"
-      FROM "${this.tenant}.${STATUS_ORDER_MODEL}" o
-      INNER JOIN "${this.tenant}.${ORDER_STATUS_TYPE_MODEL}" t ON o."idStatus" = t."idStatus"
-      LEFT JOIN "${this.tenant}.${PAYMENT_METHOD_MODEL}" pm ON o."payId" = pm."payId"
-      WHERE t."state" = :concluded
-        AND o."createdAt" >= :startAt AND o."createdAt" < :endAt
-      GROUP BY "paymentMethod"
-      ORDER BY "total" DESC;
-      `,
-      { type: QueryTypes.SELECT, replacements: { concluded: ORDER_STATE_CONCLUDED, ...range } }
-    )
+    const rows = await this.sequelize.query<{
+      paymentMethod: string | null
+      orders: number | string
+      collectedMinor: number | string | null
+      refundedMinor: number | string | null
+      roundingMinor: number | string | null
+    }>(reportSql.salesByPaymentMethod(this.tenant, SQL_MODELS, ORIGINAL_MINOR_SQL), {
+      type: QueryTypes.SELECT,
+      replacements: { concluded: ORDER_STATE_CONCLUDED, ...range, ...this.refundBounds(range) }
+    })
 
+    const minor = (value: number | string | null) => BigInt(String(value ?? 0).split('.')[0] || '0')
     return {
-      rows: rows.map((r) => ({
-        paymentMethod: r.paymentMethod ?? 'Sin registrar',
-        orders: Number(r.orders ?? 0),
-        total: Number(r.total ?? 0)
-      }))
+      rows: rows
+        .map((r) => ({
+          paymentMethod: r.paymentMethod ?? 'Sin registrar',
+          orders: Number(r.orders ?? 0),
+          collected: minorToNumber(minor(r.collectedMinor)),
+          refunds: minorToNumber(minor(r.refundedMinor)),
+          total: minorToNumber(minor(r.collectedMinor) - minor(r.refundedMinor)),
+          cashRounding: minorToNumber(minor(r.roundingMinor))
+        }))
+        .sort((a, b) => b.total - a.total),
+      note: 'Pagos confirmados de ventas concluidas por su fecha de confirmación (un pago mixto suma en cada medio); ' +
+        'ventas sin pagos registrados (históricas) por su medio y fecha de venta. Montos aplicados a la venta; ' +
+        'total = cobrado − devuelto. Redondeo efectivo = recibido físicamente − aplicado.'
     }
   }
 

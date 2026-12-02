@@ -93,6 +93,21 @@ describe('Reservas de inventario — integración SQLite', () => {
     expect(await stockOf('combo')).toBe(7)
   })
 
+  it('escenario de la spec: 12 / mesa 7 / venta 6 rechazada / venta 3 / la mesa paga sus 7 → quedan 2', async () => {
+    const tab = await openWith(T1, 'combo', 7)
+    expect(await code(directSale('combo', 6))).toBe('INSUFFICIENT_STOCK')
+    expect(await code(directSale('combo', 3))).toBe('OK')
+    expect([await stockOf('combo'), await reservedOf('combo')]).toEqual([9, 7])
+    // Disponible 2 y otra venta de 3 tampoco pasa: las 7 de la mesa siguen protegidas.
+    expect(await code(directSale('combo', 3))).toBe('INSUFFICIENT_STOCK')
+    const repository = new SequelizeTableSessionRepository(STORE)
+    await sandbox.db.connect().transaction(async tx => {
+      await TableSessionService.consume(repository.bind(tx), { sessionId: tab.session.sessionId, tableId: T1 })
+      await StockServicesTenantFactory(STORE, undefined as never).decrement('combo', 7, STORE, tx)
+    })
+    expect([await stockOf('combo'), await reservedOf('combo')]).toEqual([2, 0])
+  })
+
   it('el error de venta directa trae el desglose para la UI', async () => {
     await openWith(T1, 'combo', 7)
     await expect(directSale('combo', 6)).rejects.toMatchObject({ payload: { pId: 'combo', requested: 6, available: 5, onHand: 12, reserved: 7 } })

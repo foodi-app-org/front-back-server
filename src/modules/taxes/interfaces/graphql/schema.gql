@@ -1,0 +1,179 @@
+# Módulo de impuestos (IVA / INC / bolsas). Ver SPEC-IMPUESTOS.md.
+
+# Categoría fiscal con la tasa vigente hoy (fecha civil de Colombia).
+type TaxCategory {
+  code: String!
+  label: String!
+  # IVA | INC | NONE
+  family: String!
+  # PERCENT | PER_UNIT
+  kind: String!
+  # '01' IVA, '04' INC, '22' bolsa; null si no causa
+  dianCode: String
+  deductible: Boolean!
+  # Porcentaje (PERCENT)
+  rate: Float
+  # Valor fijo por unidad en COP (PER_UNIT)
+  amountPerUnit: Float
+}
+
+type StoreTaxProfile {
+  taxEnabled: Boolean!
+  # Actividad efectiva (RESTAURANT_INC | RETAIL_IVA): taxActivity configurado o derivada del CIIU principal
+  activity: String
+  # Origen de activity: CONFIG (StoreSettings) | MERCHANT (CIIU del perfil legal) | null
+  activitySource: String
+  # CIIU principal del perfil legal (store_economic_activities.isPrimary)
+  primaryActivityCode: String
+  primaryActivityName: String
+  # Régimen del perfil legal (RESPONSABLE_IVA | NO_RESPONSABLE_IVA | REGIMEN_SIMPLE)
+  regime: String
+  # Origen de regime: MERCHANT (perfil legal) | null si no hay perfil legal
+  regimeSource: String
+  # Categoría efectiva que hereda el producto sin taxCode: taxDefaultCode o la de actividad + régimen
+  defaultTaxCode: String
+  pricesIncludeTax: Boolean
+  deliveryTaxable: Boolean!
+  # D-11 (RT-03-01): responsable de INC efectivo (perfil legal; sin declarar → false solo con taxDefaultCode NO_GRAVADO)
+  incResponsible: Boolean
+}
+
+# Vista previa base/impuesto del ProPrice (informativa: no es lo cobrado).
+# R9.10 (ARC-3): los montos fiscales de este módulo son Money (decimal exacto en texto), no Float.
+type ProductTaxPreview {
+  code: String!
+  label: String!
+  rate: Float!
+  amountPerUnit: Money
+  included: Boolean!
+  base: Money!
+  tax: Money!
+  # LEGACY_VAT_IGNORED cuando solo existe el vat legacy
+  warning: String
+  # D-13 (RT-03-04): nivel del código: PRODUCT | CATEGORY | ACTIVITY | STORE | UNCLASSIFIED (sin código en ningún nivel → NO_GRAVADO)
+  source: String
+}
+
+# TAX-2.7: reporte fiscal por tarifa desde sale_tax_lines (ventas concluidas).
+type TaxReportRow {
+  taxCode: String!
+  label: String!
+  # IVA | INC | BOLSA (tributo DIAN 22) | NONE | UNKNOWN
+  family: String!
+  kind: String!
+  rate: Float!
+  salesBase: Money!
+  salesTax: Money!
+  refundBase: Money!
+  refundTax: Money!
+  netBase: Money!
+  netTax: Money!
+  saleCount: Int!
+}
+
+type TaxFamilyTotal {
+  family: String!
+  netTax: Money!
+}
+
+type TaxReportTotals {
+  netBase: Money!
+  netTax: Money!
+  byFamily: [TaxFamilyTotal!]!
+}
+
+# R3.03: cuadre del impuesto neto del reporte contra el movimiento neto de la cuenta del concepto
+# (2408 IVA, 2495 INC + bolsas por defecto) en los mismos días civiles de Colombia.
+type TaxReconciliationLine {
+  # TAX_PAYABLE_VAT | TAX_PAYABLE_INC
+  concept: String!
+  accountCode: String
+  families: [String!]!
+  reportNetTax: Money!
+  ledgerNetTax: Money!
+  # reportNetTax − ledgerNetTax
+  difference: Money!
+  # Impuesto de ventas cobradas en otro periodo (+ ventas del periodo cobradas fuera, − cobros del
+  # periodo de ventas de otro periodo). null si no se pudo calcular.
+  timingAdjustment: Money
+  # difference − timingAdjustment. null si no se pudo calcular el ajuste.
+  unexplainedDifference: Money
+}
+
+type TaxReconciliation {
+  lines: [TaxReconciliationLine!]!
+  balanced: Boolean!
+  explanation: String
+  # Advertencia de comparación (p. ej. IVA e INC mapeados a la misma cuenta: comparar el total).
+  warning: String
+}
+
+type TaxReport {
+  # Días civiles de Colombia (YYYY-MM-DD), inclusivos.
+  from: String!
+  to: String!
+  # true: netos = ventas − devoluciones confirmadas en el periodo (por fecha de la devolución).
+  refundsIncluded: Boolean!
+  rows: [TaxReportRow!]!
+  totals: TaxReportTotals!
+  reconciliation: TaxReconciliation
+  # R5.04: mercancía por unidad de negocio + domicilio + devoluciones (negativas): Σ = totals; null si no se pudo leer.
+  byActivity: [TaxActivityRow!]
+  # D-13 (RT-03-04): NO_GRAVADO por falta de clasificación, separado del no gravado legal; null si no se pudo leer.
+  unclassified: TaxUnclassifiedSummary
+}
+
+# D-13: líneas vendidas sin código en ningún nivel (taxSource UNCLASSIFIED). Solo ventas (sin devoluciones).
+type TaxUnclassifiedSummary {
+  # "Sin clasificar"
+  label: String!
+  base: Money!
+  lineCount: Int!
+  saleCount: Int!
+}
+
+# R5.04: ventas por actividad económica (eaId congelado en la línea). eaId null → "Sin actividad".
+type TaxActivityRow {
+  # H3: ACTIVITY (mercancía por actividad) | DELIVERY (domicilio propio gravado) | REFUND (devoluciones, negativas).
+  concept: String!
+  eaId: ID
+  activityCode: String
+  activityName: String!
+  taxCode: String!
+  label: String!
+  family: String!
+  rate: Float!
+  salesBase: Money!
+  salesTax: Money!
+  saleCount: Int!
+}
+
+# R10.03 (PRF-12): simulación antes de guardar el perfil fiscal. Llaves ausentes = sin cambio.
+input TaxProfileChangeInput {
+  taxEnabled: Boolean
+  taxDefaultCode: String
+  taxActivity: String
+  pricesIncludeTax: Boolean
+}
+
+type TaxCodeCount {
+  # Código efectivo (TaxCategory.code) | SIN_IMPUESTO (impuestos inactivos) | INVALID (código o tasa inválidos)
+  code: String!
+  count: Int!
+}
+
+type TaxProfileImpact {
+  # Productos no archivados de la tienda
+  total: Int!
+  # Productos cuyo código efectivo cambia
+  changed: Int!
+  before: [TaxCodeCount!]!
+  after: [TaxCodeCount!]!
+}
+
+type Query {
+  taxCategories: [TaxCategory!]!
+  taxProfileImpact(change: TaxProfileChangeInput!): TaxProfileImpact!
+  storeTaxProfile: StoreTaxProfile
+  taxReport(from: DateTime!, to: DateTime!): TaxReport!
+}

@@ -47,6 +47,8 @@ describe('Flujo interno de estados — integración SQLite', () => {
     await reload()
     expect(byName('EMPACANDO')).toMatchObject({ category: 'INTERNAL', custom: true })
     expect(byName('CONCLUIDA')).toMatchObject({ category: 'FINANCIAL', custom: false })
+    // Seeded internal statuses belong to the store (renamable/removable); only financial ones are system.
+    expect(byName('ESPERA')).toMatchObject({ category: 'INTERNAL', custom: true })
   })
 
   it('no permite nombres del sistema ni duplicados', async () => {
@@ -132,5 +134,44 @@ describe('Flujo interno de estados — integración SQLite', () => {
     await reload()
     expect(byName('CONCLUIDA').priority).toBe(concluida.priority)
     expect(byName('EMPACANDO').priority).toBe(0)
+  })
+
+  it('recrear un estado eliminado lo reactiva (mismo id) y no deja renombrar a un nombre inactivo', async () => {
+    const created = await lazy().statusTypes.Mutation.createOrderStatusType(null, { data: { name: 'Lavado' } }, context())
+    const id = created.data.idStatus
+    await lazy().statusTypes.Mutation.deleteOrderStatusType(null, { idStatus: id }, context())
+
+    // "name" is unique: the inactive row still holds it, so the status is revived and its history keeps resolving.
+    const again = await lazy().statusTypes.Mutation.createOrderStatusType(null, { data: { name: 'lavado', color: '#111111' } }, context())
+    expect(again).toMatchObject({ success: true, data: { idStatus: id, name: 'LAVADO', state: 2, color: '#111111' } })
+    await reload()
+    expect(byName('LAVADO')).toMatchObject({ idStatus: id, category: 'INTERNAL' })
+
+    await lazy().statusTypes.Mutation.deleteOrderStatusType(null, { idStatus: id }, context())
+    await expect(lazy().statusTypes.Mutation.updateOrderStatusType(null, { data: { idStatus: byName('EMPACANDO').idStatus, name: 'Lavado' } }, context()))
+      .rejects.toMatchObject({ message: expect.stringContaining('Hay un estado eliminado llamado LAVADO'), extensions: { code: 'WORKFLOW_STATUS_NAME_TAKEN' } })
+  })
+
+  it('no reactiva como interno un estado financiero inactivo (semillas antiguas)', async () => {
+    const legacy = await sandbox.db.models.StatusOrderTypes.schema(sandbox.db.tenant).create({ name: 'CONCLUDES', state: 4, priority: 98, active: false })
+    const result = await lazy().statusTypes.Mutation.createOrderStatusType(null, { data: { name: 'concludes' } }, context())
+    expect(result).toMatchObject({ success: false, errors: [{ type: 'WORKFLOW_STATUS_NAME_TAKEN' }] })
+    await legacy.reload()
+    expect(legacy.get('state')).toBe(4)
+    expect(Boolean(legacy.get('active'))).toBe(false)
+  })
+
+  it('no renombra ni elimina un estado financiero aunque su nombre no sea del sistema (semillas antiguas)', async () => {
+    const financial = await sandbox.db.models.StatusOrderTypes.schema(sandbox.db.tenant).create({ name: 'PAGADA', state: 4, priority: 99, active: true })
+    await expect(lazy().statusTypes.Mutation.updateOrderStatusType(null, { data: { idStatus: financial.get('idStatus'), name: 'Cobrada' } }, context()))
+      .rejects.toMatchObject({ extensions: { code: 'WORKFLOW_SYSTEM_STATUS' } })
+    await expect(lazy().statusTypes.Mutation.deleteOrderStatusType(null, { idStatus: financial.get('idStatus') }, context()))
+      .rejects.toMatchObject({ extensions: { code: 'WORKFLOW_SYSTEM_STATUS' } })
+  })
+
+  it('dos altas simultáneas con el mismo nombre: una gana y la otra recibe WORKFLOW_STATUS_NAME_TAKEN', async () => {
+    const results = await Promise.all([1, 2].map(() => lazy().statusTypes.Mutation.createOrderStatusType(null, { data: { name: 'Doble' } }, context())))
+    expect(results.filter(r => r.success)).toHaveLength(1)
+    expect(results.find(r => !r.success)).toMatchObject({ errors: [{ type: 'WORKFLOW_STATUS_NAME_TAKEN' }] })
   })
 })

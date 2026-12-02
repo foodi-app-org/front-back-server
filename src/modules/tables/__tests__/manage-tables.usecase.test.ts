@@ -24,6 +24,14 @@ const memoryRepository = (open: string[] = []) => {
       return next
     },
     hasActiveSession: async id => open.includes(id),
+    deactivateIfFree: async id => {
+      const current = rows.get(id)
+      if (!current) return 'missing'
+      if (open.includes(id)) return 'busy'
+      rows.set(id, new Table(id, current.tableName, current.seats, current.section, TableStateEnum.UNAVAILABLE))
+
+      return 'ok'
+    },
     saveLayouts: async entries => { saved.push(...entries) }
   }
 

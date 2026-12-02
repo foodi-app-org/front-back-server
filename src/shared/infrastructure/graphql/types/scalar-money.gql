@@ -1,0 +1,2 @@
+# scalar-money.gql — R9.10 (ARC-3): monto decimal exacto como string ("1234.50"), nunca Float.
+scalar Money

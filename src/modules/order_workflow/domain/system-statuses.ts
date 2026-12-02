@@ -1,6 +1,14 @@
 import { StatusTypeOrder } from '@shared/constants/statusTypeOrder'
 
-const SYSTEM_STATUS_NAMES = new Set<string>(Object.values(StatusTypeOrder))
+/**
+ * Statuses the platform owns: the financial ones (money and accounting depend on them).
+ * The internal ones seeded with every store (ESPERA, ACEPTADA, EN PROCESO, LISTOS) belong to
+ * the store like any status it creates: it can rename or remove them.
+ */
+const SYSTEM_STATUS_NAMES = new Set<string>([
+  StatusTypeOrder.PENDING,
+  StatusTypeOrder.CONCLUDES,
+  StatusTypeOrder.REJECTED
+])
 
-/** Statuses seeded with every store; the store can only rename or remove the ones it created. */
 export const isSystemStatus = (name: string): boolean => SYSTEM_STATUS_NAMES.has(String(name).trim().toUpperCase())

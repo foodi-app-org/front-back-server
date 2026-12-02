@@ -75,6 +75,10 @@ export class SequelizeStockRepository implements IStockMovementRepository {
       const currentStock = Number(row.get('stock') ?? 0)
       const prevStock = Number(row.get('previousStock') ?? 0)
       const wasManaged = Boolean(row.get('manageStock'))
+      // RT-05-01: repetir el estado actual es un no-op. Re-"activar" un producto gestionado y agotado
+      // restauraba previousStock (stock antes del último movimiento) como unidades fantasma, y
+      // re-"desactivar" pisaba con 0 el stock guardado al desactivar.
+      if (wasManaged === manageStock) return row
 
       const patch = manageStock
         ? { manageStock: true, stock: currentStock || prevStock || 0 }
@@ -175,7 +179,7 @@ export class SequelizeStockRepository implements IStockMovementRepository {
       createdAt: new Date(),
       updatedAt: new Date()
     }
-    await models.StockHistory.schema(this.tenant).create(historyData, { transaction })
+    await models.StockHistory.schema(this.tenant).create(historyData, { transaction, returning: false })
   }
 
   getStock = async (pId: string): Promise<number | null> => {

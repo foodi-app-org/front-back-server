@@ -54,6 +54,12 @@ export interface StoreLegalProfile {
   legalRepresentative: string | null
   legalRepresentativeDocument: string | null
   taxRegime: TaxRegime
+  /** R4.06 (ONB-8): restaurante de franquicia → IVA 19 en lugar de INC (art. 426 par. E.T.). */
+  isFranchise?: boolean
+  /** D-11 (RT-03-01): responsable de INC. null = sin declarar (legacy): se deriva en loadTaxProfile. */
+  incResponsible?: boolean | null
+  /** R4.13 (ONB-4): nombre comercial, distinto de la razón social (`businessName`). */
+  tradeName?: string | null
   termsVersion: string
   acceptedTermsAt: Date
   acceptedPrivacyAt: Date
@@ -68,4 +74,46 @@ export interface StoreEconomicActivity {
   eaId: string
   isPrimary: boolean
   createdAt?: Date
+}
+
+/** Datos fiscales versionados del perfil legal (R4.02/R4.04). */
+export interface StoreFiscalSnapshot {
+  taxRegime: TaxRegime
+  isFranchise: boolean
+  tradeName: string | null
+  /** D-11: responsable de INC; ausente/null en versiones anteriores = sin declarar. */
+  incResponsible?: boolean | null
+}
+
+/** Cambio del perfil fiscal pedido por el propietario. `effectiveFrom` ausente = inmediato. */
+export interface StoreLegalProfileUpdateInput {
+  taxRegime: TaxRegime
+  isFranchise: boolean
+  tradeName?: string | null
+  /** D-11: responsable de INC; omitido = sin declarar (null), igual que tradeName. */
+  incResponsible?: boolean | null
+  /** ISO 8601; futuro = cambio programado. No se acepta retroactivo. */
+  effectiveFrom?: string | null
+  reason: string
+}
+
+/** Versión del perfil fiscal: append-only; rige desde `effectiveFrom` hasta la siguiente. */
+export interface StoreTaxProfileVersion {
+  stpvId: string
+  idStore: string
+  effectiveFrom: Date
+  actorId: string
+  reason: string
+  snapshot: StoreFiscalSnapshot
+  previousSnapshot: StoreFiscalSnapshot | null
+  /** H5: programada reemplazada por un cambio inmediato posterior o cancelada; no rige nunca. */
+  supersededAt?: Date | null
+  supersededBy?: string | null
+  createdAt?: Date
+}
+
+/** Resultado de un cambio fiscal: la versión creada y cuántas programadas quedaron reemplazadas (H5). */
+export interface StoreFiscalChangeResult {
+  version: StoreTaxProfileVersion
+  supersededCount: number
 }

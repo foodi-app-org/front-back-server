@@ -23,8 +23,12 @@ export class SequelizeProductExtraSold extends SequelizeProductExtra {
   declare originalExPid: string
 }
 
+// `extraImage` is catalog-only: `products_extras_sold` never received that column (its
+// migration only targets `products_extras`), so inheriting it breaks every sale insert.
+const { extraImage: _catalogImage, ...soldBaseColumns } = columnsProductExtra
+
 export const columnsProductExtraSold = {
-  ...columnsProductExtra,
+  ...soldBaseColumns,
   originalExPid: {
     type: STRING(36),
     primaryKey: false,

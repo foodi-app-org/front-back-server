@@ -1,7 +1,9 @@
 import { PubSub } from 'graphql-subscriptions'
 import { dateTimeScalar } from './scalars/date-time.scalar'
+import { moneyScalar } from './scalars/money.scalar'
 import { uploadScalar } from './scalars/upload.scalar'
 import { authResolvers } from '../../../modules/auth/interfaces/graphql/resolvers/auth.resolver'
+import { catalogImagesResolvers } from '../../../modules/catalog_images/interfaces/graphql/catalog-images.resolver'
 import { categoryProductResolvers } from '../../../modules/category_products/interfaces/graphql/resolvers/category_products.resolver'
 import { categoryStoreResolvers } from '../../../modules/category_store/interfaces/graphql/resolvers/category_store.resolver'
 import { dashboardResolvers } from '../../../modules/dashboard/interfaces/graphql/resolvers/dashboard.resolver'
@@ -15,6 +17,7 @@ import { productAvailableResolvers } from '../../../modules/products/interfaces/
 import { salesResolvers } from '../../../modules/sales/interfaces/graphql/resolvers/sales.resolver'
 import { orderWorkflowResolvers } from '../../../modules/order_workflow/interfaces/graphql/resolvers/order-workflow.resolver'
 import { tableSessionsResolvers } from '../../../modules/tables/interfaces/graphql/resolvers/table-sessions.resolver'
+import { pendingSalesResolvers } from '../../../modules/pending_sales/interfaces/graphql/resolvers/pending-sales.resolver'
 import { inventoryAvailabilityResolvers } from '../../../modules/stock/interfaces/graphql/resolvers/inventory-availability.resolver'
 import { scheduleStoreResolvers } from '../../../modules/schedule_store/interfaces/graphql/resolvers/schedule_store.resolver'
 import { shoppingResolvers } from '../../../modules/shopping/interfaces/graphql/resolvers/shopping.resolver'
@@ -26,7 +29,9 @@ import { tagsResolvers } from '../../../modules/tags/interfaces/graphql/resolver
 import { userResolvers } from '../../../modules/user/interfaces/graphql/resolvers/user.resolver'
 import { clientResolvers } from '../../../modules/clients/interfaces/graphql/resolvers/clients.resolver'
 
+import { previewReceiptTicket, printReceiptSample } from '@modules/pos_print_core/interfaces/graphql/resolvers/receipt-preview.resolver'
 import { printResolvers } from '@modules/pos_print_core/interfaces/graphql/resolvers/pos_print_core.resolver'
+import { printManagerResolvers } from '@modules/pos_print_manager/interfaces/graphql/resolvers/print-manager.resolver'
 import { paymentMethodResolvers } from '@modules/payment_method/interfaces/graphql/resolvers/payment-method.resolver'
 import { geolocationsResolvers } from '@modules/geolocations/interfaces/graphql/resolvers/geolocations.resolver'
 import { merchantLegalResolvers } from '@modules/merchant_legal/interfaces/graphql/resolvers/merchant-legal.resolver'
@@ -46,6 +51,7 @@ import { saleCancellationResolvers } from '@modules/sales_cancellations/interfac
 import { rolesResolvers } from '@modules/roles/interfaces/graphql/resolvers/roles.resolver'
 import { employeesResolvers } from '@modules/employees/interfaces/graphql/resolvers/employees.resolver'
 import { whatsappSessionsResolvers } from '@modules/whatsapp_sessions/interfaces/graphql/resolvers/whatsapp-sessions.resolver'
+import { taxesResolvers } from '@modules/taxes/interfaces/graphql/resolvers/taxes.resolver'
 
 
 const pubsub = new PubSub() // create a PubSub instance with correct type
@@ -73,9 +79,13 @@ export default {
     },
     ProductFood: {
         ...productResolvers.ProductFood,
-        ...inventoryAvailabilityResolvers.ProductFood
+        ...inventoryAvailabilityResolvers.ProductFood,
+        ...taxesResolvers.ProductFood
     },
     ExtProductFood: inventoryAvailabilityResolvers.ExtProductFood,
+    StoreTaxProfile: taxesResolvers.StoreTaxProfile,
+    StoreTaxProfileVersion: merchantLegalResolvers.StoreTaxProfileVersion,
+    TableSessionItem: tableSessionsResolvers.TableSessionItem,
 
     Query: {
         ...userResolvers.Query,
@@ -83,6 +93,7 @@ export default {
         ...storeResolvers.Query,
         ...categoryStoreResolvers.Query,
         ...categoryProductResolvers.Query,
+        ...catalogImagesResolvers.Query,
         ...scheduleStoreResolvers.Query,
         ...statusOrderTypesResolvers.Query,
         ...shoppingResolvers.Query,
@@ -93,11 +104,14 @@ export default {
         ...salesResolvers.Query,
         ...orderWorkflowResolvers.Query,
         ...tableSessionsResolvers.Query,
+        ...pendingSalesResolvers.Query,
         ...inventoryAvailabilityResolvers.Query,
         ...dashboardResolvers.Query,
         ...deviceUserResolvers.Query,
         ...tagsResolvers.Query,
         ...productOptionalExtraResolvers.Query,
+        ...printManagerResolvers.Query,
+        previewReceiptTicket,
         ...productSubOptionalExtraResolvers.Query,
         ...productExtraResolvers.Query,
         ...productAvailableResolvers.Query,
@@ -121,6 +135,7 @@ export default {
         ...rolesResolvers.Query,
         ...employeesResolvers.Query,
         ...whatsappSessionsResolvers.Query,
+        ...taxesResolvers.Query,
         // eslint-disable-next-line
         currentNumber: async () => {
             setTimeout(incrementNumber, 1000)
@@ -135,6 +150,7 @@ export default {
         ...storeResolvers.Mutation,
         ...categoryStoreResolvers.Mutation,
         ...categoryProductResolvers.Mutation,
+        ...catalogImagesResolvers.Mutation,
         ...scheduleStoreResolvers.Mutation,
         ...statusOrderTypesResolvers.Mutation,
         ...shoppingResolvers.Mutation,
@@ -145,6 +161,7 @@ export default {
         ...salesResolvers.Mutation,
         ...orderWorkflowResolvers.Mutation,
         ...tableSessionsResolvers.Mutation,
+        ...pendingSalesResolvers.Mutation,
         ...inventoryAvailabilityResolvers.Mutation,
         ...dashboardResolvers.Mutation,
         ...deviceUserResolvers.Mutation,
@@ -154,6 +171,8 @@ export default {
         ...productExtraResolvers.Mutation,
         ...productAvailableResolvers.Mutation,
         ...printResolvers.Mutation,
+        printReceiptSample,
+        ...printManagerResolvers.Mutation,
         ...paymentMethodResolvers.Mutation,
         ...clientResolvers.Mutation,
         ...geolocationsResolvers.Mutation,
@@ -161,8 +180,10 @@ export default {
         ...stockResolvers.Mutation,
         ...reportsResolvers.Mutation,
         ...appConfigurationResolvers.Mutation,
+        ...merchantLegalResolvers.Mutation,
         ...deliveryResolvers.Mutation,
         ...cashManagementResolvers.Mutation,
+        ...accountingResolvers.Mutation,
         ...paymentsResolvers.Mutation,
         ...sessionPaymentPolicyResolvers.Mutation,
         ...saleRefundResolvers.Mutation,
@@ -178,5 +199,6 @@ export default {
     }
     },
     DateTime: dateTimeScalar,
+    Money: moneyScalar,
     Upload: uploadScalar
 }

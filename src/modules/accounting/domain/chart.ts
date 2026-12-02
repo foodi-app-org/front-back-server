@@ -12,8 +12,7 @@ export type AccountType = typeof ACCOUNT_TYPES[number]
 
 export type NormalSide = 'DEBIT' | 'CREDIT'
 
-/** Every posting rule addresses one of these concepts, never an account code. */
-export const CONCEPTS = [
+export const BASE_CONCEPTS = [
   // Where collected money lands, by payment kind.
   'COLLECTION_CASH',
   'COLLECTION_CARD',
@@ -31,12 +30,22 @@ export const CONCEPTS = [
   'TIPS_PAYABLE',
   'THIRD_PARTY_PAYABLE',
   'UNCLASSIFIED_CHARGES',
+  // Taxes collected on sales (TAX-2.4): liabilities, never revenue.
+  'TAX_PAYABLE_VAT',
+  'TAX_PAYABLE_INC',
   'ACCOUNTS_PAYABLE',
+  // R7.02: anticipos entregados a proveedores sin compra registrada.
+  'SUPPLIER_ADVANCES',
   // Expenses.
   'OPERATING_EXPENSES',
   'CASH_OVER_SHORT',
   'CASH_ROUNDING'
 ] as const
+
+export const VALUATION_CONCEPTS = ['INVENTORY', 'COST_OF_SALES'] as const
+
+/** Every posting rule addresses one of these concepts, never an account code. */
+export const CONCEPTS = [...BASE_CONCEPTS, ...VALUATION_CONCEPTS] as const
 export type Concept = typeof CONCEPTS[number]
 
 export interface DefaultAccount {
@@ -53,11 +62,14 @@ export const DEFAULT_ACCOUNTS: readonly DefaultAccount[] = [
   { key: 'BANK', code: '1110', name: 'Bancos', type: 'ASSET' },
   { key: 'PENDING_SETTLEMENT', code: '1345', name: 'Fondos pendientes de liquidación', type: 'ASSET' },
   { key: 'ACCOUNTS_RECEIVABLE', code: '1305', name: 'Cuentas por cobrar a clientes', type: 'ASSET' },
+  { key: 'SUPPLIER_ADVANCES', code: '1330', name: 'Anticipos y avances a proveedores', type: 'ASSET' },
   { key: 'INVENTORY', code: '1435', name: 'Inventario de mercancías', type: 'ASSET' },
   { key: 'ACCOUNTS_PAYABLE', code: '2205', name: 'Proveedores', type: 'LIABILITY' },
   { key: 'THIRD_PARTY_PAYABLE', code: '2335', name: 'Recaudos a favor de terceros', type: 'LIABILITY' },
   { key: 'TIPS_PAYABLE', code: '2380', name: 'Propinas por pagar', type: 'LIABILITY' },
-  { key: 'TAXES_PAYABLE', code: '2408', name: 'Impuestos por pagar', type: 'LIABILITY' },
+  { key: 'TAXES_PAYABLE', code: '2408', name: 'IVA por pagar', type: 'LIABILITY' },
+  // Cuenta del impuesto al consumo por defecto: PENDIENTE de validar con contador (configurable por tenant).
+  { key: 'INC_PAYABLE', code: '2495', name: 'Impuesto al consumo por pagar', type: 'LIABILITY' },
   { key: 'CUSTOMER_ADVANCES', code: '2805', name: 'Anticipos de clientes', type: 'LIABILITY' },
   { key: 'UNCLASSIFIED_CHARGES', code: '2815', name: 'Cargos cobrados por clasificar', type: 'LIABILITY' },
   { key: 'CAPITAL', code: '3105', name: 'Capital', type: 'EQUITY' },
@@ -89,7 +101,12 @@ export const DEFAULT_MAPPINGS: Readonly<Record<Concept, string>> = {
   TIPS_PAYABLE: 'TIPS_PAYABLE',
   THIRD_PARTY_PAYABLE: 'THIRD_PARTY_PAYABLE',
   UNCLASSIFIED_CHARGES: 'UNCLASSIFIED_CHARGES',
+  TAX_PAYABLE_VAT: 'TAXES_PAYABLE',
+  TAX_PAYABLE_INC: 'INC_PAYABLE',
   ACCOUNTS_PAYABLE: 'ACCOUNTS_PAYABLE',
+  SUPPLIER_ADVANCES: 'SUPPLIER_ADVANCES',
+  INVENTORY: 'INVENTORY',
+  COST_OF_SALES: 'COGS',
   OPERATING_EXPENSES: 'OPERATING_EXPENSES',
   CASH_OVER_SHORT: 'CASH_OVER_SHORT',
   CASH_ROUNDING: 'CASH_ROUNDING'

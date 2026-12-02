@@ -205,6 +205,15 @@ export class SequelizeAppConfigurationRepository
   /**
    * Internal operation shared by single and bulk writes.
    */
+  /** Ejecuta `work` en una transacción gestionada (commit/rollback automáticos; en SQLite, encolada). */
+  private async runManaged<T>(work: (transaction: Transaction) => Promise<T>): Promise<T> {
+    try {
+      return await this.sequelize!.transaction(work)
+    } catch (error) {
+      throw error instanceof Error ? error : new Error(String(error))
+    }
+  }
+
   private async upsertInsideTransaction(
     input: InternalUpsertInput,
     transaction: Transaction
@@ -287,27 +296,9 @@ export class SequelizeAppConfigurationRepository
       throw new Error('Sequelize no está disponible')
     }
 
-    const transaction = await this.sequelize.transaction()
-
-    try {
-      const result = await this.upsertInsideTransaction(
-        input,
-        transaction
-      )
-
-      await transaction.commit()
-
-      return result
-    } catch (error) {
-        // @ts-ignore
-      if (!transaction.finished) {
-        await transaction.rollback()
-      }
-
-      throw error instanceof Error
-        ? error
-        : new Error(String(error))
-    }
+    // Transacción gestionada: en SQLite se encola (un escritor). Las no gestionadas corrían en paralelo
+    // (guardado en cascada taxActivity + taxDefaultCode) y la segunda fallaba con SQLITE_BUSY.
+    return this.runManaged(transaction => this.upsertInsideTransaction(input, transaction))
   }
 
   /**
@@ -326,11 +317,10 @@ export class SequelizeAppConfigurationRepository
       throw new Error('Sequelize no está disponible')
     }
 
-    const transaction = await this.sequelize.transaction()
     const correlationId =
       inputs[0].correlationId ?? uuidv4()
 
-    try {
+    return this.runManaged(async transaction => {
       const results: AppConfiguration[] = []
 
       for (const input of inputs) {
@@ -345,19 +335,8 @@ export class SequelizeAppConfigurationRepository
         )
       }
 
-      await transaction.commit()
-
       return results
-    } catch (error) {
-        // @ts-ignore
-      if (!transaction.finished) {
-        await transaction.rollback()
-      }
-
-      throw error instanceof Error
-        ? error
-        : new Error(String(error))
-    }
+    })
   }
 
   /**
@@ -375,9 +354,7 @@ export class SequelizeAppConfigurationRepository
       throw new Error('Sequelize no está disponible')
     }
 
-    const transaction = await this.sequelize.transaction()
-
-    try {
+    return this.runManaged(async transaction => {
       const existing = await this.configurationModel.findOne({
         where: this.buildIdentityWhere(identity),
         transaction,
@@ -385,7 +362,6 @@ export class SequelizeAppConfigurationRepository
       })
 
       if (!existing) {
-        await transaction.commit()
         return false
       }
 
@@ -407,19 +383,8 @@ export class SequelizeAppConfigurationRepository
 
       await existing.destroy({ transaction })
 
-      await transaction.commit()
-
       return true
-    } catch (error) {
-        // @ts-ignore
-      if (!transaction.finished) {
-        await transaction.rollback()
-      }
-
-      throw error instanceof Error
-        ? error
-        : new Error(String(error))
-    }
+    })
   }
 
   async getEvents(

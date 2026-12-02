@@ -50,6 +50,8 @@ export function verifyPayments(
         'REFUND_ORPHAN', 'Refund not tied to original collection')
         refund += a
         refundPhysical += s
+        // Una devolución de venta redondeada revierte redondeo: el neto es lo que queda en 5395.
+        rounding -= r
       }
       if (p.paymentKind === 'CASH') {
         requireRule(nonnegative(p.cashTenderedMinor) - nonnegative(p.cashChangeMinor) === s,

@@ -15,6 +15,8 @@ type AuthPayload {
   STORE_CREATED, STORE_ALREADY_EXISTS, USER_NOT_FOUND, STORE_REGISTER_ERROR.
   """
   code: String
+  "D6: con code STORE_LEGAL_SAVE_FAILED, estado de la compensación del alta: ROLLED_BACK | FAILED."
+  compensation: String
   storeUserId: ID
   userId: ID
   refreshToken: String

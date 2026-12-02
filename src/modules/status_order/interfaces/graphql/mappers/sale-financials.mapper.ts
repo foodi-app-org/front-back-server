@@ -1,7 +1,10 @@
 import { formatMinor, minor, moneyNumber, type computePersistedSaleTotals } from 'exact-cart-totals'
 
 type FinancialResult = ReturnType<typeof computePersistedSaleTotals>
-type Header = Parameters<typeof computePersistedSaleTotals>[1] & { change?: unknown }
+/** TAX-2.3: taxEngineVersion ≥ 1 → fiscal totals come from the persisted header, never from the catalog. */
+type Header = Parameters<typeof computePersistedSaleTotals>[1] & {
+  change?: unknown; taxEngineVersion?: number | null; taxIncludedTotal?: unknown; taxAddedTotal?: unknown
+}
 type Unit = 'MONEY' | 'PERCENT'
 type Effect = 'ADD' | 'SUBTRACT' | 'INFO' | 'TOTAL'
 
@@ -37,13 +40,16 @@ export function mapSaleFinancials(financials: FinancialResult, header: Header) {
   const change = has(header.change) ? numeric(header.change) : null
   const trustedBreakdown = valid && source === 'persisted' && calculated !== null
   const summary = [] as ReturnType<typeof summaryRow>[]
+  const versioned = Number(header.taxEngineVersion ?? 0) >= 1
+  const taxIncluded = versioned ? numeric(header.taxIncludedTotal ?? 0) : 0
+  const taxAdded = versioned ? numeric(header.taxAddedTotal ?? 0) : 0
   if (trustedBreakdown && calculated) {
     summary.push(summaryRow('productGross', 'Productos', calculated.productGross, 'ADD'))
     summary.push(summaryRow('totalExtras', 'Complementos', calculated.totalExtras, 'ADD'))
     if (calculated.courtesyAmount != null && calculated.courtesyAmount > 0) {
       summary.push(summaryRow('courtesyAmount', 'Cortesías (ya excluidas)', calculated.courtesyAmount, 'INFO'))
     }
-    if (calculated.totalVat > 0) summary.push(summaryRow('totalVat', 'Impuestos', calculated.totalVat, 'ADD'))
+    if (!versioned && calculated.totalVat > 0) summary.push(summaryRow('totalVat', 'Impuestos', calculated.totalVat, 'ADD'))
   }
   // Never publish an unverified per-line breakdown as recorded amounts.
   summary.push(summaryRow('gross', trustedBreakdown ? 'Subtotal cobrable' : 'Bruto de referencia', gross, 'TOTAL'))
@@ -53,6 +59,9 @@ export function mapSaleFinancials(financials: FinancialResult, header: Header) {
       summary.push(summaryRow('discountPercent', 'Descuento aplicado', calculated.globalDiscountPercent, 'INFO', 'PERCENT'))
     }
   }
+  // Persisted fiscal snapshot: excluded tax is part of netTotal (charged on top); included is informative.
+  if (taxAdded > 0) summary.push(summaryRow('totalVat', 'Impuestos', taxAdded, 'ADD'))
+  if (taxIncluded > 0) summary.push(summaryRow('taxIncluded', 'Impuestos incluidos en el precio', taxIncluded, 'INFO'))
   summary.push(summaryRow('netTotal', 'Neto de mercancía', netTotal, 'TOTAL'))
   if (delivery > 0) summary.push(summaryRow('delivery', 'Domicilio cobrado en POS', delivery, 'ADD'))
   // These are informational; they must not be added to the receipt twice.
@@ -76,6 +85,9 @@ export function mapSaleFinancials(financials: FinancialResult, header: Header) {
     // A reconstruction is diagnostic, not a persisted per-line financial snapshot.
     calculated: calculated ? { ...calculated, totals: mapLegacyTotals(calculated.totals) } : null,
     breakdownVerified: trustedBreakdown,
+    tax: versioned
+      ? { engineVersion: Number(header.taxEngineVersion), includedTotal: taxIncluded, addedTotal: taxAdded, exact: { includedTotal: exact(taxIncluded), addedTotal: exact(taxAdded) } }
+      : null,
     summary
   }
 }

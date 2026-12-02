@@ -53,6 +53,7 @@ const dataOptionalSchema = Joi.object({
   state: Joi.number().required(),
   code: Joi.string().required(),
   numbersOptionalOnly: Joi.number().integer().min(0).required(),
+  numbersOptionalMin: Joi.number().integer().min(0).optional().allow(null),
   createdAt: Joi.date().optional().allow(null),
   required: Joi.number().required(),
   updatedAt: Joi.date().optional().allow(null),
@@ -96,15 +97,23 @@ export const statusOrderSchema = Joi.object({
   // validate.
   discountType: Joi.string().valid('PERCENT', 'AMOUNT').optional().allow(null),
   discountValue: Joi.number().integer().min(0).optional().allow(null),
+  discountAppliedBy: Joi.string().max(36).optional().allow(null),
   discountAmount: Joi.number().precision(2).min(0).optional().allow(null),
   netTotal: Joi.number().precision(2).min(0).optional().allow(null),
-  tip: Joi.number().integer().min(0).default(0),
-  change: Joi.number().allow(null, 0).integer().min(0).default(0),
+  // MON-8: COP with cents (at most 2 decimals, enforced by money()); not integers.
+  tip: Joi.number().precision(2).min(0).default(0),
+  change: Joi.number().allow(null, 0).precision(2).min(0).default(0),
 
   pCodeRef: Joi.string().max(100).required(),
   shoppingCartRefCode: Joi.string().max(100).required(),
 
   totalProductsPrice: Joi.number().precision(2).required(),
+  // TAX-2.3 snapshot fiscal (solo ventas con impuestos; ausentes = venta antigua).
+  taxEngineVersion: Joi.number().integer().min(1).optional().allow(null),
+  taxIncludedTotal: Joi.number().precision(2).min(0).optional().allow(null),
+  taxAddedTotal: Joi.number().precision(2).min(0).optional().allow(null),
+  taxDeliveryTotal: Joi.number().precision(2).min(0).optional().allow(null),
+  taxDeliveryCode: Joi.string().max(20).optional().allow(null),
 
   payId: Joi.string().optional().allow(null, ''),
   pickUp: Joi.number().integer().default(0),

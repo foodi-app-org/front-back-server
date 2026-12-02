@@ -1,5 +1,6 @@
 import { DateTime } from 'luxon'
 
+import { DEFAULT_STORE_TIMEZONE } from '@modules/app_configurations/infrastructure/store-timezone.reader'
 import { findReportDefinition } from '../domain/catalog/report-catalog'
 import {
   ReportExportRequest,
@@ -16,6 +17,16 @@ export class ReportValidationError extends Error {
     super(message)
     this.name = 'ReportValidationError'
     this.path = path
+  }
+}
+
+/** The actor lacks the data permission of one or more requested reports. */
+export class ReportForbiddenError extends Error {
+  readonly reportIds: string[]
+  constructor(reportIds: string[]) {
+    super('No tienes permiso para exportar uno o más de los reportes seleccionados.')
+    this.name = 'ReportForbiddenError'
+    this.reportIds = reportIds
   }
 }
 
@@ -74,7 +85,7 @@ export const validateExportRequest = (input: ReportExportRequest): ReportExportR
 
   const timezone = input.timezone && DateTime.local().setZone(input.timezone).isValid
     ? input.timezone
-    : 'America/Bogota'
+    : DEFAULT_STORE_TIMEZONE
 
   const start = DateTime.fromISO(String(input.startDate).slice(0, 10), { zone: timezone }).startOf('day')
   const end = DateTime.fromISO(String(input.endDate).slice(0, 10), { zone: timezone }).startOf('day')

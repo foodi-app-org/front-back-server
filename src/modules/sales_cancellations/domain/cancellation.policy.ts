@@ -53,10 +53,14 @@ export function validateCancelablePayment(snapshot: SaleCancellationSnapshot): {
     'CANCELLATION_PAYMENT_UNSUPPORTED', 'Medio de pago sin clasificación financiera')
   // Refund v4 only reverses MERCHANDISE, never delivery, tip, external charges or rounding.
   // A full-sale cancellation must NOT silently leave part of the customer's payment unreturned.
-  assertCancellation(amount === net && settled === net && delivery === 0n && tip === 0n,
+  // Cobro en efectivo redondeado (settled < net): la devolución entrega exactamente el efectivo
+  // cobrado y revierte el redondeo en 5395, así que la anulación total queda en cero.
+  const cashRounded = paid[0].kind === 'CASH' && settled < amount
+  assertCancellation(amount === net && (settled === net || cashRounded) && delivery === 0n && tip === 0n,
     'CANCELLATION_CHARGES_REQUIRE_MANUAL_RECONCILIATION',
     'El cobro incluye conceptos fuera de mercancía o redondeo. Deben conciliarse antes de una cancelación total')
-  return { paymentKind: paid[0].kind, collectedMinor: amount.toString(), excludedChargesMinor: '0' }
+  // Lo cobrado es lo que entró (y lo que se devuelve): con redondeo, el efectivo, no el total.
+  return { paymentKind: paid[0].kind, collectedMinor: settled.toString(), excludedChargesMinor: '0' }
 }
 
 export function verifyCashRefundEvidence(
@@ -78,10 +82,12 @@ export function verifyCashRefundEvidence(
     }
     const recorded = rows.filter(x => x.movementId !== null)
     if (p.paymentKind === 'CASH') {
-      const expectedCount = minorUnits(refund.amountMinor, 'refund.amountMinor') > 0n ? 1 : 0
+      // Se compara contra el efectivo entregado; sin el dato (lecturas antiguas) es el importe.
+      const delivered = p.paymentSettlementMinor ?? refund.amountMinor
+      const expectedCount = minorUnits(delivered, 'refund.settlementMinor') > 0n ? 1 : 0
       if (recorded.length !== expectedCount || recorded.some(x =>
         x.movementType !== 'REFUND_CASH' || x.movementDirection !== 'OUT' ||
-        x.movementAmountMinor !== refund.amountMinor
+        x.movementAmountMinor !== delivered
       )) issues.push(`CANCELLATION_CASH_MOVEMENT:${refund.id}`)
     } else if (recorded.length) {
       issues.push(`CANCELLATION_EXTERNAL_WITH_CASH_MOVEMENT:${refund.id}`)

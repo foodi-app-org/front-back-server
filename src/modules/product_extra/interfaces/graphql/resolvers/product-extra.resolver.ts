@@ -1,3 +1,4 @@
+import { CatalogImagesServiceFactory } from '../../../../catalog_images/main/catalog-images.factory'
 import { SequelizeCashRepository } from '@modules/cash_management/infrastructure/repositories/sequelize-cash.repository'
 import { InventoryLedger } from '@modules/stock/infrastructure/reservations/inventory-ledger'
 import { scheduleInventoryFlush } from '@modules/stock/infrastructure/outbox/inventory-outbox.relay'
@@ -55,6 +56,27 @@ export const productExtraResolvers = {
     }
   },
   Mutation: {
+    // Single-image API on top of the gallery (cover).
+    setImageExtraProduct: async (
+      _: GraphQLResolveInfo,
+      args: { input: { exPid: string, image: unknown } },
+      context: GraphQLContext
+    ) => {
+      const idStore = new ContextValidator(context).validateUserSession() ?? ''
+      const { exPid, image } = args.input
+      const result = await CatalogImagesServiceFactory(idStore).replaceCover('EXTRA', exPid, image)
+      return { success: result.success, message: result.message, data: result.success ? { exPid, extraImage: result.fileName } : null }
+    },
+    removeImageExtraProduct: async (
+      _: GraphQLResolveInfo,
+      args: { exPid: string },
+      context: GraphQLContext
+    ) => {
+      const idStore = new ContextValidator(context).validateUserSession() ?? ''
+      const result = await CatalogImagesServiceFactory(idStore).removeCover('EXTRA', args.exPid)
+      // `fileName` is the promoted cover (null when no image is left).
+      return { success: result.success, message: result.message, data: result.success ? { exPid: args.exPid, extraImage: result.fileName } : null }
+    },
     updateMultipleExtProduct: async (
       _: GraphQLResolveInfo,
       args: { inputLineItems: { setData: CreateStatusTypeOrderInput[] } },

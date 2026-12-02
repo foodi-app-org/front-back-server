@@ -22,6 +22,12 @@ export interface ICategoryProduct {
   id?: string
   pName: string
   ProDescription?: string
+  /** File name of the category image inside PATH_EXTERNAL_OS (null = no image). */
+  ProImage?: string | null
+  /** R5.01: impuesto por defecto de la categoría (null = hereda actividad → tienda). */
+  taxCode?: string | null
+  /** R5.02: unidad de negocio (actividad económica CIIU de la tienda); null = sin actividad propia. */
+  eaId?: string | null
   pState?: number
   createdAt?: Date
   updatedAt?: Date
@@ -41,6 +47,9 @@ export class SequelizeCategoryProductModel extends Model<ICategoryProduct, IStor
   public id?: string
   public pName!: string
   public ProDescription?: string
+  public ProImage?: string | null
+  public taxCode?: string | null
+  public eaId?: string | null
   public pState?: number
   public createdAt?: Date
   public updatedAt?: Date
@@ -82,6 +91,19 @@ export const CategoryProductColumns = {
   },
   ProDescription: {
     type: TEXT,
+    allowNull: true
+  },
+  ProImage: {
+    type: STRING,
+    allowNull: true
+  },
+  // R5.01/R5.02: migración 20261201130000-add-tax-fields-to-category-products.
+  taxCode: {
+    type: STRING(20),
+    allowNull: true
+  },
+  eaId: {
+    type: STRING(36),
     allowNull: true
   },
   pState: {

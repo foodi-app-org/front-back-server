@@ -12,6 +12,15 @@ export interface FloorTableRow {
   layout: FloorLayout | null
 }
 
+/** A table joined to a tab ("unificar mesas"); the tab's own table is table_sessions.tableId. */
+export interface TableLink {
+  linkId: string
+  sessionId: string
+  tableId: string
+  linkedBy: string
+  linkedAt: string
+}
+
 export interface SessionEventRecord {
   eventId: string
   idStore: string
@@ -32,19 +41,22 @@ export interface SessionEventRecord {
  */
 export interface SessionTx {
   findTable(tableId: string): Promise<FloorTableRow | null>
+  /** Row lock on the table (serializes open/transfer with deactivation). */
+  lockTable(tableId: string): Promise<void>
   listTables(): Promise<FloorTableRow[]>
   lockSession(sessionId: string): Promise<TableSession | null>
   findSession(sessionId: string): Promise<TableSession | null>
   findActiveByTable(tableId: string): Promise<TableSession | null>
   listActiveSessions(): Promise<TableSession[]>
-  listHistory(tableId: string | null, limit: number): Promise<TableSession[]>
+  /** Closed tabs, newest first. With `handler`, only the ones that person handles (handlesTab rule, in SQL so LIMIT applies after it). */
+  listHistory(tableId: string | null, limit: number, handler?: string | null): Promise<TableSession[]>
   /** Must surface a unique violation (second active session on the same table) as an error. */
   insertSession(session: TableSession): Promise<void>
   updateSession(session: TableSession): Promise<void>
   listItems(sessionIds: readonly string[]): Promise<TableSessionItem[]>
   insertItems(items: readonly TableSessionItem[]): Promise<void>
   voidItem(itemId: string, sessionId: string, by: string, at: string, reason: string): Promise<void>
-  updateItemPrice(itemId: string, sessionId: string, unitPriceMinor: string, lineTotalMinor: string, extras: SessionExtra[]): Promise<void>
+  updateItemPrice(itemId: string, sessionId: string, unitPriceMinor: string, lineTotalMinor: string, extras: SessionExtra[], taxKey?: string | null): Promise<void>
   /** Inventory (same transaction): lock the lines' units — BEFORE the tab, like the sale does. */
   lockUnits(lines: ReadonlyArray<{ pId: string; quantity: number; extras: ReadonlyArray<{ exPid: string; quantity: number }> }>): Promise<void>
   /** Inventory (same transaction): commit units of new order lines; throws when not available. */
@@ -52,7 +64,25 @@ export interface SessionTx {
   releaseItems(itemIds: readonly string[]): Promise<void>
   releaseSession(sessionId: string): Promise<void>
   moveSession(sessionId: string, tableId: string): Promise<void>
+  /** Commitments changed handler (not quantities): notify open locators via the inventory outbox. */
+  touchSession(sessionId: string): Promise<void>
   consumeSession(sessionId: string): Promise<void>
+  /** Active link of a table (the group it belongs to), if any. */
+  findActiveLink(tableId: string): Promise<TableLink | null>
+  /** Active links of these tabs. */
+  listLinks(sessionIds: readonly string[]): Promise<TableLink[]>
+  /** False when the tenant lacks the links table (its migration failed): joining tables is unavailable. */
+  linksAvailable(): Promise<boolean>
+  /** Must surface a unique violation (table already in an active group) as an error. */
+  insertLink(link: TableLink): Promise<void>
+  /** Ends the active links of a tab (all) or of one table of it. */
+  closeLinks(sessionId: string, at: string, tableId?: string): Promise<void>
+  /** Re-points active links of `fromSessionId` to `toSessionId` (merged tab: its tables follow). */
+  moveLinks(fromSessionId: string, toSessionId: string): Promise<void>
+  /** Moves lines to another tab, with their new order numbers (old → new). */
+  moveItems(itemIds: readonly string[], fromSessionId: string, toSessionId: string, orderMap: ReadonlyMap<number, number>): Promise<void>
+  /** Inventory (same transaction): re-points the lines' reservations to another tab/table; no release, no new reservation. */
+  moveReservations(itemIds: readonly string[], fromSessionId: string, toSessionId: string, toTableId: string): Promise<void>
   findEventByRequestKey(requestKey: string): Promise<SessionEventRecord | null>
   insertEvent(event: SessionEventRecord): Promise<void>
 }
@@ -64,7 +94,7 @@ export interface SessionRepository {
 
 /** Current catalog prices (read before the write transaction; re-checked when the tab is settled). */
 export interface SessionCatalog {
-  product(pId: string): Promise<{ pId: string; name: string; unitPriceMinor: string } | null>
+  product(pId: string): Promise<{ pId: string; name: string; unitPriceMinor: string; taxKey?: string | null } | null>
   extras(pId: string, selections: readonly { exPid: string; quantity: number }[]): Promise<SessionExtra[]>
 }
 
@@ -85,4 +115,9 @@ export interface TableActivityPublisher {
   publish(event: TableActivityEvent): void
 }
 
-export interface SessionActor { id: string; storeId: string }
+/**
+ * `scope` (visibility policy, shared/authorization/visibility-scope): OWN only operates/sees the
+ * tabs assigned to `id`. Omitted = internal caller (settlement, jobs, tests): no restriction.
+ * The GraphQL boundary always sets it.
+ */
+export interface SessionActor { id: string; storeId: string; scope?: 'ALL' | 'OWN' }

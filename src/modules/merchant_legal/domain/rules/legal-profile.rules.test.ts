@@ -27,6 +27,20 @@ describe('validateStoreLegalInput', () => {
     expect(errors).toContain('El representante legal es obligatorio para persona jurídica')
   })
 
+  it('ONB-14: rechaza persona jurídica no responsable de IVA; la natural sí puede serlo', () => {
+    const juridica = {
+      personType: 'JURIDICA',
+      documentType: 'NIT',
+      documentNumber: '900123456',
+      businessName: 'Comidas SAS',
+      legalRepresentative: 'Ana Gómez',
+      legalRepresentativeDocument: '52123456',
+      taxRegime: 'NO_RESPONSABLE_IVA'
+    } as const
+    expect(validateStoreLegalInput(base(juridica))).toEqual(['Una persona jurídica no puede ser no responsable de IVA'])
+    expect(validateStoreLegalInput(base({ taxRegime: 'NO_RESPONSABLE_IVA' }))).toEqual([])
+  })
+
   it('acepta persona jurídica completa', () => {
     expect(validateStoreLegalInput(base({
       personType: 'JURIDICA',

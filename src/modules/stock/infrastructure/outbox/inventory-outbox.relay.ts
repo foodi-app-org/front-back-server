@@ -7,6 +7,7 @@ import { SequelizeCashRepository } from '@modules/cash_management/infrastructure
 import type { DomainEvent, DomainSubscriber } from '@shared/domain/EventBus'
 import { eventBus } from '@shared/infrastructure/event-bus'
 import connect from '@shared/infrastructure/db/sequelize/sequelize.connect'
+import { LogDanger } from '@shared/utils/logger.utils'
 import { getTenantName } from '@shared/utils/tenant.utils'
 
 import type { Availability, InventoryUnitRef } from '../../domain/inventory-reservation'
@@ -103,9 +104,31 @@ async function flushBatch (storeId: string): Promise<number> {
   }
 }
 
+/** Post-commit flushes not finished yet (see settleInventoryFlushes). */
+const inflight = new Set<Promise<unknown>>()
+
 /** Fire-and-forget flush after a commit (never throws, never blocks the caller). */
 export const scheduleInventoryFlush = (storeId: string): void => {
-  setTimeout(() => { void flushInventoryOutbox(storeId) }, 0)
+  // N23: flushBatch already logs its own failures ('[inventory-outbox] flush failed') and never throws,
+  // so this catch only sees UNEXPECTED errors of the loop itself: logged here (not a duplicate), never rethrown.
+  const job = new Promise<unknown>(resolve => {
+    setTimeout(() => {
+      resolve(flushInventoryOutbox(storeId).catch((error: unknown) => {
+        LogDanger(`[inventory-outbox] scheduled flush failed for store ${storeId}: ${error instanceof Error ? error.message : String(error)}`)
+        return 0
+      }))
+    }, 0)
+  })
+  inflight.add(job)
+  void job.then(() => inflight.delete(job))
+}
+
+/**
+ * N20: resolves once every scheduled post-commit flush (and the re-runs it triggers) has finished.
+ * For whoever closes the connection (test sandboxes): no flush may outlive the database handle.
+ */
+export async function settleInventoryFlushes (): Promise<void> {
+  while (inflight.size > 0) await Promise.allSettled(Array.from(inflight))
 }
 
 /** Event bus → per-store GraphQL topic. Registered in server.ts. */

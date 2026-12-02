@@ -5,12 +5,25 @@ import fs from 'node:fs'
 import { Kind } from 'graphql'
 
 /**
- * Resolve runtime root (src in dev, build/dist in prod)
+ * Resolve the root that holds the .gql files (src in dev, build/dist in prod).
+ *
+ * The working directory is not reliable: the desktop app spawns the packaged
+ * binary from wherever Electron runs ('/' on macOS). Roots relative to this
+ * module come first (src under ts-node; build, or the src next to it since tsc
+ * does not copy .gql files; the same layout inside the pkg snapshot), then the
+ * previous cwd-based candidates.
  */
 const resolveRoot = (): string => {
-  const roots = ['src', 'build', 'dist']
-    .map(dir => path.resolve(process.cwd(), dir))
-    .filter(p => fs.existsSync(p) && fs.statSync(p).isDirectory())
+  const moduleRoot = path.resolve(__dirname, '..', '..', '..')
+  const candidates = [
+    moduleRoot,
+    path.resolve(moduleRoot, '..', 'src'),
+    ...['src', 'build', 'dist'].map(dir => path.resolve(process.cwd(), dir))
+  ]
+  const roots = candidates.filter(p =>
+    fs.existsSync(path.join(p, 'shared', 'infrastructure', 'graphql', 'types')) ||
+    fs.existsSync(path.join(p, 'shared', 'graphql', 'types'))
+  )
 
   if (!roots.length) {
     throw new Error('[graphql] No valid runtime root found')

@@ -6,6 +6,7 @@ import { auditRefundKardexQuantitative } from '../../../infrastructure/repositor
 import { GetRefundAccounting } from '../../../application/read-models/get-refund-accounting'
 import { getRefundSettlementLedger } from '../../../infrastructure/repositories/refund-settlement-ledger.repository'
 import { dateRange } from '@modules/sales_reconciliation/application/reconciliation'
+import { loadStoreTimezone } from '@modules/app_configurations/infrastructure/store-timezone.reader'
 import connect from '@shared/infrastructure/db/sequelize/sequelize.connect'
 import { getTenantName } from '@shared/utils/tenant.utils'
 import { CashError } from '@modules/cash_management/domain/services/cash-money'
@@ -30,13 +31,19 @@ export const saleRefundResolvers = {
         const actor = authorizedCash(context, 'audit')
         return new GetRefundAccounting(new SequelizeCashRepository(actor.storeId)).execute(args.saleReference)
       }),
+    /**
+     * N8 (D8): este libro de liquidación es un listado OPERATIVO (auditoría de caja/pagos), así que el
+     * rango se corta en la zona del comercio. El periodo FISCAL de la devolución (reporte de impuestos) y
+     * su fecha contable (accountingDate del diario) siguen en hora legal de Colombia (D-1,
+     * TAX_REPORT_TIMEZONE en taxes/infrastructure/tax-report.query.ts).
+     */
     getRefundSettlementLedger: (_: unknown, args: { from: string; to: string }, context: GraphQLContext) =>
-      asGraphql(() => {
+      asGraphql(async () => {
         const actor = authorizedCash(context, 'audit')
-        const range = dateRange(args.from, args.to)
-        return getRefundSettlementLedger(connect(), getTenantName(actor.storeId), actor.storeId,
-          range.start, range.endExclusive).then(result => ({...result, from:args.from, to:args.to,
-            timezone:'America/Bogota', currency:'COP'}))
+        const range = dateRange(args.from, args.to, await loadStoreTimezone(actor.storeId))
+        const result = await getRefundSettlementLedger(connect(), getTenantName(actor.storeId), actor.storeId,
+          range.start, range.endExclusive)
+        return { ...result, from:args.from, to:args.to, timezone:range.timezone, currency:'COP' }
       }),
     getSaleRefundKardexAudit: (_: unknown, args: { refundId: string }, context: GraphQLContext) =>
       asGraphql(() => {
@@ -48,6 +55,8 @@ export const saleRefundResolvers = {
       }),
     getSaleRefundPreview: (_: unknown, args: { saleReference: string }, context: GraphQLContext) =>
       asGraphql(() => SaleRefundServicesTenantFactory(authorizedCash(context, 'read')).refunds.preview(args.saleReference)),
+    quoteSaleRefundCash: (_: unknown, args: { input: RequestSaleRefundInput }, context: GraphQLContext) =>
+      asGraphql(() => SaleRefundServicesTenantFactory(authorizedCash(context, 'read')).refunds.quoteCash(args.input)),
     getSaleRefunds: (_: unknown, args: { saleReference: string }, context: GraphQLContext) =>
       asGraphql(() => SaleRefundServicesTenantFactory(authorizedCash(context, 'read')).refunds.list(args.saleReference))
   },

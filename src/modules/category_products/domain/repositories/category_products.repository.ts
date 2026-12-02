@@ -38,6 +38,16 @@ export interface CategoryProductRepository {
    * @returns The category or null when it does not exist.
    */
   findById(carProId: string): Promise<ProductCategory | null>
+  /**
+   * Updates the editable text fields of a category.
+   * @returns `true` when a row was updated.
+   */
+  update(carProId: string, data: { pName: string, ProDescription: string, taxCode?: string | null, eaId?: string | null }): Promise<boolean>
+  /**
+   * Sets the lifecycle state (`pState`) of a category.
+   * @returns `true` when a row was updated.
+   */
+  setState(carProId: string, pState: number): Promise<boolean>
   // update(id: string, data: Partial<ProductCategory>): Promise<ProductCategory | null>
   // delete(id: string): Promise<void>
   getPaginated(

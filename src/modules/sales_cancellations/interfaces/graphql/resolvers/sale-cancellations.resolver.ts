@@ -10,6 +10,7 @@ import { SaleCancellationRecoveryFactory, SaleCancellationsFactory } from '../..
 import type { RecoverCancellationInput } from '../../../application/use-cases/recover-sale-cancellation.usecase'
 import { getCancellationSettlementLedger } from '../../../application/read-models/get-cancellation-settlement-ledger'
 import { dateRange } from '@modules/sales_reconciliation/application/reconciliation'
+import { loadStoreTimezone } from '@modules/app_configurations/infrastructure/store-timezone.reader'
 
 const wrap = async <T>(run: () => Promise<T>): Promise<T> => {
   try { return await run() }
@@ -39,12 +40,18 @@ export const saleCancellationResolvers = {
   Query: {
     getSaleCancellation: (_: unknown, args: { saleReference: string }, context: GraphQLContext) =>
       wrap(() => SaleCancellationsFactory(authorizedCash(context, 'audit')).get(args.saleReference)),
+    /**
+     * N8 (D8): este libro de liquidación es un listado OPERATIVO (auditoría de caja/pagos), así que el
+     * rango se corta en la zona del comercio. El periodo FISCAL de la devolución (reporte de impuestos) y
+     * su fecha contable (accountingDate del diario) siguen en hora legal de Colombia (D-1,
+     * TAX_REPORT_TIMEZONE en taxes/infrastructure/tax-report.query.ts).
+     */
     getSaleCancellationLedger: (_: unknown, args: {from:string;to:string}, context: GraphQLContext) =>
       wrap(async () => {
         const actor = authorizedCash(context, 'audit')
-        const range = dateRange(args.from, args.to)
+        const range = dateRange(args.from, args.to, await loadStoreTimezone(actor.storeId))
         const result = await getCancellationSettlementLedger(actor.storeId, range.start, range.endExclusive)
-        return { ...result, from:args.from, to:args.to, timezone:'America/Bogota', currency:'COP' }
+        return { ...result, from:args.from, to:args.to, timezone:range.timezone, currency:'COP' }
       })
   },
   Mutation: {

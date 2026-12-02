@@ -1,3 +1,6 @@
+import { TAX_CODES } from '@modules/taxes/domain/tax-catalog'
+import { effectiveTaxActivity, TAX_ACTIVITIES } from '@modules/taxes/domain/tax-profile'
+
 import { ConfigurationScope } from './entities/app-configuration.entity'
 
 /**
@@ -31,8 +34,14 @@ export const CONFIGURATION_SCHEMAS: Record<string, { scope: ConfigurationScope, 
       numberFormat: oneOf('es-CO', 'en-US'),
       dateFormat: oneOf('DD/MM/YYYY', 'MM/DD/YYYY', 'YYYY-MM-DD'),
       timezone: text(64, /^[A-Za-z_]+\/[A-Za-z_]+$/),
+      /** @deprecated Sin uso: el impuesto sale de la categoría (taxDefaultCode / producto.taxCode). */
       taxRate: num(0, 100),
       pricesIncludeTax: bool,
+      // Módulo de impuestos (modules/taxes). taxEnabled ausente = false: nada cambia hasta activarlo.
+      taxEnabled: bool,
+      taxActivity: oneOf(...TAX_ACTIVITIES),
+      taxDefaultCode: oneOf(...TAX_CODES),
+      deliveryTaxable: bool,
       requireClientOnSale: bool,
       maxDiscountPercent: num(0, 100),
       suggestedTipPercent: num(0, 30),
@@ -43,6 +52,12 @@ export const CONFIGURATION_SCHEMAS: Record<string, { scope: ConfigurationScope, 
       lowStockThreshold: int(0, 10000),
       notifyLowStock: bool,
       trackStockMovements: bool,
+      receiptPaperSize: oneOf('58', '80', 'letter'),
+      receiptDensity: oneOf('compact', 'spaced'),
+      receiptDivider: oneOf('dash', 'dot'),
+      receiptShowClient: bool,
+      receiptShowUnitPrice: bool,
+      receiptShowQr: bool,
       receiptShowLogo: bool,
       receiptAutoPrint: bool,
       receiptCopies: int(1, 5),
@@ -141,3 +156,33 @@ export const assertValidConfigurationValue = (input: {
     throw new Error(`El valor de ${input.key} ${problem}`)
   }
 }
+
+/**
+ * H7: validación cruzada del estado RESULTANTE de StoreSettings (las llaves se guardan una a una).
+ * Con taxEnabled=true debe poder resolverse una categoría por defecto: taxDefaultCode válido o una
+ * taxActivity efectiva (configurada, o derivada del CIIU principal del perfil legal), que define el
+ * default según el régimen; si no, las ventas saldrían sin impuesto sin aviso.
+ */
+/** País del catálogo fiscal (modules/taxes): el motor solo conoce Colombia (ONB-1). */
+export const TAX_COUNTRY = 'CO'
+
+export const assertConsistentStoreSettings = (
+  values: Record<string, unknown>,
+  primaryCiiu: string | null = null,
+  /** R4.08: país de la tienda (ISO-2); undefined = no consultado (scope no STORE), null = sin país. */
+  country?: string | null
+): void => {
+  if (values.taxEnabled !== true) return
+  if (country !== undefined && country !== TAX_COUNTRY) {
+    throw new Error('Los impuestos solo están disponibles para comercios en Colombia: registra el país de la tienda')
+  }
+  if (isTaxResolvableFromSettings(values)) return
+  // Actividad efectiva: taxActivity explícito o derivada del CIIU principal del comercio.
+  if (effectiveTaxActivity(values.taxActivity, primaryCiiu).activity !== null) return
+  throw new Error('Para activar impuestos registra la actividad económica (CIIU) del comercio, o define la actividad fiscal (taxActivity) o la categoría por defecto (taxDefaultCode)')
+}
+
+/** true si StoreSettings ya resuelve la categoría sin consultar el perfil legal. */
+export const isTaxResolvableFromSettings = (values: Record<string, unknown>): boolean =>
+  (TAX_CODES as readonly unknown[]).includes(values.taxDefaultCode) ||
+  (TAX_ACTIVITIES as readonly unknown[]).includes(values.taxActivity)

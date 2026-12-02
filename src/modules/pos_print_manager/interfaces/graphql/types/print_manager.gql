@@ -1,0 +1,118 @@
+"Perfil físico de una impresora térmica (configuración de este equipo)."
+type PrinterDeviceProfile {
+  "Ancho imprimible en puntos: 384 = 58 mm, 512 = 80 mm a 180 dpi, 576 = 80 mm a 203 dpi."
+  widthDots: Int!
+  codePage: String!
+  codePageId: Int!
+  "full | partial | none"
+  cut: String!
+  cutFeed: Int!
+  "if-missing | never"
+  autoCut: String!
+  drawer: Boolean!
+  "gs-v0 | esc-star"
+  raster: String!
+  "native | raster"
+  qr: String!
+  kanjiOff: Boolean!
+  "threshold | floyd-steinberg"
+  dither: String!
+  threshold: Int!
+}
+
+"Origen de un valor del perfil: configured | env | documented | estimated | default."
+type PrinterProfileProvenance {
+  key: String!
+  source: String!
+}
+
+type PrinterDevice {
+  name: String!
+  alias: String
+  "cups | windows | tcp | virtual"
+  transport: String!
+  description: String!
+  "escpos | star-prnt | star-line | zpl | tspl | cpcl | office | unknown"
+  protocol: String!
+  model: String
+  "ready | busy | stopped | offline | unknown (según el sistema operativo)"
+  state: String!
+  "paper-out | paper-low | cover-open | jam | cutter-error | offline | paused | other"
+  reasons: [String!]!
+  isSystemDefault: Boolean!
+  isConfiguredDefault: Boolean!
+  "Compatible con tickets ESC/POS."
+  eligible: Boolean!
+  "Aparece en la lista de impresión (la virtual solo si es la predeterminada)."
+  listed: Boolean!
+  roles: [String!]!
+  profile: PrinterDeviceProfile!
+  provenance: [PrinterProfileProvenance!]!
+  "Claves del perfil cambiadas en este equipo (se pueden restablecer)."
+  configuredKeys: [String!]!
+}
+
+type PrinterRoleAssignment {
+  "receipt | kitchen | bar | dispatch | cash-close | refund"
+  role: String!
+  printer: String!
+}
+
+type PrinterOverview {
+  "false si el servidor de impresión no corre en este back (p. ej. despliegue en la nube)."
+  available: Boolean!
+  port: Int
+  defaultPrinter: String
+  "Impresora que se usa cuando no se indica ninguna."
+  effectivePrinter: String
+  roles: [PrinterRoleAssignment!]!
+  devices: [PrinterDevice!]!
+  driverErrors: [String!]!
+  message: String
+}
+
+type PrinterTestResult {
+  success: Boolean!
+  code: String
+  message: String!
+  "true: la impresora pudo recibir el trabajo; revisar el papel antes de repetir."
+  uncertain: Boolean!
+  jobId: String
+}
+
+input PrinterProfileInput {
+  widthDots: Int
+  codePage: String
+  cut: String
+  cutFeed: Int
+  autoCut: String
+  drawer: Boolean
+  raster: String
+  qr: String
+  kanjiOff: Boolean
+  dither: String
+  threshold: Int
+}
+
+input PrinterSettingsInput {
+  name: String!
+  "Vacío para quitar el alias."
+  alias: String
+  profile: PrinterProfileInput
+  "Claves que vuelven al valor detectado."
+  resetKeys: [String!]
+}
+
+type Query {
+  printerOverview: PrinterOverview!
+}
+
+type Mutation {
+  savePrinterSettings(input: PrinterSettingsInput!): PrinterDevice!
+  resetPrinterSettings(name: String!): PrinterOverview!
+  "null para volver al orden automático."
+  setDefaultPrinter(name: String): PrinterOverview!
+  assignPrinterRole(role: String!, name: String): PrinterOverview!
+  printTestTicket(name: String!): PrinterTestResult!
+  refreshPrinters: PrinterOverview!
+}

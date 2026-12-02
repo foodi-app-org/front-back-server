@@ -1,0 +1,39 @@
+"Elemento del catálogo con galería de imágenes"
+enum CatalogImageEntity {
+  PRODUCT
+  EXTRA
+  CATEGORY
+}
+
+type CatalogImage {
+  imageId: ID!
+  entityType: CatalogImageEntity!
+  entityId: ID!
+  "Nombre del archivo (servido por /api/images)"
+  fileName: String!
+  position: Int!
+  isCover: Boolean!
+}
+
+type CatalogImagesResponse {
+  success: Boolean!
+  message: String!
+  data: [CatalogImage!]!
+  "Problemas por archivo al subir varias imágenes"
+  errors: [String!]!
+  "Solo addCatalogImages: alineado con `images` (posición i = imageId creado para el archivo i, o null si falló). [] en las demás"
+  createdImageIds: [ID]!
+}
+
+type Query {
+  "Imágenes de un producto, complemento o categoría (ordenadas; la portada marcada)"
+  catalogImages(entityType: CatalogImageEntity!, entityId: ID!): [CatalogImage!]!
+}
+
+type Mutation {
+  "Agrega imágenes (ya optimizadas en el cliente). Límite: 8 producto, 4 complemento/categoría"
+  addCatalogImages(entityType: CatalogImageEntity!, entityId: ID!, images: [Upload!]!): CatalogImagesResponse!
+  removeCatalogImage(entityType: CatalogImageEntity!, entityId: ID!, imageId: ID!): CatalogImagesResponse!
+  reorderCatalogImages(entityType: CatalogImageEntity!, entityId: ID!, imageIds: [ID!]!): CatalogImagesResponse!
+  setCatalogImageCover(entityType: CatalogImageEntity!, entityId: ID!, imageId: ID!): CatalogImagesResponse!
+}

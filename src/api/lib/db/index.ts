@@ -4,9 +4,6 @@ import os from 'node:os'
 import Sequelize from 'sequelize'
 import dotenv from 'dotenv'
 
-import { LogDanger, LogInfo } from '../utils/logs'
-import { PATH_EXTERNAL_OS } from '../utils'
-
 // Configurar dotenv
 dotenv.config({
   path: path.join(__dirname, '../../../../.env')
@@ -23,7 +20,7 @@ export const useSQLITE = process.env.DIALECT_DB === 'sqlite'
  * Evita usar __dirname si la app está empaquetada
  */
 function getWritablePath () {
-  const basePath = path.join(os.homedir(), PATH_EXTERNAL_OS)
+  const basePath = path.join(os.homedir(), 'app_data')
 
   if (!fs.existsSync(basePath)) {
     fs.mkdirSync(basePath, { recursive: true })
@@ -75,12 +72,12 @@ function connect () {
     if (sequelize) return sequelize
 
     if (useSQLITE) {
-      LogInfo('🔗 Using SQLite database')
-      LogInfo(`📁 DB Path: ${sqliteDatabasePath}`)
+      // LogInfo('🔗 Using SQLite database')
+      //LogInfo(`📁 DB Path: ${sqliteDatabasePath}`)
       // @ts-ignore
       sequelize = new Sequelize(connectConfig)
     } else {
-      LogInfo('🔗 Using PostgreSQL database')
+      //LogInfo('🔗 Using PostgreSQL database')
       // @ts-ignore
       sequelize = new Sequelize(
         process.env.NAME_DB,
@@ -91,7 +88,7 @@ function connect () {
     }
   } catch (error) {
       // @ts-ignore
-    LogDanger(error.message)
+    console.error(error instanceof Error ? error.message : error)
       // @ts-ignore
     throw new Error(error)
   }

@@ -50,6 +50,15 @@ export const productOptionalExtraSchema = Joi.object({
       'string.max': 'code must be at most 50 characters long'
     }),
 
+  numbersOptionalMin: Joi.number()
+    .integer()
+    .min(0)
+    .messages({
+      'number.base': 'numbersOptionalMin must be a number',
+      'number.integer': 'numbersOptionalMin must be an integer',
+      'number.min': 'numbersOptionalMin cannot be negative'
+    }),
+
   required: Joi.number().default(0),
   idStore: Joi.string()
     .uuid()

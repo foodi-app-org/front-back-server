@@ -7,7 +7,18 @@ export const SOURCE_TYPES = [
   'CASH_MOVEMENT',
   'CASH_OPENING',
   'CASH_CLOSING_VARIANCE',
-  'REVERSAL'
+  'REVERSAL',
+  // R7.10: asiento de ajuste manual (reclasificación); nunca edita el asiento original.
+  'ADJUSTMENT',
+  'PURCHASE_RECEIPT',
+  'SUPPLIER_INVOICE',
+  'SUPPLIER_CREDIT_NOTE',
+  'PURCHASE_RETURN',
+  'SUPPLIER_PAYMENT',
+  'ADVANCE_APPLICATION',
+  'SALE_COST',
+  'REFUND_COST',
+  'INVENTORY_VALUATION'
 ] as const
 export type SourceType = typeof SOURCE_TYPES[number]
 
@@ -18,6 +29,7 @@ export interface LineDimensions {
   paymentId?: string | null
   movementId?: string | null
   saleId?: string | null
+  thirdPartyId?: string | null
 }
 
 export interface DraftLine extends LineDimensions {
@@ -58,6 +70,9 @@ export function normalizeDraft (draft: EntryDraft): EntryDraft {
   let debit = 0n
   let credit = 0n
   for (const line of lines) {
+    if (line.thirdPartyId != null && (line.thirdPartyId.length > 36 || !line.thirdPartyId.trim() || line.thirdPartyId !== line.thirdPartyId.trim())) {
+      fail('ACCOUNTING_INVALID_THIRD_PARTY', 'Referencia de tercero inválida')
+    }
     if (line.debitMinor < 0n || line.creditMinor < 0n) fail('ACCOUNTING_NEGATIVE_AMOUNT', 'Un asiento no admite importes negativos')
     if (line.debitMinor > 0n && line.creditMinor > 0n) fail('ACCOUNTING_TWO_SIDED_LINE', 'Cada línea va al débito o al crédito, no a ambos')
     debit += line.debitMinor

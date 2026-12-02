@@ -84,7 +84,7 @@ export class ExtraStockRepository implements IProductRepository {
       createdAt: new Date(),
       updatedAt: new Date()
     }
-    await models.StockHistory.schema(this.tenant).create(historyData, { transaction })
+    await models.StockHistory.schema(this.tenant).create(historyData, { transaction, returning: false })
   }
 
   getStock = async (exPid: string): Promise<number | null> => {

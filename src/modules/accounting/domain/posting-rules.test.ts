@@ -146,6 +146,25 @@ describe('caja', () => {
     expect(side(draft, 'CASH_IN_TRANSIT')).toBe(-100000n)
   })
 
+  it('R7.02: pago a proveedor sin clasificación se rechaza; clasificado va a gasto o anticipo, nunca a 2205', () => {
+    const out = { ...movement, type: 'SUPPLIER_PAYMENT', direction: 'OUT' as const }
+    for (const accountingConcept of [undefined, null, 'ACCOUNTS_PAYABLE', 'SALES_REVENUE']) {
+      expect(() => cashMovementEntry({ ...out, accountingConcept })).toThrow(expect.objectContaining({ code: 'ACCOUNTING_SUPPLIER_PAYMENT_UNCLASSIFIED' }))
+    }
+    const expense = cashMovementEntry({ ...out, accountingConcept: 'OPERATING_EXPENSES' })
+    expect(side(expense, 'OPERATING_EXPENSES')).toBe(100000n)
+    expect(side(expense, 'COLLECTION_CASH')).toBe(-100000n)
+    const advance = cashMovementEntry({ ...out, accountingConcept: 'SUPPLIER_ADVANCES' })
+    expect(side(advance, 'SUPPLIER_ADVANCES')).toBe(100000n)
+    expect(side(advance, 'ACCOUNTS_PAYABLE')).toBe(0n)
+  })
+
+  it('R6.03: pago de propinas Dr 2380 / Cr 1105', () => {
+    const draft = cashMovementEntry({ ...movement, type: 'TIP_PAYOUT', direction: 'OUT' })
+    expect(draft!.lines.map(l => [l.concept, l.debitMinor, l.creditMinor])).toEqual([
+      ['COLLECTION_CASH', 0n, 100000n], ['TIPS_PAYABLE', 100000n, 0n]])
+  })
+
   it('abrir con la base del turno anterior solo registra la diferencia de conteo', () => {
     const base = { sessionId: 's', registerId: 'r', openingMinor: '10000000', actorId: 'u', openedAt: '2026-11-29T15:00:00.000Z' }
     expect(openingEntry({ ...base, source: 'PREVIOUS_SESSION', openingVarianceMinor: '0' })).toBeNull()

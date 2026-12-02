@@ -130,7 +130,8 @@ export class ManageSaleCancellationUseCase {
       const payment=validateCancelablePayment(snapshot)
       const snapshotView=await this.get(saleReference)
       const common={saleReference,reason:'Cancelación total: '+reason,idempotencyKey:op.refundKey,
-        cashSessionId:payment.paymentKind==='CASH' ? input.cashSessionId : null}
+        cashSessionId:payment.paymentKind==='CASH' ? input.cashSessionId : null,
+        expectedCashMinor:payment.paymentKind==='CASH' ? input.expectedCashMinor ?? null : null}
       // Existing refund engine locks the sale, checks remaining quantities, and writes money/stock atomically.
       const request=wanted.length ? {
         ...common,scope:'SELECTED' as const, items:snapshotView.lines.filter(l=>l.remainingQuantity>0)

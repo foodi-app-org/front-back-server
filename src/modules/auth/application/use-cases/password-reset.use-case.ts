@@ -122,7 +122,7 @@ export class ResetPasswordUseCase {
     return await this.resets.isUsable(hashResetToken(token), this.now())
   }
 
-  async execute (input: { token: unknown, password: unknown }): Promise<void> {
+  async execute (input: { token: unknown, password: unknown }): Promise<{ userId: string, email: string | null }> {
     if (typeof input.token !== 'string' || !TOKEN_PATTERN.test(input.token)) throw new InvalidResetTokenError()
     const password = assertPasswordPolicy(input.password)
 
@@ -145,5 +145,6 @@ export class ResetPasswordUseCase {
       const notice = this.templates.passwordChanged({ name: account.name })
       this.mailer.send({ to: account.email, subject: notice.subject, html: notice.html }).catch(() => undefined)
     }
+    return { userId: result.userId, email: account?.email ?? null }
   }
 }

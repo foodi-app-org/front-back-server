@@ -59,6 +59,7 @@ export type ReportFilterType =
   | 'DOCUMENT_TYPE'
   | 'BILLING_STATUS'
   | 'OPERATION_TYPE'
+  | 'TAX_CODE'
 
 /**
  * A single value a user can pick for a dynamic filter.

@@ -1,5 +1,7 @@
 import Joi from 'joi'
 
+import { TAX_CODES } from '@modules/taxes/domain/tax-catalog'
+
 /**
  * Joi schema for Product validation
  */
@@ -28,6 +30,13 @@ export const productSchema = Joi.object({
   pCode: Joi.string().max(100).allow('').optional(),
   ProPrice: Joi.number().precision(2).max(999999999999.99).default(0.0),
   vat: Joi.number().precision(2).min(0).max(100).default(0.0),
+  // null → hereda el default de la tienda (modules/taxes). '' o blancos = null (igual que el cliente).
+  taxCode: Joi.alternatives().conditional(Joi.string().trim().valid(''), {
+    then: Joi.any().custom(() => null),
+    otherwise: Joi.string().trim().valid(...TAX_CODES).allow(null)
+  }).optional(),
+  priceIncludesTax: Joi.boolean().allow(null).optional(),
+  itemType: Joi.string().valid('BIEN', 'SERVICIO').allow(null).optional(),
   ProDescuento: Joi.number().precision(2).allow(null, ''),
   ProUniDisponibles: Joi.number().integer().allow(null, ''),
   ProDescription: Joi.string().allow(null, '').optional(),

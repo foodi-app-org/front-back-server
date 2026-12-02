@@ -8,6 +8,19 @@ import { ProductCategory } from '../../domain/entities/category_products.entity'
 import { CategoryProductRepository, CategoryProductsPage } from '../../domain/repositories/category_products.repository'
 import type { PaginationOptions } from '../../../../shared/infrastructure/persistence/generic-service/pagination/types'
 
+/**
+ * Maps a row to the entity through get(): the model's public class fields shadow
+ * the Sequelize attributes (sequelize warns about it), so `row.pState`,
+ * `row.createdAt`… are always undefined and must never be read directly.
+ */
+const toEntity = (row: SequelizeCategoryProductModel): ProductCategory => {
+  const values = row.get()
+  return new ProductCategory({ ...values, pState: values.pState ?? 0 })
+}
+
+/** Archived categories (pState = -1) are "deleted": hidden unless explicitly requested. */
+const NOT_ARCHIVED = { [Op.or]: { [Op.ne]: -1, [Op.is]: null } }
+
 /** Tenant-scoped repository. No changes to the existing non-paginated queries. */
 export class SequelizeCategoryProductRepository implements CategoryProductRepository {
   private readonly tenant: string
@@ -26,13 +39,7 @@ export class SequelizeCategoryProductRepository implements CategoryProductReposi
         pName: data.pName,
         ProDescription: data.ProDescription
       })
-      return new ProductCategory({
-        ...created.get(),
-        pName: created.pName,
-        ProDescription: created.ProDescription,
-        carProId: created.carProId,
-        pState: created.pState ?? 0
-      })
+      return toEntity(created)
     } catch (e) {
       if (e instanceof UniqueConstraintError) {
         throw new Error(`Duplicate entry: ${e.errors?.[0]?.message ?? 'Unique constraint violated'}`)
@@ -44,11 +51,8 @@ export class SequelizeCategoryProductRepository implements CategoryProductReposi
 
   async getAll(): Promise<ProductCategory[]> {
     try {
-      const categories = await models.CategoryProduct.schema(this.tenant).findAll()
-      return categories.map(category => new ProductCategory({
-        ...category.get(), createdAt: category.createdAt,
-        updatedAt: category.updatedAt, pState: category.pState ?? 0
-      }))
+      const categories = await models.CategoryProduct.schema(this.tenant).findAll({ where: { pState: NOT_ARCHIVED } })
+      return categories.map(category => toEntity(category))
     } catch (e) {
       console.error('Error in SequelizeCategoryProductRepository.getAll:', e)
       throw new Error('Error al obtener las categorías')
@@ -70,8 +74,9 @@ export class SequelizeCategoryProductRepository implements CategoryProductReposi
     const search = filters.search?.trim().replace(/\s+/g, ' ')
     const where: Record<string, unknown> = {}
     if (search) where.search = search
-    // Status 0 must be accepted (inactive). Undefined = all states.
+    // Status 0 must be accepted (inactive). Undefined = every state except archived.
     if (filters.pState !== undefined && filters.pState !== null) where.pState = filters.pState
+    else where.pState = NOT_ARCHIVED
 
     const result = await this.genericService.getAll({
       idStore,
@@ -90,10 +95,7 @@ export class SequelizeCategoryProductRepository implements CategoryProductReposi
     return {
       success: result.success,
       message: result.message,
-      data: result.data.map(category => new ProductCategory({
-        ...category.get(),
-        pState: category.pState ?? 0
-      })),
+      data: result.data.map(category => toEntity(category)),
       pagination: result.pagination,
       ...('nextCursor' in result ? { nextCursor: result.nextCursor } : {})
     }
@@ -102,23 +104,45 @@ export class SequelizeCategoryProductRepository implements CategoryProductReposi
   async findById(carProId: string): Promise<ProductCategory | null> {
     try {
       const category = await models.CategoryProduct.schema(this.tenant).findOne({ where: { carProId } })
-      return category ? new ProductCategory({
-        ...category.get(), createdAt: category.createdAt,
-        updatedAt: category.updatedAt, pState: category.pState ?? 0
-      }) : null
+      return category ? toEntity(category) : null
     } catch (e) {
       console.error('Error in SequelizeCategoryProductRepository.findById:', e)
       throw new Error('Error al obtener la categoría por id')
     }
   }
 
+  async update(carProId: string, data: { pName: string, ProDescription: string, taxCode?: string | null, eaId?: string | null }): Promise<boolean> {
+    try {
+      // R5.01/R5.02: taxCode/eaId solo si vienen (undefined = no se tocan).
+      const fiscal = Object.fromEntries(Object.entries({ taxCode: data.taxCode, eaId: data.eaId }).filter(([, value]) => value !== undefined))
+      const [affected] = await models.CategoryProduct.schema(this.tenant).update(
+        { pName: data.pName, ProDescription: data.ProDescription, ...fiscal, updatedAt: new Date() },
+        { where: { carProId } }
+      )
+      return affected > 0
+    } catch (e) {
+      console.error('Error in SequelizeCategoryProductRepository.update:', e)
+      throw new Error('Error al actualizar la categoría')
+    }
+  }
+
+  async setState(carProId: string, pState: number): Promise<boolean> {
+    try {
+      const [affected] = await models.CategoryProduct.schema(this.tenant).update(
+        { pState, updatedAt: new Date() },
+        { where: { carProId } }
+      )
+      return affected > 0
+    } catch (e) {
+      console.error('Error in SequelizeCategoryProductRepository.setState:', e)
+      throw new Error('Error al actualizar el estado de la categoría')
+    }
+  }
+
   async getByName(name: string): Promise<ProductCategory | null> {
     try {
       const category = await models.CategoryProduct.schema(this.tenant).findOne({ where: { pName: name } })
-      return category ? new ProductCategory({
-        ...category.get(), createdAt: category.createdAt,
-        updatedAt: category.updatedAt, pState: category.pState ?? 0
-      }) : null
+      return category ? toEntity(category) : null
     } catch (e) {
       console.error('Error in SequelizeCategoryProductRepository.getByName:', e)
       throw new Error('Error al obtener la categoría por nombre')
@@ -140,6 +164,7 @@ export class SequelizeCategoryProductRepository implements CategoryProductReposi
       if (desc?.length) whereSearch = { ...whereSearch, ProDescuento: { [Op.in]: desc } }
       if (categories?.length) whereSearch = { ...whereSearch, caId: { [Op.in]: categories } }
       if (idStore) whereSearch = { ...whereSearch, idStore }
+      whereSearch = { ...whereSearch, pState: NOT_ARCHIVED }
       const { count, rows } = await models.CategoryProduct.schema(this.tenant).findAndCountAll({
         where: { [Op.and]: [whereSearch] },
         limit: max ?? 400, offset: min ?? 0, order: [['createdAt', 'ASC']]
@@ -155,10 +180,7 @@ export class SequelizeCategoryProductRepository implements CategoryProductReposi
       return {
         totalCount: count,
         catProductsWithProduct: rows.map(category => Object.assign(
-          new ProductCategory({
-            ...category.get(), createdAt: category.createdAt,
-            updatedAt: category.updatedAt, pState: category.pState ?? 0
-          }),
+          toEntity(category),
           { totalCount: countByCategory.get(String(category.get('carProId'))) ?? 0 }
         ))
       }

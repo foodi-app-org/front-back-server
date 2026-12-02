@@ -91,6 +91,8 @@ const command = (input: RegisterSaleCommand['input'], totalProductsPrice: number
 const line = (pId: string, cantProducts: number, extra: Record<string, unknown> = {}) =>
   ({ pId, cantProducts, refCodePid: `ref-${pId}`, dataExtra: [], dataOptional: [], ...extra })
 const actor = { userId: 'cashier-1' }
+/** D-12: dueño u orders.approve (cortesías y descuentos por encima del umbral). */
+const approver = { userId: 'admin-1', canApproveDiscount: true }
 
 describe('RegisterSaleUseCase', () => {
   it('bloquea los productos ordenados y sin repetir antes de cualquier otra lectura o escritura', async () => {
@@ -113,13 +115,15 @@ describe('RegisterSaleUseCase', () => {
     const result = await useCase.execute(command([line('prod-a', 2)], 15000), actor)
     expect(result.success).toBe(false)
     expect(result.message).toMatch(/monetary mismatch \(expected 20000\.00, received 15000\)/)
+    // H7: definitivo y tipado para que el POS refresque catálogo/impuestos (nunca "verifica el pago").
+    expect(result.errors).toEqual([expect.objectContaining({ type: 'pricing.mismatch' })])
     expect(isCommitted()).toBe(false)
     expect(deps.publishSale).not.toHaveBeenCalled()
   })
 
   it('una línea gratis se registra a precio cero', async () => {
     const { useCase, lines } = harness()
-    const result = await useCase.execute(command([line('prod-a', 1), line('prod-b', 1, { free: true })], 10000), actor)
+    const result = await useCase.execute(command([line('prod-a', 1), line('prod-b', 1, { free: true })], 10000), approver)
     expect(result.success).toBe(true)
     expect(lines[1]).toMatchObject({ priceProduct: 0, free: true })
   })
@@ -133,9 +137,30 @@ describe('RegisterSaleUseCase', () => {
     })
     const result = await useCase.execute(command([line('prod-a', 5)], 50000), actor)
     expect(result).toMatchObject({ success: false, message: 'Solo hay 2 unidades disponibles de este producto.' })
-    expect(result.errors?.[0]).toMatchObject({ type: 'stock.insufficient', context: { value: 5, limit: 2 } })
+    // Sin nombre en el catálogo: mensaje genérico, pero la unidad sigue identificada.
+    expect(result.errors?.[0]).toMatchObject({ type: 'stock.insufficient', context: { value: 5, limit: 2, pId: 'prod-a', unitType: 'PRODUCT', name: null } })
     expect(isCommitted()).toBe(false)
     expect(deps.publishSale).not.toHaveBeenCalled()
+  })
+
+  it('sin stock de un producto o adicional: el error nombra la unidad real y su tipo', async () => {
+    const base = harness().deps.catalog
+    const named = (stock: RegisterSaleDeps['stock']) => harness({
+      catalog: {
+        ...base,
+        getProduct: async pId => ({ unitPrice: PRICES[pId], name: 'Combo Familiar' }),
+        getExtras: async () => [{ exPid: 'ex-1', extraName: 'Queso extra', extraPrice: 0, quantity: 1 }]
+      },
+      stock
+    }).useCase.execute(command([line('prod-a', 5)], 50000), actor)
+
+    const product = await named({ decrementProduct: async pId => { throw new InsufficientStockError(pId, 5, 2, { reserved: 3, onHand: 5 }) }, decrementExtra: async () => undefined })
+    expect(product).toMatchObject({ success: false, message: 'Solo hay 2 unidades disponibles de Combo Familiar. Otras 3 están comprometidas en pedidos activos.' })
+    expect(product.errors?.[0]).toMatchObject({ context: { pId: 'prod-a', unitType: 'PRODUCT', name: 'Combo Familiar', reserved: 3, onHand: 5 } })
+
+    const extra = await named({ decrementProduct: async () => undefined, decrementExtra: async exPid => { throw new InsufficientStockError(exPid, 1, 0) } })
+    expect(extra).toMatchObject({ success: false, message: 'Queso extra no tiene unidades disponibles.' })
+    expect(extra.errors?.[0]).toMatchObject({ context: { pId: 'ex-1', unitType: 'EXTRA', name: 'Queso extra', value: 1, limit: 0 } })
   })
 
   it('publica el evento una sola vez y solo después del commit', async () => {
@@ -195,6 +220,91 @@ describe('RegisterSaleUseCase', () => {
     expect(result).toMatchObject({ success: true, message: 'Sale already registered', data: original })
     expect(payment.prepare).not.toHaveBeenCalled()
     expect(calls).toEqual([])
+  })
+})
+
+describe('RegisterSaleUseCase · D-12 cortesías y descuentos (RT-06-02)', () => {
+  const forbidden = expect.objectContaining({ type: 'SALE_DISCOUNT_FORBIDDEN', path: ['input'] })
+  const percent = (value: number) => ({ discount: { type: 'PERCENT', value } })
+  const amount = (value: number) => ({ discount: { type: 'AMOUNT', value } })
+
+  it('cajero (solo orders.create) con 5 % pasa y queda registrado quién lo aplicó', async () => {
+    const { useCase } = harness()
+    const result = await useCase.execute(command([line('prod-a', 1)], 9500, percent(5)), actor)
+    expect(result.success).toBe(true)
+    expect(result.data).toMatchObject({ netTotal: 9500, discountAmount: 500, discountAppliedBy: 'cashier-1' })
+  })
+
+  it('cajero con 15 % o con cortesía → SALE_DISCOUNT_FORBIDDEN antes de abrir la transacción', async () => {
+    const { useCase, calls } = harness()
+    const over = await useCase.execute(command([line('prod-a', 1)], 8500, percent(15)), actor)
+    const free = await useCase.execute(command([line('prod-a', 1), line('prod-b', 1, { free: true })], 10000), actor)
+    for (const result of [over, free]) {
+      expect(result.success).toBe(false)
+      expect(result.errors).toEqual([forbidden])
+    }
+    expect(calls).not.toContain('tx:begin')
+  })
+
+  it('administrador (orders.approve) con cortesía y 100 % pasa; sin descuento discountAppliedBy queda en null', async () => {
+    // One harness per sale: its in-memory cart keeps every line it created.
+    const free = await harness().useCase.execute(command([line('prod-a', 1), line('prod-b', 1, { free: true })], 10000), approver)
+    expect(free.data).toMatchObject({ netTotal: 10000, discountAppliedBy: 'admin-1' })
+    const all = await harness().useCase.execute(command([line('prod-a', 1)], 0, percent(100)), approver)
+    expect(all.data).toMatchObject({ netTotal: 0, discountAppliedBy: 'admin-1' })
+    const plain = await harness().useCase.execute(command([line('prod-a', 1)], 10000), actor)
+    expect(plain.data).toMatchObject({ discountAppliedBy: null })
+  })
+
+  it('el umbral configurado en la tienda cambia el resultado', async () => {
+    const at20 = harness({ maxDiscountPercent: async () => 20 })
+    expect((await at20.useCase.execute(command([line('prod-a', 1)], 8500, percent(15)), actor)).success).toBe(true)
+    const at0 = harness({ maxDiscountPercent: async () => 0 })
+    expect((await at0.useCase.execute(command([line('prod-a', 1)], 9500, percent(5)), actor)).errors).toEqual([forbidden])
+  })
+
+  it('AMOUNT se compara como % exacto del elegible: 1.250 de 10.000 con tope 12,5 % pasa; 1.250,01 se revierte', async () => {
+    const ok = harness({ maxDiscountPercent: async () => 12.5 })
+    expect((await ok.useCase.execute(command([line('prod-a', 1)], 8750, amount(1250)), actor)).data).toMatchObject({ discountAmount: 1250, netTotal: 8750 })
+    const over = harness({ maxDiscountPercent: async () => 12.5 })
+    const result = await over.useCase.execute(command([line('prod-a', 1)], 8749.99, amount(1250.01)), actor)
+    expect(result.errors).toEqual([forbidden])
+    expect(over.calls).not.toContain('order:create')
+    expect(over.isCommitted()).toBe(false)
+  })
+
+  it('R2: el pendiente con cortesía registra a quien la guardó, no a quien cobra', async () => {
+    const complete = jest.fn(async () => ({ discountSavedBy: 'waiter-1' }))
+    const result = await harness({ pendingSales: { complete } }).useCase.execute(
+      command([line('prod-a', 1), line('prod-b', 1, { free: true })], 10000, { pendingSaleId: 'pending-1' } as never), approver)
+    expect(result.data).toMatchObject({ discountAppliedBy: 'waiter-1', netTotal: 10000 })
+    const direct = await harness().useCase.execute(command([line('prod-a', 1), line('prod-b', 1, { free: true })], 10000), approver)
+    expect(direct.data).toMatchObject({ discountAppliedBy: 'admin-1' })
+  })
+
+  it('R1: el rechazo dice qué tiene la venta y qué hacer', async () => {
+    const result = await harness().useCase.execute(command([line('prod-a', 1)], 8500, percent(15)), actor)
+    expect(result.message).toBe('La venta no se registró: Esta venta tiene un descuento mayor al 10 % permitido. Quítalo o pide a un usuario con permiso para aprobar descuentos que la registre')
+  })
+
+  it('pedido pendiente: el cajero con 15 % no lo cobra ni lo completa', async () => {
+    const complete = jest.fn(async () => undefined)
+    const { useCase, calls } = harness({ pendingSales: { complete } })
+    const result = await useCase.execute(command([line('prod-a', 1)], 8500, { ...percent(15), pendingSaleId: 'pending-1' } as never), actor)
+    expect(result.errors).toEqual([forbidden])
+    expect(complete).not.toHaveBeenCalled()
+    expect(calls).not.toContain('tx:begin')
+  })
+
+  it('mesa: la cuenta no admite cortesías ni descuentos ni siquiera con orders.approve', async () => {
+    const settle = jest.fn(async () => ({ version: 2 }))
+    const { useCase } = harness({ tableSessions: { consume: async () => undefined, settle } })
+    const tab = { tableId: 'table-1', tableSessionId: 'session-1' }
+    expect((await useCase.execute(command([line('prod-a', 1)], 8500, { ...tab, ...percent(15) }), actor)).errors)
+      .toEqual([expect.objectContaining({ type: 'table.session.discount' })])
+    expect((await useCase.execute(command([line('prod-a', 1, { free: true })], 0, tab), approver)).errors)
+      .toEqual([expect.objectContaining({ type: 'table.session.free_line' })])
+    expect(settle).not.toHaveBeenCalled()
   })
 })
 
@@ -297,5 +407,184 @@ describe('RegisterSaleUseCase · cobro de una cuenta de mesa (fase 2)', () => {
     const { useCase, deps } = harness({ tableSessions: { consume: async () => undefined, settle: async () => ({ version: 3, events }) } })
     await useCase.execute(command([line('prod-a', 1)], 10000, { tableId: 'table-1', tableSessionId: 'session-1' }), actor)
     expect(deps.publishTableSale).toHaveBeenCalledWith(expect.objectContaining({ sessionEvents: events }))
+  })
+})
+
+describe('RegisterSaleUseCase — impuestos (TAX-2.3)', () => {
+  const profile = { taxEnabled: true, activity: null, regime: null, defaultTaxCode: 'IVA_19', pricesIncludeTax: true, deliveryTaxable: true } as never
+  const taxes = (resolve: () => unknown) => ({
+    loadProfile: jest.fn(async () => profile),
+    resolveLineTax: jest.fn(resolve) as never,
+    recordLineTaxes: jest.fn(async () => undefined),
+    recordSaleTaxLines: jest.fn(async () => undefined)
+  })
+
+  it('todas las líneas sin impuesto → cabecera sin campos fiscales y sin escrituras fiscales', async () => {
+    const t = taxes(() => null)
+    const { useCase } = harness({ taxes: t })
+    const result = await useCase.execute(command([line('prod-a', 1)], 10000), actor)
+    expect(result.success).toBe(true)
+    expect(result.data).not.toHaveProperty('taxEngineVersion')
+    expect(t.loadProfile).toHaveBeenCalledTimes(1)
+    expect(t.recordLineTaxes).not.toHaveBeenCalled()
+    expect(t.recordSaleTaxLines).not.toHaveBeenCalled()
+  })
+
+  it('C1: el perfil fiscal se carga en el mismo instante con que se resuelven las líneas', async () => {
+    const t = taxes(() => null)
+    const { useCase } = harness({ taxes: t })
+    await useCase.execute(command([line('prod-a', 1)], 10000), actor)
+    const at = (t.loadProfile.mock.calls[0] as unknown[])[0]
+    expect(at).toBeInstanceOf(Date)
+    expect((t.resolveLineTax as unknown as jest.Mock).mock.calls[0][0].at).toBe(at)
+  })
+
+  it('R5.09: con taxEnabled, la línea sin categoría (ni default) se registra NO_GRAVADO y suma a taxBase', async () => {
+    const ng = { code: 'NO_GRAVADO', kind: 'PERCENT', rate: 0, included: true, deductible: false }
+    const t = taxes(((input: { product: { taxCode: string | null } }) => input.product.taxCode === 'NO_GRAVADO' ? ng : null) as never)
+    const base = harness({ taxes: t })
+    const created: Record<string, unknown>[] = []
+    const { useCase } = harness({
+      taxes: t,
+      catalog: { ...base.deps.catalog, readSoldRows: async (...args) => (await base.deps.catalog.readSoldRows(...args)).map(row => ({ ...row, tax: ng })) as never },
+      orders: {
+        findByReference: async () => null as never,
+        create: async sale => { created.push(sale as Record<string, unknown>); return { success: true, data: { ...sale, stPId: 'sale-1' } as never } }
+      }
+    })
+    ;(useCase as unknown as { deps: { cart: unknown } }).deps.cart = base.deps.cart
+    const result = await useCase.execute(command([line('prod-a', 1)], 10000), actor)
+    expect(result.success).toBe(true)
+    expect(t.resolveLineTax).toHaveBeenLastCalledWith(expect.objectContaining({ product: expect.objectContaining({ taxCode: 'NO_GRAVADO' }) }))
+    expect(created[0]).toMatchObject({ taxIncludedTotal: '0.00' })
+    expect((t.recordSaleTaxLines.mock.calls[0] as unknown as [{ rows: unknown[] }])[0].rows)
+      .toEqual([expect.objectContaining({ code: 'NO_GRAVADO', base: 10000, tax: 0, lines: 1 })])
+    // Disabled store (resolveLineTax → null): no NO_GRAVADO fallback; the sale is exactly as before.
+    const off = { ...taxes(() => null), loadProfile: jest.fn(async () => ({ ...(profile as object), taxEnabled: false }) as never) }
+    const offResult = await harness({ taxes: off }).useCase.execute(command([line('prod-a', 1)], 10000), actor)
+    expect(offResult.data).not.toHaveProperty('taxEngineVersion')
+    expect(off.resolveLineTax).toHaveBeenCalledTimes(1)
+  })
+
+  it('una categoría sin tasa vigente rechaza la venta de forma definitiva (no "verifica el pago")', async () => {
+    const t = taxes(() => { const e = new Error('Sin tasa vigente para IVA_19'); e.name = 'TaxResolutionError'; throw e })
+    const { useCase, isCommitted } = harness({ taxes: t })
+    const result = await useCase.execute(command([line('prod-a', 1)], 10000), actor)
+    expect(result).toMatchObject({ success: false, message: 'La venta no se registró: Sin tasa vigente para IVA_19' })
+    expect(result.errors?.[0]).toMatchObject({ type: 'tax.resolution' })
+    expect(isCommitted()).toBe(false)
+  })
+
+  it('la cabecera persistida debe repetir el snapshot fiscal exacto', async () => {
+    const t = taxes(() => ({ code: 'IVA_19', kind: 'PERCENT', rate: 19, included: true, deductible: true }))
+    const base = harness({ taxes: t })
+    const { useCase, isCommitted } = harness({
+      taxes: t,
+      catalog: {
+        ...base.deps.catalog,
+        // The sold rows echo the tax snapshot so the pre-commit verification passes.
+        readSoldRows: async (...args) => (await base.deps.catalog.readSoldRows(...args)).map(row => ({ ...row, tax: { code: 'IVA_19', kind: 'PERCENT', rate: 19, included: true } })) as never
+      },
+      orders: {
+        findByReference: async () => null as never,
+        create: async sale => ({ success: true, data: { ...sale, stPId: 'sale-1', taxIncludedTotal: 0 } as never })
+      }
+    })
+    // Base harness lines are recorded by `base`; reuse them through its readSoldRows.
+    ;(useCase as unknown as { deps: { cart: unknown } }).deps.cart = base.deps.cart
+    const result = await useCase.execute(command([line('prod-a', 1)], 10000), actor)
+    expect(result.success).toBe(false)
+    expect(result.message).toMatch(/taxIncludedTotal/)
+    expect(isCommitted()).toBe(false)
+    expect(t.recordSaleTaxLines).not.toHaveBeenCalled()
+  })
+
+  describe('H5: domicilio propio gravado', () => {
+    const inc = { code: 'INC_8', kind: 'PERCENT', rate: 8, included: true, deductible: false }
+    const run = async (opts: { deliveryTaxable?: boolean, own?: boolean, echoDelivery?: boolean } = {}) => {
+      const pricingModule = require('../sale-pricing') as typeof import('../sale-pricing')
+      const real = pricingModule.calculateSalePricing
+      const spy = jest.spyOn(pricingModule, 'calculateSalePricing').mockImplementation((rows, request) => {
+        const out = real(rows, request)
+        // Liquidación clasificada con 5.000 de domicilio: propio (DELIVERY_REVENUE) o de terceros.
+        const settlement = { ...out.totals.settlement, classification: 'CLASSIFIED', posCharge: '5000.00',
+          deliveryRevenue: opts.own === false ? '0.00' : '5000.00', thirdPartyPayable: opts.own === false ? '5000.00' : '0.00' }
+        return { ...out, totals: { ...out.totals, settlement } } as never
+      })
+      try {
+        const t = { ...taxes(() => inc), loadProfile: jest.fn(async () => ({ ...(profile as object), defaultTaxCode: 'INC_8', pricesIncludeTax: false, deliveryTaxable: opts.deliveryTaxable ?? true }) as never) }
+        const created: Record<string, unknown>[] = []
+        const base = harness({ taxes: t })
+        const { useCase } = harness({
+          taxes: t,
+          catalog: { ...base.deps.catalog, readSoldRows: async (...args) => (await base.deps.catalog.readSoldRows(...args)).map(row => ({ ...row, tax: inc })) as never },
+          orders: {
+            findByReference: async () => null as never,
+            create: async sale => {
+              created.push(sale as Record<string, unknown>)
+              const echo = opts.echoDelivery === false ? { ...sale, taxDeliveryTotal: null, taxDeliveryCode: null } : sale
+              return { success: true, data: { ...echo, stPId: 'sale-1' } as never }
+            }
+          }
+        })
+        ;(useCase as unknown as { deps: { cart: unknown } }).deps.cart = base.deps.cart
+        const result = await useCase.execute(command([line('prod-a', 1)], 10000), actor)
+        return { result, header: created[0], rows: (t.recordSaleTaxLines.mock.calls[0] as unknown as [{ rows: unknown[] }] | undefined)?.[0]?.rows }
+      } finally {
+        spy.mockRestore()
+      }
+    }
+
+    it('5.000 con INC_8 → cabecera taxDeliveryTotal 370,37 (taxIncludedTotal solo mercancía) y fila INC_8 fusionada', async () => {
+      const { result, header, rows } = await run()
+      expect(result.success).toBe(true)
+      expect(header).toMatchObject({ taxIncludedTotal: '740.74', taxDeliveryTotal: '370.37', taxDeliveryCode: 'INC_8' })
+      expect(rows).toEqual([expect.objectContaining({ code: 'INC_8', rate: 8, base: 13888.89, tax: 1111.11, lines: 1 })])
+    })
+
+    it('deliveryTaxable=false o domicilio de terceros → como hoy (sin impuesto en el domicilio)', async () => {
+      for (const opts of [{ deliveryTaxable: false }, { own: false }]) {
+        const { result, header, rows } = await run(opts)
+        expect(result.success).toBe(true)
+        expect(header).not.toHaveProperty('taxDeliveryTotal')
+        expect(rows).toEqual([expect.objectContaining({ code: 'INC_8', tax: 740.74 })])
+      }
+    })
+
+    it('guard: la cabecera persistida sin taxDeliveryTotal se rechaza', async () => {
+      const { result, rows } = await run({ echoDelivery: false })
+      expect(result.success).toBe(false)
+      expect(result.message).toMatch(/taxDeliveryTotal/)
+      expect(rows).toBeUndefined()
+    })
+  })
+
+  it('H4: línea gravada sin taxSummary del motor (< 16) rechaza la venta de forma definitiva, sin cabecera v1 vacía', async () => {
+    const pricingModule = require('../sale-pricing') as typeof import('../sale-pricing')
+    const real = pricingModule.calculateSalePricing
+    const spy = jest.spyOn(pricingModule, 'calculateSalePricing').mockImplementation((rows, request) => {
+      const out = real(rows, request)
+      return { ...out, totals: { ...out.totals, taxSummary: undefined } } as never
+    })
+    try {
+      const t = taxes(() => ({ code: 'IVA_19', kind: 'PERCENT', rate: 19, included: true, deductible: true }))
+      const { useCase, isCommitted } = harness({ taxes: t })
+      const result = await useCase.execute(command([line('prod-a', 1)], 10000), actor)
+      expect(result.success).toBe(false)
+      expect(result.message).toMatch(/taxSummary/)
+      expect(isCommitted()).toBe(false)
+      expect(t.recordLineTaxes).not.toHaveBeenCalled()
+      expect(t.recordSaleTaxLines).not.toHaveBeenCalled()
+    } finally {
+      spy.mockRestore()
+    }
+  })
+})
+
+describe('parseMaxDiscountPercent (D-12)', () => {
+  const { parseMaxDiscountPercent } = jest.requireActual('../sale-pricing-policy') as typeof import('../sale-pricing-policy')
+  it('ausente o inválido → 10; trunca a 2 decimales sin ruido binario', () => {
+    expect([undefined, null, '', 'x', -1, 101, Number.NaN].map(parseMaxDiscountPercent)).toEqual([10, 10, 10, 10, 10, 10, 10])
+    expect([0, 15, '12.5', 0.29, 12.345].map(parseMaxDiscountPercent)).toEqual([0, 15, 12.5, 0.29, 12.34])
   })
 })

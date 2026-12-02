@@ -2,6 +2,7 @@ import { Router } from 'express'
 
 import { bodyEmail, clientIp, rateLimit } from '../../../../../shared/infrastructure/security/rate-limiter'
 import { AuthController } from '../controllers/auth.controller'
+import { LOGIN_EMAIL_LIMIT } from '../../../infrastructure/services/access-locks'
 
 const router = Router()
 const authController = new AuthController()
@@ -9,9 +10,17 @@ const authController = new AuthController()
 const MINUTE = 60_000
 
 /** Brute force / abuse limits per IP and per email (in-memory, per instance). */
+/**
+ * Google sign-in has its own per-IP bucket: failed passwords never block it
+ * (decided: Google is a different factor and must stay available).
+ */
+const googleLimits = rateLimit([
+  { name: 'google:ip', limit: 30, windowMs: 15 * MINUTE, key: clientIp }
+])
+
 const loginLimits = rateLimit([
   { name: 'login:ip', limit: 20, windowMs: 15 * MINUTE, key: clientIp },
-  { name: 'login:email', limit: 8, windowMs: 15 * MINUTE, key: bodyEmail }
+  { ...LOGIN_EMAIL_LIMIT, key: bodyEmail }
 ])
 
 const forgotLimits = rateLimit([
@@ -23,15 +32,31 @@ const resetLimits = rateLimit([
   { name: 'reset:ip', limit: 20, windowMs: 60 * MINUTE, key: clientIp }
 ])
 
+/**
+ * Per IP only: the per-account, per-number and daily caps live in the use
+ * case (RECOVERY_SEND_LIMITS) and count only requests that send a code, so a
+ * mistyped number does not lock the person out.
+ */
+const recoveryStartLimits = rateLimit([
+  { name: 'recovery-start-ip', limit: 20, windowMs: 60 * MINUTE, key: clientIp }
+])
+
+const recoveryVerifyLimits = rateLimit([
+  { name: 'recovery-verify:ip', limit: 30, windowMs: 60 * MINUTE, key: clientIp }
+])
+
 const registerLimits = rateLimit([
   { name: 'register:ip', limit: 10, windowMs: 60 * MINUTE, key: clientIp }
 ])
 
 router.post('/', (req, res) => authController.login(req, res))
-router.post('/google', loginLimits, (req, res) => authController.loginWithGoogle(req, res))
+router.post('/google', googleLimits, (req, res) => authController.loginWithGoogle(req, res))
 router.post('/dev', (req, res) => authController.loginDev(req, res))
 router.post('/password', loginLimits, (req, res) => authController.loginWithPassword(req, res))
 router.post('/password/forgot', forgotLimits, (req, res) => authController.forgotPassword(req, res))
+router.get('/password/recovery-options', (req, res) => authController.passwordRecoveryOptions(req, res))
+router.post('/password/whatsapp/start', recoveryStartLimits, (req, res) => authController.startWhatsappRecovery(req, res))
+router.post('/password/whatsapp/verify', recoveryVerifyLimits, (req, res) => authController.verifyWhatsappRecovery(req, res))
 router.post('/password/reset/check', resetLimits, (req, res) => authController.checkResetToken(req, res))
 router.post('/password/reset', resetLimits, (req, res) => authController.resetPassword(req, res))
 router.post('/register', registerLimits, (req, res) => authController.register(req, res))

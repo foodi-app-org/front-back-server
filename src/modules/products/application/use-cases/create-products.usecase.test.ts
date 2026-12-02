@@ -14,7 +14,6 @@ describe('CreateProductTypeUseCase - unicidad de barcode por tienda', () => {
     findById: jest.fn(),
     getAllByCategoryId: jest.fn(),
     update: jest.fn(),
-    updateImage: jest.fn(),
     findByProductAndStore: jest.fn(),
     createAvailableProduct: jest.fn(),
     getAvailableProductsByProduct: jest.fn(),
@@ -65,6 +64,22 @@ describe('CreateProductTypeUseCase - unicidad de barcode por tienda', () => {
       await useCase.execute({ pName: 'Agua', idStore: 'storeA', carProId: 'c1' } as any)
 
       expect(productRepo.create).toHaveBeenCalledWith(expect.objectContaining({ pCode: 'BEB-000002' }))
+    })
+
+    it('ProImage: solo vacío o el placeholder; cualquier otro valor se reemplaza por el placeholder', async () => {
+      for (const [sent, stored] of [
+        ['../../etc/passwd', '/images/placeholder-image.webp'],
+        ['img-product-otro-1.webp', '/images/placeholder-image.webp'],
+        ['/images/placeholder-image.webp', '/images/placeholder-image.webp']
+      ]) {
+        productRepo.create.mockClear()
+        await useCase.execute({ pName: 'X', idStore: 'storeA', carProId: 'c1', ProImage: sent } as any)
+        expect(productRepo.create).toHaveBeenCalledWith(expect.objectContaining({ ProImage: stored }))
+      }
+
+      productRepo.create.mockClear()
+      await useCase.execute({ pName: 'X', idStore: 'storeA', carProId: 'c1', ProImage: '' } as any)
+      expect(productRepo.create.mock.calls[0][0].ProImage || '').toBe('')
     })
 
     it('respeta el SKU manual (en mayúsculas) si no existe', async () => {

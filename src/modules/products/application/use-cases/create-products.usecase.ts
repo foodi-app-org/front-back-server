@@ -1,4 +1,6 @@
 
+import { PRODUCT_PLACEHOLDER_IMAGE } from '../../../catalog_images/domain/catalog-image'
+import { diffProductTax } from '../../domain/services/product-tax-audit'
 import { CategoryProductRepository } from '../../../category_products/domain/repositories/category_products.repository'
 import { IProduct, Product } from '../../domain/entities/products.entity'
 import { DUPLICATE_BARCODE_MESSAGE, DuplicateBarcodeError } from '../../domain/errors/duplicate-barcode.error'
@@ -38,7 +40,8 @@ export class CreateProductTypeUseCase {
    * @returns The created or updated product.
    */
   async execute(
-    input: CreateProductDTO
+    input: CreateProductDTO,
+    audit: { actorId?: string | null, source?: 'CREATE' | 'BULK' } = {}
   ): Promise<ResponseOrderStatusType | null> {
     try {
       const newProduct = new Product(input)
@@ -117,6 +120,9 @@ export class CreateProductTypeUseCase {
             ...newProduct,
             carProId: category?.carProId
           }
+      // The image is managed by the gallery (catalog_images): a new product only
+      // accepts no image or the placeholder, never an arbitrary file/URL.
+      if (productToCreate.ProImage) productToCreate.ProImage = PRODUCT_PLACEHOLDER_IMAGE
 
       // 6. SKU (pCode): manual si llega (único en la tienda) o generado {CAT}-{NNNNNN}.
       const manualSku = normalizeSku(input.pCode)
@@ -140,7 +146,11 @@ export class CreateProductTypeUseCase {
       }
 
       // 7. Persist the product.
-      const created = await this.productRepository.create(productToCreate)
+      // R2.07: la fiscalidad explícita del producto nuevo queda auditada en la misma transacción.
+      const taxChanges = diffProductTax(null, productToCreate)
+      const created = taxChanges.length
+        ? await this.productRepository.create(productToCreate, { changes: taxChanges, actorId: audit.actorId ?? null, source: audit.source ?? 'CREATE' })
+        : await this.productRepository.create(productToCreate)
 
       if (!created) {
         return {

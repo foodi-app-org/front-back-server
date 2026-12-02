@@ -1,6 +1,7 @@
 import type { TransactionPort } from '../../cash_management/domain/repositories/cash.repository'
 import { removeTenantPrefix } from '@shared/utils/tenant.utils'
-import { CONCEPTS, DEFAULT_ACCOUNTS, DEFAULT_MAPPINGS, normalSide } from '../domain/chart'
+import { BASE_CONCEPTS, DEFAULT_ACCOUNTS, DEFAULT_MAPPINGS, VALUATION_CONCEPTS, normalSide } from '../domain/chart'
+import { AccountingError } from '../domain/journal'
 
 export type Dialect = 'sqlite' | 'postgres'
 
@@ -57,9 +58,16 @@ export function accountingDDL (d: Dialect, schema: string, t: (name: string) => 
       ${amount('debitMinor')}, ${amount('creditMinor')},
       "memo" VARCHAR(1000),
       "sessionId" VARCHAR(36), "registerId" VARCHAR(36), "paymentId" VARCHAR(36),
-      "movementId" VARCHAR(36), "saleId" VARCHAR(36),
+      "movementId" VARCHAR(36), "saleId" VARCHAR(36), "thirdPartyId" VARCHAR(36),
       CHECK (("debitMinor" > 0 AND "creditMinor" = 0) OR ("creditMinor" > 0 AND "debitMinor" = 0)),
       UNIQUE ("entryId","lineNo"))`,
+    // R7.10: bitácora de cambios de mapeo (anterior, nuevo, actor, motivo). También delimita las cuentas
+    // que tuvo cada concepto: los saldos por concepto suman la cuenta vigente y las anteriores.
+    `CREATE TABLE IF NOT EXISTS ${t('accounting_mapping_changes')} (
+      "id" VARCHAR(36) PRIMARY KEY NOT NULL, "idStore" VARCHAR(36) NOT NULL, "concept" VARCHAR(40) NOT NULL,
+      "previousAccountId" VARCHAR(36) REFERENCES ${accounts}("id") ON DELETE RESTRICT,
+      "nextAccountId" VARCHAR(36) NOT NULL REFERENCES ${accounts}("id") ON DELETE RESTRICT,
+      "actorId" VARCHAR(100) NOT NULL, "reason" VARCHAR(500) NOT NULL, "createdAt" ${date} NOT NULL)`,
     `CREATE INDEX IF NOT EXISTS ${idx('journal_entries_date')} ON ${entries}("idStore","accountingDate","number")`,
     `CREATE INDEX IF NOT EXISTS ${idx('journal_lines_account')} ON ${lines}("accountId","entryId")`,
     `CREATE INDEX IF NOT EXISTS ${idx('journal_lines_session')} ON ${lines}("sessionId")`,
@@ -91,48 +99,100 @@ function immutability (d: Dialect, schema: string, entries: string, lines: strin
   ]
 }
 
+/** Código PUC preferido; ocupado → `<código>95`, luego `<código>01`…`<código>99`. */
+function freeCode (preferred: string, taken: ReadonlySet<string>): string {
+  const candidates = [preferred, `${preferred}95`, ...Array.from({ length: 99 }, (_, i) => `${preferred}${String(i + 1).padStart(2, '0')}`)]
+  const code = candidates.find(candidate => !taken.has(candidate))
+  if (!code) throw new AccountingError('ACCOUNTING_CODE_UNAVAILABLE', `No hay un código libre para la cuenta ${preferred}`)
+  return code
+}
+
 /** Seeds the default chart, its concept mappings and the entry counter, only where missing. */
 async function seed (tx: TransactionPort, schema: string, newId: () => string): Promise<void> {
   const store = removeTenantPrefix(schema)
   const at = new Date().toISOString()
   const accounts = tx.table('accounting_accounts')
+  const existing = await tx.query<{ code: string; systemKey: string | null }>(
+    `SELECT "code","systemKey" FROM ${accounts} WHERE "idStore"=:store`, { store })
+  const taken = new Set(existing.map(row => String(row.code)))
+  const keyed = new Set(existing.map(row => row.systemKey).filter(Boolean))
+  const missingKeys: string[] = []
   for (const account of DEFAULT_ACCOUNTS) {
+    if (keyed.has(account.key)) continue
+    // H9: si el código ya lo usa otra cuenta del comercio (sin esta systemKey), la cuenta del sistema
+    // toma un subcódigo libre; si no, su concepto quedaría sin mapeo y el seed se repetiría sin fin.
+    const code = freeCode(account.code, taken)
     await tx.exec(
       `INSERT INTO ${accounts} ("id","idStore","code","name","type","normalSide","systemKey","active","createdAt","updatedAt")
        SELECT :id,:store,:code,:name,:type,:side,:key,TRUE,:at,:at
        WHERE NOT EXISTS (SELECT 1 FROM ${accounts} WHERE "idStore"=:store AND "systemKey"=:key)
-         AND NOT EXISTS (SELECT 1 FROM ${accounts} WHERE "idStore"=:store AND "code"=:code)`,
-      { id: newId(), store, code: account.code, name: account.name, type: account.type, side: normalSide(account.type), key: account.key, at }
+         AND NOT EXISTS (SELECT 1 FROM ${accounts} WHERE "idStore"=:store AND "code"=:code)
+       ON CONFLICT DO NOTHING`,
+      { id: newId(), store, code, name: account.name, type: account.type, side: normalSide(account.type), key: account.key, at }
     )
+    taken.add(code)
+    missingKeys.push(account.key)
+  }
+  // Both unique keys (code and systemKey) can encounter the same concurrent insert.
+  // The seed only succeeded if every expected system account now exists.
+  if (missingKeys.length > 0) {
+    const restored = await tx.query<{ systemKey: string }>(
+      `SELECT "systemKey" FROM ${accounts} WHERE "idStore"=:store AND "systemKey" IN (:missingKeys)`, { store, missingKeys })
+    if (restored.length !== missingKeys.length) {
+      throw new AccountingError('ACCOUNTING_ACCOUNT_SEED_CONFLICT', 'No se pudo completar el plan contable de la tienda')
+    }
   }
   const mappings = tx.table('accounting_mappings')
-  for (const concept of CONCEPTS) {
+  for (const concept of BASE_CONCEPTS) {
     await tx.exec(
       `INSERT INTO ${mappings} ("idStore","concept","accountId","updatedAt")
        SELECT :store,:concept,a."id",:at FROM ${accounts} a
        WHERE a."idStore"=:store AND a."systemKey"=:key
-         AND NOT EXISTS (SELECT 1 FROM ${mappings} WHERE "idStore"=:store AND "concept"=:concept)`,
+         AND NOT EXISTS (SELECT 1 FROM ${mappings} WHERE "idStore"=:store AND "concept"=:concept)
+       ON CONFLICT ("idStore","concept") DO NOTHING`,
       { store, concept, key: DEFAULT_MAPPINGS[concept], at }
     )
   }
   const counters = tx.table('accounting_counters')
   await tx.exec(
     `INSERT INTO ${counters} ("idStore","nextNumber") SELECT :store,1
-     WHERE NOT EXISTS (SELECT 1 FROM ${counters} WHERE "idStore"=:store)`,
+     WHERE NOT EXISTS (SELECT 1 FROM ${counters} WHERE "idStore"=:store)
+     ON CONFLICT ("idStore") DO NOTHING`,
     { store }
   )
+}
+
+/** Leave default accounts with existing or historical owners available to those owners only. */
+export async function seedValuationMappings (tx: TransactionPort, store: string): Promise<void> {
+  const accounts = tx.table('accounting_accounts')
+  const mappings = tx.table('accounting_mappings')
+  const changes = tx.table('accounting_mapping_changes')
+  const at = new Date().toISOString()
+  for (const concept of VALUATION_CONCEPTS) {
+    await tx.exec(
+      `INSERT INTO ${mappings} ("idStore","concept","accountId","updatedAt")
+       SELECT :store,:concept,a."id",:at FROM ${accounts} a
+       WHERE a."idStore"=:store AND a."systemKey"=:key AND a."active"=TRUE
+         AND NOT EXISTS (SELECT 1 FROM ${mappings} WHERE "idStore"=:store AND ("concept"=:concept OR "accountId"=a."id"))
+         AND NOT EXISTS (SELECT 1 FROM ${changes} WHERE "idStore"=:store AND "concept"<>:concept
+           AND ("previousAccountId"=a."id" OR "nextAccountId"=a."id"))
+       ON CONFLICT ("idStore","concept") DO NOTHING`,
+      { store, concept, key: DEFAULT_MAPPINGS[concept], at }
+    )
+  }
 }
 
 async function tablesExist (tx: TransactionPort, d: Dialect, schema: string): Promise<boolean> {
   const rows = d === 'sqlite'
     ? await tx.query<{ n: number }>(
-      `SELECT COUNT(*) AS "n" FROM sqlite_master WHERE type='table' AND name IN (:a,:b)`,
-      { a: `${schema}.journal_entry_lines`, b: `${schema}.accounting_mappings` })
+      `SELECT COUNT(*) AS "n" FROM sqlite_master WHERE type='table' AND name IN (:a,:b,:c)`,
+      { a: `${schema}.journal_entry_lines`, b: `${schema}.accounting_mappings`, c: `${schema}.accounting_mapping_changes` })
     : await tx.query<{ n: number }>(
       `SELECT COUNT(*) AS "n" FROM information_schema.tables
-       WHERE table_schema=:schema AND table_name IN ('journal_entry_lines','accounting_mappings')`,
+       WHERE table_schema=:schema AND table_name IN ('journal_entry_lines','accounting_mappings','accounting_mapping_changes')`,
       { schema })
-  return Number(rows[0]?.n ?? 0) === 2
+  // Tenants anteriores a R7.10 no tienen la bitácora: todo el DDL es idempotente y se vuelve a aplicar.
+  return Number(rows[0]?.n ?? 0) === 3
 }
 
 /**
@@ -141,12 +201,15 @@ async function tablesExist (tx: TransactionPort, d: Dialect, schema: string): Pr
  * transaction rolls back, the DDL rolls back with it, and the next call must
  * see that. The check costs one or two indexed reads.
  */
-export async function ensureAccountingSchema (tx: TransactionPort, d: Dialect, schema: string, newId: () => string): Promise<void> {
-  if (!(await tablesExist(tx, d, schema))) {
+export async function ensureAccountingSchema (tx: TransactionPort, d: Dialect, schema: string, newId: () => string, options: { seedValuation?: boolean } = {}): Promise<void> {
+  const createTables = !(await tablesExist(tx, d, schema))
+  if (createTables) {
     for (const sql of accountingDDL(d, schema, tx.table)) await tx.exec(sql)
   }
   const store = removeTenantPrefix(schema)
   const mapped = await tx.query<{ n: number }>(
-    `SELECT COUNT(*) AS "n" FROM ${tx.table('accounting_mappings')} WHERE "idStore"=:store`, { store })
-  if (Number(mapped[0]?.n ?? 0) < CONCEPTS.length) await seed(tx, schema, newId)
+    `SELECT COUNT(*) AS "n" FROM ${tx.table('accounting_mappings')} WHERE "idStore"=:store AND "concept" IN (:concepts)`,
+    { store, concepts: [...BASE_CONCEPTS] })
+  if (Number(mapped[0]?.n ?? 0) < BASE_CONCEPTS.length) await seed(tx, schema, newId)
+  if (createTables && options.seedValuation !== false) await seedValuationMappings(tx, store)
 }

@@ -4,6 +4,14 @@ type contextError {
     value: Int
     label: String
     key: String
+    """stock.insufficient: unit and breakdown (existencias / reservadas) to fix the cart line."""
+    pId: String
+    reserved: Int
+    onHand: Int
+    """stock.insufficient: PRODUCT or EXTRA (null when unknown)."""
+    unitType: String
+    """stock.insufficient: catalog name of the unit (null when unknown)."""
+    name: String
 }
 
 """Errors"""

@@ -39,6 +39,12 @@ describe('Tabla de políticas RBAC', () => {
     expect(MUTATION_POLICIES.createUser.kind).toBe('deny')
     expect(MUTATION_POLICIES.deleteStore.kind).toBe('owner')
   })
+
+  it('reemplazar o quitar la imagen de una categoría existente exige categories.update (no basta create)', () => {
+    for (const name of ['setImageCategoryProduct', 'removeImageCategoryProduct']) {
+      expect(MUTATION_POLICIES[name]).toEqual({ kind: 'permission', anyOf: [['categories', 'update']] })
+    }
+  })
 })
 
 describe('Catálogo de permisos', () => {
@@ -64,5 +70,15 @@ describe('Catálogo de permisos', () => {
     for (const definition of PERMISSION_VIEWS) {
       expect(full[definition.view]).toEqual([...definition.actions])
     }
+  })
+})
+
+describe('R4.02: perfil fiscal solo propietario', () => {
+  it('updateStoreLegalProfile exige propietario', () => {
+    expect(MUTATION_POLICIES.updateStoreLegalProfile).toEqual({ kind: 'owner' })
+  })
+
+  it('H5: cancelScheduledTaxProfileVersion exige propietario', () => {
+    expect(MUTATION_POLICIES.cancelScheduledTaxProfileVersion).toEqual({ kind: 'owner' })
   })
 })

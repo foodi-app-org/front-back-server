@@ -31,7 +31,7 @@ function range (from?: string | null, to?: string | null): { from: string, to: s
   return { from: f, to: t }
 }
 
-const ensure = (tx: TransactionPort, store: string) =>
+export const ensure = (tx: TransactionPort, store: string) =>
   ensureAccountingSchema(tx, connect().getDialect() === 'postgres' ? 'postgres' : 'sqlite', getTenantName(store), randomUUID)
 
 export interface AccountView { id: string, code: string, name: string, type: string, normalSide: string, systemKey: string | null, active: boolean, concepts: string[] }
@@ -83,17 +83,81 @@ export async function trialBalance (tx: TransactionPort, store: string, input: {
   return { from, to, rows: out, totalDebit: formatMinor(totalDebit), totalCredit: formatMinor(totalCredit), balanced: totalDebit === totalCredit }
 }
 
-/** Debit-minus-credit balance of the account a concept is mapped to, up to a date. */
+/**
+ * H2 (R7.10): pares (concepto, cuenta) que el concepto tuvo alguna vez: la cuenta vigente y las anteriores
+ * de la bitácora, para que remapear no haga desaparecer las líneas ya contabilizadas en la cuenta anterior.
+ * El par NO siempre es exclusivo: por defecto COLLECTION_CARD/BANK_TRANSFER/DIGITAL_WALLET/OTHER comparten
+ * 1345 (chart DEFAULT_MAPPINGS), y un tenant puede mapear IVA e INC a la misma cuenta. conceptBalanceMinor
+ * rechaza esos conceptos (assertExclusiveConcepts); conceptMovementsMinor devuelve el código de cuenta para que
+ * el llamador detecte la cuenta compartida. accounting-mappings impide crear nuevas cuentas compartidas.
+ */
+export const conceptAccountsSql = (tx: TransactionPort): string =>
+  `SELECT "concept","accountId" FROM ${tx.table('accounting_mappings')} WHERE "idStore"=:store
+   UNION SELECT "concept","previousAccountId" AS "accountId" FROM ${tx.table('accounting_mapping_changes')}
+   WHERE "idStore"=:store AND "previousAccountId" IS NOT NULL`
+
+/** Cuenta → concepto (vigente o histórico), para clasificar saldos por cuenta (P&G). */
+export async function conceptAccounts (tx: TransactionPort, store: string): Promise<Array<{ concept: string, accountId: string, code: string }>> {
+  await ensure(tx, store)
+  const rows = await tx.query<{ concept: string, accountId: string, code: unknown }>(
+    `SELECT ca."concept", ca."accountId", a."code" FROM (${conceptAccountsSql(tx)}) ca
+     JOIN ${tx.table('accounting_accounts')} a ON a."id"=ca."accountId" ORDER BY ca."concept", a."code"`, { store })
+  return rows.map(row => ({ concept: row.concept, accountId: row.accountId, code: String(row.code) }))
+}
+
+/**
+ * H15: el saldo "de un concepto" solo es suyo si ninguna de sus cuentas (vigente o histórica) la usa otro
+ * concepto; si no, devolvería el saldo de todos (p. ej. 1345 para cada medio no efectivo).
+ */
+async function assertExclusiveConcepts (tx: TransactionPort, store: string, concepts: readonly string[]): Promise<void> {
+  const shared = await tx.query<{ concept: string, other: string }>(
+    `SELECT a."concept", b."concept" AS "other" FROM (${conceptAccountsSql(tx)}) a
+     JOIN (${conceptAccountsSql(tx)}) b ON b."accountId"=a."accountId" AND b."concept"<>a."concept"
+     WHERE a."concept" IN (:concepts) LIMIT 1`, { store, concepts: [...concepts] })
+  if (shared.length > 0) {
+    throw new AccountingError('ACCOUNTING_CONCEPT_SHARED_ACCOUNT',
+      `El concepto ${shared[0].concept} comparte cuenta con ${shared[0].other}: su saldo no es exclusivo`)
+  }
+}
+
+/** Debit-minus-credit balance of the accounts a concept has had (H2), up to a date. Exclusive concepts only (H15). */
 export async function conceptBalanceMinor (tx: TransactionPort, store: string, concept: string, to?: string | null): Promise<bigint> {
   await ensure(tx, store)
+  await assertExclusiveConcepts(tx, store, [concept])
   const rows = await tx.query<{ net: unknown }>(
     `SELECT COALESCE(SUM(l."debitMinor"),0) - COALESCE(SUM(l."creditMinor"),0) AS "net"
      FROM ${tx.table('journal_entry_lines')} l
      JOIN ${tx.table('journal_entries')} e ON e."id"=l."entryId"
-     JOIN ${tx.table('accounting_mappings')} m ON m."accountId"=l."accountId" AND m."idStore"=e."idStore"
+     JOIN (${conceptAccountsSql(tx)}) m ON m."accountId"=l."accountId"
      WHERE e."idStore"=:store AND m."concept"=:concept AND e."accountingDate" <= :to`,
     { store, concept, to: range(null, to).to })
   return toBig(rows[0]?.net)
+}
+
+/**
+ * R3.03 (RPT-11): movimiento neto (crédito − débito, centavos) de la cuenta mapeada a cada concepto
+ * en el rango de `accountingDate` (días civiles de Colombia, journal.ts businessDate). Solo lectura,
+ * para conciliar el reporte de impuestos; un concepto sin movimientos devuelve 0.
+ */
+export async function conceptMovementsMinor (tx: TransactionPort, store: string, concepts: readonly string[], input: { from: string, to: string }):
+Promise<Array<{ concept: string, accountCode: string, netCreditMinor: bigint }>> {
+  await ensure(tx, store)
+  const { from, to } = range(input.from, input.to)
+  if (concepts.length === 0) return []
+  // H15: aquí una cuenta compartida NO se rechaza: cada fila trae su accountCode y el llamador (conciliación
+  // fiscal, tax-report C4) detecta la cuenta compartida y advierte en vez de sumar dos veces.
+  const rows = await tx.query<{ concept: string, accountCode: string, net: unknown }>(
+    `SELECT m."concept", a."code" AS "accountCode",
+            (SELECT COALESCE(SUM(l."creditMinor"),0) - COALESCE(SUM(l."debitMinor"),0)
+             FROM ${tx.table('journal_entry_lines')} l
+             JOIN ${tx.table('journal_entries')} e ON e."id"=l."entryId"
+             WHERE l."accountId" IN (SELECT ca."accountId" FROM (${conceptAccountsSql(tx)}) ca WHERE ca."concept"=m."concept")
+               AND e."idStore"=:store AND e."accountingDate" BETWEEN :from AND :to) AS "net"
+     FROM ${tx.table('accounting_mappings')} m
+     JOIN ${tx.table('accounting_accounts')} a ON a."id"=m."accountId"
+     WHERE m."idStore"=:store AND m."concept" IN (:concepts)
+     ORDER BY m."concept"`, { store, from, to, concepts: [...concepts] })
+  return rows.map(row => ({ concept: row.concept, accountCode: String(row.accountCode), netCreditMinor: toBig(row.net) }))
 }
 
 export interface EntryLineView { lineNo: number, accountId: string, accountCode: string, accountName: string, debit: string, credit: string, memo: string | null, sessionId: string | null, paymentId: string | null, movementId: string | null, saleId: string | null }

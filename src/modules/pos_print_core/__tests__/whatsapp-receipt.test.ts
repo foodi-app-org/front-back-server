@@ -28,7 +28,10 @@ describe('buildWhatsappReceiptText', () => {
     const text = buildWhatsappReceiptText(sale)
     expect(text).toContain('*Remo comidas*')
     expect(text).toContain('NIT 123')
-    expect(text).toContain('*Factura de venta #T-123*')
+    // R2.09 (UX-9): sin "factura" suelta; rotulado como documento no fiscal.
+    expect(text).toContain('*Comprobante de venta #T-123*')
+    expect(text).toContain('_Documento no fiscal — no reemplaza la factura electrónica / documento equivalente POS_')
+    expect(text.replace('no reemplaza la factura electrónica', '')).not.toMatch(/factura/i)
     expect(text).toContain('Cliente: Ana Gómez')
     expect(text).toMatch(/• 2 × Hamburguesa — \$ ?14\.000/)
     expect(text).toMatch(/\+ 1 × Queso — \$ ?2\.000/)
@@ -77,7 +80,7 @@ describe('SendSaleReceiptWhatsappUseCase', () => {
     const result = await new SendSaleReceiptWhatsappUseCase(d).execute({ saleCode: 'T-123', phone: '3001234567', sender: 'STORE' })
     expect(result).toMatchObject({ success: true, status: 'SENT', phone: '573001234567' })
     expect(d.resolveSender).toHaveBeenCalledWith('STORE')
-    expect(d.send).toHaveBeenCalledWith('remote-1', '573001234567', expect.stringContaining('Factura de venta #T-123'))
+    expect(d.send).toHaveBeenCalledWith('remote-1', '573001234567', expect.stringContaining('Comprobante de venta #T-123'))
   })
 
   it('número inválido: no consulta la venta ni envía', async () => {

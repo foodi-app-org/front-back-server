@@ -2,6 +2,7 @@ import { scheduleInventoryFlush } from '@modules/stock/infrastructure/outbox/inv
 import { GraphQLError, GraphQLResolveInfo } from 'graphql'
 import { resolveStockStatus } from '@modules/products/domain/services/stock-status.service'
 import { loadLowStockThreshold } from '@modules/products/infrastructure/low-stock-threshold.reader'
+import { loadStoreTimezoneSetting } from '@modules/app_configurations/infrastructure/store-timezone.reader'
 
 import {
   DashboardFilterError,
@@ -13,6 +14,10 @@ import { getTenantName } from '../../../../../shared/utils/tenant.utils'
 import { SequelizeStockRepository } from '../../../infrastructure/repositories/sequelize.controller.repository'
 import { StockService } from '../../../service'
 import { PubSubEventAdapter } from '../../../adapters/PubSubEventAdapter'
+import { InventoryLedger } from '../../../infrastructure/reservations/inventory-ledger'
+import { SequelizeCashRepository } from '@modules/cash_management/infrastructure/repositories/sequelize-cash.repository'
+import { models } from '@shared/infrastructure/db/sequelize/orm/models'
+import { Transaction } from 'sequelize'
 
 /**
  * GraphQL resolvers for the stock module.
@@ -119,7 +124,8 @@ export const stockResolvers = {
       let range: { startAt: string; endAt: string } | undefined
       if (args?.filter) {
         try {
-          const normalized = normalizeDashboardFilter(args.filter)
+          // N6 (D8): el día del gráfico se corta en la zona del comercio, como el dashboard.
+          const normalized = normalizeDashboardFilter(args.filter, await loadStoreTimezoneSetting(context?.restaurant ?? ''))
           range = { startAt: normalized.startAt, endAt: normalized.endAt }
         } catch (error) {
           if (error instanceof DashboardFilterError) {
@@ -212,39 +218,49 @@ export const stockResolvers = {
         const tenant = getTenantName(context?.restaurant ?? '')
         const repository = new SequelizeStockRepository(tenant)
 
-        const row = await repository.findByIdForUpdate(pId)
-        if (!row) {
-          return { success: false, message: 'Producto no encontrado', data: null }
-        }
-        if (!row.manageStock) {
-          return { success: false, message: 'El producto no gestiona stock', data: null }
-        }
-
-        const current = Number(row.stock ?? 0)
-        const delta = target - current
-        if (delta < 0) {
-          // Lowering stock is not allowed from this flow: report it as an error
-          // so the UI surfaces it (reductions go through sales or an inventory
-          // adjustment, never this entry/restock flow).
-          return {
-            success: false,
-            message: `No se puede bajar el stock. El stock actual es ${current} y solo se permite registrar entradas (subir el stock).`,
-            data: { pId, manageStock: true, stock: current, previousStock: Number(row.previousStock ?? 0) }
-          }
-        }
-        if (delta === 0) {
-          // No-op: the target equals the current stock, nothing to register.
-          return {
-            success: false,
-            message: 'El stock no cambió. Indica una cantidad mayor al stock actual para registrar una entrada.',
-            data: { pId, manageStock: true, stock: current, previousStock: Number(row.previousStock ?? 0) }
-          }
-        }
-
+        const storeId = context?.restaurant ?? ''
         const publisher = context.pubsub ? PubSubEventAdapter(context.pubsub) : undefined
-        const stockService = new StockService({ repository, publisher })
-        // restock adds exactly `delta` and writes a single RESTOCK row.
-        const result = await stockService.restock(pId, delta)
+        // RT-05-02: leer, calcular el delta y escribir en UNA transacción con la fila bloqueada
+        // (mismo precedente que updateProductManageStock: InventoryLedger.lock). Sin ella, dos entradas
+        // simultáneas al mismo objetivo escribían dos RESTOCK y el stock quedaba ≠ Σ delta.
+        const outcome = await models.Product.sequelize!.transaction(async (transaction: Transaction) => {
+          await new InventoryLedger(new SequelizeCashRepository(storeId).bind(transaction), storeId).lock([{ unitType: 'PRODUCT', unitId: pId }])
+          const row = await repository.findByIdForUpdate(pId, transaction)
+          if (!row) {
+            return { success: false, message: 'Producto no encontrado', data: null }
+          }
+          if (!row.manageStock) {
+            return { success: false, message: 'El producto no gestiona stock', data: null }
+          }
+
+          const current = Number(row.stock ?? 0)
+          const delta = target - current
+          if (delta < 0) {
+            // Lowering stock is not allowed from this flow: report it as an error
+            // so the UI surfaces it (reductions go through sales or an inventory
+            // adjustment, never this entry/restock flow).
+            return {
+              success: false,
+              message: `No se puede bajar el stock. El stock actual es ${current} y solo se permite registrar entradas (subir el stock).`,
+              data: { pId, manageStock: true, stock: current, previousStock: Number(row.previousStock ?? 0) }
+            }
+          }
+          if (delta === 0) {
+            // No-op: the target equals the current stock, nothing to register.
+            return {
+              success: false,
+              message: 'El stock no cambió. Indica una cantidad mayor al stock actual para registrar una entrada.',
+              data: { pId, manageStock: true, stock: current, previousStock: Number(row.previousStock ?? 0) }
+            }
+          }
+
+          const stockService = new StockService({ repository, publisher })
+          // restock adds exactly `delta` and writes a single RESTOCK row.
+          const result = await stockService.restock(pId, delta, transaction)
+          return { restocked: true as const, result, current, delta }
+        })
+        if (outcome.restocked !== true) return outcome
+        const { result, current, delta } = outcome
         // More units on hand: tell every device what is available now.
         scheduleInventoryFlush(context?.restaurant ?? '')
 

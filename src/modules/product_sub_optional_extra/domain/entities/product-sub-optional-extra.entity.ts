@@ -41,3 +41,31 @@ export class ProductSubOptionalExtra {
     this.updatedAt = props.updatedAt ?? new Date()
   }
 }
+
+
+/**
+ * Nombre comparable de una opción: sin espacios sobrantes y sin distinguir
+ * mayúsculas ("  BBQ " y "bbq" son la misma opción).
+ * @param name Nombre escrito por el comercio.
+ * @returns Nombre normalizado.
+ */
+export const normalizeOptionName = (name: unknown): string =>
+  String(name ?? '').trim().replace(/\s+/g, ' ').toLocaleLowerCase('es')
+
+/**
+ * ¿Ya existe en la lista otra opción activa con el mismo nombre?
+ * @param existing Opciones activas de la lista.
+ * @param name Nombre nuevo.
+ * @param excludeId Opción que se está renombrando (no cuenta contra sí misma).
+ * @returns La opción repetida, o undefined.
+ */
+export const findDuplicateOption = <T extends { OptionalSubProName?: string | null, opSubExPid?: string | null, exCode?: string | null }>(
+  existing: readonly T[],
+  name: string,
+  excludeId?: string | null
+): T | undefined => {
+  const target = normalizeOptionName(name)
+  return existing.find(option =>
+    normalizeOptionName(option.OptionalSubProName) === target &&
+    (excludeId == null || (option.opSubExPid !== excludeId && option.exCode !== excludeId)))
+}

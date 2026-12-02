@@ -2,10 +2,10 @@
 type CashRegisterView { id: ID! code: String! name: String! deviceId: ID currency: String! defaultFloatMinor: String! minimumFloatMinor: String! closingToleranceMinor: String! blindCountRequired: Boolean! active: Boolean! revision: Int! policyVersion: Int! }
 type CashSessionView { id: ID! registerId: ID! status: String! currency: String! openedAt: String! businessDate: String! openedBy: ID! openingMinor: String openingSource: String! previousSessionId: ID openingVarianceMinor: String version: Int! movementSequence: Int! blindCountRequired: Boolean! roundingUnitMinor: String! roundingRule: String! closingCountId: ID expectedAtCountMinor: String countAtCloseMinor: String varianceMinor: String retainedMinor: String transferredMinor: String expectedBalanceMinor: String closedAt: String closedBy: ID approvedBy: ID closingDestination: String reason: String }
 type CashCountView { id: ID! sessionId: ID! phase: String! attemptNumber: Int! countedMinor: String! expectedMinor: String varianceMinor: String asOfSequence: Int! countedAt: String! countedBy: ID! }
-type CashMovementView { id: ID! sessionId: ID! sequence: Int! type: String! direction: String! amountMinor: String! paymentId: ID originalMovementId: ID reference: String reason: String! createdAt: String! actorId: ID! }
+type CashMovementView { id: ID! sessionId: ID! sequence: Int! type: String! direction: String! amountMinor: String! paymentId: ID originalMovementId: ID reference: String reason: String! createdAt: String! actorId: ID! "R7.02: OPERATING_EXPENSES | SUPPLIER_ADVANCES en pagos a proveedor." accountingConcept: String }
 type CashMovementGroup { type: String! amountMinor: String! }
 type CashPaymentGroup { kind: String! appliedMinor: String! settledMinor: String! count: Int! }
-type CashSessionReconciliation { physicalRetainedMinor: String countsHistory: [CashCountHistoryView!]! byPayment: [CashPaymentGroup!]! confirmedPayments: Int! paymentPostingVerification: String!  session: CashSessionView! reconstructedMinor: String! projectionDriftMinor: String! byType: [CashMovementGroup!]! counts: [CashCountView!]! issues: [String!]! movementCount: Int! }
+type CashSessionReconciliation { physicalRetainedMinor: String countsHistory: [CashCountHistoryView!]! byPayment: [CashPaymentGroup!]! confirmedPayments: Int! "Redondeo de efectivo neto del turno: absorbido en cobros (negativo) menos lo revertido en devoluciones. Igual al movimiento de la cuenta 5395." roundingMinor: String! paymentPostingVerification: String!  session: CashSessionView! reconstructedMinor: String! projectionDriftMinor: String! byType: [CashMovementGroup!]! counts: [CashCountView!]! issues: [String!]! movementCount: Int! }
 type CashManagementContext { allowSelfApproval: Boolean! storeId: ID! enabled: Boolean! canRead: Boolean! canManage: Boolean! canOpen: Boolean! canCollect: Boolean! canMove: Boolean! canClose: Boolean! canApprove: Boolean! canAudit: Boolean! actorId: ID }
 input CashRegisterInput { id: ID expectedRevision: Int code: String! name: String! defaultFloat: String! minimumFloat: String! closingTolerance: String! blindCountRequired: Boolean! active: Boolean! }
 input CashDenominationInput { denominationMinor: String! quantity: Int! }
@@ -32,7 +32,7 @@ input OpenCashSessionInput {
   selectedPaymentMethodIds: [ID!]!
 }
 enum CashManualMovementType { MANUAL_IN MANUAL_OUT EXPENSE SUPPLIER_PAYMENT CASH_DROP }
-input RecordCashMovementInput { sessionId: ID! type: CashManualMovementType! amount: String! reason: String! reference: String idempotencyKey: String! }
+input RecordCashMovementInput { sessionId: ID! type: CashManualMovementType! amount: String! reason: String! reference: String idempotencyKey: String! "R7.02: obligatorio en SUPPLIER_PAYMENT: OPERATING_EXPENSES (gasto) | SUPPLIER_ADVANCES (anticipo)." accountingConcept: String }
 input ReverseCashMovementInput { sessionId: ID! movementId: ID! reason: String! idempotencyKey: String! }
 enum CashCountPhase { INTERMEDIATE CLOSING }
 input SubmitCashCountInput { confirmedZero: Boolean sessionId: ID! phase: CashCountPhase! version: Int! details: [CashDenominationInput!]! idempotencyKey: String! notes: String }

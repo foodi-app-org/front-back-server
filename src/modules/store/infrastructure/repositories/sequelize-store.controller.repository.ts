@@ -1,5 +1,7 @@
 import { MigrationFolder } from '../../../../shared/infrastructure/db/sequelize/migrations/umzug.config'
+import { randomUUID } from 'node:crypto'
 import { QueryTypes } from 'sequelize'
+import { PENDING_SCHEMA_DROPS_TABLE } from '../db/sequelize/migrations/public/ddl/20261201120000-create-pending-schema-drops'
 
 import connect from '../../../../shared/infrastructure/db/sequelize/sequelize.connect'
 import { models } from '../../../../shared/infrastructure/db/sequelize/orm/models'
@@ -174,7 +176,7 @@ export class SequelizeStoreRepository implements StoreRepository {
    *    linked to other accounts (identities, tokens and links left orphaned).
    * `usersDeleted` is kept for API compatibility and is always 0.
    */
-  async deleteStoreCompletely(idStore: string): Promise<{ storesDeleted: number; usersDeleted: number }> {
+  async deleteStoreCompletely(idStore: string): Promise<{ storesDeleted: number; usersDeleted: number; schemaDropPending?: boolean }> {
     if (!idStore) {
       throw new Error('idStore is required to delete a store')
     }
@@ -183,8 +185,9 @@ export class SequelizeStoreRepository implements StoreRepository {
     const tenantName = getTenantName(idStore)
 
     try {
-      await dropTenant(sequelize, tenantName)
-
+      // D6: primero lo público en UNA transacción y después el schema del tenant (DDL, fuera de la
+      // tx). Si la tx falla no se ha borrado nada; si el DROP falla tras el commit queda solo un
+      // schema sin tienda (sin datos alcanzables), que se reporta como TENANT_SCHEMA_DROP_PENDING.
       const temporarySessionIds = (await SequelizeTemporarySessionModel.schema(MigrationFolder.Public).findAll({
         attributes: ['id'], where: { idStore }, raw: true
       }).catch(() => []) as Array<{ id: string }>).map(row => row.id)
@@ -211,6 +214,15 @@ export class SequelizeStoreRepository implements StoreRepository {
       // Temporary sessions are cached for a few seconds: drop them now.
       temporarySessionIds.forEach(forgetTemporarySession)
 
+      try {
+        await dropTenant(sequelize, tenantName)
+      } catch (cause) {
+        // D6: la tienda ya no existe (commit hecho); el schema huérfano queda registrado en
+        // public.pending_schema_drops para reintentar el DROP. No se propaga como error al usuario.
+        await recordPendingSchemaDrop(sequelize, tenantName, idStore, cause)
+        return { storesDeleted, usersDeleted: 0, schemaDropPending: true }
+      }
+
       return { storesDeleted, usersDeleted: 0 }
     } catch (e) {
       if (e instanceof Error) {
@@ -218,6 +230,30 @@ export class SequelizeStoreRepository implements StoreRepository {
       }
       throw new Error(String(e))
     }
+  }
+}
+
+/**
+ * D6: registra (o actualiza) el schema cuyo DROP falló tras borrar la tienda. Si ni siquiera se
+ * puede registrar, queda en el log de error con el tenant para limpieza manual.
+ */
+const recordPendingSchemaDrop = async (
+  sequelize: ReturnType<typeof connect>,
+  tenantName: string,
+  idStore: string,
+  cause: unknown
+): Promise<void> => {
+  const lastError = (cause instanceof Error ? cause.message : String(cause)).slice(0, 2000)
+  const table = { tableName: PENDING_SCHEMA_DROPS_TABLE, schema: MigrationFolder.Public }
+  try {
+    await sequelize.transaction(async transaction => {
+      const qi = sequelize.getQueryInterface()
+      await qi.bulkDelete(table, { tenantName }, { transaction })
+      const now = new Date()
+      await qi.bulkInsert(table, [{ id: randomUUID(), tenantName, idStore, lastError, attempts: 1, createdAt: now, updatedAt: now }], { transaction })
+    })
+  } catch (error) {
+    console.error('[store] pending schema drop not recorded', { tenantName, idStore, lastError, error: error instanceof Error ? error.message : String(error) })
   }
 }
 

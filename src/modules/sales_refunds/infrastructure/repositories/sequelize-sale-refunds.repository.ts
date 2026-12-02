@@ -6,13 +6,14 @@ import { find, insert, lockSession, now, postMovement, fingerprint, normalize } 
 import { assertOpen, policyOf } from '../../../cash_management/domain/services/cash-state'
 import { asMinor, decimalMinor, nonnegative, text } from '../../../cash_management/domain/services/cash-money'
 import type { SalePayment } from '../../../payments/domain/entities/sale-payment.entity'
-import { recordRefundPayment } from '../../../accounting/application/record-operations'
+import { loadRefundTaxFacts, recordRefundPayment } from '../../../accounting/application/record-operations'
 import type { SaleRefund, SaleRefundItem } from '../../domain/refund.entity'
 import { asSafeInt, ensure, extraDelta } from '../../domain/refund-math'
 import type { RefundSaleSnapshot, RefundOriginalPayment, SoldRefundLine, StoredRefund, RefundWork, SaleRefundsRepository } from '../../domain/repositories/sale-refunds.repository'
 
-type SaleRow = { stPId: string; pCodeRef: string; shoppingCartRefCode: string; totalProductsPrice: string | number; netTotal: string | number | null }
-type SoldRow = { shoppingCartId: string; soldPid: string; pName: string; catalogProductId: string; cantProducts: number | string; soldRecordedQuantity: number | string; priceProduct: number | string; free: boolean | number | string }
+type SaleRow = { stPId: string; pCodeRef: string; shoppingCartRefCode: string; totalProductsPrice: string | number; netTotal: string | number | null; taxEngineVersion: number | string | null }
+type SoldRow = { shoppingCartId: string; soldPid: string; pName: string; catalogProductId: string; cantProducts: number | string; soldRecordedQuantity: number | string; priceProduct: number | string; free: boolean | number | string
+  taxCode: string | null; taxKind?: string | null; taxRate: number | string | null; taxIncluded: boolean | number | string | null; taxBase: number | string | null; taxAmount: number | string | null }
 type SoldExtraRow = { originalExPid: string; extraPrice: number | string; quantity: number | string }
 type StockRow = { stock: number | string; manageStock: boolean | number | string; previousStock: number | string | null }
 type ExtendedRefund = SaleRefund & { confirmationKey: string | null; confirmationHash: string | null; cancelKey: string | null; cancelHash: string | null }
@@ -30,7 +31,7 @@ class SqlRefundUnit implements RefundWork {
   }
 
   async loadSale(reference: string): Promise<RefundSaleSnapshot> {
-    const sale = (await this.tx.query<SaleRow>(`SELECT o."stPId",o."pCodeRef",o."shoppingCartRefCode",o."totalProductsPrice",o."netTotal"
+    const sale = (await this.tx.query<SaleRow>(`SELECT o."stPId",o."pCodeRef",o."shoppingCartRefCode",o."totalProductsPrice",o."netTotal",o."taxEngineVersion"
       FROM ${this.tx.table('orders_statuses')} o
       JOIN ${this.tx.table('order_status_types')} status ON status."idStatus"=o."idStatus"
       WHERE o."idStore"=:store AND o."pCodeRef"=:reference AND status."state"=4 LIMIT 1`,
@@ -47,7 +48,8 @@ class SqlRefundUnit implements RefundWork {
     ensure(['CASH','CARD','BANK_TRANSFER','DIGITAL_WALLET','OTHER'].includes(original.paymentKind),
       'REFUND_PAYMENT_UNSUPPORTED', 'Clasificación financiera inválida')
     const sold = await this.tx.query<SoldRow>(`SELECT c."shoppingCartId", c."pId" AS "soldPid",
-      p."optionalProductId" AS "catalogProductId", p."pName", p."ProQuantity" AS "soldRecordedQuantity", c."cantProducts", c."priceProduct", c."free"
+      p."optionalProductId" AS "catalogProductId", p."pName", p."ProQuantity" AS "soldRecordedQuantity", c."cantProducts", c."priceProduct", c."free",
+      p."taxCode", p."taxKind", p."taxRate", p."taxIncluded", p."taxBase", p."taxAmount"
       FROM ${this.tx.table('shopping_carts')} c
       JOIN ${this.tx.table('product_models_sold')} p ON p."pId"=c."pId"
       WHERE c."shoppingCartRefCode"=:cartRef AND c."idStore"=:store
@@ -65,6 +67,7 @@ class SqlRefundUnit implements RefundWork {
     const bySoldId = new Map<string, SoldExtraWithPid[]>()
     for (const extra of allExtras) bySoldId.set(extra.pId, [...(bySoldId.get(extra.pId) ?? []), extra])
     const lines: SoldRefundLine[] = []
+    const taxEngineVersion = sale.taxEngineVersion == null ? null : asSafeInt(sale.taxEngineVersion, 'Versión fiscal')
     for (const item of sold) {
       const soldQuantity = asSafeInt(item.cantProducts, 'Cantidad vendida')
       ensure(soldQuantity === asSafeInt(item.soldRecordedQuantity, 'Cantidad ProductSold'),
@@ -77,7 +80,12 @@ class SqlRefundUnit implements RefundWork {
       const gross = isFree ? 0n : minorAmount(item.priceProduct) * BigInt(soldQuantity) +
         soldExtras.reduce((sum, e) => sum + minorAmount(e.extraPrice) * BigInt(asSafeInt(e.quantity, 'Cantidad complemento')), 0n)
       lines.push({ lineId: item.shoppingCartId, soldProductId: item.soldPid, productName: item.pName,
-        catalogProductId: item.catalogProductId, soldQuantity, grossMinor: gross, extras })
+        catalogProductId: item.catalogProductId, soldQuantity, grossMinor: gross, extras,
+        // Solo ventas con versión fiscal: el snapshot persistido, nunca recalculado con el catálogo.
+        tax: taxEngineVersion && taxEngineVersion >= 1 && item.taxCode != null && item.taxAmount != null && item.taxBase != null
+          ? { taxCode: String(item.taxCode), rate: String(item.taxRate ?? '0'), included: active(item.taxIncluded) || item.taxIncluded === 'true',
+            baseMinor: minorAmount(item.taxBase), taxMinor: minorAmount(item.taxAmount), perUnit: item.taxKind === 'PER_UNIT' }
+          : null })
     }
     const payment: RefundOriginalPayment = {
       id: original.id, saleId: original.saleId, sessionId: original.sessionId,
@@ -88,7 +96,7 @@ class SqlRefundUnit implements RefundWork {
       policySnapshot: original.policySnapshot
     }
     return { id: sale.stPId, reference: sale.pCodeRef,
-      grossMinor: minorAmount(sale.totalProductsPrice), netMinor: minorAmount(sale.netTotal), lines, payment }
+      grossMinor: minorAmount(sale.totalProductsPrice), netMinor: minorAmount(sale.netTotal), taxEngineVersion, lines, payment }
   }
 
   private async withItems(rows: ExtendedRefund[]): Promise<StoredRefund[]> {
@@ -151,40 +159,52 @@ class SqlRefundUnit implements RefundWork {
   }
 
   private async insertPayment(refund: SaleRefund, original: RefundOriginalPayment, actorId: string,
-    sessionId: string, externalReference: string | null, policySnapshot: string): Promise<string> {
+    sessionId: string, externalReference: string | null, policySnapshot: string, physicalMinor?: bigint): Promise<string> {
     const amount = nonnegative(refund.amountMinor)
+    // Efectivo entregado; difiere del importe solo al revertir un cobro redondeado (delta = físico − importe).
+    const physical = physicalMinor ?? amount
     const cash = original.paymentKind === 'CASH'
     const paymentId = randomUUID()
     const payment: SalePayment = {
       id: paymentId, idStore: this.store, saleId: refund.saleId, sessionId, payId: original.payId,
       paymentKind: original.paymentKind, methodNameSnapshot: text(original.name), direction: 'REFUND',
       status: 'CONFIRMED', confirmationSource: 'MANUAL_OPERATOR',
-      amountAppliedMinor: amount.toString(), settlementAmountMinor: amount.toString(),
-      cashTenderedMinor: cash ? amount.toString() : null, cashChangeMinor: cash ? '0' : null,
-      roundingDeltaMinor: '0', originalPaymentId: original.id, externalReference,
+      amountAppliedMinor: amount.toString(), settlementAmountMinor: physical.toString(),
+      cashTenderedMinor: cash ? physical.toString() : null, cashChangeMinor: cash ? '0' : null,
+      roundingDeltaMinor: (physical - amount).toString(), originalPaymentId: original.id, externalReference,
       idempotencyKey: `refund:${refund.id}`, requestHash: refund.requestHash,
       actorId, confirmedAt: now(), createdAt: now(), policySnapshot
     }
     await insert(this.tx, 'sale_payments', payment as unknown as Record<string, unknown>)
     // Same transaction as the refund: money, stock and accounting commit together.
-    await recordRefundPayment(this.tx, this.store, payment)
+    // TAX-2.5: el reparto base/impuesto persistido en la devolución (solo ventas con versión fiscal).
+    const taxes = refund.taxEngineVersion != null ? await loadRefundTaxFacts(this.tx, this.store, refund.id) : null
+    await recordRefundPayment(this.tx, this.store, payment, taxes)
     return paymentId
   }
 
-  async settleCash(refund: SaleRefund, original: RefundOriginalPayment, actorId: string): Promise<string> {
+  async cashUnit(sessionId: string): Promise<bigint> {
+    const session = await find<import('../../../cash_management/domain/entities/cash.entity').CashSession>(this.tx, 'cash_sessions', this.store, 'id', sessionId)
+    ensure(session, 'REFUND_CASH_SESSION_REQUIRED', 'Selecciona una sesión de caja abierta')
+    assertOpen(normalize(session))
+    return nonnegative(policyOf(normalize(session)).rounding.unitMinor)
+  }
+
+  async settleCash(refund: SaleRefund, original: RefundOriginalPayment, actorId: string, physicalOf?: (unitMinor: bigint) => bigint): Promise<string> {
     ensure(original.paymentKind === 'CASH', 'REFUND_WRONG_METHOD', 'La venta original no se cobró en efectivo')
     ensure(refund.cashSessionId, 'REFUND_CASH_SESSION_REQUIRED', 'Selecciona una sesión de caja abierta')
     const session = await lockSession(this.tx, this.store, refund.cashSessionId)
     assertOpen(session)
     ensure(session.openedBy === actorId, 'REFUND_CASH_OPERATOR', 'Solo el operador de la caja puede entregar efectivo')
-    const amount = nonnegative(refund.amountMinor)
     const unit = nonnegative(policyOf(session).rounding.unitMinor)
+    const amount = physicalOf ? physicalOf(unit) : nonnegative(refund.amountMinor)
+    ensure(amount >= 0n && amount <= nonnegative(refund.amountMinor) + unit, 'REFUND_AMOUNT', 'Importe de devolución inválido')
     ensure(amount % unit === 0n, 'REFUND_CASH_NOT_REPRESENTABLE',
       'Este reembolso no es representable con las denominaciones de efectivo del turno')
     ensure(amount <= nonnegative(session.expectedBalanceMinor), 'REFUND_CASH_INSUFFICIENT',
       'No hay saldo esperado suficiente en esta caja para el reembolso')
     // Refund cash uses a current OPEN session; the sale's original session may already be CLOSED.
-    const paymentId = await this.insertPayment(refund, original, actorId, session.id, null, session.policySnapshot)
+    const paymentId = await this.insertPayment(refund, original, actorId, session.id, null, session.policySnapshot, amount)
     if (amount > 0n) await postMovement(this.tx, session, { id: actorId, storeId: this.store }, {
       type: 'REFUND_CASH', direction: 'OUT', amountMinor: asMinor(amount), paymentId,
       idempotencyKey: `refund-move:${refund.id}`.slice(0,100),

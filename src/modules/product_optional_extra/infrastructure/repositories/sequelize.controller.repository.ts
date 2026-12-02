@@ -37,7 +37,7 @@ export class SequelizeProductOptionalExtraRepository implements IProductOptional
   async findByCode(code: string): Promise<ProductOptionalExtra | null> {
     try {
       const scheduleStore = await models.ProductOptionalExtra.schema(this.tenant).findOne({
-        attributes: ['pId', 'code', 'opExPid', 'numbersOptionalOnly', 'OptionalProName'],
+        attributes: ['pId', 'code', 'opExPid', 'numbersOptionalOnly', 'numbersOptionalMin', 'required', 'OptionalProName'],
         where: {
           [Op.or]: [
             {
@@ -181,6 +181,7 @@ export class SequelizeProductOptionalExtraRepository implements IProductOptional
           state,
           code,
           numbersOptionalOnly,
+          numbersOptionalMin,
           idStore,
           required,
           ExtProductFoodsSubOptionalAll
@@ -193,6 +194,7 @@ export class SequelizeProductOptionalExtraRepository implements IProductOptional
           state,
           code,
           numbersOptionalOnly,
+          numbersOptionalMin: numbersOptionalMin ?? (Number(required) === 1 ? 1 : 0),
           required,
           idStore,
           pCodeRef: optional.pCodeRef,

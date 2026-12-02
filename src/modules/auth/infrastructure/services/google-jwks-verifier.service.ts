@@ -1,4 +1,6 @@
 import { createPublicKey, type JsonWebKey, type KeyObject } from 'node:crypto'
+import type { IncomingMessage } from 'node:http'
+import { get } from 'node:https'
 
 import jwt from 'jsonwebtoken'
 
@@ -36,14 +38,26 @@ export const googleJwksKeyProvider = (): KeyProvider => {
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), 5_000)
     try {
-      const response = await fetch(GOOGLE_CERTS_URL, { signal: controller.signal })
-      if (!response.ok) throw new Error(`JWKS HTTP ${response.status}`)
-      const body = await response.json() as { keys?: Array<JsonWebKey & { kid?: string }> }
+      // The packaged backend runs on Node 16, where global fetch is not enabled.
+      const response = await new Promise<IncomingMessage>((resolve, reject) => {
+        get(GOOGLE_CERTS_URL, { signal: controller.signal }, resolve).once('error', reject)
+      })
+      if (response.statusCode !== 200) {
+        response.destroy()
+        throw new Error(`JWKS HTTP ${response.statusCode}`)
+      }
+      let json = ''
+      response.setEncoding('utf8')
+      for await (const chunk of response) {
+        json += chunk
+        if (json.length > 128 * 1024) throw new Error('JWKS response too large')
+      }
+      const body = JSON.parse(json) as { keys?: Array<JsonWebKey & { kid?: string }> }
       const next = new Map<string, KeyObject>()
       for (const jwk of body.keys ?? []) {
         if (jwk.kid && jwk.kty === 'RSA') next.set(jwk.kid, createPublicKey({ key: jwk, format: 'jwk' }))
       }
-      const maxAge = Number(/max-age=(\d+)/.exec(response.headers.get('cache-control') ?? '')?.[1] ?? 3600)
+      const maxAge = Number(/max-age=(\d+)/.exec(response.headers['cache-control'] ?? '')?.[1] ?? 3600)
       keys = next
       expiresAt = Date.now() + Math.min(Math.max(maxAge, 60), 86_400) * 1000
     } finally {

@@ -6,6 +6,12 @@ import { SequelizeUserRepository } from '../../../user/infrastructure/repositori
 import { LoginUserUseCase } from '../../auth.module'
 import { GoogleLoginUseCase } from '../../application/use-cases/google-login.use-case'
 import { RequestPasswordResetUseCase, ResetPasswordUseCase } from '../../application/use-cases/password-reset.use-case'
+import { authRateLimiter } from '../../../../shared/infrastructure/security/rate-limiter'
+import { WhatsappPasswordRecoveryUseCase } from '../../application/use-cases/whatsapp-password-recovery.use-case'
+import { getWhatsappGateway } from '../../../whatsapp_sessions/infrastructure/gateway'
+import { resolveSmtpConfig } from '../../../../shared/infrastructure/mail/email-sender.factory'
+import { SequelizePasswordRecoveryRepository } from '../repositories/sequelize-password-recovery.repository'
+import { SequelizeRecoveryDirectory } from './password-recovery-directory'
 import { CreateTemporarySessionUseCase, RevokeTemporarySessionUseCase } from '../../application/use-cases/temporary-session.use-case'
 import { RefreshTokenUseCase } from '../../application/use-cases/refresh-token.use-case'
 import { RevokeTokenUseCase } from '../../application/use-cases/revoke-token.use-case'
@@ -73,6 +79,23 @@ const resetPasswordUseCase = new ResetPasswordUseCase(
   securityAudit
 )
 
+/** Recovery by WhatsApp code while there is no e-mail provider. */
+const whatsappPasswordRecoveryUseCase = new WhatsappPasswordRecoveryUseCase(
+  accountRepository,
+  new SequelizeRecoveryDirectory(getWhatsappGateway),
+  new SequelizePasswordRecoveryRepository(),
+  passwordResetRepository,
+  () => new Date(),
+  securityAudit,
+  async (key, limit, windowMs) => await authRateLimiter.consume(key, limit, windowMs)
+)
+
+/** Which recovery channels the client may offer (e-mail only with real SMTP). */
+export const passwordRecoveryOptions = (): { email: boolean, whatsapp: boolean } => ({
+  email: resolveSmtpConfig() !== null,
+  whatsapp: true
+})
+
 const temporarySessionRepository = new SequelizeTemporarySessionRepository()
 const createTemporarySessionUseCase = new CreateTemporarySessionUseCase(temporarySessionRepository, tokenService, securityAudit)
 const revokeTemporarySessionUseCase = new RevokeTemporarySessionUseCase(temporarySessionRepository, securityAudit, forgetTemporarySession)
@@ -124,6 +147,7 @@ export const AuthServices = {
   googleLogin: googleLoginUseCase,
   requestPasswordReset: requestPasswordResetUseCase,
   resetPassword: resetPasswordUseCase,
+  whatsappPasswordRecovery: whatsappPasswordRecoveryUseCase,
   createTemporarySession: createTemporarySessionUseCase,
   revokeTemporarySession: revokeTemporarySessionUseCase,
   accountLinks: accountLinkService

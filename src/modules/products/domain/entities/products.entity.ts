@@ -27,6 +27,10 @@ export interface IProduct {
   pCode?: string
   ProPrice?: number
   vat?: number
+  taxCode?: string | null
+  priceIncludesTax?: boolean | null
+  /** R5.07: BIEN | SERVICIO (solo dato); null = default por actividad. */
+  itemType?: string | null
   ProDescuento?: number
   ProUniDisponibles?: number
   ProDescription?: string
@@ -76,6 +80,9 @@ export class Product {
   public pCode?: string
   public ProPrice?: number
   public vat?: number
+  public taxCode?: string | null
+  public priceIncludesTax?: boolean | null
+  public itemType?: string | null
   public ProDescuento?: number
   public ProUniDisponibles?: number
   public ProDescription?: string

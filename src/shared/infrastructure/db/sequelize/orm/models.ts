@@ -17,6 +17,7 @@ import { PRODUCT_MODEL_SOLD, SequelizeProductSold } from '../../../../../modules
 import { ROLE_MODEL, SequelizeRoleModel } from '../../../../../modules/roles/infrastructure/db/sequelize/models/sequelize-roles.model'
 import { SCHEDULE_MODEL, SequelizeScheduleStoreModel } from '../../../../../modules/schedule_store/infrastructure/db/sequelize/models/sequelize-schedule-store.model'
 import { SequelizeShoppingOrderModel, SHOPPING_CART_MODEL } from '../../../../../modules/shopping/infrastructure/db/sequelize/models/sequelize-shopping-cart.model'
+import { SALE_TAX_LINE_MODEL, SequelizeSaleTaxLineModel } from '../../../../../modules/status_order/infrastructure/db/sequelize/models/sequelize-sale-tax-line.model'
 import { SequelizeStatusOrderModel, STATUS_ORDER_MODEL } from '../../../../../modules/status_order/infrastructure/db/sequelize/models/sequelize-status_orders.model'
 import { ORDER_STATUS_TYPE_MODEL, SequelizeStatusOrderTypesModel } from '../../../../../modules/status_order_types/infrastructure/db/sequelize/models/sequelize-status_orders_types.model'
 import { SequelizeStockMovementModel, STOCK_MOVEMENT_NAME } from '../../../../../modules/stock/infrastructure/db/sequelize/models/sequelize-stock.model'
@@ -33,6 +34,7 @@ import { SequelizeDepartmentsModel } from '@modules/geolocations/infrastructure/
 import { SequelizeTypeRoadModel } from '@modules/geolocations/infrastructure/db/sequelize/models/sequelize-type-road.model'
 import { SequelizeEconomicActivityModel } from '@modules/merchant_legal/infrastructure/db/sequelize/models/sequelize-economic-activity.model'
 import { SequelizeStoreEconomicActivityModel, SequelizeStoreLegalProfileModel } from '@modules/merchant_legal/infrastructure/db/sequelize/models/sequelize-store-legal-profile.model'
+import { SequelizeStoreTaxProfileVersionModel } from '@modules/merchant_legal/infrastructure/db/sequelize/models/sequelize-store-tax-profile-version.model'
 import { FILTER_CONFIG_MODEL, SequelizeFilterConfigModel } from '../../../../../modules/filter_config/infrastructure/repositories/sequelize-filter-config.model'
 import SequelizeReportJobModel, { REPORT_JOB_MODEL } from '../../../../../modules/reports/infrastructure/db/sequelize/models/sequelize-report-job.model'
 import { REFRESH_TOKEN_MODEL, SequelizeRefreshTokenModel } from '../../../../../modules/auth/infrastructure/db/sequelize/models/sequelize-refresh-token.model'
@@ -53,6 +55,7 @@ export const models = {
   ScheduleStore: SequelizeScheduleStoreModel,
   StatusOrderTypes: SequelizeStatusOrderTypesModel,
   StatusOrder: SequelizeStatusOrderModel,
+  SaleTaxLine: SequelizeSaleTaxLineModel,
   ShoppingCart: SequelizeShoppingOrderModel,
   Product: SequelizeProductModel,
   Device: SequelizeDeviceModel,
@@ -89,6 +92,7 @@ export const models = {
   EconomicActivity: SequelizeEconomicActivityModel,
   StoreLegalProfile: SequelizeStoreLegalProfileModel,
   StoreEconomicActivity: SequelizeStoreEconomicActivityModel,
+  StoreTaxProfileVersion: SequelizeStoreTaxProfileVersionModel,
 
   // FilterConfig
   FilterConfig: SequelizeFilterConfigModel,
@@ -143,6 +147,7 @@ export const models_names = {
   ProductOptionalExtraSold: PRODUCT_OPTIONAL_EXTRA_SOLD_MODEL,
   ProductSubOptionalExtraSold: PRODUCT_SUB_OPTIONAL_EXTRA_SOLD_MODEL,
   ProductSold: PRODUCT_MODEL_SOLD,
+  SaleTaxLine: SALE_TAX_LINE_MODEL,
   ExtraProductSold: EXTRA_PRODUCT_MODEL_SOLD,
   FilterConfig: FILTER_CONFIG_MODEL,
   ReportJob: REPORT_JOB_MODEL,

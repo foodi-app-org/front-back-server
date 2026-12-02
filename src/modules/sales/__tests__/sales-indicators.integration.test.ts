@@ -69,7 +69,7 @@ describe('Indicadores de ventas — integración SQLite', () => {
       input: [{ pId: productId, shoppingCartRefCode: `C-${ref}`, refCodePid: `R-${ref}`, cantProducts: quantity, comments: '', dataExtra: [], dataOptional: [] }],
       pCodeRef: ref, shoppingCartRefCode: `C-${ref}`, payId: methodId, cashSessionId: sessionId,
       change: 0, tip: 0, valueDelivery: 0, totalProductsPrice: PRICE * quantity,
-      paymentInput: { methodId, amountApplied: total, ...(cash ? { cashTendered: total, expectedChange: '0.00' } : {}), idempotencyKey: `pay-${ref}`, confirmed: true }
+      paymentInput: { methodId, amountApplied: total, ...(cash ? { cashTendered: total, expectedChange: '0.00' } : { authorizationReference: `AUT-${ref}` }), idempotencyKey: `pay-${ref}`, confirmed: true }
     }, context())
     expect(result).toMatchObject({ success: true })
   }

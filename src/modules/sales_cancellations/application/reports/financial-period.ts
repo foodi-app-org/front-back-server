@@ -6,7 +6,7 @@ export { decimalToMinor, amountToCop, dateAtUtc, localDateOf } from '../../domai
 
 interface SaleRow {
   saleId:string; saleReference:string; createdAt:string; netTotal:string|number|null
-  gross:string|number|null; paymentMethod:string|null
+  gross:string|number|null; paymentMethod:string|null; collections:number|string|null
 }
 export interface FinancialActivity {
   saleCount:number
@@ -39,17 +39,28 @@ export async function financialPeriodActivity(input:{
   const table=(name:string)=>db.getDialect()==='sqlite'?`"${tenant}.${name}"`:`"${tenant}"."${name}"`
   const start=dateAtUtc(input.startAt),end=dateAtUtc(input.endAt)
   if(start>=end)throw Error('REPORT_INVALID_RANGE')
+  // H7: the method is the one of the sale's CONFIRMED collection (sale_payments), same rule as the
+  // salesByPaymentMethod report; the header payId is only the legacy fallback for sales without any
+  // sale_payments row. Refunds below are already attributed to their original payment's method.
   const sales=await db.query<SaleRow>(`
     SELECT o."stPId" AS "saleId",o."pCodeRef" AS "saleReference",o."createdAt" AS "createdAt",
-           o."netTotal",o."totalProductsPrice" AS "gross",COALESCE(pm."name",'Sin registrar') AS "paymentMethod"
+           o."netTotal",o."totalProductsPrice" AS "gross",COALESCE(pm."name",'Sin registrar') AS "paymentMethod",
+           sp."collections" AS "collections"
     FROM ${table('orders_statuses')} o
     JOIN ${table('order_status_types')} st ON st."idStatus"=o."idStatus"
-    LEFT JOIN ${table('payment_methods')} pm ON pm."payId"=o."payId"
+    LEFT JOIN (SELECT p."saleId",MIN(p."payId") AS "payId",COUNT(DISTINCT p."payId") AS "collections" FROM ${table('sale_payments')} p
+      WHERE p."idStore"=:store AND p."direction"='COLLECTION' AND p."status"='CONFIRMED' GROUP BY p."saleId") sp ON sp."saleId"=o."stPId"
+    LEFT JOIN ${table('payment_methods')} pm ON pm."payId"=CASE WHEN sp."saleId" IS NOT NULL THEN sp."payId"
+      WHEN NOT EXISTS (SELECT 1 FROM ${table('sale_payments')} x WHERE x."saleId"=o."stPId") THEN o."payId" END
     WHERE o."idStore"=:store AND st."state"=4
       AND o."createdAt">=:startAt AND o."createdAt" < :endAt
     ORDER BY o."createdAt",o."stPId" LIMIT 50001`,
     {type:QueryTypes.SELECT,replacements:{store:storeId,startAt:input.startAt,endAt:input.endAt}})
   if(sales.length>50000)throw Error('REPORT_SALES_LIMIT')
+  // Mixed payments are gated (SPLIT_PAYMENTS): never guess how to split a sale's merchandise among methods.
+  // H13: `collections` counts DISTINCT methods, so a legacy duplicate of the same method is not a split: its
+  // method is unique and the amount still comes from the sale header (one row per sale, never doubled).
+  if(sales.some(sale=>Number(sale.collections??0)>1))throw Error('REPORT_SPLIT_PAYMENT_UNSUPPORTED')
   const refund=await getRefundSettlementLedger(db,tenant,storeId,start,end)
   if(refund.rows.some(row=>!row.accountingVerified))throw Error('REPORT_UNVERIFIED_REFUND_EVIDENCE')
   let original=0n,refunded=0n

@@ -51,6 +51,12 @@ export interface IProductAttributes {
   pCode: string
   ProPrice?: number
   vat?: number
+  /** Categoría fiscal (modules/taxes); null → hereda el default de la tienda. */
+  taxCode?: string | null
+  /** null → hereda StoreSettings.pricesIncludeTax. */
+  priceIncludesTax?: boolean | null
+  /** R5.07: BIEN | SERVICIO (solo dato; null = default por actividad). */
+  itemType?: string | null
   ProDescuento?: number
   ProUniDisponibles?: number
   ProDescription?: string
@@ -113,6 +119,9 @@ export class SequelizeProductModel
   declare pCode: string
   declare ProPrice?: number
   declare vat?: number
+  declare taxCode?: string | null
+  declare priceIncludesTax?: boolean | null
+  declare itemType?: string | null
   declare ProDescuento?: number
   declare ProUniDisponibles?: number
   declare ProDescription?: string
@@ -269,6 +278,21 @@ export const columnsProduct = {
       min: 0,
       max: 100
     }
+  },
+  // Impuestos (TAX-2.2). Columnas creadas por la migración
+  // 20261130130000-add-tax-fields-to-products (también en product_models_sold, que hereda columnsProduct).
+  taxCode: {
+    type: STRING(20),
+    allowNull: true
+  },
+  priceIncludesTax: {
+    type: BOOLEAN,
+    allowNull: true
+  },
+  // R5.07: migración 20261201130000-add-item-type-and-activity-to-products (también en product_models_sold).
+  itemType: {
+    type: STRING(10),
+    allowNull: true
   },
   ProDescuento: {
     type: DECIMAL(1000, 2),

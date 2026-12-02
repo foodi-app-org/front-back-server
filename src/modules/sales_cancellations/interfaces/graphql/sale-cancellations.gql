@@ -24,6 +24,8 @@ input RequestFullSaleCancellationInput {
   idempotencyKey: String!
   disposition: SaleCancellationDisposition!
   lineDispositions: [SaleCancellationLineDispositionInput!]
+  "Efectivo cotizado (quoteSaleRefundCash) que vio el cajero; si cambió, se rechaza sin mover dinero."
+  expectedCashMinor: String
   cashSessionId: ID
 }
 input ConfirmExternalSaleCancellationInput {

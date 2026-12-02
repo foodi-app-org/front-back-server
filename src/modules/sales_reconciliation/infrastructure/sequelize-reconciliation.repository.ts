@@ -1,3 +1,4 @@
+import { hasTaxSnapshot, soldLineTax } from '@modules/taxes/domain/sale-tax-snapshot'
 import { SequelizeCashRepository } from '@modules/cash_management/infrastructure/repositories/sequelize-cash.repository'
 import { loadPaymentVerificationBatch } from '../application/payment-reconciliation'
 import { cashEnabled } from '@modules/cash_management/infrastructure/validators/cash-access'
@@ -34,7 +35,7 @@ export class SequelizeReconciliationRepository implements ReconciliationReposito
     return db.transaction({isolationLevel},async transaction=>{
       const status=raw(await models.StatusOrderTypes.schema(this.tenant).findAll({where:{name:StatusTypeOrder.CONCLUDES},attributes:['idStatus'],transaction,raw:true}))
       const statusIds=ids(status,'idStatus');if(!statusIds.length)throw new Error('CONCLUDED_STATUS_NOT_CONFIGURED')
-      const headers=raw(await models.StatusOrder.schema(this.tenant).findAll({where:{idStatus:{[Op.in]:statusIds},channel,createdAt:{[Op.gte]:range.start,[Op.lt]:range.endExclusive}},attributes:['stPId','pCodeRef','idStore','shoppingCartRefCode','createdAt','payId','totalProductsPrice','discountAmount','netTotal','discountType','discountValue','discount','valueDelivery','tip','change'],order:[['createdAt','ASC'],['stPId','ASC']],limit:MAX_SALES+1,raw:true,transaction}))
+      const headers=raw(await models.StatusOrder.schema(this.tenant).findAll({where:{idStatus:{[Op.in]:statusIds},channel,createdAt:{[Op.gte]:range.start,[Op.lt]:range.endExclusive}},attributes:['stPId','pCodeRef','idStore','shoppingCartRefCode','createdAt','payId','totalProductsPrice','discountAmount','netTotal','discountType','discountValue','discount','valueDelivery','tip','change','taxEngineVersion','taxAddedTotal'],order:[['createdAt','ASC'],['stPId','ASC']],limit:MAX_SALES+1,raw:true,transaction}))
       if(headers.length>MAX_SALES)throw new Error('REPORT_LIMIT')
       const paymentIds=ids(headers,'payId')
       const payments=paymentIds.length?one(raw(await models.PaymentMethod.schema(this.tenant).findAll({where:{payId:{[Op.in]:paymentIds}},attributes:['payId','name'],raw:true,transaction})),'payId'):new Map<string,Raw>()
@@ -45,7 +46,7 @@ export class SequelizeReconciliationRepository implements ReconciliationReposito
         const batch=headers.slice(offset,offset+BATCH), refs=ids(batch,'shoppingCartRefCode')
         const carts=refs.length?count(raw(await models.ShoppingCart.schema(this.tenant).findAll({where:{shoppingCartRefCode:{[Op.in]:refs}},attributes:['shoppingCartId','shoppingCartRefCode','pId','idStore','priceProduct','cantProducts','free','sState'],order:[['shoppingCartId','ASC']],limit:limit(),transaction,raw:true}))):[]
         const pids=ids(carts,'pId'), saleRefs=ids(batch,'pCodeRef')
-        const products=(pids.length||saleRefs.length)?count(raw(await models.ProductSold.schema(this.tenant).findAll({where:{[Op.or]:[{pId:{[Op.in]:pids}},{pCodeRef:{[Op.in]:saleRefs}}]},attributes:['pId','pCodeRef','ProPrice','free','ProQuantity'],limit:limit(),transaction,raw:true}))):[]
+        const products=(pids.length||saleRefs.length)?count(raw(await models.ProductSold.schema(this.tenant).findAll({where:{[Op.or]:[{pId:{[Op.in]:pids}},{pCodeRef:{[Op.in]:saleRefs}}]},attributes:['pId','pCodeRef','ProPrice','free','ProQuantity','taxCode','taxKind','taxRate','taxIncluded','taxAmountPerUnit'],limit:limit(),transaction,raw:true}))):[]
         const extras=(pids.length||saleRefs.length)?count(raw(await models.ProductExtraSold.schema(this.tenant).findAll({where:{[Op.or]:[{pId:{[Op.in]:pids}},{pCodeRef:{[Op.in]:saleRefs}}]},attributes:['pId','pCodeRef','exPid','extraPrice','quantity'],order:[['exPid','ASC']],limit:limit(),transaction,raw:true}))):[]
         // Batch by persisted sale PK, not live catalogue or one query per order.
         const saleIds=ids(batch,'stPId')
@@ -57,6 +58,7 @@ export class SequelizeReconciliationRepository implements ReconciliationReposito
           const ref=value(h.pCodeRef),cartRef=value(h.shoppingCartRefCode),issues=new Set<string>(),used=new Set<string>()
           if(!ref||!cartRef||!value(h.stPId))issues.add('MISSING_REFERENCE')
           if(h.idStore!=null&&h.idStore!==this.idStore)throw new Error('TENANT_MISMATCH')
+          const versioned=hasTaxSnapshot(h)
           const lines=(cartsByRef.get(cartRef)??[]).map(c=>{
             if(c.idStore!=null&&c.idStore!==this.idStore)throw new Error('TENANT_MISMATCH')
             const p=prodById.get(value(c.pId));if(!p||p.pCodeRef!==ref)issues.add('SOLD_PRODUCT_MISSING_OR_WRONG_REFERENCE')
@@ -64,7 +66,9 @@ export class SequelizeReconciliationRepository implements ReconciliationReposito
             if(String(c.sState)!=='1')issues.add('INACTIVE_CART_LINE')
             if(p?.ProQuantity!=null&&String(p.ProQuantity)!==String(c.cantProducts))issues.add('SOLD_QUANTITY_MISMATCH')
             const items=extraById.get(value(c.pId))??[];if(items.some(e=>e.pCodeRef!==ref))issues.add('SOLD_EXTRA_WRONG_REFERENCE')
-            return {shoppingCartId:value(c.shoppingCartId),idStore:this.idStore,priceProduct:numeric(c.priceProduct),cantProducts:numeric(c.cantProducts),free:c.free,products:p?{ProPrice:numeric(p.ProPrice),free:p.free,dataExtra:items.map(e=>({exPid:value(e.exPid),extraPrice:numeric(e.extraPrice),quantity:numeric(e.quantity)}))}:null}
+            return {shoppingCartId:value(c.shoppingCartId),idStore:this.idStore,priceProduct:numeric(c.priceProduct),cantProducts:numeric(c.cantProducts),free:c.free,products:p?{ProPrice:numeric(p.ProPrice),free:p.free,dataExtra:items.map(e=>({exPid:value(e.exPid),extraPrice:numeric(e.extraPrice),quantity:numeric(e.quantity)}))}:null,
+              // TAX-2.3: snapshot fiscal solo en ventas versionadas (nunca vat/taxCode de ventas antiguas).
+              ...(versioned&&p&&soldLineTax(p)?{tax:soldLineTax(p)!}:{})}
           })
           if((productsByRef.get(ref)??[]).some(p=>!used.has(value(p.pId))))issues.add('ORPHAN_SOLD_PRODUCT')
           if((extrasByRef.get(ref)??[]).some(e=>!used.has(value(e.pId))))issues.add('ORPHAN_SOLD_EXTRA')
@@ -80,7 +84,7 @@ export class SequelizeReconciliationRepository implements ReconciliationReposito
               assertDeliveryTerms(normalized); deliveryTerms=deliveryTermsFromMinor(normalized)
             }catch{deliverySnapshotIssue='DELIVERY_SNAPSHOT_INVALID'}
           }
-          output.push({...h,paymentEvidence:paymentEvidence.get(value(h.stPId)),deliveryTerms,deliverySnapshotIssue,stPId:value(h.stPId),pCodeRef:ref,createdAt:new Date(h.createdAt as string|Date).toISOString(),payId:value(h.payId)||null,paymentName:value(payments.get(value(h.payId))?.name)||null,lines,sourceIssues:[...issues]})
+          output.push({...h,...(versioned?{taxAdded:h.taxAddedTotal??'0'}:{}),paymentEvidence:paymentEvidence.get(value(h.stPId)),deliveryTerms,deliverySnapshotIssue,stPId:value(h.stPId),pCodeRef:ref,createdAt:new Date(h.createdAt as string|Date).toISOString(),payId:value(h.payId)||null,paymentName:value(payments.get(value(h.payId))?.name)||null,lines,sourceIssues:[...issues]})
         }
       }
       return output

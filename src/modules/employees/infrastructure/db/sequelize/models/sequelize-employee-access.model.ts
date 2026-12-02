@@ -29,6 +29,8 @@ export class SequelizeEmployeeAccessCodeModel extends Model {
   /** Device that started the email challenge (hash of a claim secret). */
   declare claimHash: string | null
   declare challengeHash: string | null
+  /** Where the current challenge code was sent (EMAIL | WHATSAPP). */
+  declare challengeChannel: string | null
   declare challengeExpiresAt: Date | null
   declare challengeAttempts: number
   declare redeemedAt: Date | null
@@ -49,6 +51,7 @@ export const employeeAccessCodeColumns = {
   createdBy: { type: DataTypes.STRING(36), allowNull: false },
   claimHash: { type: DataTypes.STRING(64), allowNull: true },
   challengeHash: { type: DataTypes.STRING(64), allowNull: true },
+  challengeChannel: { type: DataTypes.STRING(16), allowNull: true },
   challengeExpiresAt: { type: DataTypes.DATE, allowNull: true },
   challengeAttempts: { type: DataTypes.INTEGER, allowNull: false, defaultValue: 0 },
   redeemedAt: { type: DataTypes.DATE, allowNull: true },

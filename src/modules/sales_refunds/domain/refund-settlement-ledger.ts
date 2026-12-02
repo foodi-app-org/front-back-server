@@ -79,8 +79,9 @@ export function verifyRefundSettlement(rows: readonly RefundSettlementSource[], 
     const movementIds = group.filter(r => r.movementId).map(r => r.movementId!)
     if (new Set(movementIds).size !== movementIds.length) issues.add('REFUND_MOVEMENT_DUPLICATE')
     if (first.paymentKind === 'CASH') {
-      if (amount !== 0n && movementIds.length !== 1) issues.add('REFUND_CASH_MOVEMENT_COUNT')
-      if (amount === 0n && movementIds.length !== 0) issues.add('REFUND_CASH_ZERO_MOVEMENT')
+      // El movimiento es el efectivo entregado (settled); al revertir un redondeo puede ser 0 aunque haya importe.
+      if (settled !== null && settled !== 0n && movementIds.length !== 1) issues.add('REFUND_CASH_MOVEMENT_COUNT')
+      if ((settled === null || settled === 0n) && movementIds.length !== 0) issues.add('REFUND_CASH_ZERO_MOVEMENT')
       for (const m of group.filter(r => r.movementId)) {
         if (m.movementType !== 'REFUND_CASH' || m.movementDirection !== 'OUT' ||
           m.movementStoreId !== storeId || m.movementSessionId !== first.paymentSessionId ||

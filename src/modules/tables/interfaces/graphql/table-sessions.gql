@@ -11,6 +11,13 @@ enum TableSessionStatus {
   PAYMENT_PENDING
   CLOSED
   CANCELLED
+  "Its lines were merged into another tab (mergedIntoSessionId); never has a sale."
+  MERGED
+}
+"""A table served by a tab (unificar mesas): its own table first, then the joined ones."""
+type GroupTable {
+  tableId: ID!
+  tableName: String!
 }
 
 type TableSessionExtra {
@@ -38,6 +45,10 @@ type TableSessionItem {
   voidedBy: String
   voidedAt: String
   voidReason: String
+  "Current catalog product of the line (image, codes, tags, price and discount). Null if it no longer exists."
+  product: ProductFood
+  "Category name of the line's product."
+  productCategory: String
 }
 
 """An open tab on a table. consumedTotal − paidTotal = pendingTotal."""
@@ -50,6 +61,8 @@ type TableSession {
   note: String
   version: Int!
   openedBy: String!
+  "Operational handler (shift change / re-assignment). Falls back to openedBy on legacy rows."
+  assignedTo: String
   openedAt: String!
   updatedAt: String!
   closedBy: String
@@ -58,6 +71,10 @@ type TableSession {
   saleId: ID
   saleReference: String
   settledTotal: String
+  "Tab this one was merged into (status MERGED)."
+  mergedIntoSessionId: ID
+  "Tables of the tab's group, own table first (floor and tableSession; null on mutation results)."
+  tables: [GroupTable!]
   orderCount: Int!
   itemCount: Int!
   consumedTotal: String!
@@ -74,8 +91,12 @@ type FloorTable {
   tableState: Int!
   status: TableOperationalStatus!
   session: TableSession
+  "Occupied by a tab handled by another employee: no detail without tables.read_all."
+  restricted: Boolean!
   "Saved floor-plan arrangement { x, z, rotation, chairs[] } (meters/radians); null = automatic."
   layout: JSON
+  "Joined to another table's tab ('Unida a Mesa X'); its status and session are that tab's."
+  linkedTo: GroupTable
 }
 
 type TableSessionResult {
@@ -138,6 +159,14 @@ input TableSessionVersionInput {
   requestKey: String
 }
 
+input AssignTableSessionInput {
+  sessionId: ID!
+  expectedVersion: Int
+  "User id of the new handler (active member of the store)."
+  assignee: ID!
+  requestKey: String
+}
+
 input TransferTableSessionInput {
   sessionId: ID!
   expectedVersion: Int
@@ -145,6 +174,29 @@ input TransferTableSessionInput {
   requestKey: String
 }
 
+"""Unificar mesas: free tables are joined; tables with a tab are merged into this one."""
+input JoinTablesInput {
+  sessionId: ID!
+  expectedVersion: Int
+  tableIds: [ID!]!
+  "Version of each tab being merged (sessionId → version), from the floor the user saw."
+  expectedVersions: JSON
+  requestKey: String
+}
+input UnlinkTableInput {
+  sessionId: ID!
+  expectedVersion: Int
+  tableId: ID!
+  requestKey: String
+}
+"""Separar: moves active lines to another table (its tab, its group's tab, or a new one)."""
+input MoveTableSessionItemsInput {
+  sessionId: ID!
+  expectedVersion: Int
+  itemIds: [ID!]!
+  toTableId: ID!
+  requestKey: String
+}
 input CancelTableSessionInput {
   sessionId: ID!
   expectedVersion: Int
@@ -158,6 +210,13 @@ extend type Query {
   tableSession(sessionId: ID!): TableSession
   """Closed and cancelled tabs only (most recent first); filtered by table when given."""
   tableSessionHistory(tableId: ID, limit: Int): [TableSession!]!
+  """Members who can take over a tab (owner + active employees whose role reads tables). Names only."""
+  tableSessionAssignees: [TableAssignee!]!
+}
+
+type TableAssignee {
+  userId: ID!
+  name: String
 }
 
 extend type Mutation {
@@ -168,7 +227,15 @@ extend type Mutation {
   requestTableBill(input: TableSessionVersionInput!): TableSessionResult!
   reopenTableSession(input: TableSessionVersionInput!): TableSessionResult!
   transferTableSession(input: TransferTableSessionInput!): TableSessionResult!
+  "Hands the tab to another employee (current handler or tables.read_all)."
+  assignTableSession(input: AssignTableSessionInput!): TableSessionResult!
   cancelTableSession(input: CancelTableSessionInput!): TableSessionResult!
+  "Unificar mesas: joins free tables and merges tabs of occupied ones into this tab (stock reservations move as they are)."
+  joinTables(input: JoinTablesInput!): TableSessionResult!
+  "Frees a table joined to this tab (not its own table)."
+  unlinkTable(input: UnlinkTableInput!): TableSessionResult!
+  "Separar: moves lines to another table's tab (opening one if it is free)."
+  moveTableSessionItems(input: MoveTableSessionItemsInput!): TableSessionResult!
   """Updates the tab to current catalog prices (requires tables.approve; audited)."""
   repriceTableSession(input: TableSessionVersionInput!): TableSessionResult!
   """Prints the pre-bill (precuenta) of an open tab on the thermal printer."""

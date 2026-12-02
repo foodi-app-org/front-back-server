@@ -24,11 +24,13 @@ import {
   RevokeEmployeeAccessQRUseCase
 } from '../../../application/employee-access.use-cases'
 import { invitationBaseUrl } from '../../../domain/invitation-token'
-import { AuthCollaborators, AuthServices } from '../../../../auth/infrastructure/services/index'
+import { AuthCollaborators, AuthServices, passwordRecoveryOptions } from '../../../../auth/infrastructure/services/index'
+import { SequelizeRecoveryDirectory } from '../../../../auth/infrastructure/services/password-recovery-directory'
 import { clearRefreshCookie } from '../../../../auth/interfaces/res/cookies/refresh-token.cookie'
 import type { EmailSenderPort } from '../../../domain/ports/invitation-delivery.port'
 import { getEmailSender } from '../../../../../shared/infrastructure/mail/email-sender.factory'
 import { EmployeeStatus, type InvitationChannel } from '../../../infrastructure/db/sequelize/models/sequelize-employee.model'
+import { clearAccessLocks, readAccessLocks } from '../../../../auth/infrastructure/services/access-locks'
 
 let emailSender: EmailSenderPort = getEmailSender()
 
@@ -68,7 +70,8 @@ const service = (context: GraphQLContext): EmployeesService => {
     whatsapp: new WhatsappSessionsService(access, gateway),
     email: emailSender,
     events: pubsubAccessEvents(context.pubsub),
-    audit: AuthCollaborators.audit
+    audit: AuthCollaborators.audit,
+    accessLocks: { read: readAccessLocks, clear: clearAccessLocks }
   })
 }
 
@@ -112,7 +115,9 @@ const redemption = new RedeemEmployeeAccessQRUseCase({
   mailer: AuthCollaborators.mailer,
   audit: AuthCollaborators.audit,
   createSession: AuthServices.createTemporarySession,
-  resets: AuthCollaborators.passwordResetRepository
+  resets: AuthCollaborators.passwordResetRepository,
+  emailEnabled: () => passwordRecoveryOptions().email,
+  whatsapp: new SequelizeRecoveryDirectory(getWhatsappGateway)
 })
 
 export const employeesResolvers = {
@@ -186,12 +191,12 @@ export const employeesResolvers = {
 
     startEmployeeAccessChallenge: async (
       _: unknown,
-      { token, claim }: { token: string, claim?: string | null },
+      { token, claim, channel }: { token: string, claim?: string | null, channel?: 'EMAIL' | 'WHATSAPP' | null },
       context: GraphQLContext
     ) => {
       await throttle('qr-challenge:ip', clientIp(context), 10)
       await throttle('qr-challenge:token', tokenKey(token), 3)
-      return await redemption.startChallenge(token, claim, clientIp(context))
+      return await redemption.startChallenge(token, claim, clientIp(context), channel === 'WHATSAPP' ? 'WHATSAPP' : 'EMAIL')
     },
 
     redeemEmployeeAccess: async (
@@ -265,6 +270,9 @@ export const employeesResolvers = {
 
     removeEmployees: async (_: unknown, { eIds }: { eIds: string[] }, context: GraphQLContext) =>
       affected(await service(context).remove(eIds)),
+
+    unlockEmployeeAccess: async (_: unknown, { eId }: { eId: string }, context: GraphQLContext) =>
+      affected(await service(context).unlockAccess(eId)),
 
     acceptEmployeeInvitation: async (
       _: unknown,

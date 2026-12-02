@@ -62,6 +62,25 @@ export function refundDelta(lineNet: bigint, soldQuantity: number, previouslyRef
     lineNet * BigInt(previouslyRefunded) / n
 }
 
+/**
+ * TAX-2.5: impuesto contenido en lo devuelto de una línea, proporcional al snapshot.
+ * Impuesto acumulado = ⌊impuestoLínea × devueltoAcumulado / netoLínea⌋, donde devueltoAcumulado es el
+ * mismo acumulado de refundDelta; el residuo va a la base. Por eso: base + impuesto = importe devuelto,
+ * 0 ≤ impuesto ≤ importe en cada paso, y la devolución total revierte exactamente el impuesto de la línea.
+ * RT-03-07: un impuesto fijo por unidad (PER_UNIT) se devuelve por unidad, ⌊impuestoLínea × unidades / vendidas⌋
+ * (73 × unidades), no prorrateado por el neto. Sigue ≤ importe: el descuento nunca toca el impuesto fijo incluido.
+ */
+export function refundTaxDelta(lineNet: bigint, lineTax: bigint, soldQuantity: number, previouslyRefunded: number, newQuantity: number, perUnit = false): bigint {
+  ensure(lineTax >= 0n && lineTax <= lineNet, 'REFUND_TAX_SPLIT', 'El impuesto de la línea no cuadra con su neto')
+  refundDelta(lineNet, soldQuantity, previouslyRefunded, newQuantity)
+  if (lineNet === 0n) return 0n
+  const n = BigInt(soldQuantity)
+  const cumulative = (units: number): bigint => perUnit ? lineTax * BigInt(units) / n : lineTax * (lineNet * BigInt(units) / n) / lineNet
+  const tax = cumulative(previouslyRefunded + newQuantity) - cumulative(previouslyRefunded)
+  ensure(tax <= refundDelta(lineNet, soldQuantity, previouslyRefunded, newQuantity), 'REFUND_TAX_SPLIT', 'El impuesto devuelto supera el importe devuelto')
+  return tax
+}
+
 /** Proportionally restore sold absolute extras; totals telescope exactly over all partial refunds. */
 export function extraDelta(soldExtraQuantity: number, soldQuantity: number, previouslyRefunded: number, newQuantity: number): number {
   ensure(Number.isSafeInteger(soldExtraQuantity) && soldExtraQuantity >= 0,
@@ -75,4 +94,35 @@ export function asSafeInt(raw: unknown, label: string): number {
   const n = Number(raw)
   ensure(Number.isSafeInteger(n) && n >= 0, 'REFUND_INVALID_QUANTITY', `${label} inválida`)
   return n
+}
+
+/**
+ * Efectivo a entregar al devolver mercancía de una venta cobrada con redondeo de efectivo.
+ * El efectivo devuelto acumulado sigue al múltiplo inferior de la mercancía devuelta acumulada y,
+ * al devolver toda la mercancía, suma el efectivo cobrado por ella llevado a denominaciones del turno:
+ * nunca se entrega más de lo cobrado. Si ese efectivo ya es múltiplo (sin domicilio/propina impares y
+ * misma unidad), es exacto y el redondeo de 5395 queda en cero; si no, el residuo (< unidad) queda
+ * registrado en 5395. Un paso intermedio puede entregar 0 o hasta una unidad más que su importe.
+ * @param input Importes en unidades menores.
+ * @returns Efectivo físico de esta devolución, siempre múltiplo de la unidad.
+ */
+export function roundedCashRefund (input: {
+  netMinor: bigint
+  physicalNetMinor: bigint
+  unitMinor: bigint
+  refundedBeforeMinor: bigint
+  amountMinor: bigint
+}): bigint {
+  const { netMinor: net, physicalNetMinor: physical, unitMinor: unit, refundedBeforeMinor: before, amountMinor: amount } = input
+  ensure(unit > 0n && physical >= 0n && physical <= net && before >= 0n && amount >= 0n && before + amount <= net,
+    'REFUND_AMOUNT', 'Importe de devolución inválido')
+  // Tope físico entregable: el efectivo cobrado por la mercancía, en denominaciones del turno
+  // (domicilio o propina no múltiplos no pueden dejar la última devolución bloqueada).
+  const cap = physical - (physical % unit)
+  const target = (returned: bigint): bigint => {
+    if (returned >= net) return cap
+    const floor = returned - (returned % unit)
+    return floor < cap ? floor : cap
+  }
+  return target(before + amount) - target(before)
 }

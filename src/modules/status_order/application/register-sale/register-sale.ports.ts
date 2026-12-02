@@ -1,3 +1,8 @@
+import type { TaxSummaryRow } from 'exact-cart-totals'
+import type { CategoryTaxInput, ProductTaxInput, ResolvedLineTax } from '@modules/taxes/domain/resolve-line-tax'
+import type { SoldTaxSnapshot } from '@modules/taxes/domain/sale-tax-snapshot'
+import type { TaxProfile } from '@modules/taxes/domain/tax-profile'
+import type { OptionalRule } from './optional-selection'
 import type { SaleSettlement } from 'exact-cart-totals'
 
 import type { FinancialSaleRequest } from '../sale-payment-registration'
@@ -40,6 +45,8 @@ export type RegisterSaleCommand = FinancialSaleRequest & {
   tableSessionId?: string | null
   /** Version of the session the cashier reviewed; a concurrent change aborts the sale. */
   expectedTableSessionVersion?: number | null
+  /** POS waitlist order charged by this sale (best effort, same transaction). */
+  pendingSaleId?: string | null
   shoppingCartRefCode: string
   pCodeRef: string
   discount?: unknown
@@ -52,7 +59,8 @@ export type RegisterSaleCommand = FinancialSaleRequest & {
   expectedCheckoutTotal?: string | null
 }
 
-export type SaleActor = { userId: string | null }
+/** `canApproveDiscount` (D-12): dueño u `orders.approve`. Ausente = no (seguro por defecto). */
+export type SaleActor = { userId: string | null; canApproveDiscount?: boolean }
 
 export type CatalogExtra = { exPid: string; extraName: string; extraPrice: number; quantity: number }
 
@@ -96,6 +104,13 @@ export interface TableSessionSettlement {
    */
   consume(input: { sessionId: string; tableId: string }, tx: Tx): Promise<void>
   /**
+   * Every table a grouped tab serves ("Mesa 1 + Mesa 4"), for the sale's table snapshot; null when the
+   * tab serves one table. Read right after `consume`, before `settle` frees the group.
+   */
+  groupName?(sessionId: string, tx: Tx): Promise<string | null>
+  /** Whether the table has an open tab (a direct sale on it must be charged through the tab). */
+  hasOpenTab?(tableId: string, tx: Tx): Promise<boolean>
+  /**
    * Locks the session, checks it belongs to `tableId`, is OPEN/PAYMENT_PENDING, matches
    * `expectedVersion` and that `lines` are exactly its active items, then closes it with the sale.
    * Throws a business error (with code) otherwise; the whole sale rolls back.
@@ -114,7 +129,8 @@ export interface TableSessionSettlement {
 }
 
 /** Audit events written by the settlement (published after commit with the SAME ids). */
-export type SettlementEvent = { eventId: string; type: string; version: number; occurredAt: string }
+/** `tableId`: the table the event is about when it is not the sale's (a joined table freed by the sale). */
+export type SettlementEvent = { eventId: string; type: string; version: number; occurredAt: string; tableId?: string }
 
 /** Post-commit notification that a sale was registered on a table. Must never throw. */
 export type TableSaleEvent = {
@@ -143,6 +159,8 @@ export interface RegisterSaleDeps {
   createPayment(): SalePaymentPort
   runInTransaction<T>(work: (tx: Tx) => Promise<T>): Promise<T>
   storeExists(): Promise<boolean>
+  /** D-12: StoreSettings.maxDiscountPercent; ausente = DEFAULT_MAX_DISCOUNT_PERCENT. */
+  maxDiscountPercent?(): Promise<number>
   orders: {
     findByReference(pCodeRef: string): Promise<ServiceResult<PersistedSale>>
     create(sale: Record<string, unknown>, tx: Tx): Promise<ServiceResult<PersistedSale>>
@@ -156,9 +174,25 @@ export interface RegisterSaleDeps {
     lockProducts(pIds: readonly string[], tx: Tx): Promise<void>
     /** Locks every extra of the sale (sorted), right after the products: same global order as table orders. */
     lockExtras?(exPids: readonly string[], tx: Tx): Promise<void>
-    getProduct(pId: string, tx: Tx): Promise<{ unitPrice: number }>
+    /** taxCode/priceIncludesTax/vat: configuración fiscal del producto bloqueado (TAX-2.3; ausentes = hereda la tienda). */
+    getProduct(pId: string, tx: Tx): Promise<{ unitPrice: number; name?: string; taxCode?: string | null; priceIncludesTax?: boolean | null; vat?: unknown; category?: (CategoryTaxInput & { eaId?: string | null }) | null }>
     getExtras(pId: string, selections: readonly { exPid?: unknown; quantity?: unknown }[], tx: Tx): Promise<CatalogExtra[]>
     readSoldRows(shoppingCartRefCode: string, pCodeRef: string, tx: Tx): Promise<PricingRow[]>
+    /** Reglas mín/máx de las listas de adicionales activas (con opciones) del producto. */
+    getOptionalRules?(pId: string, tx: Tx): Promise<OptionalRule[]>
+  }
+  /**
+   * TAX-2.3. Ausente (tests/llamadores legacy) = venta sin impuestos, idéntica a la anterior.
+   * resolveLineTax devuelve null cuando la tienda no tiene impuestos activos.
+   */
+  taxes?: {
+    /** `at`: instante de la venta (mismo que resuelve las líneas). */
+    loadProfile(at?: Date): Promise<TaxProfile>
+    /** R5.01: `category` = impuesto/actividad de la categoría del producto (jerarquía de 4 niveles). */
+    resolveLineTax(input: { product: ProductTaxInput; category?: CategoryTaxInput | null; store: TaxProfile; at: Date }): ResolvedLineTax | null
+    recordLineTaxes(lines: ReadonlyArray<{ soldPid: string; pCodeRef: string; snapshot: SoldTaxSnapshot }>, tx: Tx): Promise<void>
+    /** R5.04: `eaId` por fila = actividad común a las líneas de esa tarifa (null = mixta o sin actividad). */
+    recordSaleTaxLines(input: { saleId: string; pCodeRef: string; idStore: string; rows: ReadonlyArray<TaxSummaryRow & { eaId?: string | null }> }, tx: Tx): Promise<void>
   }
   stock: {
     decrementProduct(pId: string, quantity: number, tx: Tx): Promise<void>
@@ -175,6 +209,9 @@ export interface RegisterSaleDeps {
   }
   /** Absent when table sessions are not wired (tests, legacy callers): a session id is then rejected. */
   tableSessions?: TableSessionSettlement
+  /** Marks the charged waitlist order COMPLETED inside the sale transaction (never aborts the sale). */
+  /** `discountSavedBy` (D-12 R2): quién guardó la cortesía/descuento en el pendiente; null si no tenía. */
+  pendingSales?: { complete: (input: { id: string, saleReference: string, actorId: string }, tx: Tx) => Promise<{ discountSavedBy: string | null } | void> }
   delivery: {
     validateQuote(raw: unknown): DeliveryQuoteInput
     quote(input: DeliveryQuoteInput, tx: Tx): Promise<DeliveryTerms>

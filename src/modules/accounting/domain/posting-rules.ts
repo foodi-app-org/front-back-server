@@ -1,6 +1,7 @@
 import { minor, type SaleSettlement } from 'exact-cart-totals'
+import { getTaxCategory, isTaxCode } from '../../taxes/domain/tax-catalog'
 import { collectionConcept } from './chart'
-import { AccountingError, businessDate, credit, debit, type EntryDraft } from './journal'
+import { AccountingError, businessDate, credit, debit, type DraftLine, type EntryDraft } from './journal'
 
 /**
  * Pure posting rules: an operation in, a balanced draft out.
@@ -25,6 +26,49 @@ const big = (value: string | null | undefined): bigint => BigInt(value ?? '0')
 const settlementMinor = (value: string | null | undefined): bigint => value == null ? 0n : minor(value)
 
 /**
+ * TAX-2.4/2.5: tax facts of an operation, read from its PERSISTED snapshot
+ * (sale_tax_lines / sale_refund_items), never recalculated with the catalog.
+ * Only the family of each code (IVA / INC / NONE) comes from the catalog.
+ */
+export interface TaxFacts {
+  /** orders_statuses.taxEngineVersion; null/0 = sale registered before the tax engine. */
+  engineVersion: number | null
+  lines: ReadonlyArray<{ taxCode: string, taxMinor: bigint }>
+  /** H5: porción de `lines` que corresponde al domicilio propio (orders_statuses.taxDeliveryTotal/Code). */
+  delivery?: { taxCode: string, taxMinor: bigint } | null
+  /**
+   * D-14 (RT-03-02): porción de `lines` causada por líneas en cortesía con impuesto fijo por unidad (bolsa regalada).
+   * No se cobró al cliente: el comercio la asume como gasto (Dr OPERATING_EXPENSES / Cr impuesto por pagar).
+   */
+  courtesy?: ReadonlyArray<{ taxCode: string, taxMinor: bigint }> | null
+}
+
+/** Rule applies only to sales registered by the tax engine (version ≥ 1). */
+const versioned = (taxes: TaxFacts | null | undefined): taxes is TaxFacts =>
+  taxes != null && taxes.engineVersion != null && taxes.engineVersion >= 1
+
+/** Tax per payable concept. A tax amount under a code without family IVA/INC is never silently dropped. */
+export function taxByFamily (lines: TaxFacts['lines']): { vat: bigint, inc: bigint } {
+  let vat = 0n
+  let inc = 0n
+  for (const line of lines) {
+    if (line.taxMinor < 0n) throw new AccountingError('ACCOUNTING_TAX_NEGATIVE', 'Impuesto negativo en el desglose de la venta')
+    if (line.taxMinor === 0n) continue
+    const family = isTaxCode(line.taxCode) ? getTaxCategory(line.taxCode).family : null
+    if (family === 'IVA') vat += line.taxMinor
+    else if (family === 'INC') inc += line.taxMinor
+    else throw new AccountingError('ACCOUNTING_TAX_FAMILY', `El impuesto ${line.taxCode} no tiene cuenta por pagar`)
+  }
+  return { vat, inc }
+}
+
+const assertBalanced = (lines: readonly DraftLine[]): void => {
+  const debits = lines.reduce((sum, line) => sum + line.debitMinor, 0n)
+  const credits = lines.reduce((sum, line) => sum + line.creditMinor, 0n)
+  if (debits !== credits) throw new AccountingError('ACCOUNTING_TAX_UNBALANCED', `Asiento con impuestos descuadrado: ${debits} ≠ ${credits}`)
+}
+
+/**
  * Sale collection. The payment is the single source of the sale's revenue entry
  * (its SALE_CASH movement is not posted again).
  *
@@ -36,10 +80,23 @@ const settlementMinor = (value: string | null | undefined): bigint => value == n
  *   Cr Third-party payable                              delivery collected for others
  *   Cr Unclassified charges                             legacy charge of unknown owner
  */
-export function saleCollectionEntry (payment: PaymentFacts, settlement: SaleSettlement): EntryDraft {
-  if (payment.direction !== 'COLLECTION') throw new AccountingError('ACCOUNTING_WRONG_DIRECTION', 'No es un cobro')
-  const applied = big(payment.amountAppliedMinor)
-  const settled = big(payment.settlementAmountMinor)
+export function saleCollectionEntry (collected: PaymentFacts | readonly PaymentFacts[], settlement: SaleSettlement, taxes?: TaxFacts | null): EntryDraft {
+  // PAY-3: a split payment posts ONE entry (one debit per payment; revenue and taxes credited once).
+  // A single payment keeps the original draft (same lines, same order → same hash on replay).
+  // RT-02-02: orden determinista por id (independiente del orden de llegada) → misma clave y mismo hash en un
+  // reintento que reconstruya la lista en otro orden. Con un solo pago no cambia nada.
+  // R8: no hay asientos mixtos históricos con la clave anterior (payments[0]): recordSplitPayments y la compuerta
+  // SPLIT_PAYMENTS (enabled: false) nacieron juntos en e92faea y el flag nunca se encendió; ningún lector del diario
+  // busca un asiento SALE_PAYMENT por id de pago (el drill-down de reportes va por saleId).
+  const payments: readonly PaymentFacts[] = [...(Array.isArray(collected) ? collected : [collected as PaymentFacts])]
+    .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+  const payment = payments[0]
+  if (payment == null) throw new AccountingError('ACCOUNTING_NO_PAYMENT', 'Venta sin cobro')
+  if (payments.some(p => p.direction !== 'COLLECTION')) throw new AccountingError('ACCOUNTING_WRONG_DIRECTION', 'No es un cobro')
+  if (payments.some(p => p.saleId !== payment.saleId)) {
+    throw new AccountingError('ACCOUNTING_SPLIT_SALE', 'Los pagos del asiento pertenecen a ventas distintas')
+  }
+  const applied = payments.reduce((sum, p) => sum + big(p.amountAppliedMinor), 0n)
   const checkout = settlementMinor(settlement.checkoutTotal)
   if (checkout !== applied) {
     throw new AccountingError('ACCOUNTING_SETTLEMENT_MISMATCH', 'El desglose de la venta no coincide con el pago aplicado')
@@ -54,23 +111,75 @@ export function saleCollectionEntry (payment: PaymentFacts, settlement: SaleSett
   if (classified && deliveryRevenue + thirdParty !== posCharge) {
     throw new AccountingError('ACCOUNTING_DELIVERY_SPLIT', 'El cargo de domicilio no cuadra con su distribución')
   }
+  const merchandiseNet = settlementMinor(settlement.merchandiseNet)
+  // H16 (RT-05-06): los créditos son mercancía + propina + cargo POS y el débito es el total cobrado; si el desglose
+  // no suma ese total se informa la causa real (antes salía como "asiento con impuestos descuadrado").
+  // R7: aplica también a ventas sin versión fiscal SIN cambiar qué se acepta: la suma algebraica de los créditos del
+  // asiento es siempre mercancía + propina + cargo POS y la de los débitos es lo aplicado (= checkout), así que este
+  // chequeo equivale al cuadre de normalizeDraft (ACCOUNTING_UNBALANCED); solo cambia el código de error. Además, el
+  // único camino que contabiliza ventas es el registro en línea (sale-payment-registration → recordPayment /
+  // recordSplitPayments); no hay backfill, replay ni recordSaleCollection tardío de ventas legacy.
+  const settlementSum = merchandiseNet + settlementMinor(settlement.tip) + posCharge
+  if (settlementSum !== checkout) {
+    throw new AccountingError('ACCOUNTING_SETTLEMENT_INCONSISTENT',
+      `El desglose de la venta (mercancía + propina + cargos = ${settlementSum}) no suma el total cobrado (${checkout})`)
+  }
+  // Sales without engine version keep the original draft (same lines, same order → same hash on replay).
+  // merchandiseNet already contains the EXCLUDED tax (it is part of what was collected) and the
+  // INCLUDED one: revenue is the base, i.e. merchandiseNet minus every tax of the snapshot.
+  const { vat, inc } = versioned(taxes) ? taxByFamily(taxes.lines) : { vat: 0n, inc: 0n }
+  // H5: el impuesto del domicilio propio está en `lines` (sale_tax_lines) pero sale de DELIVERY_REVENUE.
+  const deliveryTax = versioned(taxes) && taxes.delivery ? taxByFamily([taxes.delivery]) : { vat: 0n, inc: 0n }
+  const deliveryTaxTotal = deliveryTax.vat + deliveryTax.inc
+  if (deliveryTax.vat > vat || deliveryTax.inc > inc || deliveryTaxTotal > deliveryRevenue) {
+    throw new AccountingError('ACCOUNTING_DELIVERY_TAX', 'El impuesto del domicilio no cuadra con el desglose o el domicilio propio')
+  }
+  // D-14: el impuesto de la cortesía está en `lines` (se paga a la DIAN) pero no salió de lo cobrado: no reduce el
+  // ingreso; se debita a gasto. Lo cobrado (checkout = mercancía + propina + cargo POS) no cambia y el asiento cuadra.
+  const courtesyTax = versioned(taxes) && taxes.courtesy?.length ? taxByFamily(taxes.courtesy) : { vat: 0n, inc: 0n }
+  const courtesyTaxTotal = courtesyTax.vat + courtesyTax.inc
+  if (deliveryTax.vat + courtesyTax.vat > vat || deliveryTax.inc + courtesyTax.inc > inc) {
+    throw new AccountingError('ACCOUNTING_COURTESY_TAX', 'El impuesto de la cortesía no cuadra con el desglose de la venta')
+  }
+  const merchandiseTax = vat + inc - deliveryTaxTotal - courtesyTaxTotal
+  if (merchandiseTax > merchandiseNet) {
+    throw new AccountingError('ACCOUNTING_TAX_EXCEEDS_NET', 'El impuesto de la venta supera el neto de mercancía')
+  }
+  const revenue = versioned(taxes) ? [
+    credit('SALES_REVENUE', merchandiseNet - merchandiseTax, dims),
+    credit('TAX_PAYABLE_VAT', vat, dims),
+    credit('TAX_PAYABLE_INC', inc, dims)
+  ] : [credit('SALES_REVENUE', merchandiseNet, dims)]
+  const lines = [
+    ...payments.flatMap(p => {
+      const own = { paymentId: p.id, saleId: p.saleId, sessionId: p.sessionId }
+      const settled = big(p.settlementAmountMinor)
+      return [
+        debit(collectionConcept(p.paymentKind), settled, own),
+        // Cash rounding DOWN makes settled < applied: the store absorbs the difference.
+        debit('CASH_ROUNDING', big(p.amountAppliedMinor) - settled, own)
+      ]
+    }),
+    // D-14: solo ventas con cortesía gravada por unidad; el resto conserva líneas, orden y hash.
+    ...(courtesyTaxTotal > 0n ? [debit('OPERATING_EXPENSES', courtesyTaxTotal, dims)] : []),
+    ...revenue,
+    credit('TIPS_PAYABLE', settlementMinor(settlement.tip), dims),
+    credit('DELIVERY_REVENUE', deliveryRevenue - deliveryTaxTotal, dims),
+    credit('THIRD_PARTY_PAYABLE', thirdParty, dims),
+    // Never infer who owns a legacy charge: park it until someone classifies it.
+    credit('UNCLASSIFIED_CHARGES', classified ? 0n : posCharge, dims)
+  ]
+  if (versioned(taxes)) assertBalanced(lines)
   return {
     sourceType: 'SALE_PAYMENT',
+    // H9 (deuda, split deshabilitado por SPLIT_PAYMENTS): en un pago mixto el asiento se identifica por el
+    // pago de MENOR id (RT-02-02); los demás pagos no tienen asiento propio (su trazabilidad es el paymentId de su línea de
+    // débito). Una reversión por pago (devolución de venta mixta) debe resolverlo antes de habilitar el split.
     sourceId: payment.id,
     accountingDate: businessDate(payment.confirmedAt),
     description: 'Venta cobrada',
     createdBy: payment.actorId,
-    lines: [
-      debit(collectionConcept(payment.paymentKind), settled, dims),
-      // Cash rounding DOWN makes settled < applied: the store absorbs the difference.
-      debit('CASH_ROUNDING', applied - settled, dims),
-      credit('SALES_REVENUE', settlementMinor(settlement.merchandiseNet), dims),
-      credit('TIPS_PAYABLE', settlementMinor(settlement.tip), dims),
-      credit('DELIVERY_REVENUE', deliveryRevenue, dims),
-      credit('THIRD_PARTY_PAYABLE', thirdParty, dims),
-      // Never infer who owns a legacy charge: park it until someone classifies it.
-      credit('UNCLASSIFIED_CHARGES', classified ? 0n : posCharge, dims)
-    ]
+    lines
   }
 }
 
@@ -81,20 +190,40 @@ export function saleCollectionEntry (payment: PaymentFacts, settlement: SaleSett
  *   Dr Sales returns
  *   Cr Collection account (cash / pending settlement)
  */
-export function refundEntry (payment: PaymentFacts): EntryDraft {
+export function refundEntry (payment: PaymentFacts, taxes?: TaxFacts | null): EntryDraft {
   if (payment.direction !== 'REFUND') throw new AccountingError('ACCOUNTING_WRONG_DIRECTION', 'No es una devolución')
-  const amount = big(payment.settlementAmountMinor)
+  // Devolución comercial (applied) vs efectivo entregado (settled). Solo difieren al revertir un cobro
+  // redondeado: la diferencia vuelve a la cuenta 5395, de modo que la venta devuelta queda en cero.
+  const applied = big(payment.amountAppliedMinor)
+  const settled = big(payment.settlementAmountMinor)
+  if (big(payment.roundingDeltaMinor ?? '0') !== settled - applied) {
+    throw new AccountingError('ACCOUNTING_REFUND_ARITHMETIC', 'La devolución no cuadra con su redondeo')
+  }
+  const reversed = applied - settled
   const dims = { paymentId: payment.id, saleId: payment.saleId, sessionId: payment.sessionId }
+  // TAX-2.5: for engine sales, the returned tax reverses its liability; only the base goes to Sales returns.
+  const { vat, inc } = versioned(taxes) ? taxByFamily(taxes.lines) : { vat: 0n, inc: 0n }
+  if (vat + inc > applied) {
+    throw new AccountingError('ACCOUNTING_TAX_EXCEEDS_NET', 'El impuesto devuelto supera el importe de la devolución')
+  }
+  const returns = versioned(taxes) ? [
+    debit('SALES_RETURNS', applied - vat - inc, dims),
+    debit('TAX_PAYABLE_VAT', vat, dims),
+    debit('TAX_PAYABLE_INC', inc, dims)
+  ] : [debit('SALES_RETURNS', applied, dims)]
+  const lines = [
+    ...returns,
+    credit(collectionConcept(payment.paymentKind), settled, dims),
+    credit('CASH_ROUNDING', reversed, dims)
+  ]
+  if (versioned(taxes)) assertBalanced(lines)
   return {
     sourceType: 'REFUND_PAYMENT',
     sourceId: payment.id,
     accountingDate: businessDate(payment.confirmedAt),
     description: 'Devolución de venta',
     createdBy: payment.actorId,
-    lines: [
-      debit('SALES_RETURNS', amount, dims),
-      credit(collectionConcept(payment.paymentKind), amount, dims)
-    ]
+    lines
   }
 }
 
@@ -109,18 +238,41 @@ export interface MovementFacts {
   actorId: string
   createdAt: string
   reason?: string | null
+  /** R7.02: SUPPLIER_PAYMENT exige clasificación explícita (ver SUPPLIER_PAYMENT_CONCEPTS). */
+  accountingConcept?: string | null
 }
 
+/**
+ * R7.02 (ACC-16): sin módulo de compras no hay cuenta por pagar que cancelar; debitar 2205 dejaría
+ * Proveedores con saldo deudor. El pago a proveedor se clasifica como gasto o como anticipo.
+ */
+export const SUPPLIER_PAYMENT_CONCEPTS = ['OPERATING_EXPENSES', 'SUPPLIER_ADVANCES'] as const
+
 /** Counterpart of a cash movement that is not tied to a payment. */
+/**
+ * RT-02-04: dirección de cada movimiento sin pago, el mismo contrato que fija cash-operations (MANUAL, payout,
+ * propinas, cierre). Una dirección distinta invertiría el asiento (p. ej. EXPENSE IN reduciría el gasto).
+ */
+const MOVEMENT_DIRECTION: Readonly<Record<string, 'IN' | 'OUT'>> = {
+  MANUAL_IN: 'IN',
+  MANUAL_OUT: 'OUT',
+  EXPENSE: 'OUT',
+  SUPPLIER_PAYMENT: 'OUT',
+  DELIVERY_PAYOUT: 'OUT',
+  TIP_PAYOUT: 'OUT',
+  CASH_DROP: 'OUT',
+  CLOSING_TRANSFER: 'OUT'
+}
+
 const MOVEMENT_COUNTERPART = {
   // Cash brought in or taken out without a sale: a transfer, never income or expense.
   MANUAL_IN: 'CASH_IN_TRANSIT',
   MANUAL_OUT: 'CASH_IN_TRANSIT',
   EXPENSE: 'OPERATING_EXPENSES',
-  // Settles an obligation; it is not an expense of the period.
-  SUPPLIER_PAYMENT: 'ACCOUNTS_PAYABLE',
   // Pays delivery money that was collected on behalf of a third party.
   DELIVERY_PAYOUT: 'THIRD_PARTY_PAYABLE',
+  // R6.03: pays tips collected for staff (Dr 2380 / Cr 1105).
+  TIP_PAYOUT: 'TIPS_PAYABLE',
   // Security drops and end-of-shift transfers move cash to the safe; nothing is lost.
   CASH_DROP: 'CASH_SAFE',
   CLOSING_TRANSFER: 'CASH_SAFE'
@@ -134,9 +286,16 @@ const MOVEMENT_COUNTERPART = {
 export function cashMovementEntry (movement: MovementFacts): EntryDraft | null {
   if (movement.paymentId) return null
   if (movement.type === 'REVERSAL') return null
-  const counterpart = MOVEMENT_COUNTERPART[movement.type as keyof typeof MOVEMENT_COUNTERPART]
+  const counterpart = movement.type === 'SUPPLIER_PAYMENT'
+    ? supplierPaymentConcept(movement.accountingConcept)
+    : MOVEMENT_COUNTERPART[movement.type as keyof typeof MOVEMENT_COUNTERPART]
   if (!counterpart) throw new AccountingError('ACCOUNTING_UNMAPPED_MOVEMENT', `Movimiento sin regla contable: ${movement.type}`)
   const amount = big(movement.amountMinor)
+  // RT-02-04: mismo contrato que cash-state.nextBalance (INVALID_AMOUNT): el importe es estrictamente positivo.
+  if (amount <= 0n) throw new AccountingError('ACCOUNTING_MOVEMENT_AMOUNT', 'El movimiento de caja debe ser positivo')
+  if (MOVEMENT_DIRECTION[movement.type] !== movement.direction) {
+    throw new AccountingError('ACCOUNTING_MOVEMENT_DIRECTION', `Dirección ${movement.direction} inválida para ${movement.type}`)
+  }
   const signed = movement.direction === 'IN' ? amount : -amount
   const dims = { movementId: movement.id, sessionId: movement.sessionId, registerId: movement.registerId ?? null }
   return {
@@ -152,12 +311,19 @@ export function cashMovementEntry (movement: MovementFacts): EntryDraft | null {
   }
 }
 
+function supplierPaymentConcept (concept: string | null | undefined): typeof SUPPLIER_PAYMENT_CONCEPTS[number] {
+  const allowed = SUPPLIER_PAYMENT_CONCEPTS.find(item => item === concept)
+  if (!allowed) throw new AccountingError('ACCOUNTING_SUPPLIER_PAYMENT_UNCLASSIFIED', 'Clasifica el pago a proveedor como gasto o anticipo')
+  return allowed
+}
+
 const movementDescription = (type: string): string => ({
   MANUAL_IN: 'Ingreso de efectivo a caja',
   MANUAL_OUT: 'Retiro de efectivo de caja',
   EXPENSE: 'Gasto pagado en efectivo',
   SUPPLIER_PAYMENT: 'Pago a proveedor en efectivo',
   DELIVERY_PAYOUT: 'Pago de domicilio a tercero',
+  TIP_PAYOUT: 'Pago de propinas a empleado',
   CASH_DROP: 'Retiro de seguridad a caja fuerte',
   CLOSING_TRANSFER: 'Traslado de efectivo al cierre'
 } as Record<string, string>)[type] ?? 'Movimiento de caja'
@@ -231,5 +397,40 @@ export function closingVarianceEntry (closing: ClosingFacts): EntryDraft | null 
     description: variance < 0n ? 'Faltante de caja aprobado al cierre' : 'Sobrante de caja aprobado al cierre',
     createdBy: closing.actorId,
     lines: [debit('COLLECTION_CASH', variance, dims), credit('CASH_OVER_SHORT', variance, dims)]
+  }
+}
+
+/** R7.10: destinos válidos de un cargo legacy sin clasificar (2815). */
+export const UNCLASSIFIED_CHARGE_TARGETS = ['DELIVERY_REVENUE', 'THIRD_PARTY_PAYABLE', 'TIPS_PAYABLE'] as const
+export type UnclassifiedChargeTarget = typeof UNCLASSIFIED_CHARGE_TARGETS[number]
+
+export interface ReclassificationFacts {
+  /** Clave de idempotencia de la reclasificación. */
+  id: string
+  target: string
+  amountMinor: bigint
+  reason: string
+  actorId: string
+  createdAt: string
+}
+
+/**
+ * R7.10: reclasifica cargos cobrados sin dueño conocido con un asiento de ajuste
+ * (Dr Cargos por clasificar / Cr destino). El asiento de la venta original no se toca.
+ */
+export function unclassifiedChargesReclassEntry (facts: ReclassificationFacts): EntryDraft {
+  const target = UNCLASSIFIED_CHARGE_TARGETS.find(item => item === facts.target)
+  if (!target) throw new AccountingError('ACCOUNTING_RECLASS_TARGET', 'Destino de reclasificación inválido')
+  if (facts.amountMinor <= 0n) throw new AccountingError('ACCOUNTING_RECLASS_AMOUNT', 'El importe a reclasificar debe ser positivo')
+  return {
+    sourceType: 'ADJUSTMENT',
+    sourceId: facts.id,
+    accountingDate: businessDate(facts.createdAt),
+    description: 'Reclasificación de cargos por clasificar',
+    createdBy: facts.actorId,
+    lines: [
+      debit('UNCLASSIFIED_CHARGES', facts.amountMinor, { memo: facts.reason }),
+      credit(target, facts.amountMinor)
+    ]
   }
 }

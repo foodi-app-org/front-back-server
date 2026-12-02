@@ -7,8 +7,13 @@ import {
   ReportActor,
   ReportRequestService
 } from '../../../application/report-request.service'
-import { ReportValidationError } from '../../../application/report-request.validation'
+import { ReportForbiddenError, ReportValidationError } from '../../../application/report-request.validation'
+import { AUTH_ERRORS } from '@shared/infrastructure/authorization/authorize'
 import { ReportExportRequest, ReportJob } from '../../../domain/types'
+import { formatMinor } from '@modules/accounting/application/accounting-queries'
+import { authorizedCash } from '@modules/cash_management/infrastructure/validators/cash-access'
+import { resolveCash } from '@modules/cash_management/interfaces/graphql/resolvers/cash.resolver'
+import { loadProfitAndLoss } from '../../../application/data/profit-and-loss'
 
 /**
  * Resolves the authenticated actor (store + user) from the GraphQL context.
@@ -20,7 +25,11 @@ import { ReportExportRequest, ReportJob } from '../../../domain/types'
 const resolveActor = (context: GraphQLContext): ReportActor | null => {
   const idStore = context?.restaurant ?? null
   if (!idStore) return null
-  return { idStore: String(idStore), idUser: context?.User?.id ? String(context.User.id) : null }
+  return {
+    idStore: String(idStore),
+    idUser: context?.User?.id ? String(context.User.id) : null,
+    permissions: context?.access?.permissions ?? null
+  }
 }
 
 /** Serializes a domain job into the GraphQL `ReportJob` shape. */
@@ -55,15 +64,40 @@ const catalogService = new ReportCatalogService()
  */
 export const reportsResolvers = {
   Query: {
+    /** R3.04: P&G from the journal. Same permission as the accounting books (cash 'audit'). */
+    profitAndLoss: (_: unknown, args: { from: string, to: string }, context: GraphQLContext) =>
+      resolveCash(async () => {
+        const actor = authorizedCash(context, 'audit')
+        const pl = await loadProfitAndLoss(actor.storeId, args.from, args.to)
+        return {
+          from: args.from,
+          to: args.to,
+          operatingRevenue: formatMinor(pl.operatingRevenueMinor),
+          salesReturns: formatMinor(pl.salesReturnsMinor),
+          netRevenue: formatMinor(pl.netRevenueMinor),
+          costOfSales: formatMinor(pl.costOfSalesMinor),
+          costRecorded: pl.costRecorded,
+          grossProfit: formatMinor(pl.grossProfitMinor),
+          expenses: formatMinor(pl.expensesMinor),
+          operatingProfit: formatMinor(pl.operatingProfitMinor),
+          otherIncome: formatMinor(pl.otherIncomeMinor),
+          netProfit: formatMinor(pl.netProfitMinor),
+          grossMargin: pl.grossMarginBasisPoints == null ? null : formatMinor(pl.grossMarginBasisPoints),
+          // H10: sin costo de ventas el resultado no es una utilidad definitiva.
+          incomplete: pl.incompleteReasons.length > 0,
+          incompleteReasons: pl.incompleteReasons
+        }
+      }, 'profitAndLoss'),
+
     getAvailableReports: async (
       _: GraphQLResolveInfo,
       __: unknown,
-      _context: GraphQLContext
+      context: GraphQLContext
     ) => {
       return {
         success: true,
         message: 'Catálogo de reportes',
-        categories: catalogService.getGrouped()
+        categories: catalogService.getGrouped(context?.access?.permissions)
       }
     },
 
@@ -123,6 +157,14 @@ export const reportsResolvers = {
         const job = await service.request(args.input)
         return { success: true, message: 'Solicitud registrada', job: toGraphJob(job) }
       } catch (error) {
+        if (error instanceof ReportForbiddenError) {
+          return {
+            success: false,
+            message: error.message,
+            errors: [{ path: 'reportIds', message: error.message, type: AUTH_ERRORS.FORBIDDEN }],
+            job: null
+          }
+        }
         if (error instanceof ReportValidationError) {
           return {
             success: false,

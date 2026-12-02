@@ -1,7 +1,0 @@
-type Mutation {
-  """
-  Uploads a logo image for the specified store.
-  """
-  registerLogo(logo: Upload, idStore: ID): Response!
-  deleteALogoStore(idStore: ID, Image: String): Response!
-}

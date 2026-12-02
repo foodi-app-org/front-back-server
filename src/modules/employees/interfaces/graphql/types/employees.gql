@@ -49,6 +49,21 @@ type EmployeeMember {
   acceptedAt: DateTime
   createdAt: DateTime
   lastInvitation: EmployeeInvitation
+  "Bloqueos activos por reintentos (contraseña o códigos de recuperación). Google nunca se bloquea por esto."
+  accessLocks: [EmployeeAccessLock!]!
+}
+
+enum EmployeeAccessLockReason {
+  "Demasiados intentos de contraseña"
+  PASSWORD_ATTEMPTS
+  "Demasiados códigos de recuperación por WhatsApp"
+  RECOVERY_CODES
+}
+
+type EmployeeAccessLock {
+  reason: EmployeeAccessLockReason!
+  "Cuándo puede volver a intentarlo"
+  retryAt: DateTime!
 }
 
 type EmployeeMembersResponse {
@@ -242,7 +257,8 @@ type Query {
 type Mutation {
   generateEmployeeAccess(eId: ID!): GeneratedEmployeeAccess!
   revokeEmployeeAccess(codeId: ID!): EmployeeAccessState!
-  startEmployeeAccessChallenge(token: String!, claim: String): EmployeeAccessChallenge!
+  "`channel`: EMAIL (correo verificado, solo con proveedor configurado) o WHATSAPP (número registrado por el comercio)."
+  startEmployeeAccessChallenge(token: String!, claim: String, channel: EmployeeAccessChallengeChannel = EMAIL): EmployeeAccessChallenge!
   redeemEmployeeAccess(input: RedeemEmployeeAccessInput!): RedeemEmployeeAccessResponse!
   "Envía al correo propio un enlace para crear o cambiar la contraseña."
   requestPasswordSetupLink: PasswordSetupLinkResponse!
@@ -254,6 +270,8 @@ type Mutation {
   suspendEmployees(eIds: [ID!]!): EmployeesAffected!
   reactivateEmployees(eIds: [ID!]!): EmployeesAffected!
   removeEmployees(eIds: [ID!]!): EmployeesAffected!
+  "Solo el propietario: borra los contadores de reintentos del empleado."
+  unlockEmployeeAccess(eId: ID!): EmployeesAffected!
   "Acepta una invitación: crea la cuenta (o valida la existente) y activa el acceso."
   acceptEmployeeInvitation(token: String!, password: String, name: String): AcceptInvitationResponse!
   "Acepta una invitación de myPendingInvitations con la sesión actual (correo verificado)."
@@ -308,6 +326,13 @@ type EmployeeAccessMethods {
   session: Boolean!
   password: Boolean!
   emailCode: Boolean!
+  "Código por WhatsApp al número que registró el comercio."
+  whatsappCode: Boolean!
+}
+
+enum EmployeeAccessChallengeChannel {
+  EMAIL
+  WHATSAPP
 }
 
 type EmployeeAccessPreview {
@@ -321,6 +346,7 @@ type EmployeeAccessPreview {
   sessionMismatch: Boolean!
   methods: EmployeeAccessMethods!
   maskedEmail: String
+  maskedPhone: String
   claimed: Boolean!
 }
 
@@ -329,6 +355,7 @@ type EmployeeAccessChallenge {
   claim: String!
   destination: String!
   expiresAt: DateTime!
+  channel: EmployeeAccessChallengeChannel!
 }
 
 enum EmployeeAccessMethod {

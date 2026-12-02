@@ -1,14 +1,14 @@
 /** @jest-environment node */
 import { find } from '../../cash_management/application/use-cases/cash-operations'
 import type { CashRepository, TransactionPort } from '../../cash_management/domain/repositories/cash.repository'
-import { assertSaleReplay, preparePayment, recordPayment } from '../../payments/application/use-cases/register-sale-payment'
+import { assertSaleReplay, preparePayment, recordPayment, recordSplitPayments } from '../../payments/application/use-cases/register-sale-payment'
 import { CashError } from '../../cash_management/domain/services/cash-money'
 import { PaymentPolicyError } from '../../cash_management/domain/session-payment-policy'
-import { SalePaymentRegistration, type FinancialSaleRequest, type SessionPaymentAuthorizer } from './sale-payment-registration'
+import { SalePaymentRegistration, SPLIT_PAYMENTS, type FinancialSaleRequest, type SessionPaymentAuthorizer } from './sale-payment-registration'
 
 jest.mock('../../cash_management/application/use-cases/cash-operations', () => ({ find: jest.fn() }))
 jest.mock('../../payments/application/use-cases/register-sale-payment', () => ({
-  assertSaleReplay: jest.fn(), preparePayment: jest.fn(), recordPayment: jest.fn()
+  assertSaleReplay: jest.fn(), preparePayment: jest.fn(), recordPayment: jest.fn(), recordSplitPayments: jest.fn()
 }))
 
 const actor = { id: 'operator-1', storeId: 'store-1' }
@@ -40,6 +40,59 @@ function fixture() {
 
 describe('SalePaymentRegistration', () => {
   beforeEach(() => jest.resetAllMocks())
+
+  describe('PAY-3 pago mixto', () => {
+    const cash = { methodId: 'cash', amountApplied: '2000.00', cashTendered: '2000.00', expectedChange: '0.00', idempotencyKey: 'payment:T-123', confirmed: true }
+    const card = { methodId: 'mastercard', amountApplied: '3000.00', idempotencyKey: 'payment:T-123:2', confirmed: true, authorizationReference: 'AUT-1' }
+    const split = { ...request, payId: 'cash', paymentInput: null, paymentInputs: [cash, card] }
+    const enabled = { splitPayments: true }
+
+    it('N22: the production value is frozen and disabled', () => {
+      expect(Object.isFrozen(SPLIT_PAYMENTS)).toBe(true)
+      expect(SPLIT_PAYMENTS.enabled).toBe(false)
+      expect(() => { (SPLIT_PAYMENTS as { enabled: boolean }).enabled = true }).toThrow(TypeError)
+    })
+
+    it('H6: rejects a split while mixed payments are not enabled (refunds do not support them)', () => {
+      const { repository, authorizer } = fixture()
+      expect(() => new SalePaymentRegistration(repository, actor, split, authorizer))
+        .toThrow(expect.objectContaining({ code: 'PAYMENT_SPLIT_NOT_ENABLED' }))
+      expect(preparePayment).not.toHaveBeenCalled()
+    })
+
+    it('prepares and authorizes every method; records them together', async () => {
+      const { repository, authorizer, transaction, tx } = fixture()
+      const flow = new SalePaymentRegistration(repository, actor, split, authorizer, enabled)
+      const first = { session: { id: 'session-1' }, method: { payId: 'cash' } }
+      const second = { session: { id: 'session-1' }, method: { payId: 'mastercard' } }
+      ;(preparePayment as jest.Mock).mockResolvedValueOnce(first).mockResolvedValueOnce(second)
+      await flow.record(await flow.prepare(transaction), 'sale-1', '5000.00', 0, settlement)
+      expect(preparePayment).toHaveBeenNthCalledWith(1, tx, actor, 'session-1', 'cash', cash, split)
+      expect(preparePayment).toHaveBeenNthCalledWith(2, tx, actor, 'session-1', 'mastercard', card, split)
+      expect((authorizer.execute as jest.Mock).mock.calls.map(([x]) => x.payId)).toEqual(['cash', 'mastercard'])
+      expect(recordSplitPayments).toHaveBeenCalledWith(tx, [first, second], 'sale-1', '5000.00', 0, settlement)
+      expect(recordPayment).not.toHaveBeenCalled()
+    })
+
+    it.each([[[cash]], [[]], [[cash, card, card, card, card]]])('rejects a split that is not 2–4 methods', inputs => {
+      const { repository, authorizer } = fixture()
+      expect(() => new SalePaymentRegistration(repository, actor, { ...split, paymentInputs: inputs }, authorizer, enabled)).toThrow('pago mixto')
+    })
+
+    it('rejects a split whose first payment differs from paymentInput', () => {
+      const { repository, authorizer } = fixture()
+      expect(() => new SalePaymentRegistration(repository, actor, { ...split, paymentInput: card }, authorizer, enabled)).toThrow('pago mixto')
+    })
+
+    it('verifies the evidence of every payment on replay', async () => {
+      const { repository, authorizer } = fixture()
+      const flow = new SalePaymentRegistration(repository, actor, split, authorizer, enabled)
+      ;(find as jest.Mock).mockResolvedValue(identity)
+      ;(assertSaleReplay as jest.Mock).mockResolvedValueOnce({ ...evidence, payId: 'cash' }).mockResolvedValueOnce({ ...evidence, payId: 'other' })
+      await expect(flow.findVerifiedReplay()).rejects.toThrow('evidencia de pago no coincide')
+      expect(assertSaleReplay).toHaveBeenCalledTimes(2)
+    })
+  })
 
   it('rejects a controlled checkout without explicit payment evidence', () => {
     const { repository, authorizer } = fixture()

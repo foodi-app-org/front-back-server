@@ -34,7 +34,8 @@ const MODELS: ReportSqlModels = {
   EXTRA_PRODUCT_MODEL_SOLD: 'products_extras_sold',
   SHOPPING_CART_MODEL: 'shopping_carts',
   STATUS_ORDER_MODEL: 'orders_statuses',
-  ORDER_STATUS_TYPE_MODEL: 'orders_statuses_types'
+  ORDER_STATUS_TYPE_MODEL: 'orders_statuses_types',
+  PAYMENT_METHOD_MODEL: 'payment_methods'
 }
 
 const ACTIVE = 1

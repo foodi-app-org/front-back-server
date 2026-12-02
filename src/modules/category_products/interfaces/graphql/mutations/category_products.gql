@@ -2,7 +2,16 @@
 type Mutation {
     "Registra un catProductso"
      updatedProducts(input: InputCatProducts): ResponseCategoryProduct
-     editOneCategoryProduct(pName: String!, ProDescription: String, carProId: ID!): Response
+     "taxCode/eaId (R5.01/R5.02): omitidos = sin cambio; null o '' = heredar. Cambiarlos exige configurar la tienda."
+     editOneCategoryProduct(pName: String!, ProDescription: String, carProId: ID!, taxCode: String, eaId: ID): Response
+    "Sube (o reemplaza) la imagen ya recortada de una categoría"
+     setImageCategoryProduct(input: SetImageCategoryProductInput!): ResponseCategoryProductImage!
+    "Quita la imagen de una categoría"
+     removeImageCategoryProduct(carProId: ID!): ResponseCategoryProduct!
+    "Elimina (archiva) una categoría; sus productos no se modifican"
+     archiveCategoryProduct(carProId: ID!): ResponseCategoryProduct!
+    "Restaura una categoría archivada"
+     restoreCategoryProduct(carProId: ID!): ResponseCategoryProduct!
      updatedCatWithProducts(input: LineItemsIdPro): AuthPayload
      deleteCatOfProducts(idPc: ID!, pState: Int): AuthPayload
      deleteCatFinalOfProducts(idPc: ID, withProduct: Boolean): AuthPayload

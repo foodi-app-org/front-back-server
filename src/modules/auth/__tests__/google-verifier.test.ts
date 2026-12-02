@@ -1,9 +1,14 @@
 /** @jest-environment node */
 import { generateKeyPairSync, type KeyObject } from 'node:crypto'
 
+import { get } from 'node:https'
+import { Readable } from 'node:stream'
+
 import jwt from 'jsonwebtoken'
 
-import { GoogleJwksVerifier } from '../infrastructure/services/google-jwks-verifier.service'
+import { googleClientIds, googleJwksKeyProvider, GoogleJwksVerifier } from '../infrastructure/services/google-jwks-verifier.service'
+
+jest.mock('node:https', () => ({ get: jest.fn() }))
 
 const google = generateKeyPairSync('rsa', { modulusLength: 2048 })
 const attacker = generateKeyPairSync('rsa', { modulusLength: 2048 })
@@ -52,5 +57,58 @@ describe('GoogleJwksVerifier', () => {
   it('sin client id configurado, Google queda deshabilitado', async () => {
     const off = new GoogleJwksVerifier(async () => google.publicKey, () => [])
     await expect(off.verify(sign({}))).rejects.toMatchObject({ code: 'GOOGLE_NOT_CONFIGURED' })
+  })
+
+  it('acepta las audiencias Web y Desktop autorizadas y rechaza una desconocida', async () => {
+    const WEB = 'web-client.apps.googleusercontent.com'
+    const DESKTOP = 'desktop-client.apps.googleusercontent.com'
+    const both = new GoogleJwksVerifier(async kid => keys[kid] ?? null, () => [WEB, DESKTOP])
+    const result = async (aud: string) => both.verify(sign({ aud })).then(() => 'OK', (error: { code?: string }) => error.code)
+    expect(await result(WEB)).toBe('OK')
+    expect(await result(DESKTOP)).toBe('OK')
+    expect(await result('unknown-client.apps.googleusercontent.com')).toBe('GOOGLE_TOKEN_INVALID')
+  })
+})
+
+describe('Google JWKS over HTTPS', () => {
+  it('verifica el token con la clave descargada y reutiliza la caché', async () => {
+    const jwk = google.publicKey.export({ format: 'jwk' })
+    const getMock = get as jest.Mock
+    getMock.mockImplementation((_url, _options, onResponse) => {
+      onResponse(Object.assign(Readable.from([
+        JSON.stringify({ keys: [{ ...jwk, kid: 'kid-1' }] })
+      ]), { statusCode: 200, headers: { 'cache-control': 'max-age=300' } }))
+      return { once: jest.fn() }
+    })
+
+    const verifier = new GoogleJwksVerifier(googleJwksKeyProvider(), () => [AUD])
+    await expect(verifier.verify(sign({}))).resolves.toMatchObject({ subject: '1098765' })
+    await expect(verifier.verify(sign({}))).resolves.toMatchObject({ subject: '1098765' })
+    expect(getMock).toHaveBeenCalledTimes(1)
+    expect(getMock.mock.calls[0][0]).toBe('https://www.googleapis.com/oauth2/v3/certs')
+  })
+})
+
+describe('googleClientIds', () => {
+  const saved = { ...process.env }
+  afterEach(() => {
+    for (const name of ['GOOGLE_CLIENT_IDS', 'GOOGLE_CLIENT_ID', 'NEXT_PUBLIC_CLIENT_ID_LOGIN_GOOGLE']) {
+      if (saved[name] === undefined) delete process.env[name]
+      else process.env[name] = saved[name]
+    }
+  })
+
+  it('separa por comas, recorta espacios y descarta vacíos', () => {
+    process.env.GOOGLE_CLIENT_IDS = ' web-id , ,desktop-id,'
+    delete process.env.GOOGLE_CLIENT_ID
+    delete process.env.NEXT_PUBLIC_CLIENT_ID_LOGIN_GOOGLE
+    expect(googleClientIds()).toEqual(['web-id', 'desktop-id'])
+  })
+
+  it('sin variables no hay audiencias (Google deshabilitado, nunca "cualquiera")', () => {
+    process.env.GOOGLE_CLIENT_IDS = ' , '
+    delete process.env.GOOGLE_CLIENT_ID
+    delete process.env.NEXT_PUBLIC_CLIENT_ID_LOGIN_GOOGLE
+    expect(googleClientIds()).toEqual([])
   })
 })

@@ -1,4 +1,5 @@
 type Mutation {
+  printReceiptSample(printer: String!): PrintReceiptSampleResponse!
   printSaleTicket(saleId: ID!): PrintSaleTicketResponse!
   "Envía la factura de la venta por WhatsApp desde Mi WhatsApp (USER) o el del comercio (STORE)."
   sendSaleReceiptWhatsapp(saleId: ID!, phone: String!, sender: InvitationSender!): SendSaleReceiptWhatsappResult!
@@ -16,4 +17,56 @@ type PrintSaleTicketResponse {
   success: Boolean!
   message: String
   data: String
+}
+
+input ReceiptTemplateDraft {
+  receiptPaperSize: String
+  receiptDensity: String
+  receiptDivider: String
+  receiptShowClient: Boolean
+  receiptShowUnitPrice: Boolean
+  receiptShowQr: Boolean
+  receiptShowLogo: Boolean
+  receiptCopies: Int
+  receiptHeader: String
+  receiptFooter: String
+}
+
+type ReceiptTemplateSettings {
+  receiptPaperSize: String!
+  receiptDensity: String!
+  receiptDivider: String!
+  receiptShowClient: Boolean!
+  receiptShowUnitPrice: Boolean!
+  receiptShowQr: Boolean!
+  receiptShowLogo: Boolean!
+  receiptCopies: Int!
+  receiptHeader: String!
+  receiptFooter: String!
+}
+
+type ReceiptPreviewLine {
+  text: String
+  image: String
+  kind: String!
+  alignment: String!
+  bold: Boolean!
+  doubleHeight: Boolean!
+  lines: Int
+  imageWidthDots: Int
+}
+
+type ReceiptTicketPreview {
+  width: Int!
+  settings: ReceiptTemplateSettings!
+  lines: [ReceiptPreviewLine!]!
+}
+
+type Query {
+  previewReceiptTicket(printer: String, draft: ReceiptTemplateDraft): ReceiptTicketPreview!
+}
+
+type PrintReceiptSampleResponse {
+  success: Boolean!
+  message: String!
 }

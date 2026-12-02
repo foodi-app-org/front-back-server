@@ -1,3 +1,4 @@
+import { PG_INDEX_VALIDITY_SQL } from '../../../../../../shared/infrastructure/db/sequelize/migrations/unique-index'
 import { cashDDL, externalFKs, financialKindDDL, table, type Dialect } from './cash-schema'
 
 /** Same physical naming as Venty's delivery module. Never fall back to public. */
@@ -13,11 +14,11 @@ const REQUIRED: Record<string, string[]> = {
   cash_registers: ['id','idStore','code','name','deviceId','currency','defaultFloatMinor','minimumFloatMinor','closingToleranceMinor','blindCountRequired','policyVersion','active','revision','createdAt','updatedAt'],
   cash_sessions: ['id','idStore','registerId','currency','status','openedBy','openedAt','businessDate','openingMinor','openingSource','previousSessionId','sourceReference','openingVarianceMinor','expectedBalanceMinor','movementSequence','version','policySnapshot','openingKey','openingHash','closingCountId','expectedAtCountMinor','countAtCloseMinor','varianceMinor','retainedMinor','transferredMinor','closedBy','closedAt','approvedBy','approvedAt','closeKey','closeHash','reason','closingDestination'],
   sale_payments: ['id','idStore','saleId','sessionId','payId','paymentKind','methodNameSnapshot','direction','status','confirmationSource','amountAppliedMinor','settlementAmountMinor','cashTenderedMinor','cashChangeMinor','roundingDeltaMinor','originalPaymentId','externalReference','idempotencyKey','requestHash','actorId','confirmedAt','createdAt','policySnapshot'],
-  cash_movements: ['id','idStore','sessionId','sequence','type','direction','amountMinor','currency','paymentId','saleDeliveryId','originalMovementId','idempotencyKey','requestHash','reason','reference','actorId','createdAt'],
+  cash_movements: ['id','idStore','sessionId','sequence','type','direction','amountMinor','currency','paymentId','saleDeliveryId','originalMovementId','idempotencyKey','requestHash','reason','reference','accountingConcept','actorId','createdAt'],
   cash_counts: ['id','idStore','sessionId','phase','attemptNumber','countedBy','countedAt','countedMinor','expectedMinor','varianceMinor','asOfSequence','status','notes','idempotencyKey','requestHash'],
   cash_count_details: ['countId','idStore','denominationMinor','quantity']
 }
-const INDEXES = ['cash_one_operational_session','cash_sessions_history','sale_payments_sale','sale_payments_session','cash_movement_delivery','cash_count_session']
+const INDEXES = ['cash_one_operational_session','cash_sessions_history','sale_payments_sale','sale_payments_one_collection_per_method','sale_payments_session','cash_movement_delivery','cash_count_session']
 const FOREIGN_KEYS = ['cash_payments_sale_fk','cash_payments_method_fk','cash_movements_delivery_fk','cash_session_count_fk']
 export type CashSchemaStatus = { ready:boolean; dialect:Dialect; schema:string; missingTables:string[]; missingColumns:string[]; missingIndexes:string[]; missingConstraints:string[]; incompatibleColumns:string[] }
 
@@ -41,6 +42,10 @@ export async function inspectCashSchema(tx:SchemaPort,dialect:Dialect,schema:str
     : await tx.query<{name:string;definition:string}>('SELECT indexname AS name, indexdef AS definition FROM pg_indexes WHERE schemaname = :schema',{schema})
   const indexMap = new Map(indexes.map(i=>[i.name,i.definition??'']))
   const missingIndexes = INDEXES.filter(i=>!indexMap.has(dialect==='sqlite'?`${schema}.${i}`:i))
+  // H12: a failed CREATE INDEX CONCURRENTLY leaves an INVALID index with the right name that enforces nothing.
+  if (dialect==='postgres') for (const row of await tx.query<{name:string;valid:boolean}>(PG_INDEX_VALIDITY_SQL,{schema})) {
+    if (!row.valid && (INDEXES as readonly string[]).includes(row.name)) missingIndexes.push(`${row.name} (INVALID)`)
+  }
   const unique = indexMap.get(dialect==='sqlite'?`${schema}.cash_one_operational_session`:'cash_one_operational_session')
   // Do not silently trust a nonunique or unconditional index with the right name.
   if(unique!==undefined && (!/CREATE\s+UNIQUE\s+INDEX/i.test(unique)||!/\bWHERE\b/i.test(unique)||!/registerId/i.test(unique)||!/status/i.test(unique)||!/CLOSED/i.test(unique))) incompatibleColumns.push('index.cash_one_operational_session')
@@ -65,6 +70,10 @@ export async function inspectCashSchema(tx:SchemaPort,dialect:Dialect,schema:str
   }
   return {ready:![missingTables,missingColumns,missingIndexes,missingConstraints,incompatibleColumns].some(a=>a.length),dialect,schema,missingTables,missingColumns,missingIndexes,missingConstraints,incompatibleColumns}
 }
+
+/** H12: validity of every index of the tenant schema (Postgres keeps failed concurrent builds as indisvalid=false). */
+// Fuente única con el helper de índices UNIQUE (H1 lote 5).
+export { PG_INDEX_VALIDITY_SQL }
 
 export async function ensureCashTables(tx:SchemaPort,dialect:Dialect,schema:string):Promise<void> {
   // Idempotent without dropping rows; first DDL can run before legacy DDL on new tenants.

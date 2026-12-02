@@ -1,6 +1,8 @@
+import { canManageStoreSettings } from '@shared/infrastructure/authorization/authorize'
 import { GraphQLResolveInfo } from 'graphql'
 import { GraphQLContext } from '../../../../../shared/types/context'
 import { ProductServicesTenantFactory } from '../../../../products/main/factories/products-services.factory'
+import { CatalogImagesServiceFactory } from '../../../../catalog_images/main/catalog-images.factory'
 import { CategoryProductRepositoryServicesTenantFactory } from '../../../main/factories/category_products-services.factory'
 
 interface CategoryPaginationArgs {
@@ -12,8 +14,27 @@ interface CategoryPaginationArgs {
   cursor?: string | null
 }
 
+interface EditCategoryArgs {
+  carProId: string
+  pName: string
+  ProDescription?: string | null
+  taxCode?: string | null
+  eaId?: string | null
+}
+
+interface SetImageCategoryArgs {
+  input: { carProId: string; image: unknown }
+}
+
 interface CreateCategoryArgs {
   input?: { pName?: string | null; ProDescription?: string | null } | null
+}
+
+/** Services of the caller's store; mutations require an authenticated user. */
+const tenantServices = async (context: GraphQLContext) => {
+  if (!context.restaurant) throw new Error('Restaurant is required in context')
+  if (!context.User?.id) throw new Error('Authentication is required')
+  return CategoryProductRepositoryServicesTenantFactory(context.restaurant)
 }
 
 export const categoryProductResolvers = {
@@ -75,13 +96,49 @@ export const categoryProductResolvers = {
       }
       // Permission to mutate this restaurant must be verified by the authentication context/middleware.
       const services = CategoryProductRepositoryServicesTenantFactory(context.restaurant)
-      return services.create.execute({
+      const result = await services.create.execute({
         idStore: context.restaurant,
         id: context.User.id,
         pName,
         ProDescription,
         pState: 1
       })
+      // Expose the created category so clients can chain follow-ups (e.g. its image).
+      return { ...result, data: result.category ?? null }
+    },
+    editOneCategoryProduct: async (_: unknown, args: EditCategoryArgs, context: GraphQLContext) => {
+      if (!context.restaurant) throw new Error('Restaurant is required in context')
+      if (!context.User?.id) throw new Error('Authentication is required')
+      const services = CategoryProductRepositoryServicesTenantFactory(context.restaurant)
+      return services.update.execute(args, { canEditTax: canManageStoreSettings(context) })
+    },
+    // Single-image API on top of the gallery: removes the cover.
+    removeImageCategoryProduct: async (_: unknown, args: { carProId: string }, context: GraphQLContext) => {
+      await tenantServices(context)
+      const result = await CatalogImagesServiceFactory(String(context.restaurant)).removeCover('CATEGORY', args.carProId)
+      // `fileName` is the promoted cover (null when no image is left).
+      return {
+        success: result.success,
+        message: result.message,
+        data: result.success ? { carProId: args.carProId, ProImage: result.fileName } : null
+      }
+    },
+    archiveCategoryProduct: async (_: unknown, args: { carProId: string }, context: GraphQLContext) => {
+      return (await tenantServices(context)).changeState.archive(args.carProId)
+    },
+    restoreCategoryProduct: async (_: unknown, args: { carProId: string }, context: GraphQLContext) => {
+      return (await tenantServices(context)).changeState.restore(args.carProId)
+    },
+    // Single-image API on top of the gallery: replaces (or sets) the cover.
+    setImageCategoryProduct: async (_: unknown, args: SetImageCategoryArgs, context: GraphQLContext) => {
+      await tenantServices(context)
+      const { carProId, image } = args.input
+      const result = await CatalogImagesServiceFactory(String(context.restaurant)).replaceCover('CATEGORY', carProId, image)
+      return {
+        success: result.success,
+        message: result.message,
+        data: result.success && result.fileName ? { carProId, ProImage: result.fileName } : null
+      }
     }
   }
 }

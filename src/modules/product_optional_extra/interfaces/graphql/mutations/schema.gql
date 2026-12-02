@@ -19,6 +19,10 @@ type Mutation {
 	"Registra un ExtProductFood"
 	updateExtProductFoods(input: InputExtProductFood): ExtProductFood
 	updateMultipleExtProduct(inputLineItems: ILineItemsExtraFinal): ResponseExtProduct
+	"Sube (o reemplaza) la imagen ya recortada de un complemento guardado"
+	setImageExtraProduct(input: SetImageExtraProductInput!): ResponseExtraProductImage!
+	"Quita la imagen de un complemento"
+	removeImageExtraProduct(exPid: ID!): ResponseExtraProductImage!
 	editExtProductFoods(input: InputExtProductFood!): Response
 	deleteExtraProduct(id: ID, state: Int): Response
 	editExtraProductFoods(exPid: ID, state: Int, extraName: String, extraPrice: Float, manageStock: Boolean, stock: Int): Response
@@ -31,4 +35,20 @@ type Mutation {
 	editExtFoodSubsOptional(opSubExPid: ID, state: Int, isCustomSubOpExPid: Boolean, OptionalSubProName: String): Response
 	"EDITA UN EXTRAPRODUCTOPTIONAL"
 	editExtProductFoodOptional(input: EditExtProductFoodOptionalInput!): ExtProductFoodOptional
+}
+
+input SetImageExtraProductInput {
+	exPid: ID!
+	image: Upload!
+}
+
+type ExtraProductImage {
+	exPid: ID!
+	extraImage: String
+}
+
+type ResponseExtraProductImage {
+	success: Boolean!
+	message: String!
+	data: ExtraProductImage
 }

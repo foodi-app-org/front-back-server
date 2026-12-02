@@ -1,4 +1,6 @@
 type ShoppingCart {
+  """TAX-2.3: impuesto persistido de la línea vendida (null si se vendió sin impuesto)."""
+  tax: SaleLineTax
   shoppingCartId: ID
   # start
   id: ID
@@ -41,6 +43,7 @@ input ExtProductFoodOptionalInput {
   state: Int
   code: String
   numbersOptionalOnly: Int
+  numbersOptionalMin: Int
   createdAt: String
   required: Int
   updatedAt: String

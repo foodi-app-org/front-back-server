@@ -54,3 +54,14 @@ export const roundMoney = (value: number): number => {
   if (!Number.isFinite(value)) return 0
   return Math.round(value * 100) / 100
 }
+
+/** Entero en centavos desde un SUM de SQL (number, string o null). */
+export const toMinor = (value: number | string | null | undefined): bigint =>
+  value === null || value === undefined || value === '' ? 0n : BigInt(String(value).split('.')[0])
+
+/**
+ * ACC-1: ingreso sin impuestos recaudados = neto cobrado − impuesto neto del periodo (centavos
+ * exactos). El neto ("Ventas") sigue siendo lo cobrado.
+ */
+export const revenueExcludingTaxMinor = (netSalesMinor: bigint, taxCollectedMinor: bigint): bigint =>
+  netSalesMinor - taxCollectedMinor

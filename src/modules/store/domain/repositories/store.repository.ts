@@ -69,7 +69,8 @@ export interface StoreRepository {
    * @param idStore - UUID of the store/tenant to delete.
    * @returns The number of public rows removed (stores + users).
    */
-  deleteStoreCompletely(idStore: string): Promise<{ storesDeleted: number; usersDeleted: number }>;
+  /** D6: `schemaDropPending` = la tienda se borró pero el DROP del schema quedó registrado como pendiente. */
+  deleteStoreCompletely(idStore: string): Promise<{ storesDeleted: number; usersDeleted: number; schemaDropPending?: boolean }>;
   // /**
   //  * Retrieves all stores.
   //  * @returns Array of Store entities.

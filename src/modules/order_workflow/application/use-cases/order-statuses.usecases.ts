@@ -22,6 +22,13 @@ const cleanName = (raw: string) => {
   if (!name || name.length > MAX_NAME) throw new WorkflowError('WORKFLOW_INVALID_INPUT', `El nombre es obligatorio y admite hasta ${MAX_NAME} caracteres.`)
   return name
 }
+/** Same detection as table-sessions: the DB unique on "name" settles races the pre-checks cannot see. */
+const isUniqueViolation = (error: unknown) =>
+  /unique|duplicate key|23505/i.test(error instanceof Error ? `${error.name} ${error.message}` : String(error))
+const nameTaken = (name: string) => (error: unknown): never => {
+  if (isUniqueViolation(error)) throw new WorkflowError('WORKFLOW_STATUS_NAME_TAKEN', `Ya existe un estado llamado ${name}.`)
+  throw error
+}
 const hex = (value?: string | null) => {
   if (value === undefined || value === null || value === '') return null
   if (!/^#[0-9A-Fa-f]{6}$/.test(value)) throw new WorkflowError('WORKFLOW_INVALID_INPUT', 'Los colores deben ser hexadecimales (#RRGGBB).')
@@ -30,8 +37,8 @@ const hex = (value?: string | null) => {
 
 /**
  * Store-managed order statuses. Everything the store creates is INTERNAL; the
- * financial statuses (CONCLUIDA, RECHAZADA) are system-owned and never created,
- * renamed, re-stated, reordered or removed here.
+ * system statuses (PENDIENTE and the financial CONCLUIDA, RECHAZADA) are never
+ * created, renamed or removed here, and financial ones are never re-stated or reordered.
  */
 export class ManageOrderStatusesUseCase {
   constructor (private readonly storeId: string, private readonly transaction: <T>(work: (tx: TransactionPort) => Promise<T>) => Promise<T>,
@@ -51,6 +58,12 @@ export class ManageOrderStatusesUseCase {
     return row
   }
 
+  /** Inactive (removed) row holding the name; "name" is unique in the table, so it still blocks it. */
+  private removedNamed (rows: StatusRow[], name: string): StatusRow | undefined {
+    const removed = rows.filter(r => !(r.active === true || Number(r.active) === 1))
+    return removed.find(r => r.name === name) ?? removed.find(r => r.name.trim().toUpperCase() === name)
+  }
+
   private assertUniqueName (rows: StatusRow[], name: string, exceptId?: string) {
     const taken = rows.some(r => (r.active === true || Number(r.active) === 1) && r.idStatus !== exceptId && r.name.trim().toUpperCase() === name)
     // System names are reserved on create AND rename: a custom status renamed to one would become undeletable.
@@ -65,6 +78,22 @@ export class ManageOrderStatusesUseCase {
       // Last of the internal statuses; financial columns are always shown after them.
       const priority = Math.max(0, ...rows.filter(r => statusCategory(r.state) === 'INTERNAL').map(r => r.priority)) + 1
       const now = new Date()
+      // "name" is unique in the table: a removed (inactive) status still holds it, so it is revived
+      // with its idStatus, keeping the board history that points at it.
+      const removed = this.removedNamed(rows, name)
+      if (removed) {
+        // A financial row (legacy seeds) is never revived as internal: its sales would move to an internal column.
+        if (statusCategory(removed.state) === 'FINANCIAL') {
+          throw new WorkflowError('WORKFLOW_STATUS_NAME_TAKEN', `${name} pertenece a un estado financiero inactivo. Usa otro nombre.`)
+        }
+        const revived = { ...removed, name, description: input.description?.trim() || null, color: hex(input.color),
+          backgroundColor: hex(input.backgroundColor), priority, active: true }
+        await tx.exec(`UPDATE ${tx.table('order_status_types')} SET "name"=:name,"description"=:description,"color"=:color,
+          "backgroundColor"=:backgroundColor,"state"=:state,"priority"=:priority,"active"=:active,"updatedAt"=:now
+          WHERE "idStatus"=:idStatus`, { ...revived, now })
+
+        return revived
+      }
       const row = { idStatus: randomUUID(), name, description: input.description?.trim() || null, color: hex(input.color),
         backgroundColor: hex(input.backgroundColor), state: CUSTOM_STATUS_STATE, priority, active: true }
       await tx.exec(`INSERT INTO ${tx.table('order_status_types')}
@@ -72,7 +101,7 @@ export class ManageOrderStatusesUseCase {
         VALUES (:idStatus,:name,:description,:color,:backgroundColor,:state,:priority,:active,:now,:now)`, { ...row, now })
 
       return row
-    })
+    }).catch(nameTaken(name))
   }
 
   async update (input: UpdateStatusInput): Promise<StatusRow> {
@@ -81,9 +110,16 @@ export class ManageOrderStatusesUseCase {
       const system = this.isSystem(current.name)
       let name = current.name
       if (input.name !== undefined && input.name !== null && cleanName(input.name) !== current.name.trim().toUpperCase()) {
-        if (system) throw new WorkflowError('WORKFLOW_SYSTEM_STATUS', `${current.name} es un estado del sistema: su nombre no se cambia.`)
+        if (system || statusCategory(current.state) === 'FINANCIAL') {
+          throw new WorkflowError('WORKFLOW_SYSTEM_STATUS', `${current.name} es un estado del sistema: su nombre no se cambia.`)
+        }
         name = cleanName(input.name)
-        this.assertUniqueName(await this.all(tx), name, current.idStatus)
+        const rows = await this.all(tx)
+        this.assertUniqueName(rows, name, current.idStatus)
+        // Inactive rows count too: "name" is unique in the table, so the UPDATE would fail opaquely.
+        if (this.removedNamed(rows, name)) {
+          throw new WorkflowError('WORKFLOW_STATUS_NAME_TAKEN', `Hay un estado eliminado llamado ${name}. Créalo de nuevo con ese nombre para recuperarlo, o usa otro nombre.`)
+        }
       }
       const next = { ...current, name,
         description: input.description !== undefined ? (input.description?.trim() || null) : current.description,
@@ -93,10 +129,10 @@ export class ManageOrderStatusesUseCase {
         "backgroundColor"=:backgroundColor,"updatedAt"=:now WHERE "idStatus"=:idStatus`, { ...next, now: new Date() })
 
       return next
-    })
+    }).catch(nameTaken(String(input.name ?? '').trim().toUpperCase()))
   }
 
-  /** Soft delete (active=false) so board history keeps resolving; only empty custom statuses. */
+  /** Soft delete (active=false) so board history keeps resolving; only empty non-system statuses (seeded ESPERA…LISTOS included). */
   async remove (idStatus: string): Promise<boolean> {
     return this.transaction(async tx => {
       // Same lock as a board move into this status: either the move lands first (and the count sees it)

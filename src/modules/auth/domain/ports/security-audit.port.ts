@@ -10,6 +10,7 @@ export type SecurityEventType =
   | 'PASSWORD_CREATED'
   | 'PASSWORD_CHANGED'
   | 'PASSWORD_RESET_REQUESTED'
+  | 'PASSWORD_RESET_VERIFIED'
   | 'ACCOUNT_LINKED'
   | 'ACCOUNT_UNLINKED'
   | 'ACCOUNT_SWITCHED'
@@ -22,6 +23,7 @@ export type SecurityEventType =
   | 'EMPLOYEE_SUSPENDED'
   | 'EMPLOYEE_REACTIVATED'
   | 'EMPLOYEE_REMOVED'
+  | 'EMPLOYEE_ACCESS_UNLOCKED'
 
 export interface SecurityEventInput {
   type: SecurityEventType

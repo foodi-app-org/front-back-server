@@ -36,6 +36,22 @@ export const columnsProductSold = {
     unique: false,
     allowNull: false
   },
+  // TAX-2.3 snapshot fiscal de la línea (migración status_order 20261130140000). `taxCode`
+  // (heredado de columnsProduct) guarda aquí el código EFECTIVO resuelto al vender.
+  // taxBase/taxAmount: de la línea completa (producto + extras, tras descuentos).
+  taxRate: { type: DataTypes.DECIMAL(7, 4), allowNull: true },
+  taxIncluded: { type: DataTypes.BOOLEAN, allowNull: true },
+  taxBase: { type: DataTypes.DECIMAL(14, 2), allowNull: true },
+  taxAmount: { type: DataTypes.DECIMAL(14, 2), allowNull: true },
+  taxKind: { type: STRING(10), allowNull: true },
+  taxAmountPerUnit: { type: DataTypes.DECIMAL(14, 2), allowNull: true },
+  // R5.04: unidad de negocio (eaId de la categoría) congelada al vender; null = "Sin actividad".
+  eaId: { type: STRING(36), allowNull: true },
+  // R9.06 (DAT-5): familia y tributo DIAN del catálogo al vender (migración status_order 20261201165000).
+  taxFamily: { type: STRING(10), allowNull: true },
+  taxDianCode: { type: STRING(4), allowNull: true },
+  // D-13 (RT-03-04): origen del código (PRODUCT|CATEGORY|ACTIVITY|STORE|UNCLASSIFIED); migración status_order 20261201166000.
+  taxSource: { type: STRING(12), allowNull: true },
   discount: {
     type: DataTypes.DECIMAL(10, 2),
     allowNull: true,

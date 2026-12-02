@@ -1,4 +1,5 @@
 import { v4 as uuidv4 } from 'uuid'
+import { findOptionalSelectionError } from './optional-selection'
 import { deliveryTermsFromMinor } from 'exact-cart-totals'
 
 import { AccountingError } from '@modules/accounting/domain/journal'
@@ -10,9 +11,16 @@ import { Channel } from '@shared/constants/channel'
 import { PickUpMethod } from '@shared/constants/typePickUp'
 import { LogDanger, LogInfo, LogWarning } from '@shared/utils/logger.utils'
 
+import { mergeDeliveryTax, resolveDeliveryTax } from '@modules/taxes/domain/delivery-tax'
+import { frozenTaxCategory, TAX_ENGINE_VERSION, taxRowsWithActivity, toEngineTax, toSoldTaxSnapshot, type SoldTaxSnapshot } from '@modules/taxes/domain/sale-tax-snapshot'
+import type { LineTax } from 'exact-cart-totals'
+
 import { normalizeSellableExtras } from '../order-total'
 import { assertSoldRows, calculateSalePricing, type PricingRow, verifySalePricing } from '../sale-pricing'
-import { assertDiscountHeader, assertSameMoney, assertSaleHeader, positiveQuantity } from '../sale-pricing-policy'
+import {
+  assertClientMoney, assertDiscountAuthority, assertDiscountHeader, assertSaleHeader, assertTaxHeader, cents, DEFAULT_MAX_DISCOUNT_PERCENT,
+  type DiscountAuthority, normalizeSaleDiscount, positiveQuantity
+} from '../sale-pricing-policy'
 import type {
   DeliveryTerms, PersistedSale, RegisterSaleCommand, RegisterSaleDeps, SaleActor, SaleLineInput,
   SalePaymentPort, SaleResult, SaleTable, ServiceResult, SettledLine
@@ -37,6 +45,16 @@ const tableFailure = (message: string, type: string, path = 'tableId'): SaleResu
 export const saleFailure = (message: string, errors: unknown[] = []): SaleResult => ({ success: false, message, data: null, errors })
 
 const existingSale = (data: unknown): SaleResult => ({ success: true, message: 'Sale already registered', data, errors: [] })
+
+/** Tags a shortfall with the unit kind and its catalog name (the stock service only knows the id). */
+const identifyShortfall = async (decrement: Promise<void>, unitType: 'PRODUCT' | 'EXTRA', name: string | undefined): Promise<void> => {
+  try {
+    await decrement
+  } catch (error) {
+    if (error instanceof InsufficientStockError) error.payload = { ...error.payload, unitType, name: error.payload.name ?? name }
+    throw error
+  }
+}
 
 /** Thrown inside the transaction to roll the whole sale back with a business response. */
 export class SaleAbort extends Error {
@@ -74,6 +92,8 @@ export class RegisterSaleUseCase {
     let payment: SalePaymentPort | null = null
     let creatingHeader = false
     let saleTable: SaleTable | null = null
+    // Grouped tab ("unificar mesas"): the sale records every table it served, not only the main one.
+    let groupTableName: string | null = null
     let settledVersion: number | null = null
     let settledEvents: NonNullable<Awaited<ReturnType<NonNullable<RegisterSaleDeps['tableSessions']>['settle']>>['events']> = []
     const tableId = normalizeTableId(command.tableId)
@@ -99,6 +119,9 @@ export class RegisterSaleUseCase {
       if (typeof command.shoppingCartRefCode !== 'string' || !command.shoppingCartRefCode.trim()) {
         return saleFailure('Shopping cart reference is required')
       }
+      // Voluntary tip (Ley 1935: 10% is only a suggestion): finite, >= 0, at most 2 decimals.
+      const tipError = invalidMoney(command.tip ?? 0, 'tip')
+      if (tipError) return saleFailure(`Propina inválida: ${tipError}`, [{ message: tipError, path: ['tip'], type: 'tip.invalid' }])
       if (tableSessionId && !tableId) return tableFailure('Selecciona la mesa de la cuenta que vas a cobrar', 'table.required')
       if (tableSessionId && !deps.tableSessions) return tableFailure('Las cuentas de mesa no están disponibles', 'table.session.unavailable', 'tableSessionId')
       if (tableSessionId) {
@@ -119,16 +142,32 @@ export class RegisterSaleUseCase {
         if (replay) return replay
       } else {
         // Never ignore a financial request, even when a store has been disabled.
-        if (command.cashSessionId != null || command.paymentInput != null) {
+        if (command.cashSessionId != null || command.paymentInput != null || command.paymentInputs != null) {
           return saleFailure('Verifica el pago original: la gestión de caja no está habilitada')
         }
         // Compatibility only for explicitly disabled stores.
         const previous = await deps.orders.findByReference(command.pCodeRef)
         if (previous?.success && previous.data) return existingSale(previous.data)
       }
-      // The tenant UNIQUE constraint on pCodeRef remains the final guarantee.
+      // The tenant UNIQUE on pCodeRef (uq_orders_statuses_pcoderef) is the final guarantee against a concurrent
+      // retry, BUT only where it exists: tenants with legacy duplicates run without it (migration 20261201170000
+      // logs SALE_DUPLICATE_PCODEREF and boot logs it again) until `repair:unique-indexes`. Known risk (H9 lote 5):
+      // with financialEnabled=false two truly concurrent requests with the same pCodeRef can both pass the lookup
+      // above and duplicate the sale on such a tenant. An app lock per (store, pCodeRef) needs a new port +
+      // advisory lock (not cheap here); the mitigation is deduplicating and running the repair.
 
       const lines = this.prepareLines(command.input, actor.userId)
+      // D-12 (RT-06-02): cortesías y descuento > umbral exigen orders.approve, antes de cualquier escritura.
+      // AMOUNT se vuelve a validar como % del elegible del servidor en cuanto se conoce (rollback).
+      const hasFree = lines.some(line => line.isFree)
+      // R2: a resumed waitlist order keeps who saved its courtesy/discount; otherwise the charging user.
+      let pendingDiscountBy: string | null = null
+      const requestedDiscount = normalizeSaleDiscount(command.discount)
+      const canApprove = actor.canApproveDiscount === true
+      // The store cap is read only when it decides something (a discount without the permission).
+      const readCap = !canApprove && !hasFree && (requestedDiscount?.value ?? 0) > 0 && deps.maxDiscountPercent
+      const discountAuthority: DiscountAuthority = { canApprove, maxPercent: readCap ? await readCap() : DEFAULT_MAX_DISCOUNT_PERCENT }
+      assertDiscountAuthority(discountAuthority, { hasFree, discount: requestedDiscount })
       const [concludedStatusId, defaultClientId] = await Promise.all([
         deps.lookups.concludedStatusId(),
         deps.lookups.defaultClientId()
@@ -153,6 +192,20 @@ export class RegisterSaleUseCase {
           if (!saleTable) throw new SaleAbort(tableFailure('La mesa no existe o está inactiva', 'table.invalid'))
           // The tab's committed units are taken now, before the lines decrement stock.
           if (tableSessionId && deps.tableSessions) await deps.tableSessions.consume({ sessionId: tableSessionId, tableId: saleTable.tableId }, tx)
+          if (tableSessionId && deps.tableSessions?.groupName) groupTableName = await deps.tableSessions.groupName(tableSessionId, tx)
+          // A direct sale on a table with an open tab would charge outside the tab (the tab stays
+          // open with the same consumption): it must be charged from the tab.
+          if (!tableSessionId && deps.tableSessions?.hasOpenTab && await deps.tableSessions.hasOpenTab(saleTable.tableId, tx)) {
+            throw new SaleAbort(tableFailure(`${saleTable.tableName ?? 'La mesa'} tiene una cuenta abierta: cóbrala desde la cuenta de la mesa`, 'table.session.open', 'tableId'))
+          }
+        }
+        // POS waitlist order being charged: consume its stock reservation and mark it
+        // COMPLETED BEFORE the lines decrement stock (it must not compete with itself).
+        // Same transaction: if the sale rolls back, the order and its reservation stay.
+        const pendingSaleId = typeof command.pendingSaleId === 'string' ? command.pendingSaleId.trim() : ''
+        if (pendingSaleId && deps.pendingSales) {
+          const completed = await deps.pendingSales.complete({ id: pendingSaleId, saleReference: String(command.pCodeRef), actorId: actor.userId ?? 'unknown' }, tx)
+          pendingDiscountBy = completed?.discountSavedBy ?? null
         }
         const deliveryInput = command.delivery ? deps.delivery.validateQuote(command.delivery) : null
         if (!deliveryInput && (Number(command.valueDelivery ?? 0) !== 0 || command.expectedCheckoutTotal != null)) {
@@ -162,17 +215,41 @@ export class RegisterSaleUseCase {
           throw new SaleAbort(saleFailure('Cotización de entrega y usuario requeridos'))
         }
         const deliveryTerms = deliveryInput ? await deps.delivery.quote(deliveryInput, tx) : null
-        if (deliveryTerms) assertSameMoney(displayMinor(String(deliveryTerms.posChargeMinor)), command.valueDelivery ?? 0, 'delivery.posCharge')
+        if (deliveryTerms) assertClientMoney(displayMinor(String(deliveryTerms.posChargeMinor)), command.valueDelivery ?? 0, 'delivery.posCharge')
         const financialTerms = deliveryTerms ? deliveryTermsFromMinor(deliveryTerms as never) : null
 
         const pricingRows: PricingRow[] = []
+        // TAX-2.3: one fiscal profile per sale; the rate in force at the sale date.
+        const taxAt = new Date()
+        const taxProfile = deps.taxes ? await deps.taxes.loadProfile(taxAt) : null
+        const lineTaxes: Array<{ soldPid: string; shoppingCartId: string; tax: LineTax; eaId: string | null; taxSource: string | null }> = []
         for (const { item, quantity, isFree, sellableExtras } of lines) {
           // Price always comes from the catalog inside the transaction, never from the client.
-          const { unitPrice } = await deps.catalog.getProduct(String(item.pId), tx)
+          const catalogProduct = await deps.catalog.getProduct(String(item.pId), tx)
+          const { unitPrice, name } = catalogProduct
+          // Resolved against the LOCKED product. Extras share their line's tax (the engine applies
+          // it over the line net). Tabs charge this same catalog price, so the tax follows it.
+          const productTax = { taxCode: catalogProduct.taxCode ?? null, priceIncludesTax: catalogProduct.priceIncludesTax ?? null, vat: catalogProduct.vat as never }
+          // R5.09 (MON-14): with taxes enabled no line goes without snapshot; one without category
+          // (own or store default) is NO_GRAVADO so it counts in taxBase.
+          const classified = deps.taxes && taxProfile
+            ? deps.taxes.resolveLineTax({ product: productTax, category: catalogProduct.category ?? null, store: taxProfile, at: taxAt })
+            : null
+          // D-13 (RT-03-04): the unclassified NO_GRAVADO fallback is marked UNCLASSIFIED in the snapshot.
+          const unclassified = !classified && deps.taxes && taxProfile?.taxEnabled
+            ? deps.taxes.resolveLineTax({ product: { ...productTax, taxCode: 'NO_GRAVADO' }, store: taxProfile, at: taxAt })
+            : null
+          const resolved = classified ?? (unclassified ? { ...unclassified, source: 'UNCLASSIFIED' as const } : null)
+          const lineTax = resolved ? toEngineTax(resolved) : null
+          if (deps.catalog.getOptionalRules) {
+            const rules = await deps.catalog.getOptionalRules(String(item.pId), tx)
+            const selectionError = findOptionalSelectionError(rules, item.dataOptional as never)
+            if (selectionError) throw new SaleAbort(saleFailure(selectionError))
+          }
           const effectivePrice = isFree ? 0 : unitPrice
           const catalogExtras = await deps.catalog.getExtras(String(item.pId), sellableExtras, tx)
-          await deps.stock.decrementProduct(item.pId, quantity, tx)
-          for (const extra of catalogExtras) await deps.stock.decrementExtra(extra.exPid, extra.quantity, tx)
+          await identifyShortfall(deps.stock.decrementProduct(item.pId, quantity, tx), 'PRODUCT', name)
+          for (const extra of catalogExtras) await identifyShortfall(deps.stock.decrementExtra(extra.exPid, extra.quantity, tx), 'EXTRA', extra.extraName)
 
           const timestamp = new Date()
           const cart = await deps.cart.createLine({
@@ -193,9 +270,11 @@ export class RegisterSaleUseCase {
             if (!extrasResult?.success) throw new SaleAbort(saleFailure(extrasResult?.message ?? 'Failed to create sold extras'))
           }
           if (!cart.data.shoppingCartId) throw new SaleAbort(saleFailure('Missing persisted shopping cart identifier'))
+          if (lineTax) lineTaxes.push({ soldPid: String(soldPid), shoppingCartId: String(cart.data.shoppingCartId), tax: lineTax, eaId: catalogProduct.category?.eaId ?? null, taxSource: resolved?.source ?? null })
           pricingRows.push({
             shoppingCartId: String(cart.data.shoppingCartId), idStore,
             priceProduct: effectivePrice, cantProducts: quantity, free: isFree,
+            ...(lineTax ? { tax: lineTax } : {}),
             products: { ProPrice: unitPrice, free: isFree, dataExtra: soldExtras }
           } as PricingRow)
 
@@ -214,17 +293,43 @@ export class RegisterSaleUseCase {
           deliveryTerms: financialTerms
         } as Parameters<typeof calculateSalePricing>[1])
         const { header, discount: discountInput } = pricing
-        if (deliveryTerms) assertSameMoney(pricing.totals.settlement.checkoutTotal, command.expectedCheckoutTotal, 'checkout.total')
+        assertDiscountAuthority(discountAuthority, {
+          hasFree, discount: discountInput, eligibleMinor: cents(pricing.totals.exact.discountableSubtotal, 'discountableSubtotal')
+        })
+        // Sanity cap: tip <= netTotal (net merchandise after discounts, INCLUDING any added tax). The tip
+        // itself stays outside the tax base.
+        if (cents(header.tip, 'tip') > cents(pricing.totals.exact.netTotal, 'netTotal')) {
+          throw new SaleAbort(saleFailure('La propina no puede superar el valor de la compra', [{ message: 'tip exceeds net merchandise', path: ['tip'], type: 'tip.exceeds_net' }]))
+        }
+        if (deliveryTerms) assertClientMoney(pricing.totals.settlement.checkoutTotal, command.expectedCheckoutTotal, 'checkout.total')
+        // TAX-2.3: no line taxed (store disabled or every line null) → the sale is exactly as before.
+        const lineTaxHeader = lineTaxes.length > 0 ? this.taxHeader(pricing.totals) : null
+        // H5: domicilio PROPIO gravado con el default efectivo de la tienda, siempre incluido (el cobro no
+        // cambia). Solo en ventas con desglose fiscal; el de terceros (thirdPartyPayable) nunca.
+        const settlement = pricing.totals.settlement
+        const deliveryTax = lineTaxHeader && taxProfile && deps.taxes
+          ? resolveDeliveryTax({
+            store: taxProfile,
+            at: taxAt,
+            ownDelivery: settlement?.classification === 'CLASSIFIED' ? settlement.deliveryRevenue : null,
+            resolve: input => deps.taxes!.resolveLineTax(input)
+          })
+          : null
+        // taxIncludedTotal sigue siendo solo mercancía; la porción del domicilio va en taxDeliveryTotal.
+        const taxHeader = lineTaxHeader && deliveryTax
+          ? { ...lineTaxHeader, taxDeliveryTotal: deliveryTax.amount, taxDeliveryCode: deliveryTax.code }
+          : lineTaxHeader
+        if (taxHeader && deps.taxes) await deps.taxes.recordLineTaxes(lineSnapshots(lineTaxes, pricing.totals, pCodeRef), tx)
         // Persisted snapshots must reconcile before the transaction commits.
         const soldRows = await deps.catalog.readSoldRows(String(shoppingCartRefCode), pCodeRef, tx)
         assertSoldRows(pricingRows, soldRows)
-        verifySalePricing(soldRows, header, discountInput, financialTerms)
+        verifySalePricing(soldRows, header, discountInput, financialTerms, taxHeader?.taxAddedTotal ?? null)
 
         const timestamp = new Date()
         const sale = {
           id: id ?? defaultClientId,
           tableId: saleTable?.tableId ?? null,
-          tableNameSnapshot: saleTable?.tableName ?? null,
+          tableNameSnapshot: groupTableName ?? saleTable?.tableName ?? null,
           tableSectionSnapshot: saleTable?.section ?? null,
           tableSessionId,
           idStatus: concludedStatusId,
@@ -234,6 +339,10 @@ export class RegisterSaleUseCase {
           locationUser: '',
           discount: discountInput,
           ...header,
+          // D-12: quién aplicó la cortesía o el descuento: quien la guardó en el pendiente, o si no quien cobra
+          // (venta directa: aplica y cobra la misma persona; la mesa no admite cortesías ni descuentos).
+          discountAppliedBy: hasFree || (discountInput?.value ?? 0) > 0 ? pendingDiscountBy ?? actor.userId : null,
+          ...(taxHeader ?? {}),
           pCodeRef,
           payId,
           pickUp: this.pickUp(deliveryTerms),
@@ -247,6 +356,7 @@ export class RegisterSaleUseCase {
         // The validator may otherwise coerce, strip or round decimal inputs.
         assertSaleHeader(header, value)
         assertDiscountHeader(discountInput, value)
+        assertTaxHeader(taxHeader, value)
         creatingHeader = true
         const result = await deps.orders.create(value, tx)
         if (!result?.success || !result.data) {
@@ -256,6 +366,10 @@ export class RegisterSaleUseCase {
         // The persisted entity must echo the exact header.
         assertSaleHeader(header, result.data)
         assertDiscountHeader(discountInput, result.data)
+        assertTaxHeader(taxHeader, result.data)
+        if (taxHeader && deps.taxes) {
+          await deps.taxes.recordSaleTaxLines({ saleId: String(result.data.stPId), pCodeRef, idStore, rows: taxRowsWithActivity(mergeDeliveryTax(pricing.totals.taxSummary ?? [], deliveryTax), lineTaxes.map(line => ({ code: line.tax.code, eaId: line.eaId }))) }, tx)
+        }
         if (deliveryInput && deliveryTerms) await this.recordDelivery(result.data, deliveryInput, deliveryTerms, pCodeRef, actor, tx)
         if (tableSessionId && saleTable && deps.tableSessions) {
           // Closing the tab is part of the sale: if it fails, nothing (stock, cash, accounting) is kept.
@@ -302,6 +416,15 @@ export class RegisterSaleUseCase {
     } catch (error) {
       return this.classifyFailure(error, command, payment, creatingHeader, verifyReplay)
     }
+  }
+
+  /** TAX-2.3 header snapshot (decimal strings from the engine's exact outputs). */
+  private taxHeader (totals: { exact: { taxIncluded?: string; taxAdded?: string }; taxSummary?: readonly unknown[] }) {
+    const { taxIncluded, taxAdded } = totals.exact
+    if (taxIncluded === undefined || taxAdded === undefined) throw new SaleAbort(saleFailure('El motor no devolvió el desglose fiscal'))
+    // H4: una cabecera v1 sin filas en sale_tax_lines deja reporte y contabilidad en vacío (motor < 16 instalado).
+    if (!totals.taxSummary?.length) throw new SaleAbort(saleFailure('El motor no devolvió el desglose fiscal por tarifa (taxSummary); verifica exact-cart-totals >= 16'))
+    return { taxEngineVersion: TAX_ENGINE_VERSION, taxIncludedTotal: taxIncluded, taxAddedTotal: taxAdded }
   }
 
   /** Validates every line before any inventory lock is taken. */
@@ -377,14 +500,14 @@ export class RegisterSaleUseCase {
     }
     if (error instanceof SaleAbort) return error.response
     if (error instanceof InsufficientStockError) {
-      const { pId, requested, available, reserved = 0, onHand } = error.payload
-      LogWarning(`registerSalesStore: stock insuficiente pId=${pId} pedido=${requested} disponible=${available} comprometido=${reserved}`)
-      const message = shortfallMessage({ available, reserved, name: 'este producto' })
+      const { pId, requested, available, reserved = 0, onHand, unitType, name } = error.payload
+      LogWarning(`registerSalesStore: stock insuficiente ${unitType ?? 'unidad'} pId=${pId} pedido=${requested} disponible=${available} comprometido=${reserved}`)
+      const message = shortfallMessage({ available, reserved, name: name?.trim() || 'este producto' })
 
       // The cart is kept by the POS: the structured context lets it point at the line and fix the quantity.
       return saleFailure(message, [{
         message, path: ['input', 'pId'], type: 'stock.insufficient',
-        context: { key: 'pId', label: 'pId', value: requested, limit: available, pId, reserved, onHand: onHand ?? null }
+        context: { key: 'pId', label: 'pId', value: requested, limit: available, pId, reserved, onHand: onHand ?? null, unitType: unitType ?? null, name: name?.trim() || null }
       }])
     }
     if (error instanceof StockValidationError) {
@@ -400,6 +523,30 @@ export class RegisterSaleUseCase {
     if (isTableSessionError(error)) {
       return saleFailure(error.message, [{ message: error.message, path: ['tableSessionId'], type: error.code }])
     }
+    // The fiscal catalog could not resolve a line's tax (unknown code / no rate in force): rolled
+    // back before any charge, so this is definitive (never the ambiguous "verify payment").
+    if (error instanceof Error && error.name === 'TaxResolutionError') {
+      LogWarning(`registerSalesStore: impuesto no resuelto: ${error.message}`)
+      return saleFailure(`La venta no se registró: ${error.message}`, [{ message: error.message, path: ['input', 'pId'], type: 'tax.resolution' }])
+    }
+    // H7: the POS total no longer matches (prices/taxes changed since it loaded the catalog): rolled
+    // back before any charge, so this is definitive and retryable once the POS refreshes.
+    if (error instanceof Error && error.name === 'PricingMismatchError') {
+      LogWarning(`registerSalesStore: total del POS desactualizado: ${error.message}`)
+      return saleFailure(`La venta no se registró: ${error.message}`, [{ message: error.message, path: ['input'], type: 'pricing.mismatch' }])
+    }
+    // RT-06-04: invalid sale data (quantity, discount, money, missing product or total) is rejected before any
+    // write commits: definitive and retryable once corrected, never the ambiguous "verify the original payment".
+    if (error instanceof Error && error.name === 'SaleValidationError') {
+      LogWarning(`registerSalesStore: datos de la venta inválidos: ${error.message}`)
+      const code = (error as { code?: unknown }).code
+      return saleFailure(`La venta no se registró: ${error.message}`, [{ message: error.message, path: ['input'], type: typeof code === 'string' ? code : 'sale.validation' }])
+    }
+    // The waitlist order cannot be charged by this employee (or changed): rolled back, definitive.
+    if (error instanceof Error && error.name === 'PendingSaleError') {
+      const code = String((error as { code?: unknown }).code ?? 'PENDING_SALE')
+      return saleFailure(error.message, [{ message: error.message, path: ['pendingSaleId'], type: `pendingSale.${code}` }])
+    }
     // An accounting rule rejected the sale inside the transaction: nothing was persisted,
     // so this is a definitive rejection and the POS may retry once the cause is fixed.
     if (error instanceof AccountingError) {
@@ -412,7 +559,7 @@ export class RegisterSaleUseCase {
       // This wording is recognized by classifySaleResponse in pkg-hook.
       const kind = error instanceof Error ? error.name : typeof error
       const code = (error as { code?: unknown } | null)?.code
-      LogDanger(`registerSalesStore: resultado financiero no verificado [${kind}${code ? ` ${String(code)}` : ''}]`)
+      LogDanger(`registerSalesStore: resultado financiero no verificado [${kind}${code ? ` ${String(code)}` : ''}] ${errorMessage(error)}`)
 
       return saleFailure('Verifica el pago original: no fue posible confirmar el resultado')
     }
@@ -420,6 +567,22 @@ export class RegisterSaleUseCase {
 
     return saleFailure(errorMessage(error))
   }
+}
+
+/** Boundary money check (same rule as the pricing policy) as a definitive message, or null. */
+function invalidMoney (value: unknown, label: string): string | null {
+  try { cents(value, label); return null } catch (error) { return errorMessage(error) }
+}
+
+/** Per-line fiscal snapshot from the engine's line detail (computed after the global discount split). */
+function lineSnapshots (lineTaxes: ReadonlyArray<{ soldPid: string; shoppingCartId: string; tax: LineTax; eaId: string | null; taxSource: string | null }>,
+  totals: { lines?: ReadonlyArray<{ id: string; tax?: Parameters<typeof toSoldTaxSnapshot>[1] }> }, pCodeRef: string): Array<{ soldPid: string; pCodeRef: string; snapshot: SoldTaxSnapshot }> {
+  const byId = new Map((totals.lines ?? []).map(line => [line.id, line]))
+  return lineTaxes.map(({ soldPid, shoppingCartId, tax, eaId, taxSource }) => {
+    const detail = byId.get(shoppingCartId)?.tax
+    if (!detail) throw new SaleAbort(saleFailure('El motor no devolvió el impuesto de una línea'))
+    return { soldPid, pCodeRef, snapshot: { ...toSoldTaxSnapshot(tax, detail), ...frozenTaxCategory(detail.code), eaId, taxSource } }
+  })
 }
 
 /** The validated sale lines as product/extra quantities, to compare with a table session. */

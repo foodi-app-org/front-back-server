@@ -30,8 +30,52 @@ input IStoreLegal {
   acceptFundsOrigin: Boolean!
 }
 
+"R4.02/R4.04: cambio del perfil fiscal (solo propietario). effectiveFrom futuro = cambio programado"
+input IStoreLegalProfileUpdate {
+  "RESPONSABLE_IVA | NO_RESPONSABLE_IVA | REGIMEN_SIMPLE"
+  taxRegime: String!
+  "Restaurante de franquicia: IVA 19 en lugar de INC (art. 426 par. E.T.)"
+  isFranchise: Boolean!
+  "Nombre comercial (distinto de la razón social)"
+  tradeName: String
+  "D-11: responsable de INC. Omitido = sin declarar (se deriva del default de impuesto de la tienda)"
+  incResponsible: Boolean
+  "ISO 8601; omitido = inmediato. No se acepta retroactivo"
+  effectiveFrom: String
+  reason: String!
+}
+
+"Versión del perfil fiscal: rige desde effectiveFrom hasta la siguiente"
+type StoreTaxProfileVersion {
+  stpvId: ID!
+  effectiveFrom: String!
+  actorId: String!
+  reason: String!
+  taxRegime: String!
+  isFranchise: Boolean!
+  tradeName: String
+  "D-11: responsable de INC; null = sin declarar"
+  incResponsible: Boolean
+  previousTaxRegime: String
+}
+
+type StoreLegalProfileUpdateResponse {
+  success: Boolean!
+  message: String!
+  version: StoreTaxProfileVersion
+  "H5: cambios programados pendientes que este cambio inmediato reemplazó (dejan de regir)"
+  supersededCount: Int!
+}
+
 # Queries
 type Query {
   "Actividades económicas (CIIU) disponibles para el registro de comercios"
   economicActivities(search: String): [EconomicActivity!]!
+}
+
+type Mutation {
+  "R4.02: solo el propietario cambia régimen, franquicia o nombre comercial; deja versión con actor y motivo"
+  updateStoreLegalProfile(input: IStoreLegalProfileUpdate!): StoreLegalProfileUpdateResponse!
+  "H5: solo el propietario cancela un cambio programado que aún no rige"
+  cancelScheduledTaxProfileVersion(stpvId: ID!): StoreLegalProfileUpdateResponse!
 }

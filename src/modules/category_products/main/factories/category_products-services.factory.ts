@@ -1,3 +1,4 @@
+import { models } from '@shared/infrastructure/db/sequelize/orm/models'
 import { MigrationFolder } from '../../../../shared/infrastructure/db/sequelize/migrations/umzug.config'
 import { ConsoleLogger } from '../../../../shared/infrastructure/logger/console.logger'
 import { getTenantName } from '../../../../shared/utils/tenant.utils'
@@ -7,7 +8,19 @@ import { GetAllCategoryProductsUseCase } from '../../application/use-cases/get-a
 import { GetCategoryByNameProductsUseCase } from '../../application/use-cases/get-by-name-products-category.use-case'
 import { GetOneCategoryProductsUseCase } from '../../application/use-cases/get-one-products-category.use-case'
 import { GetPaginatedCategoryProductsUseCase } from '../../application/use-cases/get-paginated-category-products.use-case'
+import { ChangeCategoryStateUseCase } from '../../application/use-cases/change-category-state.use-case'
+import { UpdateProductCategoryUseCase } from '../../application/use-cases/update-product-category.use-case'
+import { StateEconomicActivityEnum } from '@modules/merchant_legal/infrastructure/db/sequelize/models/sequelize-economic-activity.model'
 import { SequelizeCategoryProductRepository } from '../../infrastructure/repositories/sequelize-category-products.controller.repository'
+
+/** C3: la actividad de la categoría debe estar vinculada a la tienda y activa en el catálogo CIIU (`eaState`). */
+export const isActiveStoreActivity = async (idStore: string, eaId: string): Promise<boolean> => {
+  const [linked, active] = await Promise.all([
+    models.StoreEconomicActivity.schema(MigrationFolder.Public).count({ where: { idStore, eaId } }),
+    models.EconomicActivity.schema(MigrationFolder.Public).count({ where: { eaId, eaState: StateEconomicActivityEnum.ACTIVE } })
+  ])
+  return linked > 0 && active > 0
+}
 
 const categoryProductsRepository = new SequelizeCategoryProductRepository(MigrationFolder.Public)
 const name = '[CreateProductCategoryUseCase]'
@@ -23,6 +36,8 @@ export const CategoryProductRepositoryServicesTenantFactory = (tenant: string) =
     getPaginated: new GetPaginatedCategoryProductsUseCase(repository),
     getByName: new GetCategoryByNameProductsUseCase(repository),
     getOne: new GetOneCategoryProductsUseCase(repository),
-    getCatProductsWithProduct: new GetCatProductsWithProductUseCase(repository)
+    getCatProductsWithProduct: new GetCatProductsWithProductUseCase(repository),
+    update: new UpdateProductCategoryUseCase(repository, async eaId => await isActiveStoreActivity(tenant, eaId)),
+    changeState: new ChangeCategoryStateUseCase(repository)
   }
 }

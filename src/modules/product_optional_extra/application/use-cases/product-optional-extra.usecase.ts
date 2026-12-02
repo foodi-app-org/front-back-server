@@ -1,4 +1,4 @@
-import { ProductOptionalExtra } from '../../domain/entities/product-optional-extra.entity'
+import { ProductOptionalExtra, resolveSelectionRules } from '../../domain/entities/product-optional-extra.entity'
 import { IProductOptionalExtraRepo } from '../../domain/repositories/product-optional-extra.repository'
 
 export type UpdateProductOptionalInput = Partial<ProductOptionalExtra>
@@ -23,16 +23,6 @@ export class UpdateProductOptionalUseCase {
     idStore: string
   ): Promise<UseCaseResponse> {
     try {
-      const entity = new ProductOptionalExtra({
-        opExPid: input.opExPid,
-        pId: input.pId ?? '',
-        OptionalProName: input.OptionalProName ?? '',
-        numbersOptionalOnly: input.numbersOptionalOnly ?? 0,
-        code: input.code ?? '',
-        required: input.required ?? 0,
-        idStore
-      })
-
       // The admin UI sends `opExPid` equal to the short `code` for both create
       // and update. To tell them apart we look up an existing record by `code`:
       // if none exists we create, otherwise we update. This keeps creation
@@ -40,6 +30,34 @@ export class UpdateProductOptionalUseCase {
       const existing = input.code
         ? await this.repo.findByCode(String(input.code))
         : null
+
+      // Regla de selección: lo que no llegue en el input se toma del registro
+      // existente, para que una edición parcial no pise mínimo/máximo.
+      const minFromInput = input.numbersOptionalMin ??
+        (input.required !== undefined ? undefined : existing?.numbersOptionalMin)
+
+      let rules: ReturnType<typeof resolveSelectionRules>
+      try {
+        rules = resolveSelectionRules({
+          numbersOptionalOnly: input.numbersOptionalOnly ?? existing?.numbersOptionalOnly,
+          numbersOptionalMin: minFromInput,
+          required: input.required ?? existing?.required
+        })
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'Regla de selección inválida.'
+        return { success: false, message, errors: [{ message, path: 'numbersOptionalMin' }] }
+      }
+
+      const entity = new ProductOptionalExtra({
+        opExPid: input.opExPid,
+        pId: input.pId ?? '',
+        OptionalProName: input.OptionalProName ?? '',
+        numbersOptionalOnly: rules.max,
+        numbersOptionalMin: rules.min,
+        code: input.code ?? '',
+        required: rules.required,
+        idStore
+      })
 
       if (!existing) {
         const created = await this.repo.create(entity)
@@ -57,8 +75,9 @@ export class UpdateProductOptionalUseCase {
         existing.code,
         {
           OptionalProName: input.OptionalProName,
-          numbersOptionalOnly: input.numbersOptionalOnly,
-          required: input.required,
+          numbersOptionalOnly: rules.max,
+          numbersOptionalMin: rules.min,
+          required: rules.required,
           updatedAt: new Date()
         }
       )

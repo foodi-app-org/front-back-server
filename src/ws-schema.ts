@@ -2,10 +2,15 @@ import { cashManagementChanged } from '@modules/cash_management/interfaces/graph
 import { accessChanged } from '@shared/infrastructure/realtime/access-changed.subscription'
 import { authorizeCashSubscriber } from '@modules/cash_management/infrastructure/validators/cash-access'
 import { tableActivity } from '@modules/tables/interfaces/graphql/subscriptions/table-activity.subscription'
+import { pendingSalesActivity } from '@modules/pending_sales/interfaces/graphql/subscriptions/pending-sales-activity.subscription'
 import { inventoryAvailability } from '@modules/stock/interfaces/graphql/subscriptions/inventory-availability.subscription'
 import { QUERY_POLICIES } from '@shared/infrastructure/authorization/operation-policies'
+import { enforcePolicy } from '@shared/infrastructure/authorization/authorize'
+import { LogWarning } from '@shared/utils/logger.utils'
+import type { GraphQLContext } from '@shared/types/context'
 import { SocketEvents } from '@shared/constants/socket-events'
 import {
+  GraphQLError,
   GraphQLObjectType,
   GraphQLSchema,
   GraphQLString,
@@ -71,6 +76,42 @@ const newStoreOrderIterator = withFilter(
           }
         )
 
+type SocketContext = { pubsub: PubSub; connectionParams?: Record<string, unknown> }
+
+/** Tenant the socket authenticated for (connectionParams.restaurant); '' when absent. */
+const socketStore = (context: SocketContext | undefined): string =>
+  typeof context?.connectionParams?.restaurant === 'string' ? context.connectionParams.restaurant : ''
+
+/**
+ * RT-06-01: the full check (JWT, session version, membership, policy) runs once in `subscribe`. The
+ * socket keeps its connect-time token (15 min TTL), so per event only the membership + permission of
+ * that user in that store is re-checked, cached briefly: a revoked member stops receiving within
+ * MEMBERSHIP_TTL_MS without dropping every event once the token expires.
+ */
+const MEMBERSHIP_TTL_MS = 30_000
+const membershipCache = new Map<string, { allowed: boolean; at: number }>()
+const stillAuthorized = async (userId: string, idStore: string, policy: (typeof QUERY_POLICIES)[string]): Promise<boolean> => {
+  const key = `${userId}\u0000${idStore}\u0000${JSON.stringify(policy)}`
+  const cached = membershipCache.get(key)
+  if (cached && Date.now() - cached.at < MEMBERSHIP_TTL_MS) return cached.allowed
+  try {
+    await enforcePolicy(policy, { User: { id: userId }, restaurant: idStore } as GraphQLContext)
+    membershipCache.set(key, { allowed: true, at: Date.now() })
+    return true
+  } catch (error) {
+    if (error instanceof GraphQLError) {
+      membershipCache.set(key, { allowed: false, at: Date.now() })
+      return false
+    }
+    // Infrastructure failure (not a denial): drop this event, do not cache, and leave a trace.
+    LogWarning(`[ws] evento descartado: no se pudo verificar el acceso de ${userId} en ${idStore}: ${error instanceof Error ? error.message : String(error)}`)
+    return false
+  }
+}
+
+const STOCK_POLICY = QUERY_POLICIES.inventoryAvailability
+const REPORT_JOB_POLICY = QUERY_POLICIES.downloadReport
+
 export const wsSchema = new GraphQLSchema({
   query: new GraphQLObjectType({
     name: 'Query',
@@ -86,6 +127,8 @@ export const wsSchema = new GraphQLSchema({
       accessChanged,
       // Table sessions / floor activity (tenant topic, authorized per event).
       tableActivity,
+      // POS waitlist changes (tenant topic, authorized per event).
+      pendingSalesActivity,
       // Committed inventory availability (on hand / reserved / available) per store.
       inventoryAvailability,
       greetings: {
@@ -142,18 +185,23 @@ export const wsSchema = new GraphQLSchema({
         args: {
           pId: { type: GraphQLString }
         },
-        subscribe: withFilter(
-          (_: any, __: any, context: { pubsub: PubSub<Record<string, never>> } | undefined) => {
-            if (!context?.pubsub) throw new Error('pubsub not available')
-            console.log('🚀 Subscriptor de stock registrado')
-            return context.pubsub.asyncIterableIterator(SocketEvents.STOCK_UPDATED_BY_ID)
-          },
-          (payload: any, variables: any) => {
-            if (!variables?.pId) return false
-            // return payload.pId === variables.pId
-            return payload[SocketEvents.STOCK_UPDATED_BY_ID].pId === variables.pId
-          }
-        )
+        // RT-06-01: authenticated socket, only its own store's events (it had no authorization).
+        subscribe: async (root: unknown, args: { pId?: string }, context: SocketContext, info: unknown) => {
+          const idStore = socketStore(context)
+          const userId = await authorizeCashSubscriber(context?.connectionParams, idStore, STOCK_POLICY)
+
+          return withFilter(
+            (_: unknown, __: unknown, ctx: SocketContext | undefined) => {
+              if (!ctx?.pubsub) throw new Error('pubsub not available')
+              return ctx.pubsub.asyncIterableIterator(SocketEvents.STOCK_UPDATED_BY_ID)
+            },
+            async (payload: any, variables: any) => {
+              const event = payload?.[SocketEvents.STOCK_UPDATED_BY_ID]
+              if (!variables?.pId || !event || event.pId !== variables.pId || event.idStore !== idStore) return false
+              return await stillAuthorized(userId, idStore, STOCK_POLICY)
+            }
+          )(root, args, context, info as never)
+        }
       },
       StockUpdatedAll: {
         type: new GraphQLObjectType({
@@ -169,18 +217,22 @@ export const wsSchema = new GraphQLSchema({
         args: {
           idStore: { type: GraphQLString }
         },
-        subscribe: withFilter(
-          (_: any, __: any, context: { pubsub: PubSub<Record<string, never>> } | undefined) => {
-            if (!context?.pubsub) throw new Error('pubsub not available')
-            console.log('🚀 Subscriptor de stock registrado')
-            return context.pubsub.asyncIterableIterator(SocketEvents.ALL_STOCK_UPDATED)
-          },
-          (payload: any, variables: any) => {
-            if (!variables?.idStore) return false
-            // return payload.pId === variables.pId
-            return payload[SocketEvents.ALL_STOCK_UPDATED].idStore === variables.idStore
-          }
-        )
+        // RT-06-01: token + membership in idStore (must match the socket tenant), re-checked per event.
+        subscribe: async (root: unknown, args: { idStore?: string }, context: SocketContext, info: unknown) => {
+          const userId = await authorizeCashSubscriber(context?.connectionParams, String(args?.idStore ?? ''), STOCK_POLICY)
+
+          return withFilter(
+            (_: unknown, __: unknown, ctx: SocketContext | undefined) => {
+              if (!ctx?.pubsub) throw new Error('pubsub not available')
+              return ctx.pubsub.asyncIterableIterator(SocketEvents.ALL_STOCK_UPDATED)
+            },
+            async (payload: any, variables: any) => {
+              const event = payload?.[SocketEvents.ALL_STOCK_UPDATED]
+              if (!variables?.idStore || !event || event.idStore !== variables.idStore) return false
+              return await stillAuthorized(userId, variables.idStore, STOCK_POLICY)
+            }
+          )(root, args, context, info as never)
+        }
       },
       /**
        * Streams report job lifecycle events to the owning client. Clients
@@ -206,16 +258,24 @@ export const wsSchema = new GraphQLSchema({
         args: {
           jobId: { type: GraphQLString }
         },
-        subscribe: withFilter(
-          (_: any, __: any, context: { pubsub: PubSub<Record<string, never>> } | undefined) => {
-            if (!context?.pubsub) throw new Error('pubsub not available')
-            return context.pubsub.asyncIterableIterator(SocketEvents.REPORT_JOB_UPDATED)
-          },
-          (payload: any, variables: any) => {
-            if (!variables?.jobId) return false
-            return payload[SocketEvents.REPORT_JOB_UPDATED].jobId === variables.jobId
-          }
-        )
+        // RT-06-01: the filter only compared jobId; now token + reports.export in the socket tenant,
+        // and only the subscriber's own jobs of that tenant (re-checked per event).
+        subscribe: async (root: unknown, args: { jobId?: string }, context: SocketContext, info: unknown) => {
+          const idStore = socketStore(context)
+          const userId = await authorizeCashSubscriber(context?.connectionParams, idStore, REPORT_JOB_POLICY)
+
+          return withFilter(
+            (_: unknown, __: unknown, ctx: SocketContext | undefined) => {
+              if (!ctx?.pubsub) throw new Error('pubsub not available')
+              return ctx.pubsub.asyncIterableIterator(SocketEvents.REPORT_JOB_UPDATED)
+            },
+            async (payload: any, variables: any) => {
+              const event = payload?.[SocketEvents.REPORT_JOB_UPDATED]
+              if (!variables?.jobId || !event || event.jobId !== variables.jobId || event.idStore !== idStore || event.idUser !== userId) return false
+              return await stillAuthorized(userId, idStore, REPORT_JOB_POLICY)
+            }
+          )(root, args, context, info as never)
+        }
       }
     }
   })

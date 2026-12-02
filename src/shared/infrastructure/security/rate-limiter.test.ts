@@ -28,7 +28,11 @@ describe('RateLimiter', () => {
   })
 
   it('si el almacén (base de datos) falla, sigue limitando en memoria en vez de bloquear o dejar pasar todo', async () => {
-    const broken: RateLimitStore = { hit: async () => { throw new Error('DB caída') } }
+    const broken: RateLimitStore = {
+      hit: async () => { throw new Error('DB caída') },
+      recent: async () => { throw new Error('DB caída') },
+      clear: async () => { throw new Error('DB caída') }
+    }
     const limiter = new RateLimiter(() => 0, broken)
     expect((await limiter.consume('k', 1, 1000)).allowed).toBe(true)
     expect((await limiter.consume('k', 1, 1000)).allowed).toBe(false)
@@ -53,5 +57,30 @@ describe('RateLimiter', () => {
     expect(rateLimitStoreMode({ JEST_WORKER_ID: '1' })).toBe('memory')
     expect(rateLimitStoreMode({ JEST_WORKER_ID: '1', RATE_LIMIT_STORE: 'database' })).toBe('database')
     expect(rateLimitStoreMode({ RATE_LIMIT_STORE: 'MEMORY' })).toBe('memory')
+  })
+})
+
+describe('RateLimiter.peek / clear', () => {
+  it('peek no registra intentos y dice cuándo se libera un cupo', async () => {
+    let t = 0
+    const limiter = new RateLimiter(() => t)
+    expect(await limiter.peek('k', 2, 1000)).toEqual({ blocked: false, retryAfterSeconds: 0 })
+    await limiter.consume('k', 2, 1000)
+    t = 400
+    await limiter.consume('k', 2, 1000)
+    // peek repetido no consume
+    expect(await limiter.peek('k', 2, 1000)).toEqual({ blocked: true, retryAfterSeconds: 1 })
+    expect(await limiter.peek('k', 2, 1000)).toEqual({ blocked: true, retryAfterSeconds: 1 })
+    t = 1001
+    expect(await limiter.peek('k', 2, 1000)).toEqual({ blocked: false, retryAfterSeconds: 0 })
+  })
+
+  it('clear borra solo las claves indicadas', async () => {
+    const limiter = new RateLimiter(() => 0)
+    await limiter.consume('a', 1, 1000)
+    await limiter.consume('b', 1, 1000)
+    await limiter.clear(['a'])
+    expect((await limiter.peek('a', 1, 1000)).blocked).toBe(false)
+    expect((await limiter.peek('b', 1, 1000)).blocked).toBe(true)
   })
 })

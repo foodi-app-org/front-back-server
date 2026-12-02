@@ -148,6 +148,18 @@ export async function authorizeCashSubscriber (
   /** Policy to enforce for the socket user (default: cash). Reused by other realtime streams. */
   policy = QUERY_POLICIES.cashManagementContext
 ): Promise<string> {
+  return (await authorizeSubscriber(params, requestedStore, policy)).userId
+}
+
+/**
+ * Same checks as authorizeCashSubscriber, also returning the membership the policy already
+ * loaded (context.access), so per-event visibility needs no second membership lookup.
+ */
+export async function authorizeSubscriber (
+  params: unknown,
+  requestedStore: string,
+  policy = QUERY_POLICIES.cashManagementContext
+): Promise<{ userId: string; access: GraphQLContext['access'] }> {
   const userId = authorizeCashSocket(params, requestedStore)
   const connection = params as CashSocketParams | undefined
   const token = connection?.authorization?.replace(/^Bearer\s+/i, '').trim() ?? ''
@@ -169,10 +181,11 @@ export async function authorizeCashSubscriber (
     }
   }
 
-  await enforcePolicy(policy, {
+  const context = {
     User: { id: userId },
     restaurant: requestedStore
-  } as GraphQLContext)
+  } as GraphQLContext
+  await enforcePolicy(policy, context)
 
-  return userId
+  return { userId, access: context.access ?? null }
 }

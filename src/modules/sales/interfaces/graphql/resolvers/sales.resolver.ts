@@ -2,6 +2,7 @@ import { GraphQLError } from 'graphql'
 
 import { authorizedCash, cashEnabled, sessionActor } from '@modules/cash_management/infrastructure/validators/cash-access'
 import { DashboardFilterError, normalizeDashboardFilter, type RawDashboardFilterInput } from '@modules/dashboard_commercial/application/filters.validator'
+import { loadStoreTimezoneSetting } from '@modules/app_configurations/infrastructure/store-timezone.reader'
 import { models } from '@shared/infrastructure/db/sequelize/orm/models'
 import { ContextValidator } from '@shared/utils/context-validator'
 
@@ -21,9 +22,11 @@ const storeOf = (context: GraphQLContext): string => {
   return String(idStore)
 }
 
-const rangeOf = (filter?: RawDashboardFilterInput | null) => {
+/** N6 (D8): "hoy" y los rangos de los indicadores cortan el día en la zona del comercio, como el dashboard. */
+export const rangeOf = async (idStore: string, filter?: RawDashboardFilterInput | null) => {
+  const storeTimezone = await loadStoreTimezoneSetting(idStore)
   try {
-    return normalizeDashboardFilter(filter ?? { preset: 'day' })
+    return normalizeDashboardFilter(filter ?? { preset: 'day' }, storeTimezone)
   } catch (error) {
     if (error instanceof DashboardFilterError) throw new GraphQLError(error.message, { extensions: { code: 'BAD_USER_INPUT' } })
     throw error
@@ -111,22 +114,25 @@ export const salesResolvers = {
   Query: {
     /** Effective sales created during the store's current business day. */
     getTodaySales: async (_: unknown, __: unknown, context: GraphQLContext) => {
-      const range = rangeOf({ preset: 'day' })
+      const idStore = storeOf(context)
+      const range = await rangeOf(idStore, { preset: 'day' })
 
-      return (await SalesServicesFactory(storeOf(context)).getSalesIndicators.execute(range, 'NOW')).effectiveSalesCount
+      return (await SalesServicesFactory(idStore).getSalesIndicators.execute(range, 'NOW')).effectiveSalesCount
     },
     /** Net sales of today: gross of today's sales minus refunds confirmed today. */
     getSalesAmountToday: async (_: unknown, __: unknown, context: GraphQLContext) => {
-      const range = rangeOf({ preset: 'day' })
-      const { netSalesAmountMinor } = await SalesServicesFactory(storeOf(context)).getSalesIndicators.execute(range, 'NOW')
+      const idStore = storeOf(context)
+      const range = await rangeOf(idStore, { preset: 'day' })
+      const { netSalesAmountMinor } = await SalesServicesFactory(idStore).getSalesIndicators.execute(range, 'NOW')
 
       return { success: true, total: Number(netSalesAmountMinor) / 100, message: 'Sales amount retrieved successfully' }
     },
     getSalesIndicators: async (_: unknown, args: { filter?: RawDashboardFilterInput | null; asOf?: IndicatorsAsOf | null },
       context: GraphQLContext) => {
-      const filter = rangeOf(args.filter)
+      const idStore = storeOf(context)
+      const filter = await rangeOf(idStore, args.filter)
       const asOf = args.asOf ?? 'NOW'
-      const result = await SalesServicesFactory(storeOf(context)).getSalesIndicators
+      const result = await SalesServicesFactory(idStore).getSalesIndicators
         .execute({ startAt: filter.startAt, endAt: filter.endAt }, asOf)
 
       return { ...toGraphQL(result), startAt: filter.startAt, endAt: filter.endAt, timezone: filter.timezone, asOf }

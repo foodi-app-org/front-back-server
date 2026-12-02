@@ -25,9 +25,61 @@ extend type ExtProductFood {
   shortageStock: Int
 }
 
+type InventoryCommitmentHandler {
+  userId: ID!
+  name: String
+}
+
+"""Visible only when access is ALLOWED (never sent when DENIED)."""
+type InventoryCommitmentLocationDetail {
+  tableId: ID
+  tableName: String
+  sessionId: ID!
+  ticket: String
+  customerName: String
+  reference: String
+  status: String
+  handlers: [InventoryCommitmentHandler!]!
+}
+
+type InventoryCommitmentLocation {
+  key: ID!
+  """TABLE (open tab) or WAITLIST (POS pending sale)."""
+  source: String!
+  outstanding: Int!
+  since: String!
+  """ALLOWED or DENIED for the current viewer (decided on the server on every request)."""
+  access: String!
+  """HANDLER, CREATOR, FULL_ACCESS, OTHER_HANDLER, UNKNOWN_HANDLER or ANOMALY_REVIEW (anomalous origin: full-scope review only)."""
+  reason: String!
+  """ORPHAN_RESERVATION, CLOSED_TABLE_WITH_ACTIVE_RESERVATIONS, COMPLETED_SALE_WITH_ACTIVE_RESERVATIONS, INVALID_RESERVATION_REFERENCE or UNKNOWN_OWNER; null when the origin is live."""
+  anomaly: String
+  detail: InventoryCommitmentLocationDetail
+}
+
+type InventoryCommitmentLocator {
+  unitType: String!
+  unitId: ID!
+  """Physical units / ACTIVE committed units / onHand − reserved (not clamped: negative = inconsistent)."""
+  onHand: Int!
+  reserved: Int!
+  available: Int!
+  managed: Boolean!
+  """INCONSISTENT_RESERVED_STOCK: committed units exceed physical stock."""
+  inconsistent: Boolean!
+  totalOutstanding: Int!
+  deniedOutstanding: Int!
+  viewerIsSuperAdmin: Boolean!
+  """Full scope on tabs and waitlist (owner or read_all on both)."""
+  viewerHasFullAccess: Boolean!
+  entries: [InventoryCommitmentLocation!]!
+}
+
 extend type Query {
   """Who commits a unit: open table tabs and their outstanding quantities."""
   inventoryCommitments(unitType: String!, unitId: ID!): [InventoryCommitment!]!
+  """Where the committed units are: detail of what the viewer handles (or all with read_all / owner), summary of the rest."""
+  inventoryCommitmentLocator(unitType: String!, unitId: ID!): InventoryCommitmentLocator!
 }
 
 input AdjustInventoryStockInput {
@@ -56,4 +108,58 @@ type AdjustInventoryStockResult {
 extend type Mutation {
   """Physical count / waste. Below committed units requires inventory.approve; always audited."""
   adjustInventoryStock(input: AdjustInventoryStockInput!): AdjustInventoryStockResult!
+  """
+  Frees the reservations of one unit held by anomalous origins (orphan, closed tab, finished order, unknown
+  owner). Requires full scope on tables and orders. dryRun (default true) only reports. Audited in the kardex.
+  """
+  releaseAnomalousCommitments(input: ReleaseAnomalousCommitmentsInput!): ReleaseAnomalousCommitmentsResult!
+}
+
+input ReleaseAnomalousCommitmentsInput {
+  unitType: String!
+  unitId: ID!
+  dryRun: Boolean
+}
+
+type ReleasedAnomalyOrigin {
+  source: String!
+  anomaly: String!
+  outstanding: Int!
+}
+
+type ReleaseAnomalousCommitmentsResult {
+  success: Boolean!
+  message: String!
+  code: String
+  dryRun: Boolean!
+  released: Int!
+  origins: [ReleasedAnomalyOrigin!]!
+}
+
+"""Producto descuadrado: difference = stock − kardex (Σ delta)."""
+type StockReconciliationRow {
+  pId: ID!
+  pName: String
+  manageStock: Boolean!
+  stock: Int!
+  kardex: Int!
+  difference: Int!
+}
+
+"""Inventory movement of a product (kardex), described for people."""
+type ProductStockMovement {
+  id: ID!
+  """ENTRY | SALE | REFUND | ADJUST | OTHER"""
+  kind: String!
+  label: String!
+  delta: Int!
+  reason: String
+  createdAt: String!
+}
+
+extend type Query {
+  """Latest inventory movements of a product (1–50, default 8), newest first."""
+  productStockMovements(pId: ID!, limit: Int): [ProductStockMovement!]!
+  "R7.01: productos cuyo stock no cuadra con la suma de su kardex (stock ≠ Σ delta)."
+  stockReconciliation: [StockReconciliationRow!]!
 }

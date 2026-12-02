@@ -50,8 +50,8 @@ export const STORE_MENU: ModuleSeed[] = [
     submodules: [
       { smName: 'Productos', view: 'products', smPath: 'products/products?all=true', smPriority: 1, smIcon: 'IconBox' },
       { smName: 'Categorías', view: 'categories', smPath: 'categories', smPriority: 2, smIcon: 'IconCategorie' },
-      { smName: 'Productos eliminados', view: 'products', smPath: 'products/disabled', smPriority: 3, smIcon: 'IconDelete' },
-      { smName: 'Categorías eliminadas', view: 'categories', smPath: 'categories/disabled', smPriority: 4, smIcon: 'IconDelete' }
+      { smName: 'Productos desactivados', view: 'products', smPath: 'products/disabled', smPriority: 3, smIcon: 'IconDelete' },
+      { smName: 'Categorías desactivadas', view: 'categories', smPath: 'categories/disabled', smPriority: 4, smIcon: 'IconDelete' }
     ]
   },
   {

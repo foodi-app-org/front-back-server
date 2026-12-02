@@ -1,6 +1,7 @@
+import { handlesTab } from '@shared/infrastructure/authorization/visibility-scope'
 import type { TableSession, TableSessionItem } from '../domain/table-session'
 import { TableSessionError } from '../domain/table-session'
-import type { FloorTableRow, SessionEventRecord, SessionRepository, SessionTx, TableActivityEvent } from './table-sessions.ports'
+import type { FloorTableRow, SessionEventRecord, SessionRepository, SessionTx, TableActivityEvent, TableLink } from './table-sessions.ports'
 import { TableSessionService } from './table-sessions.service'
 
 /**
@@ -9,7 +10,18 @@ import { TableSessionService } from './table-sessions.service'
  * unique index is enforced on insert/update.
  */
 function memory (tables: FloorTableRow[]) {
-  let state = { sessions: [] as TableSession[], items: [] as TableSessionItem[], events: [] as SessionEventRecord[] }
+  let state = {
+    sessions: [] as TableSession[],
+    items: [] as TableSessionItem[],
+    events: [] as SessionEventRecord[],
+    links: [] as Array<TableLink & { unlinkedAt: string | null }>,
+    // Reservations moved with their lines (itemId → { sessionId, tableId }): no stock change.
+    moved: [] as Array<{ itemIds: string[], fromSessionId: string, sessionId: string, tableId: string }>
+  }
+  const assertOneGroup = (links: typeof state.links) => {
+    const active = links.filter(l => l.unlinkedAt === null).map(l => l.tableId)
+    if (new Set(active).size !== active.length) throw new Error('UNIQUE constraint failed: table_session_tables.tableId')
+  }
   const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value))
   const assertUnique = (sessions: TableSession[]) => {
     const active = sessions.filter(s => s.status === 'OPEN' || s.status === 'PAYMENT_PENDING').map(s => s.tableId)
@@ -17,12 +29,13 @@ function memory (tables: FloorTableRow[]) {
   }
   const txOf = (draft: typeof state): SessionTx => ({
     findTable: async id => tables.find(t => t.tableId === id) ?? null,
+    lockTable: async () => undefined,
     listTables: async () => tables,
     lockSession: async id => clone(draft.sessions.find(s => s.sessionId === id) ?? null),
     findSession: async id => clone(draft.sessions.find(s => s.sessionId === id) ?? null),
     findActiveByTable: async id => clone(draft.sessions.find(s => s.tableId === id && (s.status === 'OPEN' || s.status === 'PAYMENT_PENDING')) ?? null),
     listActiveSessions: async () => clone(draft.sessions.filter(s => s.status === 'OPEN' || s.status === 'PAYMENT_PENDING')),
-    listHistory: async (id, limit) => clone(draft.sessions.filter(s => !id || s.tableId === id).slice(0, limit)),
+    listHistory: async (id, limit, handler) => clone(draft.sessions.filter(s => (!id || s.tableId === id) && (!handler || handlesTab(s, handler))).slice(0, limit)),
     insertSession: async session => { const next = [...draft.sessions, clone(session)]; assertUnique(next); draft.sessions = next },
     updateSession: async session => {
       const next = draft.sessions.map(s => s.sessionId === session.sessionId ? clone(session) : s); assertUnique(next); draft.sessions = next
@@ -38,7 +51,22 @@ function memory (tables: FloorTableRow[]) {
     releaseItems: async () => undefined,
     releaseSession: async () => undefined,
     moveSession: async () => undefined,
+    touchSession: async () => undefined,
     consumeSession: async () => undefined,
+    findActiveLink: async id => clone(draft.links.find(l => l.tableId === id && l.unlinkedAt === null) ?? null),
+    linksAvailable: async () => true,
+    listLinks: async ids => clone(draft.links.filter(l => ids.includes(l.sessionId) && l.unlinkedAt === null)),
+    insertLink: async link => { const next = [...draft.links, { ...clone(link), unlinkedAt: null }]; assertOneGroup(next); draft.links = next },
+    closeLinks: async (sessionId, at, tableId) => {
+      draft.links = draft.links.map(l => l.sessionId === sessionId && l.unlinkedAt === null && (!tableId || l.tableId === tableId) ? { ...l, unlinkedAt: at } : l)
+    },
+    moveLinks: async (from, to) => { draft.links = draft.links.map(l => l.sessionId === from && l.unlinkedAt === null ? { ...l, sessionId: to } : l) },
+    moveItems: async (itemIds, from, to, orderMap) => {
+      draft.items = draft.items.map(i => i.sessionId === from && itemIds.includes(i.itemId)
+        ? { ...i, sessionId: to, orderNumber: orderMap.get(i.orderNumber) ?? i.orderNumber }
+        : i)
+    },
+    moveReservations: async (itemIds, fromSessionId, sessionId, tableId) => { draft.moved.push({ itemIds: [...itemIds], fromSessionId, sessionId, tableId }) },
     updateItemPrice: async (itemId, _sessionId, unitPriceMinor, lineTotalMinor, extras) => {
       draft.items = draft.items.map(i => i.itemId === itemId ? { ...i, unitPriceMinor, lineTotalMinor, extras: clone(extras) } : i)
     },
@@ -56,7 +84,9 @@ function memory (tables: FloorTableRow[]) {
       // would for two concurrent transactions that both read the table as free.
       const merged = [...state.sessions.filter(s => !draft.sessions.some(d => d.sessionId === s.sessionId)), ...draft.sessions]
       assertUnique(merged)
-      state = { sessions: merged, items: draft.items, events: draft.events }
+      const links = [...state.links.filter(l => !draft.links.some(d => d.linkId === l.linkId)), ...draft.links]
+      assertOneGroup(links)
+      state = { sessions: merged, items: draft.items, events: draft.events, links, moved: draft.moved }
 
       return result
     },
@@ -274,6 +304,16 @@ describe('TableSessionService', () => {
       .toBe('TABLE_SESSION_REQUEST_REUSED')
   })
 
+  it('una requestKey reutilizada por OTRO usuario no devuelve su resultado (REQUEST_CONFLICT)', async () => {
+    const { service } = setup()
+    const { session } = await service.open({ tableId: 't1' }, actor)
+    await service.update({ sessionId: session.sessionId, guests: 3, requestKey: 'req-actor-0001' }, actor)
+    expect(await code(service.update({ sessionId: session.sessionId, guests: 3, requestKey: 'req-actor-0001' }, { id: 'waiter-2', storeId: 'store-1' })))
+      .toBe('TABLE_SESSION_REQUEST_CONFLICT')
+    // El mismo usuario sí recupera su resultado (idempotencia intacta).
+    expect((await service.update({ sessionId: session.sessionId, guests: 3, requestKey: 'req-actor-0001' }, actor)).session.guests).toBe(3)
+  })
+
   it('actualizar precios lleva la cuenta al precio vigente y queda auditado', async () => {
     const { service, db } = setup()
     const { session } = await service.open({ tableId: 't1' }, actor)
@@ -286,5 +326,250 @@ describe('TableSessionService', () => {
     } finally {
       PRICES.burger.minor = '700000'
     }
+  })
+})
+
+describe('TableSessionService — unificar mesas y separar', () => {
+  const GROUP_TABLES: FloorTableRow[] = [
+    ...TABLES,
+    { tableId: 't4', tableName: 'Mesa 4', seats: 4, section: 'Salón', tableState: 1, layout: null },
+    { tableId: 't5', tableName: 'Mesa 5', seats: 4, section: 'Salón', tableState: 1, layout: null }
+  ]
+  const setupGroup = () => {
+    const db = memory(GROUP_TABLES)
+    const published: TableActivityEvent[] = []
+    const catalog = {
+      product: async (pId: string) => PRICES[pId] ? { pId, name: PRICES[pId].name, unitPriceMinor: PRICES[pId].minor } : null,
+      extras: async () => []
+    }
+    const service = new TableSessionService('store-1', db.repository, catalog, { publish: event => { published.push(event) } })
+
+    return { db, service, published }
+  }
+  const openWith = async (service: TableSessionService, tableId: string, orders: Array<Array<{ pId: string, quantity: number }>>, who = actor, guests: number | null = null) => {
+    let view = await service.open({ tableId, guests }, who)
+    for (const items of orders) view = await service.addItems({ sessionId: view.session.sessionId, expectedVersion: view.session.version, items }, who)
+
+    return view
+  }
+
+  it('agrupa una mesa libre: queda ocupada por la cuenta y no se puede abrir ni recibir traslados', async () => {
+    const { service, published } = setupGroup()
+    const host = await openWith(service, 't1', [[{ pId: 'burger', quantity: 1 }]])
+    const view = await service.joinTables({ sessionId: host.session.sessionId, expectedVersion: host.session.version, tableIds: ['t4'] }, actor)
+    expect(view.session.version).toBe(host.session.version + 1)
+    const floor = await service.floor()
+    const t4 = floor.find(entry => entry.table.tableId === 't4')!
+    expect(t4).toMatchObject({ status: 'OCCUPIED', linkedTo: { tableId: 't1', tableName: 'Mesa 1' } })
+    expect(t4.session?.session.sessionId).toBe(host.session.sessionId)
+    expect(floor.find(entry => entry.table.tableId === 't1')?.session?.tables).toEqual([{ tableId: 't1', tableName: 'Mesa 1' }, { tableId: 't4', tableName: 'Mesa 4' }])
+    expect(await code(service.open({ tableId: 't4' }, actor))).toBe('TABLE_LINKED')
+    const other = await service.open({ tableId: 't5' }, actor)
+    expect(await code(service.transfer({ sessionId: other.session.sessionId, toTableId: 't4' }, actor))).toBe('TABLE_LINKED')
+    // Realtime: the host table and the joined one.
+    expect(published.filter(e => e.eventType === 'TABLE_LINKED').map(e => e.tableId).sort()).toEqual(['t1', 't4'])
+  })
+
+  it('une dos cuentas: líneas renumeradas, reservas movidas, origen MERGED y su mesa vinculada', async () => {
+    const { service, db } = setupGroup()
+    const host = await openWith(service, 't1', [[{ pId: 'burger', quantity: 2 }]], actor, 2)
+    const guest = await openWith(service, 't2', [[{ pId: 'soda', quantity: 1 }], [{ pId: 'burger', quantity: 1 }]], actor, 3)
+    await service.update({ sessionId: guest.session.sessionId, expectedVersion: guest.session.version, clientId: 'client-b' }, actor)
+    const before = await service.get(guest.session.sessionId)
+    const view = await service.joinTables({
+      sessionId: host.session.sessionId,
+      expectedVersion: host.session.version,
+      tableIds: ['t2'],
+      expectedVersions: { [guest.session.sessionId]: before!.session.version }
+    }, actor)
+
+    expect(view.items.filter(i => i.status === 'ACTIVE').map(i => [i.pId, i.orderNumber])).toEqual([['burger', 1], ['soda', 2], ['burger', 3]])
+    expect(view.session).toMatchObject({ guests: 5, clientId: null, nextOrderNumber: 4, status: 'OPEN' })
+    expect(view.totals.consumedMinor).toBe(BigInt(700000 * 2 + 350050 + 700000))
+    const merged = db.state().sessions.find(s => s.sessionId === guest.session.sessionId)!
+    expect(merged).toMatchObject({ status: 'MERGED', mergedIntoSessionId: host.session.sessionId })
+    // Reservations follow their lines to the host tab/table (no release, no new reservation).
+    expect(db.state().moved).toEqual([{ itemIds: before!.items.map(i => i.itemId), fromSessionId: guest.session.sessionId, sessionId: host.session.sessionId, tableId: 't1' }])
+    // Audit: the lines that came from the merged tab and their renumbered orders (old → new).
+    const origin = { sessionId: guest.session.sessionId, tableId: 't2', itemIds: before!.items.map(i => i.itemId), orderMap: { 1: 2, 2: 3 } }
+    const mergedEvents = db.state().events.filter(e => e.type === 'TABLE_SESSIONS_MERGED')
+    expect(mergedEvents.find(e => e.sessionId === guest.session.sessionId)?.payload).toMatchObject({ itemIds: origin.itemIds, orderMap: origin.orderMap })
+    expect(mergedEvents.find(e => e.sessionId === host.session.sessionId)?.payload.origins).toEqual([origin])
+    const floor = await service.floor()
+    expect(floor.find(e => e.table.tableId === 't2')).toMatchObject({ status: 'OCCUPIED', linkedTo: { tableId: 't1' } })
+  })
+
+  it('una cuenta "Por cobrar" que recibe líneas vuelve a Abierta (la precuenta ya no vale)', async () => {
+    const { service } = setupGroup()
+    const host = await openWith(service, 't1', [[{ pId: 'burger', quantity: 1 }]])
+    const billed = await service.requestBill({ sessionId: host.session.sessionId, expectedVersion: host.session.version }, actor)
+    expect(billed.session.status).toBe('PAYMENT_PENDING')
+    await openWith(service, 't2', [[{ pId: 'soda', quantity: 1 }]])
+    const view = await service.joinTables({ sessionId: host.session.sessionId, expectedVersion: billed.session.version, tableIds: ['t2'] }, actor)
+    expect(view.session.status).toBe('OPEN')
+    // Only free tables joined: nothing changes in the bill.
+    const again = await service.requestBill({ sessionId: host.session.sessionId, expectedVersion: view.session.version }, actor)
+    const linked = await service.joinTables({ sessionId: host.session.sessionId, expectedVersion: again.session.version, tableIds: ['t4'] }, actor)
+    expect(linked.session.status).toBe('PAYMENT_PENDING')
+  })
+
+  it('rechaza unir sin cambiar nada: versión vieja, cuenta ajena (OWN), mesa propia, inactiva o en otro grupo', async () => {
+    const { service, db } = setupGroup()
+    const host = await openWith(service, 't1', [[{ pId: 'burger', quantity: 1 }]])
+    const guest = await openWith(service, 't2', [[{ pId: 'soda', quantity: 1 }]], { id: 'waiter-2', storeId: 'store-1' })
+    const snapshot = JSON.stringify(db.state().sessions)
+    const join = (tableIds: string[], extra: Record<string, unknown> = {}, who: typeof actor & { scope?: 'ALL' | 'OWN' } = actor) =>
+      code(service.joinTables({ sessionId: host.session.sessionId, expectedVersion: host.session.version, tableIds, ...extra }, who))
+    expect(await join(['t2'], { expectedVersions: { [guest.session.sessionId]: 1 } })).toBe('TABLE_SESSION_VERSION_CONFLICT')
+    expect(await join(['t2'], {}, { ...actor, scope: 'OWN' })).toBe('TABLE_SESSION_FORBIDDEN')
+    expect(await join(['t1'])).toBe('TABLE_GROUP_INVALID')
+    expect(await join(['t3'])).toBe('TABLE_INACTIVE')
+    expect(await join([])).toBe('TABLE_SESSION_INVALID_INPUT')
+    expect(JSON.stringify(db.state().sessions)).toBe(snapshot)
+    const other = await service.open({ tableId: 't5' }, actor)
+    await service.joinTables({ sessionId: other.session.sessionId, expectedVersion: other.session.version, tableIds: ['t4'] }, actor)
+    expect(await join(['t4'])).toBe('TABLE_LINKED')
+  })
+
+  it('misma requestKey: la unión se aplica una vez', async () => {
+    const { service, db } = setupGroup()
+    const host = await openWith(service, 't1', [[{ pId: 'burger', quantity: 1 }]])
+    const input = { sessionId: host.session.sessionId, expectedVersion: host.session.version, tableIds: ['t4'], requestKey: 'join-req-0001' }
+    await service.joinTables(input, actor)
+    const replay = await service.joinTables(input, actor)
+    expect(replay.session.version).toBe(host.session.version + 1)
+    expect(db.state().links.filter(l => l.unlinkedAt === null)).toHaveLength(1)
+  })
+
+  it('cancelar o cobrar la cuenta libera todas las mesas del grupo', async () => {
+    const { service, db } = setupGroup()
+    const host = await service.open({ tableId: 't1' }, actor)
+    const joined = await service.joinTables({ sessionId: host.session.sessionId, expectedVersion: 1, tableIds: ['t4', 't5'] }, actor)
+    await service.cancel({ sessionId: host.session.sessionId, expectedVersion: joined.session.version }, actor, { canApprove: false })
+    const floor = await service.floor()
+    expect(['t1', 't4', 't5'].map(id => floor.find(e => e.table.tableId === id)?.status)).toEqual(['AVAILABLE', 'AVAILABLE', 'AVAILABLE'])
+
+    const tab = await openWith(service, 't1', [[{ pId: 'burger', quantity: 1 }]])
+    const grouped = await service.joinTables({ sessionId: tab.session.sessionId, expectedVersion: tab.session.version, tableIds: ['t4'] }, actor)
+    const { events } = await TableSessionService.settle(db.txOf(), {
+      storeId: 'store-1', sessionId: tab.session.sessionId, tableId: 't1', expectedVersion: grouped.session.version,
+      saleId: 'sale-1', saleReference: 'V-1', saleTotal: '7000', lines: [{ pId: 'burger', quantity: 1, extras: [] }], actorId: 'cashier',
+      currentPrice: async pId => PRICES[pId].minor, currentExtraPrice: async () => null
+    })
+    expect(events.map(e => [e.type, e.tableId])).toEqual([['TABLE_PAYMENT_REGISTERED', 't1'], ['TABLE_SESSION_CLOSED', 't1'], ['TABLE_UNLINKED', 't4']])
+    expect(db.state().links.filter(l => l.unlinkedAt === null)).toHaveLength(0)
+  })
+
+  it('desvincula una mesa del grupo; la principal no', async () => {
+    const { service } = setupGroup()
+    const host = await service.open({ tableId: 't1' }, actor)
+    const joined = await service.joinTables({ sessionId: host.session.sessionId, expectedVersion: 1, tableIds: ['t4'] }, actor)
+    expect(await code(service.unlinkTable({ sessionId: host.session.sessionId, expectedVersion: joined.session.version, tableId: 't1' }, actor))).toBe('TABLE_GROUP_INVALID')
+    expect(await code(service.unlinkTable({ sessionId: host.session.sessionId, expectedVersion: joined.session.version, tableId: 't5' }, actor))).toBe('TABLE_GROUP_INVALID')
+    await service.unlinkTable({ sessionId: host.session.sessionId, expectedVersion: joined.session.version, tableId: 't4' }, actor)
+    expect((await service.floor()).find(e => e.table.tableId === 't4')).toMatchObject({ status: 'AVAILABLE', linkedTo: null })
+  })
+
+  it('separa líneas: a una mesa libre abre una cuenta nueva; a una ocupada se suman al final', async () => {
+    const { service, db } = setupGroup()
+    const tab = await openWith(service, 't1', [[{ pId: 'burger', quantity: 1 }, { pId: 'soda', quantity: 2 }]])
+    const soda = tab.items.find(i => i.pId === 'soda')!
+    const after = await service.moveItems({ sessionId: tab.session.sessionId, expectedVersion: tab.session.version, itemIds: [soda.itemId], toTableId: 't4' }, actor)
+    expect(after.items.filter(i => i.status === 'ACTIVE').map(i => i.pId)).toEqual(['burger'])
+    const created = db.state().sessions.find(s => s.tableId === 't4' && s.status === 'OPEN')!
+    expect(created).toMatchObject({ assignedTo: 'waiter-1', nextOrderNumber: 2 })
+    expect(db.state().items.filter(i => i.sessionId === created.sessionId).map(i => [i.pId, i.orderNumber])).toEqual([['soda', 1]])
+    expect(db.state().moved.at(-1)).toEqual({ itemIds: [soda.itemId], fromSessionId: tab.session.sessionId, sessionId: created.sessionId, tableId: 't4' })
+
+    const busy = await openWith(service, 't2', [[{ pId: 'soda', quantity: 1 }]])
+    const burger = after.items.find(i => i.pId === 'burger')!
+    await service.moveItems({ sessionId: tab.session.sessionId, expectedVersion: after.session.version, itemIds: [burger.itemId], toTableId: 't2' }, actor)
+    expect(db.state().items.filter(i => i.sessionId === busy.session.sessionId).sort((a, b) => a.orderNumber - b.orderNumber).map(i => [i.pId, i.orderNumber])).toEqual([['soda', 1], ['burger', 2]])
+  })
+
+  it('separar rechaza líneas no activas, la propia mesa o una inactiva', async () => {
+    const { service } = setupGroup()
+    const tab = await openWith(service, 't1', [[{ pId: 'burger', quantity: 1 }]])
+    const line = tab.items[0]
+    const move = (itemIds: string[], toTableId: string) =>
+      code(service.moveItems({ sessionId: tab.session.sessionId, expectedVersion: tab.session.version, itemIds, toTableId }, actor))
+    expect(await move(['nope'], 't4')).toBe('TABLE_ITEMS_INVALID')
+    expect(await move([line.itemId], 't1')).toBe('TABLE_ITEMS_INVALID')
+    expect(await move([line.itemId], 't3')).toBe('TABLE_INACTIVE')
+  })
+
+  /** Service whose transactions see `sessionId` already moved to t5 once locked (a concurrent transfer committed first), recording the lock order. */
+  const racing = (db: ReturnType<typeof memory>, sessionId: string | null, locks: string[] = []) => new TableSessionService('store-1', {
+    ...db.repository,
+    transaction: <T>(work: (tx: SessionTx) => Promise<T>) => db.repository.transaction(tx => work({
+      ...tx,
+      lockTable: async id => { locks.push(`table:${id}`); await tx.lockTable(id) },
+      lockSession: async id => {
+        locks.push(`session:${id}`)
+        const session = await tx.lockSession(id)
+
+        return session && id === sessionId ? { ...session, tableId: 't5' } : session
+      }
+    }))
+  }, { product: async (pId: string) => ({ pId, name: PRICES[pId].name, unitPriceMinor: PRICES[pId].minor }), extras: async () => [] }, { publish: () => undefined })
+
+  it('revalida bajo lock: si un traslado concurrente movió una cuenta, unir, separar o trasladar fallan sin cambiar nada', async () => {
+    const { service, db } = setupGroup()
+    const host = await openWith(service, 't1', [[{ pId: 'burger', quantity: 1 }]])
+    const guest = await openWith(service, 't2', [[{ pId: 'soda', quantity: 1 }]])
+    const snapshot = JSON.stringify(db.state())
+    const hostId = host.session.sessionId
+    const join = (moved: string) => code(racing(db, moved).joinTables({ sessionId: hostId, expectedVersion: host.session.version, tableIds: ['t2'] }, actor))
+    const move = (moved: string, toTableId: string) =>
+      code(racing(db, moved).moveItems({ sessionId: hostId, expectedVersion: host.session.version, itemIds: [host.items[0].itemId], toTableId }, actor))
+    expect(await join(guest.session.sessionId)).toBe('TABLE_SESSION_VERSION_CONFLICT')
+    expect(await join(hostId)).toBe('TABLE_SESSION_VERSION_CONFLICT')
+    expect(await move(hostId, 't4')).toBe('TABLE_SESSION_VERSION_CONFLICT')
+    expect(await move(guest.session.sessionId, 't2')).toBe('TABLE_SESSION_VERSION_CONFLICT')
+    expect(await code(racing(db, hostId).transfer({ sessionId: hostId, expectedVersion: host.session.version, toTableId: 't4' }, actor))).toBe('TABLE_SESSION_VERSION_CONFLICT')
+    expect(JSON.stringify(db.state())).toBe(snapshot)
+  })
+
+  it('trasladar bloquea las mesas en orden estable y luego la cuenta (mismo orden que unir/separar: sin deadlock)', async () => {
+    const { service, db } = setupGroup()
+    const tab = await service.open({ tableId: 't2' }, actor)
+    const locks: string[] = []
+    const view = await racing(db, null, locks).transfer({ sessionId: tab.session.sessionId, expectedVersion: tab.session.version, toTableId: 't1' }, actor)
+    expect(view.session.tableId).toBe('t1')
+    expect(locks).toEqual(['table:t1', 'table:t2', `session:${tab.session.sessionId}`])
+  })
+
+  it('separar hacia una mesa unida bloquea también la mesa principal del grupo antes de las cuentas, y revalida el grupo', async () => {
+    const { service, db } = setupGroup()
+    const host = await service.open({ tableId: 't1' }, actor)
+    const joined = await service.joinTables({ sessionId: host.session.sessionId, expectedVersion: 1, tableIds: ['t4'] }, actor)
+    const tab = await openWith(service, 't2', [[{ pId: 'soda', quantity: 1 }]])
+    const move = { sessionId: tab.session.sessionId, expectedVersion: tab.session.version, itemIds: [tab.items[0].itemId], toTableId: 't4' }
+    // The group's tab is moved off its main table under the lock: rejected, nothing changes.
+    const snapshot = JSON.stringify(db.state())
+    expect(await code(racing(db, host.session.sessionId).moveItems(move, actor))).toBe('TABLE_SESSION_VERSION_CONFLICT')
+    expect(JSON.stringify(db.state())).toBe(snapshot)
+    const locks: string[] = []
+    await racing(db, null, locks).moveItems(move, actor)
+    expect(locks).toEqual(['table:t1', 'table:t2', 'table:t4', `session:${tab.session.sessionId}`, `session:${host.session.sessionId}`])
+    expect((await service.get(host.session.sessionId))!.session.version).toBe(joined.session.version + 1)
+  })
+
+  it('una cuenta unida (MERGED) explica que se unió a otra mesa', async () => {
+    const { service } = setupGroup()
+    const host = await service.open({ tableId: 't1' }, actor)
+    const guest = await service.open({ tableId: 't2' }, actor)
+    await service.joinTables({ sessionId: host.session.sessionId, expectedVersion: 1, tableIds: ['t2'] }, actor)
+    await expect(service.addItems({ sessionId: guest.session.sessionId, expectedVersion: guest.session.version, items: [{ pId: 'soda', quantity: 1 }] }, actor))
+      .rejects.toMatchObject({ code: 'TABLE_SESSION_NOT_ACTIVE', message: 'Esta cuenta se unió a otra mesa. Recarga el salón.' })
+  })
+
+  it('separar a una mesa libre: la cuenta nueva la atiende quien atendía la origen (o quien la abrió), no quien mueve', async () => {
+    const { service, db } = setupGroup()
+    const tab = await openWith(service, 't1', [[{ pId: 'burger', quantity: 1 }, { pId: 'soda', quantity: 1 }]])
+    db.state().sessions.find(s => s.sessionId === tab.session.sessionId)!.assignedTo = 'system'
+    const soda = tab.items.find(i => i.pId === 'soda')!
+    await service.moveItems({ sessionId: tab.session.sessionId, expectedVersion: tab.session.version, itemIds: [soda.itemId], toTableId: 't4' }, { id: 'waiter-2', storeId: 'store-1' })
+    expect(db.state().sessions.find(s => s.tableId === 't4' && s.status === 'OPEN')).toMatchObject({ assignedTo: 'waiter-1', openedBy: 'waiter-2' })
   })
 })

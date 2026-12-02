@@ -122,4 +122,35 @@ describe('Venta real cobrando una cuenta de mesa — integración SQLite', () =>
     expect(await stock('product_models', 'pId', 'combo')).toBe(2)
     expect(await reserved('combo')).toBe(0)
   })
+
+  it('unificar mesas: una sola venta para el grupo, con todas sus mesas en el ticket, y el grupo queda libre', async () => {
+    // Stock: 2 combos libres tras el flujo anterior. Cada mesa pide 1.
+    const opened1 = await service().open({ tableId: T1 }, actor)
+    const tab1 = (await service().addItems({ sessionId: opened1.session.sessionId, expectedVersion: 1, items: [{ pId: 'combo', quantity: 1 }] }, actor)).session
+    const opened2 = await service().open({ tableId: T2 }, actor)
+    const tab2 = (await service().addItems({ sessionId: opened2.session.sessionId, expectedVersion: 1, items: [{ pId: 'combo', quantity: 1 }] }, actor)).session
+    expect(await reserved('combo')).toBe(2)
+
+    const joined = await service().joinTables({
+      sessionId: tab1.sessionId, expectedVersion: tab1.version, tableIds: [T2], expectedVersions: { [tab2.sessionId]: tab2.version }
+    }, actor)
+    expect(joined.items.filter(item => item.status === 'ACTIVE').map(item => item.quantity)).toEqual([1, 1])
+    expect(await reserved('combo')).toBe(2)
+
+    // Una venta directa sobre la mesa unida no se cuela fuera de la cuenta del grupo.
+    const direct = await sell([line('combo', 1)], 1000, { tableId: T2 })
+    expect(direct.result.success).toBe(false)
+
+    const charged = await sell([line('combo', 1), line('combo', 1)], 2000, { tableId: T1, tableSessionId: tab1.sessionId })
+    expect(charged.result).toMatchObject({ success: true })
+    expect(await stock('product_models', 'pId', 'combo')).toBe(0)
+    expect(await reserved('combo')).toBe(0)
+    const [saleRow] = await sql<{ tableId: string; tableNameSnapshot: string }>(
+      `SELECT "tableId","tableNameSnapshot" FROM ${table('orders_statuses')} WHERE "pCodeRef"=:ref`, { ref: charged.pCodeRef })
+    expect(saleRow).toEqual({ tableId: T1, tableNameSnapshot: 'Mesa 1 + Mesa 2' })
+    const floor = await service().floor()
+    expect([T1, T2].map(id => floor.find(entry => entry.table.tableId === id)?.status)).toEqual(['AVAILABLE', 'AVAILABLE'])
+    // Los eventos de la venta incluyen la liberación de la mesa unida, con su propia mesa.
+    expect(JSON.stringify(charged.tableEvents)).toContain(T2)
+  })
 })

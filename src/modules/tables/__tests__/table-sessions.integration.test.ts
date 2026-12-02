@@ -135,4 +135,107 @@ describe('Sesiones de mesa — integración SQLite', () => {
     const permissions = typeof role.permissions === 'string' ? JSON.parse(role.permissions) : role.permissions
     expect(permissions.tables).toEqual(expect.arrayContaining(['read', 'create', 'update', 'cancel', 'approve']))
   })
+
+  it('no se puede desactivar una mesa ocupada; abrir y desactivar a la vez nunca deja una cuenta en mesa inactiva', async () => {
+    const { TableServicesFactory } = await import('../infrastructure/services')
+    const { TableCatalogError } = await import('../application/use-cases/manage-tables.usecase')
+    const manage = TableServicesFactory(STORE).manage
+    const T2 = '22222222-2222-4222-8222-222222222222'
+    const catalogCode = async (promise: Promise<unknown>) => {
+      try { await promise; return 'OK' } catch (error) {
+        if (error instanceof TableCatalogError || error instanceof TableSessionError) return (error as { code: string }).code
+        throw error
+      }
+    }
+    const tableState = async () => Number((await sql<{ s: number }>(`SELECT "tableState" AS "s" FROM ${table('store_tables')} WHERE "tableId"=:id`, { id: T2 }))[0].s)
+    const openTabs = async () => Number((await sql<{ n: number }>(`SELECT COUNT(*) AS "n" FROM ${table('table_sessions')} WHERE "tableId"=:id AND "status" IN ('OPEN','PAYMENT_PENDING')`, { id: T2 }))[0].n)
+    await exec(`DELETE FROM ${table('table_sessions')} WHERE "tableId"=:id`, { id: T2 })
+
+    // Ocupada: rechazo y la mesa sigue activa.
+    const { session } = await service().open({ tableId: T2 }, actor)
+    expect(await catalogCode(manage.update(T2, { active: false }))).toBe('TABLE_HAS_OPEN_SESSION')
+    expect(await tableState()).toBe(1)
+
+    // Libre (cuenta cancelada): se desactiva, y abrir cuenta en ella se rechaza.
+    await service().cancel({ sessionId: session.sessionId, reason: 'prueba' }, actor, { canApprove: true })
+    expect(await manage.update(T2, { active: false })).toMatchObject({ tableState: 0 })
+    expect(await catalogCode(service().open({ tableId: T2 }, actor))).toBe('TABLE_INACTIVE')
+
+    // Carrera: reactivar y luego abrir + desactivar a la vez (10 veces).
+    for (let round = 0; round < 10; round++) {
+      await manage.update(T2, { active: true })
+      await exec(`DELETE FROM ${table('table_sessions')} WHERE "tableId"=:id`, { id: T2 })
+      const [opened, deactivated] = await Promise.all([catalogCode(service().open({ tableId: T2 }, actor)), catalogCode(manage.update(T2, { active: false }))])
+      // Exactly one wins; never an open tab on an inactive table.
+      expect([opened, deactivated].filter(code => code === 'OK')).toHaveLength(1)
+      expect((await tableState()) === 0 && (await openTabs()) > 0).toBe(false)
+    }
+    await exec(`DELETE FROM ${table('table_sessions')} WHERE "tableId"=:id`, { id: T2 })
+    await manage.update(T2, { active: true })
+  })
+
+  it('alcance OWN: otra cuenta es FORBIDDEN y sale restringida en el salón; reenviar la clave tras reasignar no filtra el detalle', async () => {
+    const T2 = '22222222-2222-4222-8222-222222222222'
+    const mine = { id: 'waiter-own-1', storeId: STORE, scope: 'OWN' as const }
+    const other = { id: 'waiter-own-2', storeId: STORE, scope: 'OWN' as const }
+    await exec(`DELETE FROM ${table('table_sessions')} WHERE "tableId"=:id`, { id: T2 })
+    const { session } = await service().open({ tableId: T2 }, mine)
+
+    expect(await errorCode(service().get(session.sessionId, other))).toBe('TABLE_SESSION_FORBIDDEN')
+    expect((await service().get(session.sessionId, mine))?.session.sessionId).toBe(session.sessionId)
+    expect((await service().floor(other)).find(e => e.table.tableId === T2)).toMatchObject({ restricted: true, session: null })
+    expect((await service().floor(mine)).find(e => e.table.tableId === T2)).toMatchObject({ restricted: false, session: { session: { sessionId: session.sessionId } } })
+
+    // Idempotent replay after the tab was reassigned away from the OWN actor.
+    await service().update({ sessionId: session.sessionId, guests: 3, requestKey: 'it-own-upd-00001' }, mine)
+    await service().assign({ sessionId: session.sessionId, assignee: other.id }, actor)
+    expect(await errorCode(service().update({ sessionId: session.sessionId, guests: 3, requestKey: 'it-own-upd-00001' }, mine))).toBe('TABLE_SESSION_FORBIDDEN')
+    // Another user reusing the key gets a conflict, never the original result.
+    expect(await errorCode(service().update({ sessionId: session.sessionId, guests: 3, requestKey: 'it-own-upd-00001' }, actor))).toBe('TABLE_SESSION_REQUEST_CONFLICT')
+
+    // OWN hands its tab over and retries with the same key (lost response): applied → success without the tab.
+    const handOver = { sessionId: session.sessionId, assignee: 'waiter-own-3', requestKey: 'it-own-asg-00001' }
+    expect(await service().assign(handOver, other)).toMatchObject({ session: { assignedTo: 'waiter-own-3' } })
+    expect(await service().assign(handOver, other)).toBeNull()
+    expect(await errorCode(service().get(session.sessionId, other))).toBe('TABLE_SESSION_FORBIDDEN')
+    // The same key from someone else is still a conflict; other replays of a lost tab stay FORBIDDEN.
+    expect(await errorCode(service().assign(handOver, mine))).toBe('TABLE_SESSION_REQUEST_CONFLICT')
+    expect(await errorCode(service().update({ sessionId: session.sessionId, guests: 3, requestKey: 'it-own-upd-00001' }, mine))).toBe('TABLE_SESSION_FORBIDDEN')
+
+    await service().cancel({ sessionId: session.sessionId, reason: 'prueba' }, actor, { canApprove: true })
+    await exec(`DELETE FROM ${table('table_sessions')} WHERE "tableId"=:id`, { id: T2 })
+  })
+
+  it('asignar: fromAssignee usa la regla de handlesTab (responsable no-persona → quien abrió)', async () => {
+    const T2 = '22222222-2222-4222-8222-222222222222'
+    const { session } = await service().open({ tableId: T2 }, actor)
+    await exec(`UPDATE ${table('table_sessions')} SET "assignedTo"='system' WHERE "sessionId"=:id`, { id: session.sessionId })
+    await service().assign({ sessionId: session.sessionId, assignee: 'waiter-9' }, actor)
+    const [event] = await sql<{ payload: string }>(`SELECT "payload" FROM ${table('table_session_events')} WHERE "sessionId"=:id AND "type"='TABLE_SESSION_ASSIGNED'`, { id: session.sessionId })
+    const payload = typeof event.payload === 'string' ? JSON.parse(event.payload) : event.payload
+    expect(payload).toMatchObject({ fromAssignee: actor.id, toAssignee: 'waiter-9' })
+    // Reasignar al mismo responsable efectivo se rechaza aunque la columna diga otra cosa.
+    await exec(`UPDATE ${table('table_sessions')} SET "assignedTo"='system' WHERE "sessionId"=:id`, { id: session.sessionId })
+    expect(await errorCode(service().assign({ sessionId: session.sessionId, assignee: actor.id }, actor))).toBe('TABLE_SESSION_INVALID_INPUT')
+
+    await service().cancel({ sessionId: session.sessionId, reason: 'prueba' }, actor, { canApprove: true })
+    await exec(`DELETE FROM ${table('table_sessions')} WHERE "tableId"=:id`, { id: T2 })
+  })
+
+  it('historial OWN: filtra en la consulta, así una cuenta propia antigua no queda oculta tras el LIMIT', async () => {
+    const T2 = '22222222-2222-4222-8222-222222222222'
+    const insert = (sessionId: string, openedBy: string, assignedTo: string | null, openedAt: string) => exec(`INSERT INTO ${table('table_sessions')}
+      ("sessionId","idStore","tableId","status","version","nextOrderNumber","openedBy","assignedTo","openedAt","updatedAt")
+      VALUES (:sessionId,:store,:tableId,'CANCELLED',1,1,:openedBy,:assignedTo,:openedAt,:openedAt)`, { sessionId, store: STORE, tableId: T2, openedBy, assignedTo, openedAt })
+    await insert('hist-own-old', 'waiter-hist', 'system', '2020-01-01T00:00:00.000Z')
+    for (const n of [1, 2, 3]) await insert(`hist-other-${n}`, 'waiter-hist-other', null, `2021-01-0${n}T00:00:00.000Z`)
+    try {
+      const own = await service().history(T2, 2, { id: 'waiter-hist', storeId: STORE, scope: 'OWN' })
+      expect(own.map(view => view.session.sessionId)).toEqual(['hist-own-old'])
+      const other = await service().history(T2, 2, { id: 'waiter-hist-other', storeId: STORE, scope: 'OWN' })
+      expect(other.map(view => view.session.sessionId)).toEqual(['hist-other-3', 'hist-other-2'])
+    } finally {
+      await exec(`DELETE FROM ${table('table_sessions')} WHERE "sessionId" LIKE 'hist-%'`)
+    }
+  })
 })

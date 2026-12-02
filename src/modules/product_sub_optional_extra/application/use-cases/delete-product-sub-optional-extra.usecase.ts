@@ -27,16 +27,12 @@ export class DeleteExtFoodSubsOptionalUseCase {
     async execute(input: DeleteProductOptionalInput): Promise<UseCaseResponse> {
         try {
             const code = String(input.code)
-            const isCustom = Boolean(input.isCustomSubOpExPid)
 
-            // When the item is a custom sub-option, the frontend sends the record's
-            // opSubExPid; otherwise it sends the exCode. Look up accordingly.
-            const existing = isCustom
-                ? await this.repo.finByopSubExPid(code)
-                : await this.repo.findByExCode(code)
+            // Igual que en la edición: exCode primero, luego clave primaria (el flag no es fiable).
+            const existing = await this.repo.findByExCode(code) ?? await this.repo.finByopSubExPid(code)
 
             if (!existing) {
-                return { success: false, message: 'No product exists with that code', data: null }
+                return { success: false, message: 'No se encontró la opción.', data: null }
             }
 
             const active = StateProductSubOptionalExtra.ACTIVE
@@ -44,17 +40,15 @@ export class DeleteExtFoodSubsOptionalUseCase {
                 ? StateProductSubOptionalExtra.INACTIVE
                 : active
 
-            const updated = isCustom
-                ? await this.repo.updateByOpSubExPid(String(existing.opSubExPid), {
-                    updatedAt: new Date(),
-                    state: nextState
-                })
-                : await this.repo.updateByExCode(String(existing.exCode), {
-                    updatedAt: new Date(),
-                    state: nextState
-                })
+            const updated = await this.repo.updateByOpSubExPid(String(existing.opSubExPid), {
+                updatedAt: new Date(),
+                state: nextState
+            })
+            if (!updated) {
+                return { success: false, message: 'No fue posible eliminar la opción.', data: null }
+            }
 
-            const message = input.state === active ? 'Sub produto Elimnado' : 'Activated'
+            const message = input.state === active ? 'Opción eliminada.' : 'Opción activada.'
 
             return { success: true, message, data: updated }
         } catch (err) {

@@ -3,6 +3,8 @@
  * WhatsApp: *negrita*, _cursiva_). Función pura: no consulta nada.
  */
 
+import { NON_FISCAL_RECEIPT_LEGEND } from '../receipt-settings'
+
 export interface WhatsappReceiptExtra {
   name: string
   quantity: number
@@ -22,9 +24,16 @@ export interface WhatsappReceiptTotals {
   subtotal: number
   totalExtras?: number
   totalVat?: number
+  /** Impuesto excluido rotulado por familia (receipt-totals.taxAddedRows). */
+  taxAddedRows?: Array<{ label: string, amount: number }>
   totalDiscounts?: number
   globalDiscountValue?: number
   delivery?: number
+  tip?: number
+  /** TAX-2.6: desglose persistido por tarifa (sale_tax_lines). */
+  taxLines?: Array<{ label: string, base: number, tax: number }>
+  pricesIncludeTax?: boolean
+  /** Total cobrado persistido (nunca recalculado con el vat legacy). */
   total: number
 }
 
@@ -67,7 +76,8 @@ export const buildWhatsappReceiptText = (data: WhatsappReceiptData): string => {
   lines.push(`🧾 *${clean(data.storeName) || 'Tu comercio'}*`)
   if (header) lines.push(header)
   lines.push('')
-  lines.push(`*Factura de venta #${clean(data.code)}*`)
+  lines.push(`*Comprobante de venta #${clean(data.code)}*`)
+  lines.push(`_${NON_FISCAL_RECEIPT_LEGEND}_`)
   const date = formatDate(data.date)
   if (date) lines.push(`Fecha: ${date}`)
   const client = clean(data.clientName)
@@ -89,9 +99,19 @@ export const buildWhatsappReceiptText = (data: WhatsappReceiptData): string => {
   if (Number(totals.totalExtras) > 0) lines.push(`Extras: ${formatReceiptMoney(totals.totalExtras)}`)
   if (Number(totals.totalDiscounts) > 0) lines.push(`Descuentos: -${formatReceiptMoney(totals.totalDiscounts)}`)
   if (Number(totals.globalDiscountValue) > 0) lines.push(`Descuento global: -${formatReceiptMoney(totals.globalDiscountValue)}`)
-  if (Number(totals.totalVat) > 0) lines.push(`IVA: ${formatReceiptMoney(totals.totalVat)}`)
+  if (totals.taxAddedRows?.length) for (const row of totals.taxAddedRows) lines.push(`${row.label} ${formatReceiptMoney(row.amount)}`)
+  else if (Number(totals.totalVat) > 0) lines.push(`Impuestos: ${formatReceiptMoney(totals.totalVat)}`)
   if (Number(totals.delivery) > 0) lines.push(`Domicilio: ${formatReceiptMoney(totals.delivery)}`)
+  if (Number(totals.tip) > 0) lines.push(`Propina: ${formatReceiptMoney(totals.tip)}`)
   lines.push(`*Total: ${formatReceiptMoney(totals.total)}*`)
+  if (totals.taxLines && totals.taxLines.length > 0) {
+    lines.push('')
+    lines.push('_Impuestos_')
+    for (const tax of totals.taxLines) {
+      lines.push(`${clean(tax.label)} Base ${formatReceiptMoney(tax.base)} Imp ${formatReceiptMoney(tax.tax)}`)
+    }
+    if (totals.pricesIncludeTax) lines.push('_Precios con impuestos incluidos_')
+  }
 
   const footer = clean(data.footer)
   lines.push('')

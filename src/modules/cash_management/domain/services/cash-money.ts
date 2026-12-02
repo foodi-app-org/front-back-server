@@ -1,4 +1,4 @@
-import { minor, formatMinor } from 'exact-cart-totals'
+import { minor, formatMinor, cashRounding } from 'exact-cart-totals'
 export const ZERO = BigInt(0)
 export const MAX = BigInt('9007199254740991')
 export class CashError extends Error { constructor(public readonly code:string,message:string){super(message);this.name='CashError'} }
@@ -28,9 +28,11 @@ export type RoundingPolicy={unitMinor:string;rule:'REJECT'|'DOWN';version:number
 export const DEFAULT_POLICY:RoundingPolicy={unitMinor:'5000',rule:'REJECT',version:1}
 export function physicalTotal(amount:bigint,policy:RoundingPolicy):bigint {
   const n=nonnegative(amount),unit=nonnegative(policy.unitMinor);requireRule(unit>ZERO&&['REJECT','DOWN'].includes(policy.rule)&&integer(policy.version)>0,'INVALID_POLICY','Política de efectivo inválida')
-  const rest=n%unit;if(rest===ZERO)return n
-  requireRule(policy.rule==='DOWN','CASH_NOT_REPRESENTABLE','El total no se puede cobrar en efectivo con las denominaciones configuradas. Usa otro medio.')
-  return n-rest
+  const r=cashRounding(n,unit);if(r.representable)return n
+  requireRule(policy.rule==='DOWN','CASH_NOT_REPRESENTABLE','El total no se puede cobrar en efectivo con las denominaciones configuradas. Usa otro medio o acepta el redondeo.')
+  // Redondear nunca puede dejar una venta con importe en $0 de efectivo: sería regalarla.
+  requireRule(r.payableMinor>ZERO,'CASH_ROUNDING_TO_ZERO','El total es menor que la moneda mínima; cóbralo con otro medio.')
+  return r.payableMinor
 }
 export function cashPayment(amount:bigint,tendered:bigint,policy:RoundingPolicy){
   const applied=nonnegative(amount),received=nonnegative(tendered),physical=physicalTotal(applied,policy),unit=nonnegative(policy.unitMinor)

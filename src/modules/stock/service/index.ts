@@ -37,6 +37,12 @@ export class StockService {
     }
   }
 
+  /** Publica después del commit de `transaction` (o ya, sin transacción). Nunca bloquea ni falla la operación. */
+  private afterCommit (transaction: Transaction | undefined, event: string, payload: Record<string, unknown>): void {
+    if (transaction) transaction.afterCommit(() => { void this.publisher.publish(event, payload) })
+    else void this.publisher.publish(event, payload)
+  }
+
   /**
    * Reserve stock for a product (pessimistic locking).
    * Decrements stock by quantity (logical reservation).
@@ -79,12 +85,12 @@ export class StockService {
     await this.repo.updateStock(pId, newStock, currentStock, transaction)
     await this.repo.createStockHistory({ pId, delta: -quantity, type: StockEventType.RESERVE, meta: { requested: quantity } }, transaction)
 
-    // emit metric/event (non-blocking)
-    await this.publisher.publish('stock.reserved', { pId, quantity, remaining: newStock })
+    // emit metric/event (non-blocking) — R5: solo tras el commit.
+    this.afterCommit(transaction, 'stock.reserved', { pId, quantity, remaining: newStock })
 
     // threshold alert
     if (newStock <= cfg.stockThresholdAlert) {
-      await this.publisher.publish('stock.threshold', { pId, remaining: newStock })
+      this.afterCommit(transaction, 'stock.threshold', { pId, remaining: newStock })
     }
 
     return { pId, reserved: quantity, remaining: newStock }
@@ -143,6 +149,8 @@ export class StockService {
         {
           pId,
           newStock: newStock,
+          // RT-06-01: los sockets de stock filtran por tenant; sin idStore la alerta no llega.
+          idStore,
           event: 'THRESHOLD_ALERT',
           meta: {
             alertThreshold: cfg.stockThresholdAlert
@@ -154,6 +162,8 @@ export class StockService {
         {
           pId,
           newStock: newStock,
+          // RT-06-01: los sockets de stock filtran por tenant; sin idStore la alerta no llega.
+          idStore,
           event: 'THRESHOLD_ALERT',
           meta: {
             alertThreshold: cfg.stockThresholdAlert
@@ -190,7 +200,7 @@ export class StockService {
     const newStock = currentStock + quantity
     await this.repo.updateStock(pId, newStock, currentStock, transaction)
     await this.repo.createStockHistory({ pId, delta: quantity, type: StockEventType.RELEASE, meta: { releasedBy: 'releaseReservation' } }, transaction)
-    await this.publisher.publish('stock.released', { pId, quantity, remaining: newStock })
+    this.afterCommit(transaction, 'stock.released', { pId, quantity, remaining: newStock })
     return { pId, released: quantity, remaining: newStock }
   }
 
@@ -214,7 +224,8 @@ export class StockService {
     await this.repo.createStockHistory({ pId, delta: quantity, type: StockEventType.RESTOCK, meta: { by: 'manual' } }, transaction)
     // More units on hand ⇒ availability changed for every device (outbox, same transaction).
     await this.repo.recordAvailabilityChange?.(pId, undefined, transaction)
-    await this.publisher.publish('stock.restock', { pId, quantity, remaining: newStock })
+    // R5: un restock revertido nunca se anuncia (mismo patrón que decrementStock).
+    this.afterCommit(transaction, 'stock.restock', { pId, quantity, remaining: newStock })
     return { pId, restocked: quantity, remaining: newStock }
   }
 

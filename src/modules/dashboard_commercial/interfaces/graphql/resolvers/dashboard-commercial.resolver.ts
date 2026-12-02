@@ -9,6 +9,7 @@ import {
 } from '../../../application/filters.validator'
 import { SequelizeDashboardCommercialRepository } from '../../../infrastructure/repositories/sequelize.dashboard.repository'
 import { ContextValidator } from '@shared/utils/context-validator'
+import { loadStoreTimezoneSetting } from '@modules/app_configurations/infrastructure/store-timezone.reader'
 
 interface DashboardArgs {
   filter?: RawDashboardFilterInput | null
@@ -26,9 +27,11 @@ const repositoryFromContext = (idStore?: string): SequelizeDashboardCommercialRe
 /**
  * Normalizes input and converts validation failures into GraphQL errors.
  */
-const resolveFilter = (args: DashboardArgs) => {
+/** D8: "hoy", la tendencia y los KPI cortan el día en la zona regional del comercio. */
+export const resolveFilter = async (args: DashboardArgs, idStore: string) => {
+  const storeTimezone = await loadStoreTimezoneSetting(idStore)
   try {
-    return normalizeDashboardFilter(args.filter)
+    return normalizeDashboardFilter(args.filter, storeTimezone)
   } catch (error) {
     if (error instanceof DashboardFilterError) {
       throw new GraphQLError(error.message, {
@@ -52,7 +55,7 @@ export const dashboardCommercialResolvers = {
     ) => {
       const validator = new ContextValidator(context)
       const idStore = validator.validateUserSession()
-      return repositoryFromContext(String(idStore)).getSummary(resolveFilter(args))
+      return repositoryFromContext(String(idStore)).getSummary(await resolveFilter(args, String(idStore)))
     },
 
     getDashboardSalesTrend: async (
@@ -62,7 +65,7 @@ export const dashboardCommercialResolvers = {
     ) => {
       const validator = new ContextValidator(context)
       const idStore = validator.validateUserSession()
-      return repositoryFromContext(String(idStore)).getSalesTrend(resolveFilter(args))
+      return repositoryFromContext(String(idStore)).getSalesTrend(await resolveFilter(args, String(idStore)))
     },
 
     getDashboardSalesByCategory: async (
@@ -72,7 +75,7 @@ export const dashboardCommercialResolvers = {
     ) => {
       const validator = new ContextValidator(context)
       const idStore = validator.validateUserSession()
-      return repositoryFromContext(String(idStore)).getSalesByCategory(resolveFilter(args))
+      return repositoryFromContext(String(idStore)).getSalesByCategory(await resolveFilter(args, String(idStore)))
     },
 
     getDashboardTopProducts: async (
@@ -82,7 +85,7 @@ export const dashboardCommercialResolvers = {
     ) => {
       const validator = new ContextValidator(context)
       const idStore = validator.validateUserSession()
-      return repositoryFromContext(String(idStore)).getTopProducts(resolveFilter(args))
+      return repositoryFromContext(String(idStore)).getTopProducts(await resolveFilter(args, String(idStore)))
     },
 
     getDashboardRecentOrders: async (
@@ -92,7 +95,7 @@ export const dashboardCommercialResolvers = {
     ) => {
       const validator = new ContextValidator(context)
       const idStore = validator.validateUserSession()
-      return repositoryFromContext(String(idStore)).getRecentOrders(resolveFilter(args))
+      return repositoryFromContext(String(idStore)).getRecentOrders(await resolveFilter(args, String(idStore)))
     }
   }
 }

@@ -16,6 +16,8 @@ type Mutation {
     """Open table session settled by this sale (requires tableId)."""
     tableSessionId: ID
     expectedTableSessionVersion: Int
+    """POS waitlist order this sale charges: marked COMPLETED in the same transaction."""
+    pendingSaleId: ID
     discount: DiscountInput
     idStore: ID
     pCodeRef: String
@@ -25,6 +27,12 @@ type Mutation {
     pickUp: Int
     totalProductsPrice: Float
     valueDelivery: Float
+    """
+    Voluntary tip (COP, default 0): finite, >= 0, at most 2 decimals and never above netTotal
+    (net merchandise after discounts, including any added tax). Outside the tax base; collected on top (checkoutTotal = net + posCharge + tip)
+    and credited to TIPS_PAYABLE (2380). 10% is only a suggestion (Ley 1935 de 2018), never imposed.
+    """
+    tip: Float
     delivery: QuoteSaleDeliveryInput
     expectedCheckoutTotal: String
     idSubArray: IID_SUB_ITEMS
@@ -32,6 +40,12 @@ type Mutation {
     # Cash Management & Payments
     cashSessionId: ID
     paymentInput: SalePaymentInput
+    """
+    PAY-3 pago mixto: un SalePaymentInput por medio (2 o más, medios distintos, como máximo uno en
+    efectivo). La suma de amountApplied es el total cobrable; el primero coincide con payId y con
+    paymentInput (si se envía). Sin este argumento la venta se cobra con paymentInput (un solo pago).
+    """
+    paymentInputs: [SalePaymentInput!]
   ): ResponseSalesStore
 
   deleteOneItem(

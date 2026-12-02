@@ -1,8 +1,7 @@
-import { receiptLineWidth } from '@modules/pos_print_core/domain/receipt-settings'
+import { storeReceiptLayout } from '@modules/pos_print_core/infrastructure/adapters/helpers/store-receipt-layout'
 import { EscposNetworkPrinterAdapter } from '@modules/pos_print_core/infrastructure/adapters/escpos-usb-printer.adapter'
-import { loadLogoBase64, loadReceiptSettings } from '@modules/pos_print_core/infrastructure/receipt-settings.reader'
+import { loadReceiptSettings } from '@modules/pos_print_core/infrastructure/receipt-settings.reader'
 import { StoreServicesTenantFactory } from '@modules/store/main/factories/store-services.factory'
-import { convertTimezone } from '@shared/utils/convert-time-zone'
 
 import type { tableTicket } from '../../domain/table-ticket'
 
@@ -16,13 +15,11 @@ const printer = new EscposNetworkPrinterAdapter()
 export async function printTableTicket (storeId: string, document: ReturnType<typeof tableTicket>): Promise<boolean> {
   const store = await StoreServicesTenantFactory(storeId).findById.execute(storeId)
   const settings = await loadReceiptSettings(storeId)
-  const logoBase64 = settings.showLogo ? await loadLogoBase64((store as { Image?: string } | null)?.Image) : null
-
-  return printer.print({ ...document, date: convertTimezone(new Date()), store, client: null }, {
-    width: receiptLineWidth(settings.paperSize),
-    header: settings.header,
-    footer: settings.footer,
-    logoBase64,
-    copies: document.totals === null ? 1 : settings.copies
+  const layout = await storeReceiptLayout(storeId, settings)
+  const kitchen = document.totals === null
+  return printer.print({ ...document, date: new Date(), store, client: null }, {
+    ...layout,
+    copies: kitchen ? 1 : layout.copies,
+    role: kitchen ? 'kitchen' : 'receipt'
   })
 }
