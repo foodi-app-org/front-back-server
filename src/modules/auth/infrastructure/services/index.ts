@@ -160,6 +160,7 @@ export const AuthServices = {
  */
 export const AuthCollaborators = {
   tokenService,
+  googleVerifier,
   refreshTokenRepository,
   userSecurityRepository,
   accountRepository,

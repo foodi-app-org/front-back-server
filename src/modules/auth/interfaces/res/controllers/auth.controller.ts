@@ -1,4 +1,5 @@
 import { Request, Response } from 'express'
+import jwt from 'jsonwebtoken'
 
 import { InvalidResetTokenError, PasswordPolicyError, assertPasswordPolicy } from '../../../application/use-cases/password-reset.use-case'
 import { GoogleVerificationError } from '../../../domain/interfaces/google-id-token-verifier.interface'
@@ -14,6 +15,32 @@ import {
   setRefreshCookie
 } from '../cookies/refresh-token.cookie'
 import { clearAccessLocks, clearLoginAttempts, LOGIN_EMAIL_LIMIT } from '../../../infrastructure/services/access-locks'
+import { identityBroker } from '../../../infrastructure/services/identity-broker.service'
+import { InvitationAcceptanceService } from '../../../../employees/application/invitation-acceptance.service'
+import { BcryptEncrypterService } from '../../../infrastructure/services/encrypter.service'
+import { SequelizeUserSecurityRepository } from '../../../infrastructure/repositories/sequelize-user-security.repository'
+
+const verifyBrokerIdentity = (
+  assertion: string,
+  input: { transactionId: string, installationId: string, nonce: string }
+): { subject: string, email: string, emailVerified: true, name: string, picture: null } => {
+  const rawKey = process.env.AUTH_BROKER_SIGNING_PUBLIC_KEY?.trim()
+  if (!rawKey) {throw new Error('Broker signing key is not configured.')}
+  const publicKey = rawKey.includes('BEGIN PUBLIC KEY')
+    ? rawKey.replaceAll('\\n', '\n')
+    : Buffer.from(rawKey, 'base64').toString('utf8')
+  const issuer = new URL(process.env.AUTH_BROKER_URL || 'https://auth-broker-service.vercel.app').origin
+  const claims = jwt.verify(assertion, publicKey, {
+    algorithms: ['RS256'], issuer, audience: input.installationId, clockTolerance: 5
+  }) as jwt.JwtPayload
+  const subject = typeof claims.sub === 'string' ? claims.sub : ''
+  const email = typeof claims.email === 'string' ? claims.email.trim().toLowerCase() : ''
+  const name = typeof claims.name === 'string' && claims.name.trim() ? claims.name.trim() : email
+  if (!subject || !email || claims.email_verified !== true || claims.transaction_id !== input.transactionId || claims.nonce !== input.nonce) {
+    throw new Error('Broker identity assertion does not match the local transaction.')
+  }
+  return { subject, email, emailVerified: true, name, picture: null }
+}
 
 /**
  * Reads the refresh token from the HttpOnly cookie, falling back to the body
@@ -25,6 +52,10 @@ const readRefreshToken = (req: Request): string | null => {
   const fromBody = (req.body as { refreshToken?: string } | undefined)?.refreshToken
   return fromBody ?? null
 }
+
+const invitationAcceptance = new InvitationAcceptanceService(
+  new BcryptEncrypterService(), () => new Date(), new SequelizeUserSecurityRepository(), AuthCollaborators.audit
+)
 
 const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1'])
 
@@ -281,6 +312,95 @@ export class AuthController {
         return
       }
       res.status(401).json({ success: false, error: 'No fue posible iniciar sesión con Google.' })
+    }
+  }
+
+  /** Starts a central OIDC transaction. The local server resolves invitee identity from its DB. */
+  identityStart = async (req: Request, res: Response): Promise<void> => {
+    if (process.env.AUTH_BROKER_ENABLED !== 'true') {
+      res.status(503).json({ success: false, code: 'AUTH_BROKER_DISABLED', error: 'El inicio de sesión con Google está temporalmente deshabilitado.' })
+      return
+    }
+    try {
+      const body = (req.body ?? {}) as Record<string, unknown>
+      const trustedLanOrigin = (req as Request & { posLanOrigin?: string }).posLanOrigin
+      const returnOrigin = trustedLanOrigin ?? req.get('origin') ?? ''
+      const callbackUrl = typeof body.callbackUrl === 'string' ? body.callbackUrl : undefined
+      const callbackSecret = typeof body.callbackSecret === 'string' ? body.callbackSecret : undefined
+      if (body.purpose === 'INVITATION') {
+        if (typeof body.invitationToken !== 'string') {
+          res.status(400).json({ success: false, error: 'El enlace de invitación no es válido.' })
+          return
+        }
+        const identity = await invitationAcceptance.googleIdentityContext(body.invitationToken)
+        res.status(201).json({ success: true, data: await identityBroker.start({
+          purpose: 'INVITATION', ...identity, invitationToken: body.invitationToken,
+          returnOrigin, callbackUrl, callbackSecret
+        }) })
+        return
+      }
+      if (body.purpose !== 'LOGIN') {
+        res.status(400).json({ success: false, error: 'Tipo de autenticación no válido.' })
+        return
+      }
+      res.status(201).json({ success: true, data: await identityBroker.start({ purpose: 'LOGIN', returnOrigin, callbackUrl, callbackSecret }) })
+    } catch (error) {
+      const status = (error as { extensions?: { code?: string } })?.extensions?.code === 'INVITATION_EXPIRED' ? 410 : 400
+      res.status(status).json({ success: false, error: error instanceof Error ? error.message : 'No fue posible iniciar la autenticación.' })
+    }
+  }
+
+  /** Consumes the browser-delivered OIDC result locally, then issues the normal POS session. */
+  identityComplete = async (req: Request, res: Response): Promise<void> => {
+    if (process.env.AUTH_BROKER_ENABLED !== 'true') {
+      res.status(503).json({ success: false, code: 'AUTH_BROKER_DISABLED', error: 'El inicio de sesión con Google está temporalmente deshabilitado.' })
+      return
+    }
+    try {
+      const body = (req.body ?? {}) as Record<string, unknown>
+      const transactionId = body.transactionId
+      const assertion = body.assertion
+      if (typeof assertion !== 'string' || !assertion || assertion.length > 8192) {
+        res.status(400).json({ success: false, error: 'La credencial de Google no es válida.' })
+        return
+      }
+      const pending = identityBroker.getPending(transactionId)
+      if (!pending) {
+        res.status(404).json({ success: false, error: 'La autenticación venció o ya fue utilizada.' })
+        return
+      }
+      let expectedEmail = pending.expectedEmail
+      if (pending.purpose === 'INVITATION') {
+        if (!pending.invitationToken) {
+          res.status(403).json({ success: false, error: 'La invitación ya no está disponible.' })
+          return
+        }
+        const latest = await invitationAcceptance.googleIdentityContext(pending.invitationToken)
+        if (latest.storeId !== pending.storeId || latest.invitationRef !== pending.invitationRef) {
+          res.status(403).json({ success: false, error: 'La invitación ya no está disponible.' })
+          return
+        }
+        expectedEmail = latest.expectedEmail
+      }
+      const verified = verifyBrokerIdentity(assertion, {
+        transactionId: String(transactionId), installationId: pending.installationId, nonce: pending.oidcNonce
+      })
+      if (expectedEmail && verified.email.trim().toLowerCase() !== expectedEmail) {
+        res.status(403).json({ success: false, code: 'INVITED_IDENTITY_MISMATCH', error: 'Inicia sesión con el correo al que se envió la invitación.' })
+        return
+      }
+      // Consume synchronously only after token and invitation verification. A
+      // concurrent/replayed request cannot pass this one-time local gate.
+      const context = identityBroker.consume(transactionId)
+      if (!context) {
+        res.status(409).json({ success: false, error: 'El resultado de autenticación ya fue utilizado.' })
+        return
+      }
+      const login = await AuthServices.googleLogin.executeVerified(verified)
+      await AuthServices.accountLinks.recordAuthentication(login.account.id)
+      await this.respondWithSession(req, res, login.account, context.storeId, login.authVersion)
+    } catch {
+      res.status(401).json({ success: false, error: 'No fue posible completar la autenticación.' })
     }
   }
 

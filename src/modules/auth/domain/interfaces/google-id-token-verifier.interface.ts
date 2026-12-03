@@ -6,6 +6,8 @@ export interface GoogleIdentity {
   emailVerified: boolean
   name: string
   picture: string | null
+  /** OIDC nonce is checked against the locally pending broker transaction. */
+  nonce?: string
 }
 
 export type GoogleVerificationErrorCode =

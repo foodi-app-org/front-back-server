@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto'
 
 import type { Encrypter } from '../../domain/interfaces/encrypter.interface'
-import type { GoogleIdTokenVerifier } from '../../domain/interfaces/google-id-token-verifier.interface'
+import type { GoogleIdentity, GoogleIdTokenVerifier } from '../../domain/interfaces/google-id-token-verifier.interface'
 import type { AccountRecord, AccountRepository, IdentityRepository } from '../../domain/repositories/account.repository'
 import type { RefreshTokenRepository } from '../../domain/repositories/refresh-token.repository'
 import type { UserSecurityRepository } from '../../domain/repositories/user-security.repository'
@@ -39,6 +39,11 @@ export class GoogleLoginUseCase {
 
   async execute (idToken: string): Promise<GoogleLoginResult> {
     const identity = await this.verifier.verify(idToken)
+    return await this.executeVerified(identity)
+  }
+
+  /** Uses identity claims already verified by the configured central OIDC broker. */
+  async executeVerified (identity: GoogleIdentity): Promise<GoogleLoginResult> {
 
     const known = await this.identities.findBySubject(GOOGLE_PROVIDER, identity.subject)
     if (known) {

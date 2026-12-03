@@ -173,9 +173,20 @@ const server = new ApolloServer({
     app.use((req, _res, next) => {
       const key = req.get('x-pos-lan-key')
       const ip = req.get('x-pos-lan-ip')
+      const origin = req.get('x-pos-lan-origin')
       if (req.socket.remoteAddress === '127.0.0.1' && key && ip && isIP(ip) &&
           Buffer.byteLength(key) === expectedKey.length && timingSafeEqual(Buffer.from(key), expectedKey)) {
         Object.defineProperty(req, 'ip', { value: ip })
+        if (origin) {
+          try {
+            const parsed = new URL(origin)
+            if (parsed.protocol === 'http:' && parsed.origin === origin && !parsed.username && !parsed.password) {
+              Object.defineProperty(req, 'posLanOrigin', { value: parsed.origin })
+            }
+          } catch {
+            // Ignore an invalid proxy origin; auth start will fail closed.
+          }
+        }
       }
       next()
     })

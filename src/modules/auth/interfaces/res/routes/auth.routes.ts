@@ -17,6 +17,8 @@ const MINUTE = 60_000
 const googleLimits = rateLimit([
   { name: 'google:ip', limit: 30, windowMs: 15 * MINUTE, key: clientIp }
 ])
+const brokerStartLimits = rateLimit([{ name: 'identity-broker-start:ip', limit: 10, windowMs: 15 * MINUTE, key: clientIp }])
+const brokerPollLimits = rateLimit([{ name: 'identity-broker-poll:ip', limit: 300, windowMs: 15 * MINUTE, key: clientIp }])
 
 const loginLimits = rateLimit([
   { name: 'login:ip', limit: 20, windowMs: 15 * MINUTE, key: clientIp },
@@ -51,6 +53,8 @@ const registerLimits = rateLimit([
 
 router.post('/', (req, res) => authController.login(req, res))
 router.post('/google', googleLimits, (req, res) => authController.loginWithGoogle(req, res))
+router.post('/identity/start', brokerStartLimits, (req, res) => authController.identityStart(req, res))
+router.post('/identity/complete', brokerPollLimits, (req, res) => authController.identityComplete(req, res))
 router.post('/dev', (req, res) => authController.loginDev(req, res))
 router.post('/password', loginLimits, (req, res) => authController.loginWithPassword(req, res))
 router.post('/password/forgot', forgotLimits, (req, res) => authController.forgotPassword(req, res))

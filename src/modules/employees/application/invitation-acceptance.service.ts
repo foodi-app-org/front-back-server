@@ -77,6 +77,19 @@ export class InvitationAcceptanceService {
     return { store, tenant, invitation, employee, role }
   }
 
+  /** Resolves the identity context from the signed invitation token itself. */
+  async googleIdentityContext (token: unknown): Promise<{
+    storeId: string
+    invitationRef: string
+    expectedEmail: string
+  }> {
+    const { store, invitation, employee } = await this.load(token)
+    this.assertUsable(invitation, employee)
+    const expectedEmail = (employee.eEmail ?? '').trim().toLowerCase()
+    if (!expectedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(expectedEmail)) return invalid()
+    return { storeId: store.idStore, invitationRef: employee.eId, expectedEmail }
+  }
+
   private assertUsable (invitation: SequelizeEmployeeInvitationModel, employee: SequelizeEmployeeModel): void {
     if (invitation.status === InvitationStatus.ACCEPTED) {
       throw new EmployeeError('INVITATION_ALREADY_USED', 'Esta invitación ya fue utilizada. Inicia sesión.')

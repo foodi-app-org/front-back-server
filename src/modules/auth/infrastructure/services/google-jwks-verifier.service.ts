@@ -137,7 +137,8 @@ export class GoogleJwksVerifier implements GoogleIdTokenVerifier {
       email,
       emailVerified,
       name: typeof claims.name === 'string' && claims.name.trim() ? claims.name.trim() : email.split('@')[0],
-      picture: typeof claims.picture === 'string' ? claims.picture : null
+      picture: typeof claims.picture === 'string' ? claims.picture : null,
+      nonce: typeof claims.nonce === 'string' ? claims.nonce : undefined
     }
   }
 }
