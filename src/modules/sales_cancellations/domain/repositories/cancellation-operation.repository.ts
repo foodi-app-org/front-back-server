@@ -30,7 +30,8 @@ export interface CancellationOperationRepository {
   advance(operationId: string, from: readonly CancellationOperationPhase[], to: CancellationOperationPhase,
     actorId: string, reason: string, externalReference?: string | null): Promise<boolean>
   /** OPERATOR_CONFIRMED → PROVIDER_VERIFIED by someone other than the confirmer; same evidence replays. */
-  verifyProviderSettlement(operationId: string, evidence: ProviderSettlementEvidence, actorId: string): Promise<boolean>
+  /** allowSameActor: SUPERADMIN (store owner) may reconcile a refund they confirmed. */
+  verifyProviderSettlement(operationId: string, evidence: ProviderSettlementEvidence, actorId: string, allowSameActor?: boolean): Promise<boolean>
   /** CREDIT_NOTE_PENDING → CREDIT_NOTE_ISSUED; the same reference replays, another one conflicts. */
   registerCreditNote(operationId: string, evidence: CreditNoteEvidence, actorId: string): Promise<boolean>
   /** Operations that still need a person: stuck, pending provider, pending verification or credit note. */

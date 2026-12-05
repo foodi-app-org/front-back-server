@@ -5,7 +5,9 @@ import { models } from '../../../shared/infrastructure/db/sequelize/orm/models'
 import { getTenantName } from '../../../shared/utils/tenant.utils'
 import type { SecurityAuditPort } from '../../auth/domain/ports/security-audit.port'
 import type { UserSecurityRepository } from '../../auth/domain/repositories/user-security.repository'
+import { assertFeatureAvailable } from '../../../shared/infrastructure/authorization/feature-gates'
 import { EmployeeError } from '../domain/errors/employee.error'
+
 import { parseInvitationToken } from '../domain/invitation-token'
 import {
   EmployeeStatus,
@@ -17,6 +19,8 @@ import {
 import { SequelizeStoreMembershipModel } from '../infrastructure/db/sequelize/models/sequelize-store-membership.model'
 import { SequelizePendingInvitationModel } from '../infrastructure/db/sequelize/models/sequelize-pending-invitation.model'
 import { unindexPendingInvitation } from './pending-invitation-index'
+
+const INVITEE_PAUSED_MESSAGE = 'El comercio no puede sumar personas a su equipo en este momento. Tu invitación sigue vigente: inténtalo más tarde o contacta al comercio.'
 
 export interface PasswordHasher {
   hash (value: string): Promise<string>
@@ -169,6 +173,8 @@ export class InvitationAcceptanceService {
     }
 
     this.assertUsable(invitation, employee)
+    // Commercial eligibility of the inviting store (Rewards). The pending invitation is kept, never deleted.
+    await assertFeatureAvailable(store.idStore, 'employees.invite', INVITEE_PAUSED_MESSAGE)
 
     let user = await this.findUser(email)
     const now = this.now()
@@ -271,6 +277,8 @@ export class InvitationAcceptanceService {
 
     const { store, tenant, invitation, employee } = loaded
     this.assertUsable(invitation, employee)
+    // Commercial eligibility of the inviting store (Rewards). The pending invitation is kept, never deleted.
+    await assertFeatureAvailable(store.idStore, 'employees.invite', INVITEE_PAUSED_MESSAGE)
 
     await this.activate({ store, tenant, invitation, employee, user: account, now: this.now(), method: 'session' })
 

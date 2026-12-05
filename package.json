@@ -160,7 +160,8 @@
     "test:financial:reconciliation": "jest --runInBand --forceExit rt02-reference rt02-posting-matrix rt03-tax-report tax-report.reconciliation stock-reconciliation src/modules/sales_reconciliation brief-cases.integration",
     "test:financial:stress": "RT05_STRESS=${RT05_STRESS:-10000} RT05_SEQS=${RT05_SEQS:-500} RT05_STEPS=${RT05_STEPS:-8} RT05_SEED=${RT05_SEED:-20261201} jest --runInBand --forceExit rt05-model-stress",
     "test:financial:properties": "npm --prefix ../exact-cart-totals run test:properties:redteam && jest --runInBand --forceExit 'money\\.redteam'",
-    "codegen": "graphql-codegen --config codegen.ts"
+    "codegen": "graphql-codegen --config codegen.ts",
+    "rewards:audit": "node -r ts-node/register -r tsconfig-paths/register src/modules/rewards/infrastructure/cli/rewards-audit.cli.ts"
   },
   "build": {
     "files": [

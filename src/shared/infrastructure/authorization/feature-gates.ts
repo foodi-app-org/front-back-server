@@ -29,6 +29,24 @@ let checker: FeatureAccessChecker | null = null
 /** The Rewards module registers the implementation; without one, gates are open (feature not managed). */
 export const registerFeatureAccessChecker = (next: FeatureAccessChecker | null): void => { checker = next }
 
+/**
+ * Same decision for entry points that are not a gated GraphQL operation of the active store
+ * (e.g. accepting an invitation: public, and the store comes from the invitation itself).
+ */
+export const assertFeatureAvailable = async (storeId: string, feature: string, audienceMessage?: string): Promise<void> => {
+  if (!checker || !storeId) return
+  const decision = await checker(storeId, feature)
+  if (decision.allowed) return
+  // A third party (e.g. the invitee) gets a neutral message: the store's commercial status is not theirs to see.
+  if (audienceMessage) throw new GraphQLError(audienceMessage, { extensions: { code: 'FEATURE_LOCKED', feature } })
+  throw new GraphQLError(decision.description ?? 'Esta funcionalidad aún no está disponible para el comercio.', {
+    extensions: {
+      code: 'FEATURE_LOCKED', feature, state: decision.state,
+      title: decision.title ?? null, requirement: decision.requirement ?? null, actionHref: decision.actionHref ?? null
+    }
+  })
+}
+
 export const enforceFeatureGate = async (operation: string, context: GraphQLContext): Promise<void> => {
   const feature = FEATURE_GATES[operation]
   if (!feature || !checker) return

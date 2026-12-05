@@ -1,10 +1,11 @@
+import { isSuperAdmin } from '../../../cash_management/application/use-cases/cash-operations'
 import { createHash, randomUUID } from 'node:crypto'
 import type { SaleRefundsRepository, RefundSaleSnapshot, RefundWork, RestockBlock, RestockUnit, SoldRefundLine, StoredRefund } from '../../domain/repositories/sale-refunds.repository'
 import type { RequestSaleRefundInput, ConfirmExternalSaleRefundInput, CancelSaleRefundInput, SaleRefund, SaleRefundItem, RefundLineRequest } from '../../domain/refund.entity'
 import { refundCashIneligibility, revealRefundCashBalance, type RefundCashIneligibleReason } from '../../domain/refund-cash-eligibility'
 import { allocateMerchandise, ensure, extraDelta, qty, refundDelta, refundTaxDelta, roundedCashRefund } from '../../domain/refund-math'
 
-export type RefundActor = { id: string; storeId: string }
+export type RefundActor = { id: string; storeId: string; rbac?: { isOwner: boolean } }
 export type RefundCashOption = {
   sessionId: string; registerId: string; registerName: string | null; eligible: boolean
   reason: RefundCashIneligibleReason | null; cashMinor: string; sufficient: boolean | null
@@ -41,6 +42,11 @@ function token(value: unknown, name: string, max = 100): string {
   ensure(typeof value === 'string' && value.trim().length > 0 && value.trim().length <= max,
     'REFUND_INVALID_INPUT', `${name} requerido o demasiado largo`)
   return value.trim()
+}
+/** Texto opcional: vacío o ausente → null; si viene, se valida la longitud. */
+function optionalToken(value: unknown, name: string, max = 100): string | null {
+  if (value === null || value === undefined || (typeof value === 'string' && value.trim().length === 0)) return null
+  return token(value, name, max)
 }
 function summarize(refunds: readonly StoredRefund[]): Map<string, number> {
   const totals = new Map<string, number>()
@@ -463,7 +469,8 @@ export class ManageSaleRefundsUseCase {
   async confirmExternal(input: ConfirmExternalSaleRefundInput): Promise<StoredRefund> {
     const refundId = token(input.refundId, 'Devolución')
     const key = token(input.idempotencyKey, 'Clave de confirmación')
-    const externalReference = token(input.externalReference, 'Comprobante externo', 200)
+    // Opcional: no toda transferencia o datáfono entrega comprobante; vacío se guarda null.
+    const externalReference = optionalToken(input.externalReference, 'Comprobante externo', 200)
     ensure(input.externallyVerified === true, 'REFUND_NOT_VERIFIED', 'Verifica primero el reembolso en el proveedor')
     const hashed = hash({ refundId, externalReference, key, actorId: this.actor.id })
     return this.repository.transaction(async work => {
@@ -479,8 +486,8 @@ export class ManageSaleRefundsUseCase {
         return refund
       }
       ensure(refund.status === 'PENDING_EXTERNAL', 'REFUND_INVALID_STATE', 'La devolución ya no está pendiente')
-      // Explicit two-person rule, disabled only by an opt-in development flag at the GraphQL boundary.
-      ensure(refund.requestedBy !== this.actor.id ||
+      // Explicit two-person rule; SUPERADMIN (store owner) is exempt, and an opt-in development flag disables it.
+      ensure(refund.requestedBy !== this.actor.id || isSuperAdmin(this.actor) ||
         (process.env.NODE_ENV !== 'production' && process.env.VENTY_REFUNDS_ALLOW_SELF_CONFIRMATION === 'true'),
         'REFUND_SECOND_APPROVER_REQUIRED', 'Otro supervisor debe confirmar el desembolso externo')
       const sale = await work.loadSale(refund.saleReference)

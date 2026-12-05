@@ -52,6 +52,7 @@ export const TEMPORARY_SESSION_ACCOUNT_ALLOWLIST = new Set([
 export const TEMPORARY_SESSION_DENYLIST = new Set([
   'myStores',
   'myPendingInvitations',
+  'myPendingInvitationsPage',
   'acceptMyInvitation',
   'transferStoreOwnership',
   'newRegisterStore',

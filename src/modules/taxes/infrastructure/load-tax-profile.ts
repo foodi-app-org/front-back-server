@@ -16,6 +16,8 @@ export interface LegalFiscalData {
   isFranchise?: unknown
   /** D-11: responsable de INC (null/ausente = sin declarar). */
   incResponsible?: unknown
+  /** C1: responsable de IVA (null/ausente = sin declarar: se deriva del régimen). */
+  vatResponsible?: unknown
 }
 
 export interface TaxProfileSources {
@@ -69,7 +71,7 @@ const readLegal = async (storeId: string, at: Date): Promise<LegalFiscalData | n
   if (before) return before
   return await models.StoreLegalProfile.schema(MigrationFolder.Public).findOne({
     where: { idStore: storeId },
-    attributes: ['taxRegime', 'isFranchise', 'incResponsible'],
+    attributes: ['taxRegime', 'isFranchise', 'incResponsible', 'vatResponsible'],
     raw: true
   }) as LegalFiscalData | null
 }
@@ -89,5 +91,5 @@ export const loadTaxProfile = async (
   const [settings, legal, primaryActivity] = await Promise.all([
     sources.readSettings(storeId), sources.readLegal(storeId, now), sources.readPrimaryActivity(storeId)
   ])
-  return buildTaxProfile(settings, legal?.taxRegime ?? null, primaryActivity, legal?.isFranchise === true, legal?.incResponsible ?? null)
+  return buildTaxProfile(settings, legal?.taxRegime ?? null, primaryActivity, legal?.isFranchise === true, legal?.incResponsible ?? null, legal?.vatResponsible ?? null)
 }

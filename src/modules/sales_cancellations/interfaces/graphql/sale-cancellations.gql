@@ -32,7 +32,7 @@ input RequestFullSaleCancellationInput {
 }
 input ConfirmExternalSaleCancellationInput {
   refundId: ID!
-  externalReference: String!
+  externalReference: String
   externallyVerified: Boolean!
   idempotencyKey: String!
 }

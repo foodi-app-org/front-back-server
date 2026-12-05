@@ -30,6 +30,11 @@ export function mandatoryText(raw: unknown, label: string, max: number): string 
     'CANCELLATION_INVALID_INPUT', `${label} obligatorio (máximo ${max} caracteres)`)
   return raw.trim()
 }
+/** Texto opcional: vacío o ausente → null; si viene, se valida como mandatoryText. */
+export function optionalText(raw: unknown, label: string, max: number): string | null {
+  if (raw === null || raw === undefined || (typeof raw === 'string' && raw.trim().length === 0)) return null
+  return mandatoryText(raw, label, max)
+}
 /** Checks immutable original payment before allowing the existing refund engine to act. */
 export function validateCancelablePayment(snapshot: SaleCancellationSnapshot): {
   paymentKind: string

@@ -60,6 +60,8 @@ type RewardsWalletAccess {
   actorId: ID!
   available: Boolean!
   canOperate: Boolean!
+  "Platform operator of the active store: may author XP challenges. Does not need the central authority."
+  isPlatformOperator: Boolean!
   canRedeem: Boolean!
 }
 

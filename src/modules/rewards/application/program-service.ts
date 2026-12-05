@@ -7,18 +7,19 @@ import {
 } from '../domain/program'
 import { DEFAULT_PROGRAM_V1 } from '../domain/program-seed-v1'
 import { evaluateRewardRule, type RewardRule, type RuleExplanation } from '../domain/rule-engine'
-import { readRewardsXpBalance } from './progress'
+import { readRewardsStanding, readRewardsXpBalance } from './progress'
+import { eligibilityState, graceEndsAt, nextEligibility, ELIGIBILITY_POLICY_V1, type EligibilityState } from '../domain/eligibility'
 
 export type BootstrapSource = 'NEW_STORE' | 'BACKFILL' | 'LAZY'
 export type Confirmation = 'LOCAL' | 'CENTRAL' | 'GRANDFATHERED'
 export type RevocationReason = 'FRAUD_CONFIRMED' | 'EXPLICIT_CONDITIONS' | 'ADMIN_REVIEW'
-export type FeatureState = 'UNLOCKED' | 'LOCKED' | 'NOT_GATED' | 'REVOKED' | 'EXPIRED'
+export type FeatureState = 'UNLOCKED' | 'LOCKED' | 'NOT_GATED' | 'REVOKED' | 'EXPIRED' | Exclude<EligibilityState, 'UNLOCKED'>
 
 type ProfileRow = { programVersion: number; currentLevel: string; highestLevel: string; lastXp: string; metricsJson: string | null; metricsAt: string | null; factsFingerprint: string | null; confirmedLevel: string | null; confirmedXp: string | null; confirmedAt: string | null }
 export type CentralLevel = { code: string; xp: string }
 export type CentralStatus = { program: { version: number; definitionJson: string } | null; confirmed: string[]; level?: CentralLevel | null }
-type AchievementRow = { code: string; programVersion: number; status: 'IN_PROGRESS' | 'EARNED' | 'REVOKED'; ruleJson: string; xp: number; startedAt: string; earnedAt: string | null; confirmation: Confirmation | null; confirmedAt: string | null; evidenceJson: string | null; revokedAt: string | null }
-type EntitlementRow = { featureKey: string; status: 'ACTIVE' | 'REVOKED' | 'EXPIRED'; duration: string; revocation: string; source: string; sourceRef: string; programVersion: number; confirmation: Confirmation; grantedAt: string; expiresAt: string | null; revokedAt: string | null; revokedReason: string | null }
+type AchievementRow = { code: string; programVersion: number; status: 'IN_PROGRESS' | 'EARNED' | 'REVOKED'; ruleJson: string; xp: number; startedAt: string; earnedAt: string | null; confirmation: Confirmation | null; confirmedAt: string | null; evidenceJson: string | null; revokedAt: string | null; unbackedSince?: string | null }
+type EntitlementRow = { featureKey: string; status: 'ACTIVE' | 'REVOKED' | 'EXPIRED'; duration: string; revocation: string; source: string; sourceRef: string; programVersion: number; confirmation: Confirmation; grantedAt: string; expiresAt: string | null; revokedAt: string | null; revokedReason: string | null; policyVersion?: number | null; vestedAt?: string | null; backedSince?: string | null; unbackedSince?: string | null }
 
 export type LevelTransitionRow = { seq: number; fromLevel: string | null; toLevel: string; fromXp: string; toXp: string; direction: string; reason: string; programVersion: number; occurredAt: string }
 export type NotificationRow = { id: string; kind: string; causeKey: string; payloadJson: string; createdAt: string }
@@ -28,6 +29,8 @@ export type FeatureAccess = {
   state: FeatureState
   feature: ProgramFeature | null
   entitlement: EntitlementRow | null
+  /** When a benefit that lost its backing stops being usable (GRACE_PERIOD), ISO. */
+  graceEndsAt?: string | null
 }
 
 export type EvaluationResult = { earned: string[]; revoked: string[]; levelChanged: boolean; level: string }
@@ -132,11 +135,15 @@ export class RewardsProgramService {
     const before = await tx.query(`SELECT "featureKey" FROM ${tx.table('rewards_entitlements')} WHERE "idStore"=:store AND "featureKey"=:key`, { store: this.store, key: feature.key })
     if (before.length) return false // never overwrite an earlier grant or an administrative revocation
     await tx.exec(`INSERT INTO ${tx.table('rewards_entitlements')}
-        ("idStore","featureKey","status","duration","revocation","source","sourceRef","programVersion","confirmation","grantedAt","expiresAt")
-      VALUES (:store,:key,'ACTIVE',:duration,:revocation,:source,:sourceRef,:version,:confirmation,:now,:expiresAt)`, {
+        ("idStore","featureKey","status","duration","revocation","source","sourceRef","programVersion","confirmation","grantedAt","expiresAt",
+         "policyVersion","vestedAt","backedSince")
+      VALUES (:store,:key,'ACTIVE',:duration,:revocation,:source,:sourceRef,:version,:confirmation,:now,:expiresAt,:policy,:vestedAt,:now)`, {
       store: this.store, key: feature.key, duration: feature.duration, revocation: feature.revocation,
-      source, sourceRef, version: programVersion, confirmation, now, expiresAt
+      source, sourceRef, version: programVersion, confirmation, now, expiresAt,
+      // Existing merchants keep their benefits; achievement grants start provisional (eligibility policy).
+      policy: ELIGIBILITY_POLICY_V1.version, vestedAt: source === 'GRANDFATHERED' ? now : null
     })
+    await this.recordEligibilityEvent(tx, feature.key, 'GRANTED', 'LOCKED', source === 'GRANDFATHERED' ? 'UNLOCKED' : 'PROVISIONAL', `${source}:${sourceRef}`, 'system:rewards', now)
     return true
   }
 
@@ -152,7 +159,10 @@ export class RewardsProgramService {
       const [row] = await tx.query<{ status: string }>(`SELECT "status" FROM ${tx.table('rewards_achievements')} WHERE "idStore"=:store AND "code"=:code`, { store: this.store, code: entitlement.sourceRef })
       if (row?.status !== 'EARNED') return { key, state: 'LOCKED', feature, entitlement }
     }
-    return { key, state: 'UNLOCKED', feature, entitlement }
+    const eligibility = eligibilityState(eligibilitySnapshot(entitlement), this.clock())
+    if (eligibility === 'UNLOCKED') return { key, state: 'UNLOCKED', feature, entitlement }
+    const graceEnds = entitlement.unbackedSince ? new Date(graceEndsAt(entitlement.unbackedSince)).toISOString() : null
+    return { key, state: eligibility, feature, entitlement, graceEndsAt: graceEnds }
   }
 
   /** Administrative revocation, constrained by the revocation policy stored with the right. */
@@ -191,6 +201,9 @@ export class RewardsProgramService {
       const revoked: string[] = []
       const actorId = options.actorId ?? 'system:rewards-achievements'
       const confirmation = options.confirmation ?? 'LOCAL'
+      // Whether each achievement's rule holds now: the backing of medals and of the benefits they unlocked.
+      const backing = new Map<string, boolean>()
+      const backingChanged: string[] = []
 
       for (const def of program.definition.achievements) {
         if (def.status !== 'ACTIVE') continue
@@ -199,7 +212,14 @@ export class RewardsProgramService {
         const rule: RewardRule = row ? JSON.parse(row.ruleJson) as RewardRule : def.rule
         const result = evaluateRewardRule(rule, LIFETIME_METRICS, c => readLifetimeMetric(readings, c), ['lifetime'])
         if (result.matched === null) continue
+        backing.set(def.code, result.matched)
         if (row?.status === 'EARNED') {
+          // A kept medal is history; record whether its facts still support it (campaigns and audits read this).
+          if (def.onEligibilityLoss !== 'COMPENSATE' && Boolean(row.unbackedSince) === result.matched) {
+            backingChanged.push(def.code)
+            await tx.exec(`UPDATE ${tx.table('rewards_achievements')} SET "unbackedSince"=:since WHERE "idStore"=:store AND "code"=:code`,
+              { store: this.store, code: def.code, since: result.matched ? null : now })
+          }
           if (!result.matched && def.onEligibilityLoss === 'COMPENSATE') {
             await this.revokeAchievement(tx, def, row, program.version, actorId, now)
             revoked.push(def.code)
@@ -243,14 +263,57 @@ export class RewardsProgramService {
         earned.push(def.code)
       }
 
+      await this.reviewEligibility(tx, backing, readings, now, actorId)
+
       const transition = await this.recordTransition(tx, {
-        reason: earned.length ? 'ACHIEVEMENT_EARNED' : revoked.length ? 'ACHIEVEMENT_REVOKED' : 'XP_CHANGED',
-        causeRef: earned[0] ? `achievement:${earned[0]}` : revoked[0] ? `revoked:${revoked[0]}` : 'evaluation',
+        reason: earned.length ? 'ACHIEVEMENT_EARNED' : revoked.length ? 'ACHIEVEMENT_REVOKED' : backingChanged.length ? 'BACKING_CHANGED' : 'XP_CHANGED',
+        causeRef: earned[0] ? `achievement:${earned[0]}` : revoked[0] ? `revoked:${revoked[0]}` : backingChanged[0] ? `backing:${backingChanged[0]}` : 'evaluation',
         actorId, correlationId: options.correlationId
       })
       await tx.exec(`UPDATE ${tx.table('rewards_profiles')} SET "metricsJson"=:metrics,"metricsAt"=:now,"factsFingerprint"=COALESCE(:fingerprint,"factsFingerprint"),"updatedAt"=:now
         WHERE "idStore"=:store`, { store: this.store, now, fingerprint: options.fingerprint ?? null, metrics: JSON.stringify(Object.fromEntries(readings)) })
       return { earned, revoked, levelChanged: transition.changed, level: transition.level }
+    })
+  }
+
+  /**
+   * Re-checks the backing of every provisional benefit in the evaluation transaction. Transitions are
+   * derived from facts and applied with a guarded update, so replays and concurrent evaluations add
+   * nothing twice. Vested and grandfathered benefits are never touched by refunds.
+   */
+  private async reviewEligibility(tx: TransactionPort, backing: ReadonlyMap<string, boolean>, readings: LifetimeReadings, now: string, actorId: string): Promise<void> {
+    const rows = await tx.query<EntitlementRow>(`SELECT * FROM ${tx.table('rewards_entitlements')}
+      WHERE "idStore"=:store AND "status"='ACTIVE' AND "source"='ACHIEVEMENT' AND "vestedAt" IS NULL`, { store: this.store })
+    const count = (key: string) => Number(readings.get(key)?.value ?? 0)
+    const evidence = { effectiveSales: count('sales.effective.count'), activeDays: count('sales.active_days.count') }
+    const at = new Date(now)
+    for (const row of rows) {
+      const current = eligibilitySnapshot(row)
+      const next = nextEligibility(current, backing.get(row.sourceRef) ?? null, evidence, at)
+      if (next.kind === 'NONE') continue
+      const updated = { ...current, ...next.patch }
+      // The evaluation runs in one IMMEDIATE transaction: concurrent evaluations serialize and the second sees NONE.
+      await tx.exec(`UPDATE ${tx.table('rewards_entitlements')} SET "vestedAt"=:vestedAt,"backedSince"=:backedSince,"unbackedSince"=:unbackedSince
+        WHERE "idStore"=:store AND "featureKey"=:key AND "vestedAt" IS NULL AND "unbackedSince" IS :prevUnbacked AND "backedSince" IS :prevBacked`, {
+        store: this.store, key: row.featureKey, vestedAt: updated.vestedAt, backedSince: updated.backedSince, unbackedSince: updated.unbackedSince,
+        prevUnbacked: current.unbackedSince, prevBacked: current.backedSince
+      })
+      const from = eligibilityState(current, at)
+      const to = eligibilityState(updated, at)
+      await this.recordEligibilityEvent(tx, row.featureKey, next.kind, from, to, `achievement:${row.sourceRef}`, actorId, now)
+      if (next.kind === 'BACKING_LOST' || (next.kind === 'BACKING_RESTORED' && from !== 'PROVISIONAL')) {
+        await this.notify(tx, 'BENEFIT_ADJUSTED', `eligibility:${row.featureKey}:${next.kind}:${now}`,
+          { featureKey: row.featureKey, kind: next.kind, graceEndsAt: updated.unbackedSince ? new Date(graceEndsAt(updated.unbackedSince)).toISOString() : null }, now)
+      }
+    }
+  }
+
+  /** Append-only audit of benefit eligibility changes. */
+  private async recordEligibilityEvent(tx: TransactionPort, key: string, kind: string, from: string, to: string, causeRef: string, actorId: string, now: string): Promise<void> {
+    const [{ last }] = await tx.query<{ last: number | null }>(`SELECT MAX("seq") AS "last" FROM ${tx.table('rewards_entitlement_events')} WHERE "idStore"=:store AND "featureKey"=:key`, { store: this.store, key })
+    await tx.exec(`INSERT INTO ${tx.table('rewards_entitlement_events')} ("idStore","featureKey","seq","kind","fromState","toState","causeRef","actorId","occurredAt")
+      VALUES (:store,:key,:seq,:kind,:from,:to,:causeRef,:actorId,:now)`, {
+      store: this.store, key, seq: Number(last ?? 0) + 1, kind: kind.slice(0, 24), from, to, causeRef: causeRef.slice(0, 120), actorId: actorId.slice(0, 100), now
     })
   }
 
@@ -282,9 +345,9 @@ export class RewardsProgramService {
   async recordTransition(tx: TransactionPort, cause: { reason: string; causeRef: string; actorId: string; correlationId?: string }): Promise<{ changed: boolean; level: string }> {
     const now = this.clock().toISOString()
     const { profile, program } = await this.ensure(tx)
-    const xp = await readRewardsXpBalance(tx, this.store)
-    const earned = await this.earnedCodes(tx)
-    const projection = projectProgramLevel(program.definition.levels, xp, earned)
+    // The current level follows current commercial standing; the highest level reached stays as history.
+    const { xp, backed } = await readRewardsStanding(tx, this.store)
+    const projection = projectProgramLevel(program.definition.levels, xp, backed)
     const level = projection.current.code
     if (level === profile.currentLevel && xp === profile.lastXp && program.version === Number(profile.programVersion)) return { changed: false, level }
     const levels = program.definition.levels
@@ -309,10 +372,6 @@ export class RewardsProgramService {
     return { changed: level !== profile.currentLevel, level }
   }
 
-  private async earnedCodes(tx: TransactionPort): Promise<Set<string>> {
-    const rows = await tx.query<{ code: string }>(`SELECT "code" FROM ${tx.table('rewards_achievements')} WHERE "idStore"=:store AND "status"='EARNED'`, { store: this.store })
-    return new Set(rows.map(r => r.code))
-  }
 
   /* ------------------------- central publication ------------------------- */
 
@@ -396,8 +455,8 @@ export class RewardsProgramService {
     const rows = await tx.query<{ code: string }>(`SELECT "code" FROM ${tx.table('rewards_achievements')} WHERE "idStore"=:store AND "status"='EARNED' AND "confirmation"='CENTRAL' ORDER BY "code"`, { store: this.store })
     let level: CentralLevel | null = null
     if (program) {
-      const xp = await readRewardsXpBalance(tx, this.store)
-      level = { code: projectProgramLevel(program.definition.levels, xp, new Set(rows.map(r => r.code))).current.code, xp }
+      const { xp, backed } = await readRewardsStanding(tx, this.store)
+      level = { code: projectProgramLevel(program.definition.levels, xp, new Set(rows.map(r => r.code).filter(c => backed.has(c)))).current.code, xp }
     }
     return { program: program ? { version: program.version, definitionJson: JSON.stringify(program.definition) } : null, confirmed: rows.map(r => r.code), level }
   }
@@ -407,8 +466,7 @@ export class RewardsProgramService {
     const definition = validateProgram(input, LIFETIME_METRICS)
     return this.read(async tx => {
       const program = await this.latestProgram(tx)
-      const xp = await readRewardsXpBalance(tx, this.store)
-      const earned = await this.earnedCodes(tx)
+      const { xp, backed: earned } = await readRewardsStanding(tx, this.store)
       const current = program ? projectProgramLevel(program.definition.levels, xp, earned).current.code : definition.levels[0].code
       const before = new Set(program?.definition.achievements.map(a => a.code) ?? [])
       const after = new Set(definition.achievements.map(a => a.code))
@@ -435,7 +493,8 @@ export class RewardsProgramService {
   /** Read-only view; call ready() first. */
   async snapshot(tx: TransactionPort) {
     const { profile, program } = await this.state(tx)
-    const xp = await readRewardsXpBalance(tx, this.store)
+    const standing = await readRewardsStanding(tx, this.store)
+    const xp = standing.xp
     const achievements = await tx.query<AchievementRow>(`SELECT * FROM ${tx.table('rewards_achievements')} WHERE "idStore"=:store`, { store: this.store })
     const entitlements = await tx.query<EntitlementRow>(`SELECT * FROM ${tx.table('rewards_entitlements')} WHERE "idStore"=:store`, { store: this.store })
     const history = await tx.query<LevelTransitionRow>(`SELECT "seq","fromLevel","toLevel","fromXp","toXp","direction","reason","programVersion","occurredAt" FROM ${tx.table('rewards_level_history')} WHERE "idStore"=:store ORDER BY "seq" DESC LIMIT 20`, { store: this.store })
@@ -443,7 +502,7 @@ export class RewardsProgramService {
       WHERE "idStore"=:store AND "acknowledgedAt" IS NULL ORDER BY "createdAt","id" LIMIT 20`, { store: this.store })
     const features: FeatureAccess[] = []
     for (const feature of program.definition.features) features.push(await this.featureAccess(tx, feature.key))
-    return { profile, program, xp, achievements, entitlements, history, notifications, features }
+    return { profile, program, xp, standing, achievements, entitlements, history, notifications, features }
   }
 }
 
@@ -451,3 +510,8 @@ function progressed(explanation: RuleExplanation): boolean {
   if (explanation.kind === 'condition') return explanation.actual !== null && BigInt(explanation.actual) > 0n
   return explanation.children.some(progressed)
 }
+
+const eligibilitySnapshot = (row: EntitlementRow) => ({
+  vestedAt: row.vestedAt ?? null, backedSince: row.backedSince ?? null, unbackedSince: row.unbackedSince ?? null
+})
+

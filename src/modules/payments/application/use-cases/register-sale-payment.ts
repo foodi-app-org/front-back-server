@@ -8,9 +8,7 @@ import {asMinor,cashPayment,decimalMinor,id,nonnegative,requireRule,ZERO,text} f
 import type {CashSession} from '../../../cash_management/domain/entities/cash.entity'
 import type {TransactionPort} from '../../../cash_management/domain/repositories/cash.repository'
 import {PAYMENT_KINDS,type SalePayment,type SalePaymentInput,type PaymentKind} from '../../domain/entities/sale-payment.entity'
-export type PreparedPayment={session:CashSession;input:SalePaymentInput;method:{payId:string;name:string;financialKind:PaymentKind};actor:Actor;hash:string;/** PAY-5: referencia de autorización del datáfono o de la transferencia. */reference?:string|null}
-/** PAY-5: medios que solo se confirman con la referencia del datáfono o de la transferencia. */
-export const REFERENCE_REQUIRED_KINDS:readonly PaymentKind[]=['CARD','BANK_TRANSFER']
+export type PreparedPayment={session:CashSession;input:SalePaymentInput;method:{payId:string;name:string;financialKind:PaymentKind};actor:Actor;hash:string;/** PAY-5: referencia de autorización del datáfono o de la transferencia (opcional: vacía se guarda null). */reference?:string|null}
 export async function assertSaleReplay(tx:TransactionPort,actor:Actor,saleId:string,request:unknown,input?:SalePaymentInput|null){
  requireRule(input,'PAYMENT_EVIDENCE_REQUIRED','La venta anterior no se puede confirmar sin evidencia de pago');const p=await find<SalePayment>(tx,'sale_payments',actor.storeId,'idempotencyKey',id(input.idempotencyKey));requireRule(p&&p.saleId===saleId&&p.status==='CONFIRMED','IDEMPOTENCY_CONFLICT','La referencia ya existe con otro pago');eqRequest(p,fingerprint({request,actor:actor.id}));return normalize(p)
 }
@@ -20,8 +18,8 @@ export async function preparePayment(tx:TransactionPort,actor:Actor,sessionId:un
  const previous=await find<SalePayment>(tx,'sale_payments',actor.storeId,'idempotencyKey',input.idempotencyKey);requireRule(!previous,'IDEMPOTENCY_CONFLICT','El pago ya se encuentra registrado; consulta la referencia original')
  await tx.exec(`UPDATE ${tx.table('payment_methods')} SET "financialKind"="financialKind" WHERE "payId"=:pay`,{pay:id(methodId)})
  const method=(await tx.query<PreparedPayment['method']>(`SELECT "payId","name","financialKind" FROM ${tx.table('payment_methods')} WHERE "payId"=:pay AND "state"='active'`,{pay:id(methodId)}))[0];requireRule(method&&PAYMENT_KINDS.includes(method.financialKind)&&method.financialKind!=='UNKNOWN','PAYMENT_KIND_UNKNOWN','Clasifica el medio de pago antes de cobrar');
+ // PAY-5: opcional en todos los medios (no toda transferencia trae referencia); vacía se guarda null.
  const reference=typeof input.authorizationReference==='string'&&input.authorizationReference.trim()?text(input.authorizationReference,100):null
- requireRule(reference||!REFERENCE_REQUIRED_KINDS.includes(method.financialKind)||decimalMinor(input.amountApplied)===ZERO,'PAYMENT_REFERENCE_REQUIRED','Ingresa la referencia de autorización del datáfono o de la transferencia')
  return {session,input,method,actor,hash:fingerprint({request,actor:actor.id}),reference}
 }
 export async function recordPayment(tx:TransactionPort,prepared:PreparedPayment,saleId:string,checkoutTotal:unknown,headerChange:unknown,settlement:SaleSettlement){

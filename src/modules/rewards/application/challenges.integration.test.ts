@@ -9,6 +9,7 @@ import { up as migrateJobs } from '../infrastructure/db/sequelize/migrations/ddl
 import { RewardsReconcileJobs } from '../infrastructure/reconcile-jobs'
 import { up as migrateWallet } from '../infrastructure/db/sequelize/migrations/ddl/20261204160000-rewards-wallet'
 import { up as migrateProgram } from '../infrastructure/db/sequelize/migrations/ddl/20261205170000-rewards-program'
+import { up as migrateEligibility } from '../infrastructure/db/sequelize/migrations/ddl/20261205210000-rewards-eligibility'
 import { up as migrateCampaigns } from '../infrastructure/db/sequelize/migrations/ddl/20261205190000-rewards-campaigns'
 import { RewardsCoinWallet } from './coin-wallet'
 import { RewardsProgressService } from './progress'
@@ -199,6 +200,7 @@ describe('rewards challenge versions on isolated SQLite', () => {
   it('keeps reviewed credits and redemption compensations idempotent and tenant scoped', async () => {
     await migrateWallet(db.getQueryInterface(), 'tenant')
     await migrateProgram(db.getQueryInterface(), 'tenant')
+    await migrateEligibility(db.getQueryInterface(), 'tenant')
     await migrateCampaigns(db.getQueryInterface(), 'tenant')
     const wallet = new RewardsCoinWallet(repo('store-a'))
     const other = new RewardsCoinWallet(repo('store-b'))
@@ -240,6 +242,7 @@ describe('rewards challenge versions on isolated SQLite', () => {
     try {
       await migrateWallet(first.getQueryInterface(), 'tenant')
       await migrateProgram(first.getQueryInterface(), 'tenant')
+      await migrateEligibility(first.getQueryInterface(), 'tenant')
       await migrateCampaigns(first.getQueryInterface(), 'tenant')
       const [left, right] = [first, second].map(connection => new RewardsCoinWallet(repo('store-a', connection)))
       const item = await left.createCatalogItem('reviewer', 'catalog-1', 'Premio', 100)

@@ -19,7 +19,7 @@ input RequestSaleRefundInput {
 }
 input ConfirmExternalSaleRefundInput {
   refundId: ID!
-  externalReference: String!
+  externalReference: String
   externallyVerified: Boolean!
   idempotencyKey: String!
 }
@@ -46,8 +46,16 @@ type SaleRefundView {
   amountMinor: String!
   reason: String!
   requestedBy: ID!
+  "Nombre de quien solicitó (solo el nombre; null si no está registrado)."
+  requestedByName: String
+  "Empleado de quien solicitó en este comercio (para abrir su ficha); null si es el dueño o no tiene ficha."
+  requestedByEmployeeId: ID
   requestedAt: String!
   confirmedBy: ID
+  "Nombre de quien confirmó el abono o entregó el efectivo."
+  confirmedByName: String
+  "Empleado de quien confirmó en este comercio; null si es el dueño o no tiene ficha."
+  confirmedByEmployeeId: ID
   confirmedAt: String
   paymentId: ID
   externalReference: String

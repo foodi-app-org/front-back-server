@@ -38,3 +38,51 @@ describe('mergeDeliveryTax (H5)', () => {
     expect(mergeDeliveryTax([iva], null)).toEqual([iva])
   })
 })
+
+describe('C5: en comercio el domicilio sigue la tarifa del pedido (art. 447 ET)', () => {
+  const retail = store({ activity: 'RETAIL_IVA', defaultTaxCode: 'IVA_19' })
+  const withCart = (s: TaxProfile, cartTaxes: Array<{ code: string, kind: string, rate: number }>) =>
+    resolveDeliveryTax({ store: s, ownDelivery: '5000.00', at, resolve: resolveLineTax, cartTaxes })
+  const iva19 = { code: 'IVA_19', kind: 'PERCENT', rate: 19 }
+  const iva5 = { code: 'IVA_5', kind: 'PERCENT', rate: 5 }
+  const excluded = { code: 'IVA_EXCLUIDO', kind: 'PERCENT', rate: 0 }
+  const bag = { code: 'INC_BOLSA', kind: 'PER_UNIT', rate: 0 }
+
+  it('pedido sin ninguna línea gravada: el domicilio no causa impuesto', () => {
+    expect(withCart(retail, [excluded, excluded])).toBeNull()
+    expect(withCart(retail, [{ code: 'NO_GRAVADO', kind: 'PERCENT', rate: 0 }, bag])).toBeNull()
+    expect(withCart(retail, [])).toBeNull()
+  })
+
+  it('todas las líneas gravadas al 5 %: el domicilio va al 5 % (5.000 → base 4.761,90, IVA 238,10)', () => {
+    expect(withCart(retail, [iva5, iva5, excluded])).toEqual({ code: 'IVA_5', rate: 5, base: '4761.90', amount: '238.10', amountMinor: 23810n })
+  })
+
+  it('todas las gravadas al 19 % (con excluidos y bolsa en el pedido): igual que el default', () => {
+    expect(withCart(retail, [iva19, excluded, bag])).toEqual(run(retail))
+  })
+
+  it('tarifas mezcladas: conserva el default de la tienda', () => {
+    expect(withCart(retail, [iva19, iva5])).toEqual(run(retail))
+  })
+
+  it('tienda con default excluido y pedido gravado al 19 %: el domicilio sigue al pedido', () => {
+    const fruver = store({ activity: 'RETAIL_IVA', defaultTaxCode: 'IVA_EXCLUIDO' })
+    expect(run(fruver)).toBeNull()
+    expect(withCart(fruver, [iva19])).toMatchObject({ code: 'IVA_19', amount: '798.32' })
+    expect(withCart(fruver, [excluded])).toBeNull()
+  })
+
+  it('restaurante (default INC): el pedido no cambia el impuesto del domicilio', () => {
+    expect(withCart(store(), [excluded])).toEqual(run(store()))
+    expect(withCart(store(), [iva19])).toEqual(run(store()))
+  })
+
+  it('no responsable de IVA: sin impuesto aunque el pedido traiga líneas', () => {
+    expect(withCart(store({ activity: 'RETAIL_IVA', regime: 'NO_RESPONSABLE_IVA' as never, defaultTaxCode: 'NO_GRAVADO' }), [iva19])).toBeNull()
+  })
+
+  it('sin `cartTaxes` se mantiene el comportamiento previo', () => {
+    expect(resolveDeliveryTax({ store: retail, ownDelivery: '5000.00', at, resolve: resolveLineTax, cartTaxes: null })).toEqual(run(retail))
+  })
+})

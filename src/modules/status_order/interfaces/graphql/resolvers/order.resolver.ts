@@ -28,6 +28,7 @@ import { readSaleTaxSummary, saleTaxSummaryLoader } from '../../../infrastructur
 import { PaymentMethodServicesFactory } from '@modules/payment_method/main/factories'
 import type { Maybe, ResponseSalesStore } from 'generated/graphql'
 import { LogDanger, LogInfo, LogWarning } from '@shared/utils/logger.utils'
+import { notifyStoreOfSale } from '@modules/whatsapp_sessions/infrastructure/sale-notice'
 import { SocketEvents } from '@shared/constants/socket-events'
 import { ContextValidator } from '@shared/utils/context-validator'
 import { authorizedCash, cashEnabled } from '@modules/cash_management/infrastructure/validators/cash-access'
@@ -475,7 +476,8 @@ export const orderResolvers = {
       const [shopping, store, client, paymentMethod, statusOrder] = await Promise.all([
         shoppingServices.getAllByRefCode.execute(String(shoppingCartRefCode), pCodeRef),
         storeServices.findById.execute(idStore),
-        clientServices.findById.execute(String(clientId || idStore)),
+        // Historial: el cliente de una venta se resuelve aunque esté inactivo (findById solo ve activos).
+        clientServices.getOne.execute(String(clientId || idStore)),
         payId ? paymentServices.getOneById.execute(String(payId)) : Promise.resolve(null),
         idStatus ? statusServices.findById.execute(idStatus) : Promise.resolve(null)
       ])
@@ -534,7 +536,7 @@ export const orderResolvers = {
         updatedAt: response.data.updatedAt ? convertTimezone(response.data.updatedAt as Date) : null,
         createdAt: convertTimezone(createdAt as Date),
         store,
-        client: client?.data,
+        client: client?.success ? client.data : undefined,
         shoppingCarts: shopping?.map(mapShoppingCart),
         pCodeRef,
         shoppingCartRefCode,
@@ -683,7 +685,9 @@ export const orderResolvers = {
         // Post-commit only; never throws (the sale is already committed).
         publishTableSale: async event => {
           try { publishTableSaleActivity(event) } catch { LogDanger('registerSalesStore: table activity not published') }
-        }
+        },
+        // Post-commit: código y total al WhatsApp del comercio si el propietario lo activó.
+        notifySale: notifyStoreOfSale
       })
       try {
         // D-12 (RT-06-02): cortesías y descuentos > StoreSettings.maxDiscountPercent exigen dueño u orders.approve.

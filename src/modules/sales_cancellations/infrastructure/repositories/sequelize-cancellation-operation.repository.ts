@@ -213,7 +213,7 @@ export class SequelizeCancellationOperationRepository implements CancellationOpe
       return this.move(tx,row,to,actor,reason,externalReference ? {externalReference} : {})
     })
   }
-  async verifyProviderSettlement(op:string,evidence:ProviderSettlementEvidence,actor:string):Promise<boolean> {
+  async verifyProviderSettlement(op:string,evidence:ProviderSettlementEvidence,actor:string,allowSameActor=false):Promise<boolean> {
     return this.cash.transaction(async tx=>{
       const row=await this.locked(tx,op)
       if(row.phase==='PROVIDER_VERIFIED') {
@@ -225,7 +225,7 @@ export class SequelizeCancellationOperationRepository implements CancellationOpe
         `La cancelación está en ${row.phase}: solo se verifica una devolución confirmada por el operador`)
       const confirmers=await tx.query<{actorId:string}>(`SELECT "actorId" FROM ${tx.table('sale_cancellation_events')}
         WHERE "idStore"=:store AND "operationId"=:op AND "phase"='OPERATOR_CONFIRMED'`,{store:this.storeId,op})
-      assertCancellation(!confirmers.some(c=>c.actorId===actor),'CANCELLATION_PROVIDER_SAME_ACTOR',
+      assertCancellation(allowSameActor||!confirmers.some(c=>c.actorId===actor),'CANCELLATION_PROVIDER_SAME_ACTOR',
         'Quien confirmó la devolución no puede verificar su liquidación con el proveedor')
       return this.move(tx,row,'PROVIDER_VERIFIED',actor,'Liquidación verificada: '+evidence.reference,{
         providerVerified:true,providerReference:evidence.reference,providerAmountMinor:evidence.amountMinor,

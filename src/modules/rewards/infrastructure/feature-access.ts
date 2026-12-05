@@ -1,5 +1,6 @@
 import type { FeatureAccessChecker } from '@shared/infrastructure/authorization/feature-gates'
 import { createRewardsProgramService } from './program.factory'
+import { USABLE_ELIGIBILITY } from '../domain/eligibility'
 
 const MISSING_SCHEMA = /no such table/i
 
@@ -12,7 +13,7 @@ export const rewardsFeatureAccessChecker: FeatureAccessChecker = async (storeId,
   const service = createRewardsProgramService(storeId)
   try {
     const access = await service.read(tx => service.featureAccess(tx, featureKey))
-    if (access.state === 'UNLOCKED' || access.state === 'NOT_GATED') return { allowed: true }
+    if (access.state === 'NOT_GATED' || USABLE_ELIGIBILITY.has(access.state)) return { allowed: true }
     const feature = access.feature
     return {
       allowed: false,
@@ -20,7 +21,9 @@ export const rewardsFeatureAccessChecker: FeatureAccessChecker = async (storeId,
       title: feature?.lockedTitle,
       description: access.state === 'REVOKED'
         ? 'Esta funcionalidad fue suspendida para tu comercio. Contacta a soporte.'
-        : feature?.lockedDescription,
+        : access.state === 'RESTRICTED'
+          ? 'Este beneficio está en pausa porque tus ventas efectivas cambiaron. Se reactiva solo con tu próxima venta; tus datos y tu equipo se conservan.'
+          : feature?.lockedDescription,
       requirement: feature?.unlockedBy,
       actionHref: feature?.actionHref
     }

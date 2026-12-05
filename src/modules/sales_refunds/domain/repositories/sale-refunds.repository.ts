@@ -54,7 +54,7 @@ export interface RefundWork {
   /** physical: efectivo a entregar según la unidad del turno; por defecto el importe de la devolución. */
   settleCash(refund: SaleRefund, original: RefundOriginalPayment, actorId: string, physical?: (unitMinor: bigint) => bigint): Promise<string>
   /** Called ONLY after operator has verified actual external settlement. */
-  settleExternal(refund: SaleRefund, original: RefundOriginalPayment, actorId: string, externalReference: string): Promise<string>
+  settleExternal(refund: SaleRefund, original: RefundOriginalPayment, actorId: string, externalReference: string | null): Promise<string>
   /** Refund-specific RESTOCK transaction with refund IDs in stock_history meta. */
   restoreStock(refund: SaleRefund, line: SoldRefundLine, refundItem: SaleRefundItem, previouslyReservedQty: number): Promise<void>
   /** Bloquea antes de reintegrar las filas de producto y complemento de estas líneas en orden fijo (id): sin interbloqueos. */

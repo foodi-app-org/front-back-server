@@ -9,6 +9,7 @@ import { levelResolvers } from './levels.resolver'
 import { syncResolvers } from './sync.resolver'
 import { programResolvers } from './program.resolver'
 import { campaignResolvers } from './campaigns.resolver'
+import { authorizedRewardWriter } from './rewards-access'
 import { createSalesChallengeEvaluator } from '../../infrastructure/sales-challenge.factory'
 
 const parseRule = (value: string): unknown => {
@@ -24,6 +25,14 @@ const authorizedActor = (context: GraphQLContext, action: 'read' | 'update') => 
 }
 const service = (context: GraphQLContext, action: 'read' | 'update') => {
   const actor = authorizedActor(context, action)
+  return createRewardChallenges(actor.storeId, actor.id)
+}
+/**
+ * Challenges grant XP, and XP drives the merchant level: the merchant cannot define thresholds, XP or
+ * the operations that reward itself. Authoring and publishing belong to platform operators only.
+ */
+const authoring = (context: GraphQLContext) => {
+  const actor = authorizedRewardWriter(context, 'platform')
   return createRewardChallenges(actor.storeId, actor.id)
 }
 
@@ -73,8 +82,8 @@ export const rewardsResolvers = {
       const actor = authorizedActor(context, 'update')
       return createRewardsProgress(actor.storeId).reconcile(args.id, args.month, actor.id)
     },
-    createRewardsChallenge: (_: unknown, args: { name: string; ruleJson: string; idempotencyKey: string; xp?: number | null }, context: GraphQLContext) => service(context, 'update').create(args.name, parseRule(args.ruleJson), args.idempotencyKey, args.xp ?? undefined),
-    updateRewardsChallenge: (_: unknown, args: { id: string; expectedRevision: number; name: string; ruleJson: string; xp?: number | null }, context: GraphQLContext) => service(context, 'update').update(args.id, args.expectedRevision, args.name, parseRule(args.ruleJson), args.xp ?? undefined),
-    publishRewardsChallenge: (_: unknown, args: { id: string; expectedRevision: number; idempotencyKey: string }, context: GraphQLContext) => service(context, 'update').publish(args.id, args.expectedRevision, args.idempotencyKey)
+    createRewardsChallenge: (_: unknown, args: { name: string; ruleJson: string; idempotencyKey: string; xp?: number | null }, context: GraphQLContext) => authoring(context).create(args.name, parseRule(args.ruleJson), args.idempotencyKey, args.xp ?? undefined),
+    updateRewardsChallenge: (_: unknown, args: { id: string; expectedRevision: number; name: string; ruleJson: string; xp?: number | null }, context: GraphQLContext) => authoring(context).update(args.id, args.expectedRevision, args.name, parseRule(args.ruleJson), args.xp ?? undefined),
+    publishRewardsChallenge: (_: unknown, args: { id: string; expectedRevision: number; idempotencyKey: string }, context: GraphQLContext) => authoring(context).publish(args.id, args.expectedRevision, args.idempotencyKey)
   }
 }

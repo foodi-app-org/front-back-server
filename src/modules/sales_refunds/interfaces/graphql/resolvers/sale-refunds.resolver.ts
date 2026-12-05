@@ -1,6 +1,6 @@
 import { GraphQLError } from 'graphql'
 import type { GraphQLContext } from '@shared/types/context'
-import { authorizedCash, CASH_ACCESS_CONFIG } from '@modules/cash_management/infrastructure/validators/cash-access'
+import { authorizedCash, CASH_ACCESS_CONFIG, sessionActor } from '@modules/cash_management/infrastructure/validators/cash-access'
 import type { Actor } from '@modules/cash_management/application/use-cases/cash-operations'
 import { describeCashDbError } from '@modules/cash_management/domain/services/cash-db-diagnostics'
 import { AccountingError } from '@modules/accounting/domain/journal'
@@ -17,6 +17,8 @@ import { RefundError } from '../../../domain/refund-math'
 import type { RequestSaleRefundInput, ConfirmExternalSaleRefundInput,
   CancelSaleRefundInput } from '../../../domain/refund.entity'
 import { SaleRefundServicesTenantFactory } from '../../../main/factories/sale-refunds.factory'
+import { models } from '@shared/infrastructure/db/sequelize/orm/models'
+import { SequelizeEmployeeModel } from '@modules/employees/infrastructure/db/sequelize/models/sequelize-employee.model'
 
 /**
  * Una devolución creada por una cancelación solo se confirma o retira desde Cancelaciones: si se hiciera aquí,
@@ -108,7 +110,32 @@ function canApproveRefunds(actor: Actor): boolean {
   return Boolean(actor.rbac && (actor.rbac.isOwner || actor.rbac.permissions.refunds?.includes('approve')))
 }
 /** Tenant and actor ALWAYS come from JWT context, not from mutation arguments. */
+/** Nombre visible de un usuario (solo el nombre, sin correo ni teléfono); null si no existe o falla la lectura. */
+async function userName (userId: string | null | undefined): Promise<string | null> {
+  if (!userId) return null
+  try {
+    const user = await models.User.schema('public').findOne({ attributes: ['name'], where: { id: userId }, raw: true }) as { name: string | null } | null
+    return typeof user?.name === 'string' && user.name.trim() !== '' ? user.name.trim() : null
+  } catch { return null }
+}
+
+/** Ficha de empleado (eId) del usuario en el comercio de la sesión; null para el dueño sin ficha o si falla la lectura. */
+async function employeeId (userId: string | null | undefined, context: GraphQLContext): Promise<string | null> {
+  if (!userId) return null
+  try {
+    const { storeId } = sessionActor(context)
+    const employee = await SequelizeEmployeeModel.schema(getTenantName(storeId)).findOne({ attributes: ['eId'], where: { idStore: storeId, idUser: userId }, raw: true }) as { eId: string } | null
+    return employee?.eId ?? null
+  } catch { return null }
+}
+
 export const saleRefundResolvers = {
+  SaleRefundView: {
+    requestedByName: (refund: { requestedBy?: string | null }) => userName(refund.requestedBy),
+    confirmedByName: (refund: { confirmedBy?: string | null }) => userName(refund.confirmedBy),
+    requestedByEmployeeId: (refund: { requestedBy?: string | null }, _args: unknown, context: GraphQLContext) => employeeId(refund.requestedBy, context),
+    confirmedByEmployeeId: (refund: { confirmedBy?: string | null }, _args: unknown, context: GraphQLContext) => employeeId(refund.confirmedBy, context)
+  },
   Query: {
     getSaleRefundAccounting: (_: unknown, args: { saleReference: string }, context: GraphQLContext) =>
       asGraphql(() => {

@@ -1,8 +1,6 @@
-import { TaxRegime } from '@modules/merchant_legal/domain/entities/store-legal-profile.entity'
-
 import { activityFromCiiu } from './activity-from-ciiu'
 import { getTaxCategory, isTaxCode, rateAt, TaxCode, TaxKind } from './tax-catalog'
-import { defaultTaxCodeFor, TaxProfile } from './tax-profile'
+import { defaultTaxCodeFor, isVatResponsible, TaxProfile } from './tax-profile'
 
 export interface ProductTaxInput {
   taxCode?: string | null
@@ -51,7 +49,8 @@ export class TaxResolutionError extends Error {
  * - Código efectivo (R5.01, 4 niveles): producto ?? categoría ?? default de la actividad de la
  *   categoría (CIIU división 56 → INC_8; otro → IVA según el régimen) ?? default de la tienda;
  *   sin ninguno → null (sin impuesto).
- * - NO_RESPONSABLE_IVA → las categorías de familia IVA pasan a NO_GRAVADO.
+ * - No responsable de IVA (C1: declarado o derivado del régimen) → las categorías de familia IVA y el
+ *   impuesto de bolsas (tributo DIAN 22, art. 512-15 ET: solo lo recauda el responsable de IVA) pasan a NO_GRAVADO.
  * - included = producto ?? tienda ?? true (Ley 1480 art. 26: el precio exhibido incluye impuestos).
  * Lanza TaxResolutionError si el código no existe en el catálogo o no tiene tasa vigente en `at`.
  */
@@ -62,7 +61,7 @@ const blankToNull = (code: string | null | undefined): string | null =>
 /** Default de la unidad de negocio: regla de la tienda aplicada al CIIU de la categoría. */
 const activityDefault = (category: CategoryTaxInput | null | undefined, store: TaxProfile): TaxCode | null => {
   const activity = activityFromCiiu(category?.activityCode)
-  const code = activity ? defaultTaxCodeFor(activity, store.regime, store.isFranchise) : null
+  const code = activity ? defaultTaxCodeFor(activity, store.regime, store.isFranchise, true, isVatResponsible(store)) : null
   // D-11 (RT-03-01): el default INC por actividad solo aplica a quien responde por INC; si no, hereda
   // el default de la tienda (p. ej. su NO_GRAVADO explícito).
   return code != null && getTaxCategory(code).family === 'INC' && store.incResponsible === false ? null : code
@@ -83,6 +82,13 @@ const effectiveCode = (product: ProductTaxInput, category: CategoryTaxInput | nu
   return null
 }
 
+/** Tributos que solo recauda el responsable de IVA: toda la familia IVA y el impuesto de bolsas (DIAN 22). */
+const BAG_DIAN_CODE = '22'
+const collectedOnlyByVatResponsible = (code: TaxCode): boolean => {
+  const category = getTaxCategory(code)
+  return category.family === 'IVA' || category.dianCode === BAG_DIAN_CODE
+}
+
 export const resolveLineTax = ({ product, category, store, at }: {
   product: ProductTaxInput
   category?: CategoryTaxInput | null
@@ -96,7 +102,7 @@ export const resolveLineTax = ({ product, category, store, at }: {
   if (!isTaxCode(rawCode)) throw new TaxResolutionError(`Categoría de impuesto desconocida: ${String(rawCode)}`)
 
   let code: TaxCode = rawCode
-  if (store.regime === TaxRegime.NO_RESPONSABLE_IVA && getTaxCategory(code).family === 'IVA') code = 'NO_GRAVADO'
+  if (!isVatResponsible(store) && collectedOnlyByVatResponsible(code)) code = 'NO_GRAVADO'
 
   const taxCategory = getTaxCategory(code)
   const version = rateAt(code, at)

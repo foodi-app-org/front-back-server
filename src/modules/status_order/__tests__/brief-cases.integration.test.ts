@@ -280,13 +280,16 @@ describe('Casos del brief §24 (8, 16, 17) — integración SQLite', () => {
     expect(await header('C11-BAD')).toBeNull()
   })
 
-  it('R6.06: tarjeta sin referencia de autorización → PAYMENT_REFERENCE_REQUIRED, sin venta', async () => {
+  it('R6.06: la referencia de autorización es opcional: tarjeta sin referencia confirma y guarda null', async () => {
+    const refOf = async (ref: string) => (await sandbox.db.connect().query(
+      `SELECT "paymentKind","externalReference" FROM "${t()}.sale_payments" WHERE "saleId"=:saleId ORDER BY "paymentKind"`,
+      { replacements: { saleId: String((await header(ref)).stPId) }, type: 'SELECT' as never }) as Array<Record<string, unknown>>).map(p => [p.paymentKind, p.externalReference])
     const single = await sell('R606', [{ key: 'IVA19' }], 11900, { paymentInput: { methodId: cardMethodId, amountApplied: '11900.00', idempotencyKey: 'pay-R606', confirmed: true } }, true)
-    expect(single).toMatchObject({ success: false, errors: [expect.objectContaining({ type: 'PAYMENT_REFERENCE_REQUIRED' })] })
+    expect(single).toMatchObject({ success: true })
+    expect(await refOf('R606')).toEqual([['CARD', null]])
     const split = await splitSale('R606-S', [cash50('R606-S'), card69('R606-S', { authorizationReference: '   ' })])
-    expect(split).toMatchObject({ success: false, errors: [expect.objectContaining({ type: 'PAYMENT_REFERENCE_REQUIRED' })] })
-    expect(await header('R606')).toBeNull()
-    expect(await header('R606-S')).toBeNull()
+    expect(split).toMatchObject({ success: true })
+    expect(await refOf('R606-S')).toEqual([['CARD', null], ['CASH', null]])
   })
 
   it('H7: byPaymentMethod del periodo financiero sale de sale_payments (no del payId de la cabecera)', async () => {

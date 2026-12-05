@@ -6,6 +6,8 @@ jest.mock('@modules/app_configurations/infrastructure/store-timezone.reader', ()
 }))
 jest.mock('@modules/cash_management/infrastructure/validators/cash-access', () => ({ authorizedCash: () => ({ storeId: 'st1' }) }))
 jest.mock('@shared/infrastructure/db/sequelize/sequelize.connect', () => ({ __esModule: true, default: () => ({}) }))
+jest.mock('@shared/infrastructure/db/sequelize/orm/models', () => ({ models: {} }))
+jest.mock('@modules/employees/infrastructure/db/sequelize/models/sequelize-employee.model', () => ({ SequelizeEmployeeModel: {} }))
 jest.mock('../../../infrastructure/repositories/refund-settlement-ledger.repository', () => ({
   getRefundSettlementLedger: (...args: unknown[]) => mockLedger(...args)
 }))

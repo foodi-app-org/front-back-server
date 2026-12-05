@@ -236,6 +236,8 @@ export type CashManagementContext = {
   canOpen: Scalars['Boolean']['output'];
   canRead: Scalars['Boolean']['output'];
   enabled: Scalars['Boolean']['output'];
+  /** SUPERADMIN (dueño): exento de las reglas de segunda persona. */
+  isSuperAdmin: Scalars['Boolean']['output'];
   storeId: Scalars['ID']['output'];
 };
 
@@ -499,6 +501,22 @@ export type City = {
   dId?: Maybe<Scalars['ID']['output']>;
 };
 
+/** Respuesta de mutaciones de cliente con código estable de resultado */
+export type ClientMutationResponse = {
+  __typename?: 'ClientMutationResponse';
+  code?: Maybe<Scalars['String']['output']>;
+  data?: Maybe<Clients>;
+  message?: Maybe<Scalars['String']['output']>;
+  success?: Maybe<Scalars['Boolean']['output']>;
+};
+
+/** Conteo de clientes visibles por estado (no incluye eliminados) */
+export type ClientStatusCounts = {
+  __typename?: 'ClientStatusCounts';
+  active?: Maybe<Scalars['Int']['output']>;
+  inactive?: Maybe<Scalars['Int']['output']>;
+};
+
 export type Clients = {
   __typename?: 'Clients';
   ClientAddress?: Maybe<Scalars['String']['output']>;
@@ -581,14 +599,14 @@ export enum ConfigurationScope {
 }
 
 export type ConfirmExternalSaleCancellationInput = {
-  externalReference: Scalars['String']['input'];
+  externalReference?: InputMaybe<Scalars['String']['input']>;
   externallyVerified: Scalars['Boolean']['input'];
   idempotencyKey: Scalars['String']['input'];
   refundId: Scalars['ID']['input'];
 };
 
 export type ConfirmExternalSaleRefundInput = {
-  externalReference: Scalars['String']['input'];
+  externalReference?: InputMaybe<Scalars['String']['input']>;
   externallyVerified: Scalars['Boolean']['input'];
   idempotencyKey: Scalars['String']['input'];
   refundId: Scalars['ID']['input'];
@@ -1904,6 +1922,8 @@ export type IStoreLegalProfileUpdate = {
   taxRegime: Scalars['String']['input'];
   /** Nombre comercial (distinto de la razón social) */
   tradeName?: InputMaybe<Scalars['String']['input']>;
+  /** C1: responsable de IVA. Omitido = sin declarar (se deriva del régimen). En REGIMEN_SIMPLE, false = solo actividades del numeral 1 del art. 908 ET */
+  vatResponsible?: InputMaybe<Scalars['Boolean']['input']>;
 };
 
 export type ITag = {
@@ -2299,12 +2319,16 @@ export type Mutation = {
   acceptEmployeeInvitation: AcceptInvitationResponse;
   /** Acepta una invitación de myPendingInvitations con la sesión actual (correo verificado). */
   acceptMyInvitation: AcceptInvitationResponse;
+  acknowledgeRewardsNotification: Scalars['Boolean']['output'];
+  activateRewardsCampaign: RewardsCampaign;
   /** Agrega imágenes (ya optimizadas en el cliente). Límite: 8 producto, 4 complemento/categoría */
   addCatalogImages: CatalogImagesResponse;
   addTableSessionItems: TableSessionResult;
   /** Physical count / waste. Below committed units requires inventory.approve; always audited. */
   adjustInventoryStock: AdjustInventoryStockResult;
   approveCashClose: CashSessionView;
+  /** An operator different from the requester approves and posts the credit. */
+  approveRewardsCoinGrant: RewardsCoinGrant;
   /** Elimina (archiva) una categoría; sus productos no se modifican */
   archiveCategoryProduct: ResponseCategoryProduct;
   assignPrinterRole: PrinterOverview;
@@ -2320,6 +2344,7 @@ export type Mutation = {
   cancelUnpaidSaleOrder: SaleCancellationView;
   /** Retoma la orden para este usuario (atómico: evita que dos cajeros la tomen). */
   claimPendingSale: PendingSaleResult;
+  closeRewardsBudget: Scalars['Boolean']['output'];
   confirmExternalSaleCancellation: SaleCancellationView;
   confirmExternalSaleRefund: SaleRefundView;
   /** Registra un area */
@@ -2344,8 +2369,12 @@ export type Mutation = {
   createOrder?: Maybe<OrderPapu>;
   createOrderStatusType: ResponseOrderStatusType;
   createPaymentMethod: PaymentMethod;
+  createRewardsBudget: RewardsBudget;
+  /** Created as DRAFT; a different operator must activate it before it credits coins. */
+  createRewardsCampaign: RewardsCampaign;
   createRewardsCatalogItem: RewardsCatalogItem;
   createRewardsChallenge: RewardsChallenge;
+  createRewardsExternalCatalogItem: RewardsCatalogItem;
   /** Creates a custom role for the authenticated store. */
   createRoleMutation: CreateRoleResponse;
   createSubModule?: Maybe<Response>;
@@ -2354,7 +2383,8 @@ export type Mutation = {
   deleteALogoStore?: Maybe<ResponseUploadLogo>;
   deleteCatFinalOfProducts?: Maybe<AuthPayload>;
   deleteCatOfProducts?: Maybe<AuthPayload>;
-  deleteClient?: Maybe<Response>;
+  /** Eliminación lógica (clState -1). Rechazada si el cliente tiene ventas asociadas. */
+  deleteClient?: Maybe<ClientMutationResponse>;
   deleteCountries?: Maybe<Country>;
   deleteDashboardComponent: ResponseDashboardComponent;
   deleteExtraProduct?: Maybe<Response>;
@@ -2394,13 +2424,15 @@ export type Mutation = {
   editMunicipalities?: Maybe<City>;
   /** taxCode/eaId (R5.01/R5.02): omitidos = sin cambio; null o '' = heredar. Cambiarlos exige configurar la tienda. */
   editOneCategoryProduct?: Maybe<Response>;
-  editOneClient?: Maybe<Response>;
+  /** Edita el perfil del cliente. updateAt actúa como versión para detectar conflictos. */
+  editOneClient?: Maybe<ClientMutationResponse>;
   /** edita un productFoodo */
   editProductFoods?: Maybe<Response>;
+  endRewardsCampaign: RewardsCampaign;
   finalizeCashClose: CashSessionView;
   generateEmployeeAccess: GeneratedEmployeeAccess;
-  /** Credits a reviewed grant identified by a unique business reference. */
-  grantRewardsCoins: Scalars['Int']['output'];
+  /** Crea como clientes los contactos elegidos (máx. 2000). Solo números presentes en la sesión; los que ya son clientes no se tocan. Requiere whatsapp:update y clients:create. */
+  importStoreWhatsappContacts: WhatsappContactImportResult;
   inviteEmployee: InviteEmployeeResponse;
   /** Unificar mesas: joins free tables and merges tabs of occupied ones into this tab (stock reservations move as they are). */
   joinTables: TableSessionResult;
@@ -2415,6 +2447,7 @@ export type Mutation = {
   newRegisterStore?: Maybe<AuthPayload>;
   openCashSession: CashSessionView;
   openTableSession: TableSessionResult;
+  pauseRewardsCampaign: RewardsCampaign;
   printReceiptSample: PrintReceiptSampleResponse;
   printSaleTicket: PrintSaleTicketResponse;
   /** Prints the pre-bill (precuenta) of an open tab on the thermal printer. */
@@ -2424,6 +2457,7 @@ export type Mutation = {
   printTestTicket: PrinterTestResult;
   publishRewardsChallenge: RewardsChallengeVersion;
   publishRewardsLevels: Scalars['Int']['output'];
+  publishRewardsProgram: Scalars['Int']['output'];
   reactivateEmployees: EmployeesAffected;
   reclassifyUnclassifiedCharges: JournalEntry;
   /** Recalculates a closed Bogotá month (YYYY-MM) and records any XP adjustment. */
@@ -2438,6 +2472,7 @@ export type Mutation = {
   redeemEmployeeAccess: RedeemEmployeeAccessResponse;
   redeemRewardsCatalogItem: RewardsRedemption;
   refreshPrinters: PrinterOverview;
+  refreshRewardsProgress: RewardsProfile;
   registerAvailableProduct?: Maybe<ResponseAvailableProduct>;
   registerBanner: RegisterBannerResponse;
   /** Registra la nota crédito emitida para una cancelación cerrada financieramente. */
@@ -2447,6 +2482,7 @@ export type Mutation = {
   registerLogo?: Maybe<ResponseUploadLogo>;
   registerModule?: Maybe<Module>;
   registerMultipleTags?: Maybe<IResponseMultipleTag>;
+  registerRewardsSyncInstallation: RewardsSyncCredential;
   registerSalesStore?: Maybe<ResponseSalesStore>;
   registerShoppingCart?: Maybe<ResponseShoppingCart>;
   registerTag?: Maybe<IResponseTag>;
@@ -2477,6 +2513,8 @@ export type Mutation = {
   requestPasswordSetupLink: PasswordSetupLinkResponse;
   /** Validates and submits an export request (immediate or queued). */
   requestReportExport: ReportJobResponse;
+  /** Requests a credit for a reviewed benefit identified by a unique business reference. */
+  requestRewardsCoinGrant: RewardsCoinGrant;
   requestSaleRefund: SaleRefundView;
   requestTableBill: TableSessionResult;
   /** Reenvía la invitación; `phone` corrige el número de WhatsApp antes de enviar. */
@@ -2490,9 +2528,12 @@ export type Mutation = {
   restoreCategoryProduct: ResponseCategoryProduct;
   /** Retries a failed owned report job as a new request. */
   retryReportJob: ReportJobResponse;
+  retryRewardsDelivery: Scalars['Boolean']['output'];
   reverseCashMovement: CashMovementView;
   revokeEmployeeAccess: EmployeeAccessState;
   revokeEmployeeInvitation: EmployeesAffected;
+  revokeRewardsEntitlement: Scalars['Boolean']['output'];
+  revokeRewardsSyncInstallation: Scalars['Boolean']['output'];
   saveCashRegister: CashRegisterView;
   /** Guarda la distribución del plano (posición, giro y sillas de cada mesa). Todas o ninguna. */
   saveFloorLayout: FloorLayoutResult;
@@ -2502,7 +2543,13 @@ export type Mutation = {
   savePrinterSettings: PrinterDevice;
   /** Envía la factura de la venta por WhatsApp desde Mi WhatsApp (USER) o el del comercio (STORE). */
   sendSaleReceiptWhatsapp: SendSaleReceiptWhatsappResult;
+  /** Crea una campaña desde el WhatsApp del comercio con números ya validados (máx. 1000; requiere whatsapp:update). La imagen opcional se envía a todos con el mensaje como pie de foto. */
+  sendStoreWhatsappCampaign: WhatsappCampaignResult;
+  /** Envía un mensaje desde el WhatsApp del comercio (requiere whatsapp:update). Con imagen (JPG, PNG o WebP, máx. 5 MB) el mensaje es su pie de foto: opcional y máx. 1024 caracteres. */
+  sendStoreWhatsappMessage: WhatsappSendResult;
   setCatalogImageCover: CatalogImagesResponse;
+  /** Activa (1) o desactiva (0) un cliente */
+  setClientStatus?: Maybe<ClientMutationResponse>;
   /** null para volver al orden automático. */
   setDefaultPrinter: PrinterOverview;
   /** Sube (o reemplaza) la imagen ya recortada de una categoría */
@@ -2615,6 +2662,16 @@ export type MutationAcceptMyInvitationArgs = {
 };
 
 
+export type MutationAcknowledgeRewardsNotificationArgs = {
+  id: Scalars['ID']['input'];
+};
+
+
+export type MutationActivateRewardsCampaignArgs = {
+  id: Scalars['ID']['input'];
+};
+
+
 export type MutationAddCatalogImagesArgs = {
   entityId: Scalars['ID']['input'];
   entityType: CatalogImageEntity;
@@ -2634,6 +2691,11 @@ export type MutationAdjustInventoryStockArgs = {
 
 export type MutationApproveCashCloseArgs = {
   input: ApproveCashCloseInput;
+};
+
+
+export type MutationApproveRewardsCoinGrantArgs = {
+  sourceId: Scalars['String']['input'];
 };
 
 
@@ -2685,6 +2747,11 @@ export type MutationCancelUnpaidSaleOrderArgs = {
 
 
 export type MutationClaimPendingSaleArgs = {
+  id: Scalars['ID']['input'];
+};
+
+
+export type MutationCloseRewardsBudgetArgs = {
   id: Scalars['ID']['input'];
 };
 
@@ -2779,6 +2846,20 @@ export type MutationCreatePaymentMethodArgs = {
 };
 
 
+export type MutationCreateRewardsBudgetArgs = {
+  capCoins: Scalars['Int']['input'];
+  idempotencyKey: Scalars['String']['input'];
+  name: Scalars['String']['input'];
+  period: RewardsBudgetPeriod;
+};
+
+
+export type MutationCreateRewardsCampaignArgs = {
+  idempotencyKey: Scalars['String']['input'];
+  input: RewardsCampaignInput;
+};
+
+
 export type MutationCreateRewardsCatalogItemArgs = {
   cost: Scalars['Int']['input'];
   idempotencyKey: Scalars['String']['input'];
@@ -2791,6 +2872,14 @@ export type MutationCreateRewardsChallengeArgs = {
   name: Scalars['String']['input'];
   ruleJson: Scalars['String']['input'];
   xp?: InputMaybe<Scalars['Int']['input']>;
+};
+
+
+export type MutationCreateRewardsExternalCatalogItemArgs = {
+  cost: Scalars['Int']['input'];
+  idempotencyKey: Scalars['String']['input'];
+  name: Scalars['String']['input'];
+  providerSku: Scalars['String']['input'];
 };
 
 
@@ -2998,6 +3087,11 @@ export type MutationEditProductFoodsArgs = {
 };
 
 
+export type MutationEndRewardsCampaignArgs = {
+  id: Scalars['ID']['input'];
+};
+
+
 export type MutationFinalizeCashCloseArgs = {
   input: FinalizeCashCloseInput;
 };
@@ -3008,10 +3102,8 @@ export type MutationGenerateEmployeeAccessArgs = {
 };
 
 
-export type MutationGrantRewardsCoinsArgs = {
-  amount: Scalars['Int']['input'];
-  reason: Scalars['String']['input'];
-  sourceId: Scalars['String']['input'];
+export type MutationImportStoreWhatsappContactsArgs = {
+  phones: Array<Scalars['String']['input']>;
 };
 
 
@@ -3067,6 +3159,11 @@ export type MutationOpenTableSessionArgs = {
 };
 
 
+export type MutationPauseRewardsCampaignArgs = {
+  id: Scalars['ID']['input'];
+};
+
+
 export type MutationPrintReceiptSampleArgs = {
   printer: Scalars['String']['input'];
 };
@@ -3104,6 +3201,13 @@ export type MutationPublishRewardsLevelsArgs = {
   expectedVersion: Scalars['Int']['input'];
   idempotencyKey: Scalars['String']['input'];
   levels: Array<RewardsLevelInput>;
+};
+
+
+export type MutationPublishRewardsProgramArgs = {
+  definitionJson: Scalars['String']['input'];
+  expectedVersion: Scalars['Int']['input'];
+  idempotencyKey: Scalars['String']['input'];
 };
 
 
@@ -3193,6 +3297,11 @@ export type MutationRegisterModuleArgs = {
 
 export type MutationRegisterMultipleTagsArgs = {
   input: Array<InputMaybe<Scalars['String']['input']>>;
+};
+
+
+export type MutationRegisterRewardsSyncInstallationArgs = {
+  label: Scalars['String']['input'];
 };
 
 
@@ -3315,6 +3424,13 @@ export type MutationRequestReportExportArgs = {
 };
 
 
+export type MutationRequestRewardsCoinGrantArgs = {
+  amount: Scalars['Int']['input'];
+  reason: Scalars['String']['input'];
+  sourceId: Scalars['String']['input'];
+};
+
+
 export type MutationRequestSaleRefundArgs = {
   input: RequestSaleRefundInput;
 };
@@ -3367,6 +3483,11 @@ export type MutationRetryReportJobArgs = {
 };
 
 
+export type MutationRetryRewardsDeliveryArgs = {
+  redemptionId: Scalars['ID']['input'];
+};
+
+
 export type MutationReverseCashMovementArgs = {
   input: ReverseCashMovementInput;
 };
@@ -3379,6 +3500,17 @@ export type MutationRevokeEmployeeAccessArgs = {
 
 export type MutationRevokeEmployeeInvitationArgs = {
   eId: Scalars['ID']['input'];
+};
+
+
+export type MutationRevokeRewardsEntitlementArgs = {
+  featureKey: Scalars['String']['input'];
+  reason: Scalars['String']['input'];
+};
+
+
+export type MutationRevokeRewardsSyncInstallationArgs = {
+  installationId: Scalars['ID']['input'];
 };
 
 
@@ -3414,10 +3546,31 @@ export type MutationSendSaleReceiptWhatsappArgs = {
 };
 
 
+export type MutationSendStoreWhatsappCampaignArgs = {
+  image?: InputMaybe<Scalars['Upload']['input']>;
+  message: Scalars['String']['input'];
+  name?: InputMaybe<Scalars['String']['input']>;
+  phones: Array<Scalars['String']['input']>;
+};
+
+
+export type MutationSendStoreWhatsappMessageArgs = {
+  image?: InputMaybe<Scalars['Upload']['input']>;
+  message: Scalars['String']['input'];
+  phone: Scalars['String']['input'];
+};
+
+
 export type MutationSetCatalogImageCoverArgs = {
   entityId: Scalars['ID']['input'];
   entityType: CatalogImageEntity;
   imageId: Scalars['ID']['input'];
+};
+
+
+export type MutationSetClientStatusArgs = {
+  clState: Scalars['Int']['input'];
+  cliId: Scalars['ID']['input'];
 };
 
 
@@ -4435,6 +4588,7 @@ export type Query = {
   getAllCatStore?: Maybe<Array<Maybe<CatStore>>>;
   getAllCatStoreRecommended?: Maybe<Array<Maybe<CatStore>>>;
   getAllCities?: Maybe<Array<Maybe<City>>>;
+  /** Listado paginado de clientes. status: active | inactive. sort: newest | oldest | name */
   getAllClients?: Maybe<ResponseClients>;
   getAllDepartments?: Maybe<Array<Maybe<Department>>>;
   getAllModules?: Maybe<Array<Maybe<Module>>>;
@@ -4477,7 +4631,7 @@ export type Query = {
   getManagedUnitsInStock?: Maybe<ResponseManagedUnitsInStock>;
   getMinPrice?: Maybe<Scalars['Float']['output']>;
   getOneCatStore?: Maybe<CatStore>;
-  /** Consulta todos los países */
+  /** Consulta un cliente por id en cualquier estado (activo o inactivo) */
   getOneClients?: Maybe<Clients>;
   getOneCountry?: Maybe<Country>;
   getOneDepartment?: Maybe<Department>;
@@ -4556,6 +4710,7 @@ export type Query = {
   /** Catálogo de vistas y acciones configurables en los roles. */
   permissionCatalog: PermissionCatalog;
   previewReceiptTicket: ReceiptTicketPreview;
+  previewRewardsProgram: RewardsProgramPreview;
   printerOverview: PrinterOverview;
   productFoods?: Maybe<Array<Maybe<ProductFood>>>;
   productFoodsAll?: Maybe<ProductFoodsResultAll>;
@@ -4569,14 +4724,21 @@ export type Query = {
   profitAndLoss: ProfitAndLoss;
   quoteSaleDelivery: DeliveryQuote;
   quoteSaleRefundCash: SaleRefundCashQuote;
+  /** Platform operators of the central authority only. */
+  rewardsCampaignOperations: RewardsCampaignOperations;
   rewardsChallengeProgress?: Maybe<RewardsChallengeProgress>;
   rewardsChallengeVersions: Array<RewardsChallengeVersion>;
   rewardsChallenges: Array<RewardsChallenge>;
   rewardsCoinBalance: Scalars['Int']['output'];
+  rewardsCoinGrants: Array<RewardsCoinGrant>;
   rewardsCoinHistory: Array<RewardsCoinEntry>;
+  rewardsFeatureAccess: RewardsFeatureAccessState;
   rewardsMerchantLevel: RewardsMerchantLevel;
+  rewardsProfile: RewardsProfile;
+  rewardsProgramDraft: RewardsProgramDraft;
   rewardsRedemptionCatalog: Array<RewardsCatalogItem>;
   rewardsRedemptions: Array<RewardsRedemption>;
+  rewardsSyncInstallations: Array<RewardsSyncInstallation>;
   rewardsWalletAccess: RewardsWalletAccess;
   rewardsXpBalance: Scalars['String']['output'];
   rewardsXpHistory: Array<RewardsXpEntry>;
@@ -4585,8 +4747,12 @@ export type Query = {
   simulateRewardsSalesRule: RewardsRuleSimulation;
   /** R7.01: productos cuyo stock no cuadra con la suma de su kardex (stock ≠ Σ delta). */
   stockReconciliation: Array<StockReconciliationRow>;
+  /** Solo el propietario: perfil fiscal vigente y sus versiones. null si la tienda no tiene perfil legal */
+  storeLegalProfile?: Maybe<StoreLegalProfileView>;
   storeTables?: Maybe<Array<Maybe<StoreTable>>>;
   storeTaxProfile?: Maybe<StoreTaxProfile>;
+  /** Contactos guardados y chats individuales del WhatsApp del comercio, marcando cuáles ya son clientes (requiere whatsapp:update y clients:create). No se almacenan. */
+  storeWhatsappContacts: WhatsappContactsResult;
   subModule?: Maybe<SubModule>;
   subModules?: Maybe<Array<Maybe<SubModule>>>;
   /** Every table of the store with its derived status and active tab (if any). */
@@ -4605,6 +4771,8 @@ export type Query = {
   typeFeatures?: Maybe<Array<Maybe<TypeFeature>>>;
   /** R4.01: productos sin categoría fiscal propia. */
   unclassifiedProducts: UnclassifiedProductsPage;
+  /** Destinatarios para enviar desde el WhatsApp del comercio: clientes (requiere clients:read) o contactos de la sesión. limit por defecto 200, máximo 1000. No se almacenan. */
+  whatsappRecipients: WhatsappRecipientsResult;
   /** Sesiones de WhatsApp que el usuario puede usar en el comercio activo. */
   whatsappSenders: Array<WhatsappSender>;
   /** Estado (y QR, si corresponde) de una sesión. */
@@ -4872,7 +5040,10 @@ export type QueryGetAllClientsArgs = {
   min?: InputMaybe<Scalars['Int']['input']>;
   page?: InputMaybe<Scalars['Int']['input']>;
   search?: InputMaybe<Scalars['String']['input']>;
+  sort?: InputMaybe<Scalars['String']['input']>;
+  status?: InputMaybe<Scalars['String']['input']>;
   toDate?: InputMaybe<Scalars['DateTime']['input']>;
+  withCounts?: InputMaybe<Scalars['Boolean']['input']>;
 };
 
 
@@ -5305,6 +5476,11 @@ export type QueryPreviewReceiptTicketArgs = {
 };
 
 
+export type QueryPreviewRewardsProgramArgs = {
+  definitionJson: Scalars['String']['input'];
+};
+
+
 export type QueryProductFoodsAllArgs = {
   cId?: InputMaybe<Scalars['ID']['input']>;
   categories?: InputMaybe<Array<InputMaybe<Scalars['ID']['input']>>>;
@@ -5429,6 +5605,13 @@ export type QueryTrialBalanceArgs = {
 export type QueryUnclassifiedProductsArgs = {
   max?: InputMaybe<Scalars['Int']['input']>;
   page?: InputMaybe<Scalars['Int']['input']>;
+};
+
+
+export type QueryWhatsappRecipientsArgs = {
+  limit?: InputMaybe<Scalars['Int']['input']>;
+  search?: InputMaybe<Scalars['String']['input']>;
+  source: WhatsappRecipientSource;
 };
 
 
@@ -6036,6 +6219,7 @@ export type ResponseClient = {
 /** Respuesta de la petición de los clientes */
 export type ResponseClients = {
   __typename?: 'ResponseClients';
+  counts?: Maybe<ClientStatusCounts>;
   data?: Maybe<Array<Maybe<Clients>>>;
   errors?: Maybe<Array<Maybe<Errors>>>;
   message?: Maybe<Scalars['String']['output']>;
@@ -6171,12 +6355,136 @@ export type ReverseCashMovementInput = {
   sessionId: Scalars['ID']['input'];
 };
 
+export type RewardsAchievement = {
+  __typename?: 'RewardsAchievement';
+  /** Earned medal whose facts still hold; false = kept as history after a refund; null when not earned. */
+  backed?: Maybe<Scalars['Boolean']['output']>;
+  category: Scalars['String']['output'];
+  code: Scalars['String']['output'];
+  color: Scalars['String']['output'];
+  confirmation?: Maybe<Scalars['String']['output']>;
+  description: Scalars['String']['output'];
+  draftReason?: Maybe<Scalars['String']['output']>;
+  earnedAt?: Maybe<Scalars['String']['output']>;
+  frequency: Scalars['String']['output'];
+  icon: Scalars['String']['output'];
+  metric?: Maybe<Scalars['String']['output']>;
+  name: Scalars['String']['output'];
+  progress?: Maybe<Scalars['String']['output']>;
+  rarity: Scalars['String']['output'];
+  /** Feature that must be usable before this medal can be worked on (e.g. whatsapp.access). */
+  requiresFeature?: Maybe<Scalars['String']['output']>;
+  shape: Scalars['String']['output'];
+  state: RewardsAchievementState;
+  target?: Maybe<Scalars['String']['output']>;
+  unit?: Maybe<Scalars['String']['output']>;
+  unlocks: Array<Scalars['String']['output']>;
+  validation: Scalars['String']['output'];
+  xp: Scalars['Int']['output'];
+};
+
+export enum RewardsAchievementState {
+  Available = 'AVAILABLE',
+  Draft = 'DRAFT',
+  Earned = 'EARNED',
+  Expired = 'EXPIRED',
+  InProgress = 'IN_PROGRESS',
+  Locked = 'LOCKED',
+  PendingValidation = 'PENDING_VALIDATION',
+  Revoked = 'REVOKED'
+}
+
+export type RewardsBudget = {
+  __typename?: 'RewardsBudget';
+  capCoins: Scalars['Int']['output'];
+  closedAt?: Maybe<Scalars['String']['output']>;
+  createdAt: Scalars['String']['output'];
+  createdBy: Scalars['ID']['output'];
+  id: Scalars['ID']['output'];
+  name: Scalars['String']['output'];
+  period: RewardsBudgetPeriod;
+  periodKey: Scalars['String']['output'];
+  reservedCoins: Scalars['Int']['output'];
+  status: Scalars['String']['output'];
+  usedCoins: Scalars['Int']['output'];
+};
+
+export enum RewardsBudgetPeriod {
+  Monthly = 'MONTHLY',
+  Total = 'TOTAL'
+}
+
+export type RewardsCampaign = {
+  __typename?: 'RewardsCampaign';
+  activatedAt?: Maybe<Scalars['String']['output']>;
+  activatedBy?: Maybe<Scalars['ID']['output']>;
+  budgetId: Scalars['ID']['output'];
+  coins: Scalars['Int']['output'];
+  createdAt: Scalars['String']['output'];
+  createdBy: Scalars['ID']['output'];
+  endedAt?: Maybe<Scalars['String']['output']>;
+  endsAt?: Maybe<Scalars['String']['output']>;
+  id: Scalars['ID']['output'];
+  name: Scalars['String']['output'];
+  startsAt: Scalars['String']['output'];
+  status: RewardsCampaignStatus;
+  triggerKind: RewardsCampaignTrigger;
+  triggerRef: Scalars['String']['output'];
+};
+
+export type RewardsCampaignGrant = {
+  __typename?: 'RewardsCampaignGrant';
+  campaignId: Scalars['ID']['output'];
+  coins: Scalars['Int']['output'];
+  createdAt: Scalars['String']['output'];
+  factKey: Scalars['String']['output'];
+  outstandingCoins: Scalars['Int']['output'];
+  reason?: Maybe<Scalars['String']['output']>;
+  reversedAt?: Maybe<Scalars['String']['output']>;
+  reversedCoins: Scalars['Int']['output'];
+  status: Scalars['String']['output'];
+};
+
+export type RewardsCampaignInput = {
+  budgetId: Scalars['ID']['input'];
+  coins: Scalars['Int']['input'];
+  endsAt?: InputMaybe<Scalars['String']['input']>;
+  name: Scalars['String']['input'];
+  startsAt: Scalars['String']['input'];
+  triggerKind: RewardsCampaignTrigger;
+  triggerRef: Scalars['String']['input'];
+};
+
+export type RewardsCampaignOperations = {
+  __typename?: 'RewardsCampaignOperations';
+  budgets: Array<RewardsBudget>;
+  campaigns: Array<RewardsCampaign>;
+  deliveries: Array<RewardsDelivery>;
+  deliveryProvider?: Maybe<Scalars['String']['output']>;
+  grants: Array<RewardsCampaignGrant>;
+};
+
+export enum RewardsCampaignStatus {
+  Active = 'ACTIVE',
+  Draft = 'DRAFT',
+  Ended = 'ENDED',
+  Paused = 'PAUSED'
+}
+
+export enum RewardsCampaignTrigger {
+  AchievementEarned = 'ACHIEVEMENT_EARNED',
+  ChallengeMatched = 'CHALLENGE_MATCHED',
+  LevelReached = 'LEVEL_REACHED'
+}
+
 export type RewardsCatalogItem = {
   __typename?: 'RewardsCatalogItem';
   active: Scalars['Boolean']['output'];
   cost: Scalars['Int']['output'];
+  fulfillment: RewardsFulfillment;
   id: Scalars['ID']['output'];
   name: Scalars['String']['output'];
+  providerSku?: Maybe<Scalars['String']['output']>;
 };
 
 /** Tenant-scoped configuration; this is not a global campaign. */
@@ -6224,6 +6532,81 @@ export type RewardsCoinEntry = {
   type: Scalars['String']['output'];
 };
 
+export type RewardsCoinGrant = {
+  __typename?: 'RewardsCoinGrant';
+  amount: Scalars['Int']['output'];
+  approvedAt?: Maybe<Scalars['String']['output']>;
+  approvedBy?: Maybe<Scalars['ID']['output']>;
+  reason: Scalars['String']['output'];
+  requestedAt: Scalars['String']['output'];
+  requestedBy: Scalars['ID']['output'];
+  sourceId: Scalars['String']['output'];
+};
+
+export type RewardsDelivery = {
+  __typename?: 'RewardsDelivery';
+  attempts: Scalars['Int']['output'];
+  createdAt: Scalars['String']['output'];
+  deliveredAt?: Maybe<Scalars['String']['output']>;
+  lastError?: Maybe<Scalars['String']['output']>;
+  nextAttemptAt: Scalars['String']['output'];
+  provider: Scalars['String']['output'];
+  providerReference?: Maybe<Scalars['String']['output']>;
+  reconciledAt?: Maybe<Scalars['String']['output']>;
+  redemptionId: Scalars['ID']['output'];
+  sku: Scalars['String']['output'];
+  status: Scalars['String']['output'];
+};
+
+export type RewardsFeature = {
+  __typename?: 'RewardsFeature';
+  actionHref: Scalars['String']['output'];
+  actionLabel: Scalars['String']['output'];
+  confirmation?: Maybe<Scalars['String']['output']>;
+  description: Scalars['String']['output'];
+  duration: Scalars['String']['output'];
+  graceEndsAt?: Maybe<Scalars['String']['output']>;
+  grantedAt?: Maybe<Scalars['String']['output']>;
+  icon: Scalars['String']['output'];
+  key: Scalars['String']['output'];
+  lockedDescription: Scalars['String']['output'];
+  lockedTitle: Scalars['String']['output'];
+  name: Scalars['String']['output'];
+  revocation: Scalars['String']['output'];
+  source?: Maybe<Scalars['String']['output']>;
+  state: RewardsFeatureState;
+  unlockedBy: Scalars['String']['output'];
+  unlockedByName: Scalars['String']['output'];
+  /** When the benefit consolidated (no longer affected by refunds). */
+  vestedAt?: Maybe<Scalars['String']['output']>;
+};
+
+export type RewardsFeatureAccessState = {
+  __typename?: 'RewardsFeatureAccessState';
+  features: Array<RewardsFeature>;
+  notifications: Array<RewardsNotification>;
+  storeId: Scalars['ID']['output'];
+};
+
+export enum RewardsFeatureState {
+  Expired = 'EXPIRED',
+  /** Its backing was lost (e.g. a full refund); still usable until graceEndsAt. */
+  GracePeriod = 'GRACE_PERIOD',
+  Locked = 'LOCKED',
+  NotGated = 'NOT_GATED',
+  /** Unlocked and usable; consolidates with sustained sales. */
+  Provisional = 'PROVISIONAL',
+  /** Expansion operations paused until the next effective sale; data and team are kept. */
+  Restricted = 'RESTRICTED',
+  Revoked = 'REVOKED',
+  Unlocked = 'UNLOCKED'
+}
+
+export enum RewardsFulfillment {
+  External = 'EXTERNAL',
+  Manual = 'MANUAL'
+}
+
 export type RewardsLevel = {
   __typename?: 'RewardsLevel';
   color: Scalars['String']['output'];
@@ -6246,6 +6629,25 @@ export type RewardsLevelInput = {
   name: Scalars['String']['input'];
 };
 
+export enum RewardsLevelState {
+  Current = 'CURRENT',
+  Locked = 'LOCKED',
+  Reached = 'REACHED'
+}
+
+export type RewardsLevelTransition = {
+  __typename?: 'RewardsLevelTransition';
+  direction: Scalars['String']['output'];
+  fromLevel?: Maybe<Scalars['String']['output']>;
+  fromXp: Scalars['String']['output'];
+  occurredAt: Scalars['String']['output'];
+  programVersion: Scalars['Int']['output'];
+  reason: Scalars['String']['output'];
+  seq: Scalars['Int']['output'];
+  toLevel: Scalars['String']['output'];
+  toXp: Scalars['String']['output'];
+};
+
 export type RewardsMerchantLevel = {
   __typename?: 'RewardsMerchantLevel';
   current?: Maybe<RewardsLevel>;
@@ -6254,6 +6656,86 @@ export type RewardsMerchantLevel = {
   publishedAt?: Maybe<Scalars['String']['output']>;
   remainingXp?: Maybe<Scalars['String']['output']>;
   version: Scalars['Int']['output'];
+  xp: Scalars['String']['output'];
+};
+
+export type RewardsMetricOption = {
+  __typename?: 'RewardsMetricOption';
+  key: Scalars['String']['output'];
+  label: Scalars['String']['output'];
+  unit: Scalars['String']['output'];
+};
+
+export type RewardsNotification = {
+  __typename?: 'RewardsNotification';
+  createdAt: Scalars['String']['output'];
+  id: Scalars['ID']['output'];
+  kind: Scalars['String']['output'];
+  payload: Scalars['String']['output'];
+};
+
+export type RewardsProfile = {
+  __typename?: 'RewardsProfile';
+  achievements: Array<RewardsAchievement>;
+  confirmedAt?: Maybe<Scalars['String']['output']>;
+  /** Level projected by the central authority from synchronized facts (null when not linked or not yet confirmed). */
+  confirmedLevel?: Maybe<RewardsProgramLevel>;
+  confirmedXp?: Maybe<Scalars['String']['output']>;
+  features: Array<RewardsFeature>;
+  highest: RewardsProgramLevel;
+  /** All XP ever earned (medals are history; never reduced by refunds). */
+  historicalXp: Scalars['String']['output'];
+  history: Array<RewardsLevelTransition>;
+  level: RewardsProgramLevel;
+  levels: Array<RewardsProgramLevel>;
+  metricsAt?: Maybe<Scalars['String']['output']>;
+  missingRequirements: Array<Scalars['String']['output']>;
+  next?: Maybe<RewardsProgramLevel>;
+  notifications: Array<RewardsNotification>;
+  /** XP of medals whose facts no longer hold (e.g. refunded); counts again with the next effective sale. */
+  pausedXp: Scalars['String']['output'];
+  programName: Scalars['String']['output'];
+  programVersion: Scalars['Int']['output'];
+  progressBasisPoints: Scalars['Int']['output'];
+  remainingXp?: Maybe<Scalars['String']['output']>;
+  storeId: Scalars['ID']['output'];
+  streak: Scalars['Int']['output'];
+  sync: RewardsSyncState;
+  /** XP that supports the current level (medals without current backing excluded). */
+  xp: Scalars['String']['output'];
+};
+
+export type RewardsProgramDraft = {
+  __typename?: 'RewardsProgramDraft';
+  definitionJson: Scalars['String']['output'];
+  metricCatalog: Array<RewardsMetricOption>;
+  metrics: Array<Scalars['String']['output']>;
+  publishedAt: Scalars['String']['output'];
+  source: Scalars['String']['output'];
+  version: Scalars['Int']['output'];
+};
+
+export type RewardsProgramLevel = {
+  __typename?: 'RewardsProgramLevel';
+  code: Scalars['String']['output'];
+  color: Scalars['String']['output'];
+  description: Scalars['String']['output'];
+  icon: Scalars['String']['output'];
+  minXp: Scalars['String']['output'];
+  name: Scalars['String']['output'];
+  rarity: Scalars['String']['output'];
+  requires: Array<Scalars['String']['output']>;
+  requiresNames: Array<Scalars['String']['output']>;
+  state: RewardsLevelState;
+  unlocks: Array<Scalars['String']['output']>;
+};
+
+export type RewardsProgramPreview = {
+  __typename?: 'RewardsProgramPreview';
+  currentLevel: Scalars['String']['output'];
+  newAchievements: Array<Scalars['String']['output']>;
+  projectedLevel: Scalars['String']['output'];
+  removedAchievements: Array<Scalars['String']['output']>;
   xp: Scalars['String']['output'];
 };
 
@@ -6289,12 +6771,55 @@ export type RewardsRuleSimulation = {
   matched?: Maybe<Scalars['Boolean']['output']>;
 };
 
+/** The token is returned only once; the authority stores its SHA-256 hash. */
+export type RewardsSyncCredential = {
+  __typename?: 'RewardsSyncCredential';
+  installationId: Scalars['ID']['output'];
+  token: Scalars['String']['output'];
+};
+
+export type RewardsSyncInstallation = {
+  __typename?: 'RewardsSyncInstallation';
+  coverageFrom?: Maybe<Scalars['String']['output']>;
+  createdAt: Scalars['String']['output'];
+  createdBy: Scalars['String']['output'];
+  installationId: Scalars['ID']['output'];
+  label: Scalars['String']['output'];
+  lastSeenAt?: Maybe<Scalars['String']['output']>;
+  revokedAt?: Maybe<Scalars['String']['output']>;
+  status: RewardsSyncInstallationStatus;
+  watermark?: Maybe<Scalars['String']['output']>;
+};
+
+export enum RewardsSyncInstallationStatus {
+  Active = 'ACTIVE',
+  Revoked = 'REVOKED'
+}
+
+export type RewardsSyncState = {
+  __typename?: 'RewardsSyncState';
+  capturedThrough?: Maybe<Scalars['String']['output']>;
+  pending: Scalars['Int']['output'];
+  quarantined: Scalars['Int']['output'];
+  status: RewardsSyncStatus;
+};
+
+export enum RewardsSyncStatus {
+  Central = 'CENTRAL',
+  Error = 'ERROR',
+  NotLinked = 'NOT_LINKED',
+  Pending = 'PENDING',
+  Synced = 'SYNCED'
+}
+
 export type RewardsWalletAccess = {
   __typename?: 'RewardsWalletAccess';
   actorId: Scalars['ID']['output'];
   available: Scalars['Boolean']['output'];
   canOperate: Scalars['Boolean']['output'];
   canRedeem: Scalars['Boolean']['output'];
+  /** Platform operator of the active store: may author XP challenges. Does not need the central authority. */
+  isPlatformOperator: Scalars['Boolean']['output'];
 };
 
 export type RewardsXpEntry = {
@@ -6690,7 +7215,7 @@ export type SalePaymentEvidence = {
  * moneda mínima cuando el total no es representable. La venta no cambia; la
  * diferencia queda registrada como redondeo de efectivo (cuenta 5395).
  * authorizationReference: referencia de autorización del datáfono o de la transferencia;
- * obligatoria en medios CARD y BANK_TRANSFER (PAYMENT_REFERENCE_REQUIRED).
+ * opcional en todos los medios (vacía se guarda null).
  */
 export type SalePaymentInput = {
   amountApplied: Scalars['String']['input'];
@@ -6887,6 +7412,10 @@ export type SaleRefundView = {
   cashSessionId?: Maybe<Scalars['ID']['output']>;
   confirmedAt?: Maybe<Scalars['String']['output']>;
   confirmedBy?: Maybe<Scalars['ID']['output']>;
+  /** Empleado de quien confirmó en este comercio; null si es el dueño o no tiene ficha. */
+  confirmedByEmployeeId?: Maybe<Scalars['ID']['output']>;
+  /** Nombre de quien confirmó el abono o entregó el efectivo. */
+  confirmedByName?: Maybe<Scalars['String']['output']>;
   externalReference?: Maybe<Scalars['String']['output']>;
   id: Scalars['ID']['output'];
   items: Array<SaleRefundItemView>;
@@ -6895,6 +7424,10 @@ export type SaleRefundView = {
   reason: Scalars['String']['output'];
   requestedAt: Scalars['String']['output'];
   requestedBy: Scalars['ID']['output'];
+  /** Empleado de quien solicitó en este comercio (para abrir su ficha); null si es el dueño o no tiene ficha. */
+  requestedByEmployeeId?: Maybe<Scalars['ID']['output']>;
+  /** Nombre de quien solicitó (solo el nombre; null si no está registrado). */
+  requestedByName?: Maybe<Scalars['String']['output']>;
   saleId: Scalars['ID']['output'];
   saleReference: Scalars['String']['output'];
   scope: SaleRefundScope;
@@ -7196,6 +7729,25 @@ export type StoreLegalProfileUpdateResponse = {
   version?: Maybe<StoreTaxProfileVersion>;
 };
 
+/** Perfil fiscal de la tienda para su propietario */
+export type StoreLegalProfileView = {
+  __typename?: 'StoreLegalProfileView';
+  businessName: Scalars['String']['output'];
+  documentType: Scalars['String']['output'];
+  /** Responsable de INC declarado; null = sin declarar */
+  incResponsible?: Maybe<Scalars['Boolean']['output']>;
+  isFranchise: Scalars['Boolean']['output'];
+  /** NATURAL | JURIDICA */
+  personType: Scalars['String']['output'];
+  /** Régimen vigente: RESPONSABLE_IVA | NO_RESPONSABLE_IVA | REGIMEN_SIMPLE */
+  taxRegime: Scalars['String']['output'];
+  tradeName?: Maybe<Scalars['String']['output']>;
+  /** Responsable de IVA declarado; null = sin declarar (se deriva del régimen) */
+  vatResponsible?: Maybe<Scalars['Boolean']['output']>;
+  /** Versiones más recientes primero */
+  versions: Array<StoreTaxProfileVersion>;
+};
+
 /** Operational board status; independent from the financial idStatus. */
 export type StoreOrders = {
   __typename?: 'StoreOrders';
@@ -7314,21 +7866,27 @@ export type StoreTaxProfile = {
   regime?: Maybe<Scalars['String']['output']>;
   regimeSource?: Maybe<Scalars['String']['output']>;
   taxEnabled: Scalars['Boolean']['output'];
+  vatResponsible?: Maybe<Scalars['Boolean']['output']>;
 };
 
 /** Versión del perfil fiscal: rige desde effectiveFrom hasta la siguiente */
 export type StoreTaxProfileVersion = {
   __typename?: 'StoreTaxProfileVersion';
   actorId: Scalars['String']['output'];
+  createdAt?: Maybe<Scalars['String']['output']>;
   effectiveFrom: Scalars['String']['output'];
   /** D-11: responsable de INC; null = sin declarar */
   incResponsible?: Maybe<Scalars['Boolean']['output']>;
   isFranchise: Scalars['Boolean']['output'];
   previousTaxRegime?: Maybe<Scalars['String']['output']>;
   reason: Scalars['String']['output'];
+  /** CURRENT (rige ahora) | SCHEDULED (programada) | PAST (rigió) | REPLACED (cancelada o reemplazada sin regir). Solo en storeLegalProfile */
+  status?: Maybe<Scalars['String']['output']>;
   stpvId: Scalars['ID']['output'];
   taxRegime: Scalars['String']['output'];
   tradeName?: Maybe<Scalars['String']['output']>;
+  /** C1: responsable de IVA; null = sin declarar */
+  vatResponsible?: Maybe<Scalars['Boolean']['output']>;
 };
 
 export type SubModule = {
@@ -7886,11 +8444,105 @@ export type WeeklyStockChange = {
   weekStart?: Maybe<Scalars['String']['output']>;
 };
 
+/** Resultado de crear una campaña (se envía en segundo plano). code: SENDER_NOT_AVAILABLE | INVALID_INPUT | CAMPAIGN_RUNNING | SESSION_NOT_READY | SERVICE_UNAVAILABLE | UNCONFIRMED | RATE_LIMITED (límite por hora del comercio) | UNKNOWN. */
+export type WhatsappCampaignResult = {
+  __typename?: 'WhatsappCampaignResult';
+  campaignId?: Maybe<Scalars['Int']['output']>;
+  code?: Maybe<Scalars['String']['output']>;
+  message: Scalars['String']['output'];
+  queued: Scalars['Int']['output'];
+  success: Scalars['Boolean']['output'];
+  totalContacts: Scalars['Int']['output'];
+};
+
+/** Persona del WhatsApp del comercio que puede importarse como cliente. */
+export type WhatsappContact = {
+  __typename?: 'WhatsappContact';
+  alreadyClient: Scalars['Boolean']['output'];
+  /** Número como quedaría en clientes (celulares de Colombia sin 57; otros con +). */
+  displayPhone: Scalars['String']['output'];
+  /** Nombre guardado en la agenda del teléfono. */
+  name?: Maybe<Scalars['String']['output']>;
+  /** Dígitos con indicativo, como lo identifica WhatsApp. */
+  phone: Scalars['String']['output'];
+  /** Nombre que la persona puso en su perfil de WhatsApp. */
+  pushname?: Maybe<Scalars['String']['output']>;
+  /** Guardado en la agenda (false: solo hay un chat). */
+  saved: Scalars['Boolean']['output'];
+};
+
+/** Resultado de importar contactos. code: INVALID_INPUT | SENDER_NOT_AVAILABLE | SESSION_NOT_READY | SERVICE_UNAVAILABLE | SAVE_FAILED (no se creó ninguno) | UNKNOWN. */
+export type WhatsappContactImportResult = {
+  __typename?: 'WhatsappContactImportResult';
+  code?: Maybe<Scalars['String']['output']>;
+  created: Scalars['Int']['output'];
+  /** No son números válidos o no están entre los contactos de la sesión. */
+  invalid: Scalars['Int']['output'];
+  message: Scalars['String']['output'];
+  /** Ya eran clientes del comercio: no se modificaron. */
+  skipped: Scalars['Int']['output'];
+  success: Scalars['Boolean']['output'];
+};
+
+/** code: SENDER_NOT_AVAILABLE | SESSION_NOT_READY | SERVICE_UNAVAILABLE | UNKNOWN. */
+export type WhatsappContactsResult = {
+  __typename?: 'WhatsappContactsResult';
+  code?: Maybe<Scalars['String']['output']>;
+  contacts: Array<WhatsappContact>;
+  message: Scalars['String']['output'];
+  success: Scalars['Boolean']['output'];
+};
+
+export type WhatsappRecipient = {
+  __typename?: 'WhatsappRecipient';
+  /** Número como se lee (celulares de Colombia sin 57). */
+  displayPhone: Scalars['String']['output'];
+  id: Scalars['ID']['output'];
+  name?: Maybe<Scalars['String']['output']>;
+  /** Número para enviar (+57…); null si el servicio no puede entregarle (solo celulares de Colombia). */
+  phone?: Maybe<Scalars['String']['output']>;
+  /** Solo contactos de WhatsApp: guardado en la agenda (false: solo un chat). */
+  saved?: Maybe<Scalars['Boolean']['output']>;
+  sendable: Scalars['Boolean']['output'];
+};
+
+export enum WhatsappRecipientSource {
+  /** Clientes del comercio con número. */
+  Clients = 'CLIENTS',
+  /** Contactos guardados y chats individuales del WhatsApp del comercio. */
+  Whatsapp = 'WHATSAPP'
+}
+
+/** code: SENDER_NOT_AVAILABLE | SESSION_NOT_READY | SERVICE_UNAVAILABLE | UNKNOWN (solo origen WHATSAPP). */
+export type WhatsappRecipientsResult = {
+  __typename?: 'WhatsappRecipientsResult';
+  code?: Maybe<Scalars['String']['output']>;
+  message: Scalars['String']['output'];
+  recipients: Array<WhatsappRecipient>;
+  success: Scalars['Boolean']['output'];
+  /** Hay más coincidencias que el límite: afina la búsqueda. */
+  truncated: Scalars['Boolean']['output'];
+};
+
+/** Resultado de un envío manual. code: SENDER_NOT_AVAILABLE | INVALID_INPUT | INVALID_PHONE | NUMBER_NOT_ON_WHATSAPP | SESSION_NOT_READY | SERVICE_UNAVAILABLE | UNCONFIRMED (no reenviar sin verificar) | RATE_LIMITED (límite por hora del comercio) | UNKNOWN. */
+export type WhatsappSendResult = {
+  __typename?: 'WhatsappSendResult';
+  code?: Maybe<Scalars['String']['output']>;
+  message: Scalars['String']['output'];
+  success: Scalars['Boolean']['output'];
+};
+
 /** Remitente de WhatsApp disponible para el usuario en el comercio activo. */
 export type WhatsappSender = {
   __typename?: 'WhatsappSender';
   canManage: Scalars['Boolean']['output'];
+  /** Causa del último fallo: LOGGED_OUT | AUTH_FAILURE | QR_TIMEOUT | LAUNCH_TIMEOUT | SYNC_TIMEOUT | PROFILE_LOCKED | BLOCKED | CONFLICT | BROWSER_CLOSED | TRANSIENT | PROFILE_MISSING (null si no hay). */
+  failureKind?: Maybe<Scalars['String']['output']>;
+  /** ok | degraded (navegador abierto pero WhatsApp sin conexión, p. ej. sin internet). */
+  health?: Maybe<Scalars['String']['output']>;
   id: Scalars['ID']['output'];
+  /** Mensajes recibidos por la sesión desde que arrancó el servicio (null con versiones anteriores). */
+  incomingMessages?: Maybe<Scalars['Int']['output']>;
   label: Scalars['String']['output'];
   lastStatusAt?: Maybe<Scalars['DateTime']['output']>;
   /** Credenciales guardadas en este equipo (no requiere escanear de nuevo). */
@@ -7899,6 +8551,8 @@ export type WhatsappSender = {
   nextRetryAt?: Maybe<Scalars['String']['output']>;
   /** Aviso del resultado de la última operación. */
   notice?: Maybe<Scalars['String']['output']>;
+  /** Mensajes enviados por la sesión desde que arrancó el servicio (null con versiones anteriores). */
+  outgoingMessages?: Maybe<Scalars['Int']['output']>;
   /** stopped | queued | starting | qr_required | authenticated | ready | reconnecting | reauth_required | error (null con versiones anteriores del servicio). */
   phase?: Maybe<Scalars['String']['output']>;
   phone?: Maybe<Scalars['String']['output']>;
@@ -8119,6 +8773,8 @@ export type ResolversTypes = {
   CategoryProductImage: ResolverTypeWrapper<CategoryProductImage>;
   CategoryProductsPaginatedResult: ResolverTypeWrapper<CategoryProductsPaginatedResult>;
   City: ResolverTypeWrapper<City>;
+  ClientMutationResponse: ResolverTypeWrapper<ClientMutationResponse>;
+  ClientStatusCounts: ResolverTypeWrapper<ClientStatusCounts>;
   Clients: ResolverTypeWrapper<Clients>;
   ConfigurationBulkItemInput: ConfigurationBulkItemInput;
   ConfigurationBulkMutationResponse: ResolverTypeWrapper<ConfigurationBulkMutationResponse>;
@@ -8422,19 +9078,48 @@ export type ResolversTypes = {
   ResponseShoppingCart: ResolverTypeWrapper<ResponseShoppingCart>;
   ResponseUploadLogo: ResolverTypeWrapper<ResponseUploadLogo>;
   ReverseCashMovementInput: ReverseCashMovementInput;
+  RewardsAchievement: ResolverTypeWrapper<RewardsAchievement>;
+  RewardsAchievementState: RewardsAchievementState;
+  RewardsBudget: ResolverTypeWrapper<RewardsBudget>;
+  RewardsBudgetPeriod: RewardsBudgetPeriod;
+  RewardsCampaign: ResolverTypeWrapper<RewardsCampaign>;
+  RewardsCampaignGrant: ResolverTypeWrapper<RewardsCampaignGrant>;
+  RewardsCampaignInput: RewardsCampaignInput;
+  RewardsCampaignOperations: ResolverTypeWrapper<RewardsCampaignOperations>;
+  RewardsCampaignStatus: RewardsCampaignStatus;
+  RewardsCampaignTrigger: RewardsCampaignTrigger;
   RewardsCatalogItem: ResolverTypeWrapper<RewardsCatalogItem>;
   RewardsChallenge: ResolverTypeWrapper<RewardsChallenge>;
   RewardsChallengeProgress: ResolverTypeWrapper<RewardsChallengeProgress>;
   RewardsChallengeVersion: ResolverTypeWrapper<RewardsChallengeVersion>;
   RewardsCoinEntry: ResolverTypeWrapper<RewardsCoinEntry>;
+  RewardsCoinGrant: ResolverTypeWrapper<RewardsCoinGrant>;
+  RewardsDelivery: ResolverTypeWrapper<RewardsDelivery>;
+  RewardsFeature: ResolverTypeWrapper<RewardsFeature>;
+  RewardsFeatureAccessState: ResolverTypeWrapper<RewardsFeatureAccessState>;
+  RewardsFeatureState: RewardsFeatureState;
+  RewardsFulfillment: RewardsFulfillment;
   RewardsLevel: ResolverTypeWrapper<RewardsLevel>;
   RewardsLevelIcon: RewardsLevelIcon;
   RewardsLevelInput: RewardsLevelInput;
+  RewardsLevelState: RewardsLevelState;
+  RewardsLevelTransition: ResolverTypeWrapper<RewardsLevelTransition>;
   RewardsMerchantLevel: ResolverTypeWrapper<RewardsMerchantLevel>;
+  RewardsMetricOption: ResolverTypeWrapper<RewardsMetricOption>;
+  RewardsNotification: ResolverTypeWrapper<RewardsNotification>;
+  RewardsProfile: ResolverTypeWrapper<RewardsProfile>;
+  RewardsProgramDraft: ResolverTypeWrapper<RewardsProgramDraft>;
+  RewardsProgramLevel: ResolverTypeWrapper<RewardsProgramLevel>;
+  RewardsProgramPreview: ResolverTypeWrapper<RewardsProgramPreview>;
   RewardsRedemption: ResolverTypeWrapper<RewardsRedemption>;
   RewardsRedemptionOutcome: RewardsRedemptionOutcome;
   RewardsRedemptionStatus: RewardsRedemptionStatus;
   RewardsRuleSimulation: ResolverTypeWrapper<RewardsRuleSimulation>;
+  RewardsSyncCredential: ResolverTypeWrapper<RewardsSyncCredential>;
+  RewardsSyncInstallation: ResolverTypeWrapper<RewardsSyncInstallation>;
+  RewardsSyncInstallationStatus: RewardsSyncInstallationStatus;
+  RewardsSyncState: ResolverTypeWrapper<RewardsSyncState>;
+  RewardsSyncStatus: RewardsSyncStatus;
   RewardsWalletAccess: ResolverTypeWrapper<RewardsWalletAccess>;
   RewardsXpEntry: ResolverTypeWrapper<RewardsXpEntry>;
   Road: ResolverTypeWrapper<Road>;
@@ -8505,6 +9190,7 @@ export type ResolversTypes = {
   Store: ResolverTypeWrapper<Store>;
   StoreInfoInput: StoreInfoInput;
   StoreLegalProfileUpdateResponse: ResolverTypeWrapper<StoreLegalProfileUpdateResponse>;
+  StoreLegalProfileView: ResolverTypeWrapper<StoreLegalProfileView>;
   StoreOrders: ResolverTypeWrapper<StoreOrders>;
   StoreSchedule: ResolverTypeWrapper<StoreSchedule>;
   StoreTable: ResolverTypeWrapper<StoreTable>;
@@ -8567,6 +9253,14 @@ export type ResolversTypes = {
   VerifyCancellationProviderSettlementInput: VerifyCancellationProviderSettlementInput;
   VoidTableSessionItemInput: VoidTableSessionItemInput;
   WeeklyStockChange: ResolverTypeWrapper<WeeklyStockChange>;
+  WhatsappCampaignResult: ResolverTypeWrapper<WhatsappCampaignResult>;
+  WhatsappContact: ResolverTypeWrapper<WhatsappContact>;
+  WhatsappContactImportResult: ResolverTypeWrapper<WhatsappContactImportResult>;
+  WhatsappContactsResult: ResolverTypeWrapper<WhatsappContactsResult>;
+  WhatsappRecipient: ResolverTypeWrapper<WhatsappRecipient>;
+  WhatsappRecipientSource: WhatsappRecipientSource;
+  WhatsappRecipientsResult: ResolverTypeWrapper<WhatsappRecipientsResult>;
+  WhatsappSendResult: ResolverTypeWrapper<WhatsappSendResult>;
   WhatsappSender: ResolverTypeWrapper<WhatsappSender>;
   WhatsappSessionScope: WhatsappSessionScope;
   WithdrawPendingSaleCancellationInput: WithdrawPendingSaleCancellationInput;
@@ -8619,6 +9313,8 @@ export type ResolversParentTypes = {
   CategoryProductImage: CategoryProductImage;
   CategoryProductsPaginatedResult: CategoryProductsPaginatedResult;
   City: City;
+  ClientMutationResponse: ClientMutationResponse;
+  ClientStatusCounts: ClientStatusCounts;
   Clients: Clients;
   ConfigurationBulkItemInput: ConfigurationBulkItemInput;
   ConfigurationBulkMutationResponse: ConfigurationBulkMutationResponse;
@@ -8899,16 +9595,36 @@ export type ResolversParentTypes = {
   ResponseShoppingCart: ResponseShoppingCart;
   ResponseUploadLogo: ResponseUploadLogo;
   ReverseCashMovementInput: ReverseCashMovementInput;
+  RewardsAchievement: RewardsAchievement;
+  RewardsBudget: RewardsBudget;
+  RewardsCampaign: RewardsCampaign;
+  RewardsCampaignGrant: RewardsCampaignGrant;
+  RewardsCampaignInput: RewardsCampaignInput;
+  RewardsCampaignOperations: RewardsCampaignOperations;
   RewardsCatalogItem: RewardsCatalogItem;
   RewardsChallenge: RewardsChallenge;
   RewardsChallengeProgress: RewardsChallengeProgress;
   RewardsChallengeVersion: RewardsChallengeVersion;
   RewardsCoinEntry: RewardsCoinEntry;
+  RewardsCoinGrant: RewardsCoinGrant;
+  RewardsDelivery: RewardsDelivery;
+  RewardsFeature: RewardsFeature;
+  RewardsFeatureAccessState: RewardsFeatureAccessState;
   RewardsLevel: RewardsLevel;
   RewardsLevelInput: RewardsLevelInput;
+  RewardsLevelTransition: RewardsLevelTransition;
   RewardsMerchantLevel: RewardsMerchantLevel;
+  RewardsMetricOption: RewardsMetricOption;
+  RewardsNotification: RewardsNotification;
+  RewardsProfile: RewardsProfile;
+  RewardsProgramDraft: RewardsProgramDraft;
+  RewardsProgramLevel: RewardsProgramLevel;
+  RewardsProgramPreview: RewardsProgramPreview;
   RewardsRedemption: RewardsRedemption;
   RewardsRuleSimulation: RewardsRuleSimulation;
+  RewardsSyncCredential: RewardsSyncCredential;
+  RewardsSyncInstallation: RewardsSyncInstallation;
+  RewardsSyncState: RewardsSyncState;
   RewardsWalletAccess: RewardsWalletAccess;
   RewardsXpEntry: RewardsXpEntry;
   Road: Road;
@@ -8965,6 +9681,7 @@ export type ResolversParentTypes = {
   Store: Store;
   StoreInfoInput: StoreInfoInput;
   StoreLegalProfileUpdateResponse: StoreLegalProfileUpdateResponse;
+  StoreLegalProfileView: StoreLegalProfileView;
   StoreOrders: StoreOrders;
   StoreSchedule: StoreSchedule;
   StoreTable: StoreTable;
@@ -9025,6 +9742,13 @@ export type ResolversParentTypes = {
   VerifyCancellationProviderSettlementInput: VerifyCancellationProviderSettlementInput;
   VoidTableSessionItemInput: VoidTableSessionItemInput;
   WeeklyStockChange: WeeklyStockChange;
+  WhatsappCampaignResult: WhatsappCampaignResult;
+  WhatsappContact: WhatsappContact;
+  WhatsappContactImportResult: WhatsappContactImportResult;
+  WhatsappContactsResult: WhatsappContactsResult;
+  WhatsappRecipient: WhatsappRecipient;
+  WhatsappRecipientsResult: WhatsappRecipientsResult;
+  WhatsappSendResult: WhatsappSendResult;
   WhatsappSender: WhatsappSender;
   WithdrawPendingSaleCancellationInput: WithdrawPendingSaleCancellationInput;
   catProducts: CatProducts;
@@ -9161,6 +9885,7 @@ export type CashManagementContextResolvers<ContextType = any, ParentType extends
   canOpen?: Resolver<ResolversTypes['Boolean'], ParentType, ContextType>;
   canRead?: Resolver<ResolversTypes['Boolean'], ParentType, ContextType>;
   enabled?: Resolver<ResolversTypes['Boolean'], ParentType, ContextType>;
+  isSuperAdmin?: Resolver<ResolversTypes['Boolean'], ParentType, ContextType>;
   storeId?: Resolver<ResolversTypes['ID'], ParentType, ContextType>;
 };
 
@@ -9355,6 +10080,18 @@ export type CityResolvers<ContextType = any, ParentType extends ResolversParentT
   cState?: Resolver<Maybe<ResolversTypes['Int']>, ParentType, ContextType>;
   ctId?: Resolver<ResolversTypes['ID'], ParentType, ContextType>;
   dId?: Resolver<Maybe<ResolversTypes['ID']>, ParentType, ContextType>;
+};
+
+export type ClientMutationResponseResolvers<ContextType = any, ParentType extends ResolversParentTypes['ClientMutationResponse'] = ResolversParentTypes['ClientMutationResponse']> = {
+  code?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  data?: Resolver<Maybe<ResolversTypes['Clients']>, ParentType, ContextType>;
+  message?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  success?: Resolver<Maybe<ResolversTypes['Boolean']>, ParentType, ContextType>;
+};
+
+export type ClientStatusCountsResolvers<ContextType = any, ParentType extends ResolversParentTypes['ClientStatusCounts'] = ResolversParentTypes['ClientStatusCounts']> = {
+  active?: Resolver<Maybe<ResolversTypes['Int']>, ParentType, ContextType>;
+  inactive?: Resolver<Maybe<ResolversTypes['Int']>, ParentType, ContextType>;
 };
 
 export type ClientsResolvers<ContextType = any, ParentType extends ResolversParentTypes['Clients'] = ResolversParentTypes['Clients']> = {
@@ -10205,10 +10942,13 @@ export type MutationResolvers<ContextType = any, ParentType extends ResolversPar
   EditTags?: Resolver<Maybe<ResolversTypes['TagsProduct']>, ParentType, ContextType, Partial<MutationEditTagsArgs>>;
   acceptEmployeeInvitation?: Resolver<ResolversTypes['AcceptInvitationResponse'], ParentType, ContextType, RequireFields<MutationAcceptEmployeeInvitationArgs, 'token'>>;
   acceptMyInvitation?: Resolver<ResolversTypes['AcceptInvitationResponse'], ParentType, ContextType, RequireFields<MutationAcceptMyInvitationArgs, 'eId' | 'idStore'>>;
+  acknowledgeRewardsNotification?: Resolver<ResolversTypes['Boolean'], ParentType, ContextType, RequireFields<MutationAcknowledgeRewardsNotificationArgs, 'id'>>;
+  activateRewardsCampaign?: Resolver<ResolversTypes['RewardsCampaign'], ParentType, ContextType, RequireFields<MutationActivateRewardsCampaignArgs, 'id'>>;
   addCatalogImages?: Resolver<ResolversTypes['CatalogImagesResponse'], ParentType, ContextType, RequireFields<MutationAddCatalogImagesArgs, 'entityId' | 'entityType' | 'images'>>;
   addTableSessionItems?: Resolver<ResolversTypes['TableSessionResult'], ParentType, ContextType, RequireFields<MutationAddTableSessionItemsArgs, 'input'>>;
   adjustInventoryStock?: Resolver<ResolversTypes['AdjustInventoryStockResult'], ParentType, ContextType, RequireFields<MutationAdjustInventoryStockArgs, 'input'>>;
   approveCashClose?: Resolver<ResolversTypes['CashSessionView'], ParentType, ContextType, RequireFields<MutationApproveCashCloseArgs, 'input'>>;
+  approveRewardsCoinGrant?: Resolver<ResolversTypes['RewardsCoinGrant'], ParentType, ContextType, RequireFields<MutationApproveRewardsCoinGrantArgs, 'sourceId'>>;
   archiveCategoryProduct?: Resolver<ResolversTypes['ResponseCategoryProduct'], ParentType, ContextType, RequireFields<MutationArchiveCategoryProductArgs, 'carProId'>>;
   assignPrinterRole?: Resolver<ResolversTypes['PrinterOverview'], ParentType, ContextType, RequireFields<MutationAssignPrinterRoleArgs, 'role'>>;
   assignTableSession?: Resolver<ResolversTypes['TableSessionResult'], ParentType, ContextType, RequireFields<MutationAssignTableSessionArgs, 'input'>>;
@@ -10219,6 +10959,7 @@ export type MutationResolvers<ContextType = any, ParentType extends ResolversPar
   cancelTableSession?: Resolver<ResolversTypes['TableSessionResult'], ParentType, ContextType, RequireFields<MutationCancelTableSessionArgs, 'input'>>;
   cancelUnpaidSaleOrder?: Resolver<ResolversTypes['SaleCancellationView'], ParentType, ContextType, RequireFields<MutationCancelUnpaidSaleOrderArgs, 'input'>>;
   claimPendingSale?: Resolver<ResolversTypes['PendingSaleResult'], ParentType, ContextType, RequireFields<MutationClaimPendingSaleArgs, 'id'>>;
+  closeRewardsBudget?: Resolver<ResolversTypes['Boolean'], ParentType, ContextType, RequireFields<MutationCloseRewardsBudgetArgs, 'id'>>;
   confirmExternalSaleCancellation?: Resolver<ResolversTypes['SaleCancellationView'], ParentType, ContextType, RequireFields<MutationConfirmExternalSaleCancellationArgs, 'input'>>;
   confirmExternalSaleRefund?: Resolver<ResolversTypes['SaleRefundView'], ParentType, ContextType, RequireFields<MutationConfirmExternalSaleRefundArgs, 'input'>>;
   createArea?: Resolver<Maybe<ResolversTypes['Area']>, ParentType, ContextType, RequireFields<MutationCreateAreaArgs, 'input'>>;
@@ -10236,8 +10977,11 @@ export type MutationResolvers<ContextType = any, ParentType extends ResolversPar
   createOrder?: Resolver<Maybe<ResolversTypes['OrderPapu']>, ParentType, ContextType, RequireFields<MutationCreateOrderArgs, 'id' | 'idStore' | 'pdpId' | 'totalProductsPrice' | 'unidProducts'>>;
   createOrderStatusType?: Resolver<ResolversTypes['ResponseOrderStatusType'], ParentType, ContextType, RequireFields<MutationCreateOrderStatusTypeArgs, 'data'>>;
   createPaymentMethod?: Resolver<ResolversTypes['PaymentMethod'], ParentType, ContextType, RequireFields<MutationCreatePaymentMethodArgs, 'input'>>;
+  createRewardsBudget?: Resolver<ResolversTypes['RewardsBudget'], ParentType, ContextType, RequireFields<MutationCreateRewardsBudgetArgs, 'capCoins' | 'idempotencyKey' | 'name' | 'period'>>;
+  createRewardsCampaign?: Resolver<ResolversTypes['RewardsCampaign'], ParentType, ContextType, RequireFields<MutationCreateRewardsCampaignArgs, 'idempotencyKey' | 'input'>>;
   createRewardsCatalogItem?: Resolver<ResolversTypes['RewardsCatalogItem'], ParentType, ContextType, RequireFields<MutationCreateRewardsCatalogItemArgs, 'cost' | 'idempotencyKey' | 'name'>>;
   createRewardsChallenge?: Resolver<ResolversTypes['RewardsChallenge'], ParentType, ContextType, RequireFields<MutationCreateRewardsChallengeArgs, 'idempotencyKey' | 'name' | 'ruleJson'>>;
+  createRewardsExternalCatalogItem?: Resolver<ResolversTypes['RewardsCatalogItem'], ParentType, ContextType, RequireFields<MutationCreateRewardsExternalCatalogItemArgs, 'cost' | 'idempotencyKey' | 'name' | 'providerSku'>>;
   createRoleMutation?: Resolver<ResolversTypes['CreateRoleResponse'], ParentType, ContextType, RequireFields<MutationCreateRoleMutationArgs, 'input'>>;
   createSubModule?: Resolver<Maybe<ResolversTypes['Response']>, ParentType, ContextType, Partial<MutationCreateSubModuleArgs>>;
   createUser?: Resolver<Maybe<ResolversTypes['User']>, ParentType, ContextType, RequireFields<MutationCreateUserArgs, 'input'>>;
@@ -10245,7 +10989,7 @@ export type MutationResolvers<ContextType = any, ParentType extends ResolversPar
   deleteALogoStore?: Resolver<Maybe<ResolversTypes['ResponseUploadLogo']>, ParentType, ContextType, Partial<MutationDeleteALogoStoreArgs>>;
   deleteCatFinalOfProducts?: Resolver<Maybe<ResolversTypes['AuthPayload']>, ParentType, ContextType, Partial<MutationDeleteCatFinalOfProductsArgs>>;
   deleteCatOfProducts?: Resolver<Maybe<ResolversTypes['AuthPayload']>, ParentType, ContextType, RequireFields<MutationDeleteCatOfProductsArgs, 'idPc'>>;
-  deleteClient?: Resolver<Maybe<ResolversTypes['Response']>, ParentType, ContextType, RequireFields<MutationDeleteClientArgs, 'clState'>>;
+  deleteClient?: Resolver<Maybe<ResolversTypes['ClientMutationResponse']>, ParentType, ContextType, RequireFields<MutationDeleteClientArgs, 'clState'>>;
   deleteCountries?: Resolver<Maybe<ResolversTypes['Country']>, ParentType, ContextType, RequireFields<MutationDeleteCountriesArgs, 'input'>>;
   deleteDashboardComponent?: Resolver<ResolversTypes['ResponseDashboardComponent'], ParentType, ContextType, RequireFields<MutationDeleteDashboardComponentArgs, 'id'>>;
   deleteExtraProduct?: Resolver<Maybe<ResolversTypes['Response']>, ParentType, ContextType, Partial<MutationDeleteExtraProductArgs>>;
@@ -10272,11 +11016,12 @@ export type MutationResolvers<ContextType = any, ParentType extends ResolversPar
   editModule?: Resolver<Maybe<ResolversTypes['Module']>, ParentType, ContextType, Partial<MutationEditModuleArgs>>;
   editMunicipalities?: Resolver<Maybe<ResolversTypes['City']>, ParentType, ContextType, RequireFields<MutationEditMunicipalitiesArgs, 'input'>>;
   editOneCategoryProduct?: Resolver<Maybe<ResolversTypes['Response']>, ParentType, ContextType, RequireFields<MutationEditOneCategoryProductArgs, 'carProId' | 'pName'>>;
-  editOneClient?: Resolver<Maybe<ResolversTypes['Response']>, ParentType, ContextType, Partial<MutationEditOneClientArgs>>;
+  editOneClient?: Resolver<Maybe<ResolversTypes['ClientMutationResponse']>, ParentType, ContextType, Partial<MutationEditOneClientArgs>>;
   editProductFoods?: Resolver<Maybe<ResolversTypes['Response']>, ParentType, ContextType, Partial<MutationEditProductFoodsArgs>>;
+  endRewardsCampaign?: Resolver<ResolversTypes['RewardsCampaign'], ParentType, ContextType, RequireFields<MutationEndRewardsCampaignArgs, 'id'>>;
   finalizeCashClose?: Resolver<ResolversTypes['CashSessionView'], ParentType, ContextType, RequireFields<MutationFinalizeCashCloseArgs, 'input'>>;
   generateEmployeeAccess?: Resolver<ResolversTypes['GeneratedEmployeeAccess'], ParentType, ContextType, RequireFields<MutationGenerateEmployeeAccessArgs, 'eId'>>;
-  grantRewardsCoins?: Resolver<ResolversTypes['Int'], ParentType, ContextType, RequireFields<MutationGrantRewardsCoinsArgs, 'amount' | 'reason' | 'sourceId'>>;
+  importStoreWhatsappContacts?: Resolver<ResolversTypes['WhatsappContactImportResult'], ParentType, ContextType, RequireFields<MutationImportStoreWhatsappContactsArgs, 'phones'>>;
   inviteEmployee?: Resolver<ResolversTypes['InviteEmployeeResponse'], ParentType, ContextType, RequireFields<MutationInviteEmployeeArgs, 'input'>>;
   joinTables?: Resolver<ResolversTypes['TableSessionResult'], ParentType, ContextType, RequireFields<MutationJoinTablesArgs, 'input'>>;
   linkWhatsappSession?: Resolver<ResolversTypes['WhatsappSender'], ParentType, ContextType, RequireFields<MutationLinkWhatsappSessionArgs, 'scope'>>;
@@ -10287,6 +11032,7 @@ export type MutationResolvers<ContextType = any, ParentType extends ResolversPar
   newRegisterStore?: Resolver<Maybe<ResolversTypes['AuthPayload']>, ParentType, ContextType, Partial<MutationNewRegisterStoreArgs>>;
   openCashSession?: Resolver<ResolversTypes['CashSessionView'], ParentType, ContextType, RequireFields<MutationOpenCashSessionArgs, 'input'>>;
   openTableSession?: Resolver<ResolversTypes['TableSessionResult'], ParentType, ContextType, RequireFields<MutationOpenTableSessionArgs, 'input'>>;
+  pauseRewardsCampaign?: Resolver<ResolversTypes['RewardsCampaign'], ParentType, ContextType, RequireFields<MutationPauseRewardsCampaignArgs, 'id'>>;
   printReceiptSample?: Resolver<ResolversTypes['PrintReceiptSampleResponse'], ParentType, ContextType, RequireFields<MutationPrintReceiptSampleArgs, 'printer'>>;
   printSaleTicket?: Resolver<ResolversTypes['PrintSaleTicketResponse'], ParentType, ContextType, RequireFields<MutationPrintSaleTicketArgs, 'saleId'>>;
   printTableBill?: Resolver<ResolversTypes['PrintSaleTicketResponse'], ParentType, ContextType, RequireFields<MutationPrintTableBillArgs, 'sessionId'>>;
@@ -10294,6 +11040,7 @@ export type MutationResolvers<ContextType = any, ParentType extends ResolversPar
   printTestTicket?: Resolver<ResolversTypes['PrinterTestResult'], ParentType, ContextType, RequireFields<MutationPrintTestTicketArgs, 'name'>>;
   publishRewardsChallenge?: Resolver<ResolversTypes['RewardsChallengeVersion'], ParentType, ContextType, RequireFields<MutationPublishRewardsChallengeArgs, 'expectedRevision' | 'id' | 'idempotencyKey'>>;
   publishRewardsLevels?: Resolver<ResolversTypes['Int'], ParentType, ContextType, RequireFields<MutationPublishRewardsLevelsArgs, 'expectedVersion' | 'idempotencyKey' | 'levels'>>;
+  publishRewardsProgram?: Resolver<ResolversTypes['Int'], ParentType, ContextType, RequireFields<MutationPublishRewardsProgramArgs, 'definitionJson' | 'expectedVersion' | 'idempotencyKey'>>;
   reactivateEmployees?: Resolver<ResolversTypes['EmployeesAffected'], ParentType, ContextType, RequireFields<MutationReactivateEmployeesArgs, 'eIds'>>;
   reclassifyUnclassifiedCharges?: Resolver<ResolversTypes['JournalEntry'], ParentType, ContextType, RequireFields<MutationReclassifyUnclassifiedChargesArgs, 'input'>>;
   reconcileRewardsChallenge?: Resolver<ResolversTypes['RewardsChallengeProgress'], ParentType, ContextType, RequireFields<MutationReconcileRewardsChallengeArgs, 'id' | 'month'>>;
@@ -10305,6 +11052,7 @@ export type MutationResolvers<ContextType = any, ParentType extends ResolversPar
   redeemEmployeeAccess?: Resolver<ResolversTypes['RedeemEmployeeAccessResponse'], ParentType, ContextType, RequireFields<MutationRedeemEmployeeAccessArgs, 'input'>>;
   redeemRewardsCatalogItem?: Resolver<ResolversTypes['RewardsRedemption'], ParentType, ContextType, RequireFields<MutationRedeemRewardsCatalogItemArgs, 'idempotencyKey' | 'rewardId'>>;
   refreshPrinters?: Resolver<ResolversTypes['PrinterOverview'], ParentType, ContextType>;
+  refreshRewardsProgress?: Resolver<ResolversTypes['RewardsProfile'], ParentType, ContextType>;
   registerAvailableProduct?: Resolver<Maybe<ResolversTypes['ResponseAvailableProduct']>, ParentType, ContextType, Partial<MutationRegisterAvailableProductArgs>>;
   registerBanner?: Resolver<ResolversTypes['RegisterBannerResponse'], ParentType, ContextType, Partial<MutationRegisterBannerArgs>>;
   registerCancellationCreditNote?: Resolver<ResolversTypes['SaleCancellationView'], ParentType, ContextType, RequireFields<MutationRegisterCancellationCreditNoteArgs, 'input'>>;
@@ -10312,6 +11060,7 @@ export type MutationResolvers<ContextType = any, ParentType extends ResolversPar
   registerLogo?: Resolver<Maybe<ResolversTypes['ResponseUploadLogo']>, ParentType, ContextType, Partial<MutationRegisterLogoArgs>>;
   registerModule?: Resolver<Maybe<ResolversTypes['Module']>, ParentType, ContextType, Partial<MutationRegisterModuleArgs>>;
   registerMultipleTags?: Resolver<Maybe<ResolversTypes['IResponseMultipleTag']>, ParentType, ContextType, RequireFields<MutationRegisterMultipleTagsArgs, 'input'>>;
+  registerRewardsSyncInstallation?: Resolver<ResolversTypes['RewardsSyncCredential'], ParentType, ContextType, RequireFields<MutationRegisterRewardsSyncInstallationArgs, 'label'>>;
   registerSalesStore?: Resolver<Maybe<ResolversTypes['ResponseSalesStore']>, ParentType, ContextType, Partial<MutationRegisterSalesStoreArgs>>;
   registerShoppingCart?: Resolver<Maybe<ResolversTypes['ResponseShoppingCart']>, ParentType, ContextType, Partial<MutationRegisterShoppingCartArgs>>;
   registerTag?: Resolver<Maybe<ResolversTypes['IResponseTag']>, ParentType, ContextType, Partial<MutationRegisterTagArgs>>;
@@ -10331,6 +11080,7 @@ export type MutationResolvers<ContextType = any, ParentType extends ResolversPar
   requestFullSaleCancellation?: Resolver<ResolversTypes['SaleCancellationView'], ParentType, ContextType, RequireFields<MutationRequestFullSaleCancellationArgs, 'input'>>;
   requestPasswordSetupLink?: Resolver<ResolversTypes['PasswordSetupLinkResponse'], ParentType, ContextType>;
   requestReportExport?: Resolver<ResolversTypes['ReportJobResponse'], ParentType, ContextType, RequireFields<MutationRequestReportExportArgs, 'input'>>;
+  requestRewardsCoinGrant?: Resolver<ResolversTypes['RewardsCoinGrant'], ParentType, ContextType, RequireFields<MutationRequestRewardsCoinGrantArgs, 'amount' | 'reason' | 'sourceId'>>;
   requestSaleRefund?: Resolver<ResolversTypes['SaleRefundView'], ParentType, ContextType, RequireFields<MutationRequestSaleRefundArgs, 'input'>>;
   requestTableBill?: Resolver<ResolversTypes['TableSessionResult'], ParentType, ContextType, RequireFields<MutationRequestTableBillArgs, 'input'>>;
   resendEmployeeInvitation?: Resolver<ResolversTypes['InvitationDelivery'], ParentType, ContextType, RequireFields<MutationResendEmployeeInvitationArgs, 'channel' | 'eId'>>;
@@ -10340,16 +11090,22 @@ export type MutationResolvers<ContextType = any, ParentType extends ResolversPar
   restockProduct?: Resolver<Maybe<ResolversTypes['ResponseManageStock']>, ParentType, ContextType, Partial<MutationRestockProductArgs>>;
   restoreCategoryProduct?: Resolver<ResolversTypes['ResponseCategoryProduct'], ParentType, ContextType, RequireFields<MutationRestoreCategoryProductArgs, 'carProId'>>;
   retryReportJob?: Resolver<ResolversTypes['ReportJobResponse'], ParentType, ContextType, RequireFields<MutationRetryReportJobArgs, 'jobId'>>;
+  retryRewardsDelivery?: Resolver<ResolversTypes['Boolean'], ParentType, ContextType, RequireFields<MutationRetryRewardsDeliveryArgs, 'redemptionId'>>;
   reverseCashMovement?: Resolver<ResolversTypes['CashMovementView'], ParentType, ContextType, RequireFields<MutationReverseCashMovementArgs, 'input'>>;
   revokeEmployeeAccess?: Resolver<ResolversTypes['EmployeeAccessState'], ParentType, ContextType, RequireFields<MutationRevokeEmployeeAccessArgs, 'codeId'>>;
   revokeEmployeeInvitation?: Resolver<ResolversTypes['EmployeesAffected'], ParentType, ContextType, RequireFields<MutationRevokeEmployeeInvitationArgs, 'eId'>>;
+  revokeRewardsEntitlement?: Resolver<ResolversTypes['Boolean'], ParentType, ContextType, RequireFields<MutationRevokeRewardsEntitlementArgs, 'featureKey' | 'reason'>>;
+  revokeRewardsSyncInstallation?: Resolver<ResolversTypes['Boolean'], ParentType, ContextType, RequireFields<MutationRevokeRewardsSyncInstallationArgs, 'installationId'>>;
   saveCashRegister?: Resolver<ResolversTypes['CashRegisterView'], ParentType, ContextType, RequireFields<MutationSaveCashRegisterArgs, 'input'>>;
   saveFloorLayout?: Resolver<ResolversTypes['FloorLayoutResult'], ParentType, ContextType, RequireFields<MutationSaveFloorLayoutArgs, 'tables'>>;
   saveOrderWorkflow?: Resolver<ResolversTypes['SaveOrderWorkflowPayload'], ParentType, ContextType, RequireFields<MutationSaveOrderWorkflowArgs, 'input'>>;
   savePendingSale?: Resolver<ResolversTypes['PendingSaleResult'], ParentType, ContextType, RequireFields<MutationSavePendingSaleArgs, 'input'>>;
   savePrinterSettings?: Resolver<ResolversTypes['PrinterDevice'], ParentType, ContextType, RequireFields<MutationSavePrinterSettingsArgs, 'input'>>;
   sendSaleReceiptWhatsapp?: Resolver<ResolversTypes['SendSaleReceiptWhatsappResult'], ParentType, ContextType, RequireFields<MutationSendSaleReceiptWhatsappArgs, 'phone' | 'saleId' | 'sender'>>;
+  sendStoreWhatsappCampaign?: Resolver<ResolversTypes['WhatsappCampaignResult'], ParentType, ContextType, RequireFields<MutationSendStoreWhatsappCampaignArgs, 'message' | 'phones'>>;
+  sendStoreWhatsappMessage?: Resolver<ResolversTypes['WhatsappSendResult'], ParentType, ContextType, RequireFields<MutationSendStoreWhatsappMessageArgs, 'message' | 'phone'>>;
   setCatalogImageCover?: Resolver<ResolversTypes['CatalogImagesResponse'], ParentType, ContextType, RequireFields<MutationSetCatalogImageCoverArgs, 'entityId' | 'entityType' | 'imageId'>>;
+  setClientStatus?: Resolver<Maybe<ResolversTypes['ClientMutationResponse']>, ParentType, ContextType, RequireFields<MutationSetClientStatusArgs, 'clState' | 'cliId'>>;
   setDefaultPrinter?: Resolver<ResolversTypes['PrinterOverview'], ParentType, ContextType, Partial<MutationSetDefaultPrinterArgs>>;
   setImageCategoryProduct?: Resolver<ResolversTypes['ResponseCategoryProductImage'], ParentType, ContextType, RequireFields<MutationSetImageCategoryProductArgs, 'input'>>;
   setImageExtraProduct?: Resolver<ResolversTypes['ResponseExtraProductImage'], ParentType, ContextType, RequireFields<MutationSetImageExtraProductArgs, 'input'>>;
@@ -10996,6 +11752,7 @@ export type QueryResolvers<ContextType = any, ParentType extends ResolversParent
   pendingSales?: Resolver<Array<ResolversTypes['PendingSale']>, ParentType, ContextType, Partial<QueryPendingSalesArgs>>;
   permissionCatalog?: Resolver<ResolversTypes['PermissionCatalog'], ParentType, ContextType>;
   previewReceiptTicket?: Resolver<ResolversTypes['ReceiptTicketPreview'], ParentType, ContextType, Partial<QueryPreviewReceiptTicketArgs>>;
+  previewRewardsProgram?: Resolver<ResolversTypes['RewardsProgramPreview'], ParentType, ContextType, RequireFields<QueryPreviewRewardsProgramArgs, 'definitionJson'>>;
   printerOverview?: Resolver<ResolversTypes['PrinterOverview'], ParentType, ContextType>;
   productFoods?: Resolver<Maybe<Array<Maybe<ResolversTypes['ProductFood']>>>, ParentType, ContextType>;
   productFoodsAll?: Resolver<Maybe<ResolversTypes['ProductFoodsResultAll']>, ParentType, ContextType, Partial<QueryProductFoodsAllArgs>>;
@@ -11006,22 +11763,30 @@ export type QueryResolvers<ContextType = any, ParentType extends ResolversParent
   profitAndLoss?: Resolver<ResolversTypes['ProfitAndLoss'], ParentType, ContextType, RequireFields<QueryProfitAndLossArgs, 'from' | 'to'>>;
   quoteSaleDelivery?: Resolver<ResolversTypes['DeliveryQuote'], ParentType, ContextType, RequireFields<QueryQuoteSaleDeliveryArgs, 'input'>>;
   quoteSaleRefundCash?: Resolver<ResolversTypes['SaleRefundCashQuote'], ParentType, ContextType, RequireFields<QueryQuoteSaleRefundCashArgs, 'input'>>;
+  rewardsCampaignOperations?: Resolver<ResolversTypes['RewardsCampaignOperations'], ParentType, ContextType>;
   rewardsChallengeProgress?: Resolver<Maybe<ResolversTypes['RewardsChallengeProgress']>, ParentType, ContextType, RequireFields<QueryRewardsChallengeProgressArgs, 'id' | 'month'>>;
   rewardsChallengeVersions?: Resolver<Array<ResolversTypes['RewardsChallengeVersion']>, ParentType, ContextType, RequireFields<QueryRewardsChallengeVersionsArgs, 'id'>>;
   rewardsChallenges?: Resolver<Array<ResolversTypes['RewardsChallenge']>, ParentType, ContextType>;
   rewardsCoinBalance?: Resolver<ResolversTypes['Int'], ParentType, ContextType>;
+  rewardsCoinGrants?: Resolver<Array<ResolversTypes['RewardsCoinGrant']>, ParentType, ContextType>;
   rewardsCoinHistory?: Resolver<Array<ResolversTypes['RewardsCoinEntry']>, ParentType, ContextType>;
+  rewardsFeatureAccess?: Resolver<ResolversTypes['RewardsFeatureAccessState'], ParentType, ContextType>;
   rewardsMerchantLevel?: Resolver<ResolversTypes['RewardsMerchantLevel'], ParentType, ContextType>;
+  rewardsProfile?: Resolver<ResolversTypes['RewardsProfile'], ParentType, ContextType>;
+  rewardsProgramDraft?: Resolver<ResolversTypes['RewardsProgramDraft'], ParentType, ContextType>;
   rewardsRedemptionCatalog?: Resolver<Array<ResolversTypes['RewardsCatalogItem']>, ParentType, ContextType>;
   rewardsRedemptions?: Resolver<Array<ResolversTypes['RewardsRedemption']>, ParentType, ContextType>;
+  rewardsSyncInstallations?: Resolver<Array<ResolversTypes['RewardsSyncInstallation']>, ParentType, ContextType>;
   rewardsWalletAccess?: Resolver<ResolversTypes['RewardsWalletAccess'], ParentType, ContextType>;
   rewardsXpBalance?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
   rewardsXpHistory?: Resolver<Array<ResolversTypes['RewardsXpEntry']>, ParentType, ContextType, RequireFields<QueryRewardsXpHistoryArgs, 'limit'>>;
   road?: Resolver<Maybe<Array<Maybe<ResolversTypes['Road']>>>, ParentType, ContextType>;
   simulateRewardsSalesRule?: Resolver<ResolversTypes['RewardsRuleSimulation'], ParentType, ContextType, RequireFields<QuerySimulateRewardsSalesRuleArgs, 'endAt' | 'ruleJson' | 'startAt'>>;
   stockReconciliation?: Resolver<Array<ResolversTypes['StockReconciliationRow']>, ParentType, ContextType>;
+  storeLegalProfile?: Resolver<Maybe<ResolversTypes['StoreLegalProfileView']>, ParentType, ContextType>;
   storeTables?: Resolver<Maybe<Array<Maybe<ResolversTypes['StoreTable']>>>, ParentType, ContextType>;
   storeTaxProfile?: Resolver<Maybe<ResolversTypes['StoreTaxProfile']>, ParentType, ContextType>;
+  storeWhatsappContacts?: Resolver<ResolversTypes['WhatsappContactsResult'], ParentType, ContextType>;
   subModule?: Resolver<Maybe<ResolversTypes['SubModule']>, ParentType, ContextType>;
   subModules?: Resolver<Maybe<Array<Maybe<ResolversTypes['SubModule']>>>, ParentType, ContextType>;
   tableFloor?: Resolver<Array<ResolversTypes['FloorTable']>, ParentType, ContextType>;
@@ -11035,6 +11800,7 @@ export type QueryResolvers<ContextType = any, ParentType extends ResolversParent
   trialBalance?: Resolver<ResolversTypes['TrialBalance'], ParentType, ContextType, Partial<QueryTrialBalanceArgs>>;
   typeFeatures?: Resolver<Maybe<Array<Maybe<ResolversTypes['TypeFeature']>>>, ParentType, ContextType>;
   unclassifiedProducts?: Resolver<ResolversTypes['UnclassifiedProductsPage'], ParentType, ContextType, Partial<QueryUnclassifiedProductsArgs>>;
+  whatsappRecipients?: Resolver<ResolversTypes['WhatsappRecipientsResult'], ParentType, ContextType, RequireFields<QueryWhatsappRecipientsArgs, 'source'>>;
   whatsappSenders?: Resolver<Array<ResolversTypes['WhatsappSender']>, ParentType, ContextType>;
   whatsappSession?: Resolver<ResolversTypes['WhatsappSender'], ParentType, ContextType, RequireFields<QueryWhatsappSessionArgs, 'id'>>;
 };
@@ -11441,6 +12207,7 @@ export type ResponseClientResolvers<ContextType = any, ParentType extends Resolv
 };
 
 export type ResponseClientsResolvers<ContextType = any, ParentType extends ResolversParentTypes['ResponseClients'] = ResolversParentTypes['ResponseClients']> = {
+  counts?: Resolver<Maybe<ResolversTypes['ClientStatusCounts']>, ParentType, ContextType>;
   data?: Resolver<Maybe<Array<Maybe<ResolversTypes['Clients']>>>, ParentType, ContextType>;
   errors?: Resolver<Maybe<Array<Maybe<ResolversTypes['errors']>>>, ParentType, ContextType>;
   message?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
@@ -11552,11 +12319,89 @@ export type ResponseUploadLogoResolvers<ContextType = any, ParentType extends Re
   success?: Resolver<Maybe<ResolversTypes['Boolean']>, ParentType, ContextType>;
 };
 
+export type RewardsAchievementResolvers<ContextType = any, ParentType extends ResolversParentTypes['RewardsAchievement'] = ResolversParentTypes['RewardsAchievement']> = {
+  backed?: Resolver<Maybe<ResolversTypes['Boolean']>, ParentType, ContextType>;
+  category?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  code?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  color?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  confirmation?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  description?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  draftReason?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  earnedAt?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  frequency?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  icon?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  metric?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  name?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  progress?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  rarity?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  requiresFeature?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  shape?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  state?: Resolver<ResolversTypes['RewardsAchievementState'], ParentType, ContextType>;
+  target?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  unit?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  unlocks?: Resolver<Array<ResolversTypes['String']>, ParentType, ContextType>;
+  validation?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  xp?: Resolver<ResolversTypes['Int'], ParentType, ContextType>;
+};
+
+export type RewardsBudgetResolvers<ContextType = any, ParentType extends ResolversParentTypes['RewardsBudget'] = ResolversParentTypes['RewardsBudget']> = {
+  capCoins?: Resolver<ResolversTypes['Int'], ParentType, ContextType>;
+  closedAt?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  createdAt?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  createdBy?: Resolver<ResolversTypes['ID'], ParentType, ContextType>;
+  id?: Resolver<ResolversTypes['ID'], ParentType, ContextType>;
+  name?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  period?: Resolver<ResolversTypes['RewardsBudgetPeriod'], ParentType, ContextType>;
+  periodKey?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  reservedCoins?: Resolver<ResolversTypes['Int'], ParentType, ContextType>;
+  status?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  usedCoins?: Resolver<ResolversTypes['Int'], ParentType, ContextType>;
+};
+
+export type RewardsCampaignResolvers<ContextType = any, ParentType extends ResolversParentTypes['RewardsCampaign'] = ResolversParentTypes['RewardsCampaign']> = {
+  activatedAt?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  activatedBy?: Resolver<Maybe<ResolversTypes['ID']>, ParentType, ContextType>;
+  budgetId?: Resolver<ResolversTypes['ID'], ParentType, ContextType>;
+  coins?: Resolver<ResolversTypes['Int'], ParentType, ContextType>;
+  createdAt?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  createdBy?: Resolver<ResolversTypes['ID'], ParentType, ContextType>;
+  endedAt?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  endsAt?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  id?: Resolver<ResolversTypes['ID'], ParentType, ContextType>;
+  name?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  startsAt?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  status?: Resolver<ResolversTypes['RewardsCampaignStatus'], ParentType, ContextType>;
+  triggerKind?: Resolver<ResolversTypes['RewardsCampaignTrigger'], ParentType, ContextType>;
+  triggerRef?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+};
+
+export type RewardsCampaignGrantResolvers<ContextType = any, ParentType extends ResolversParentTypes['RewardsCampaignGrant'] = ResolversParentTypes['RewardsCampaignGrant']> = {
+  campaignId?: Resolver<ResolversTypes['ID'], ParentType, ContextType>;
+  coins?: Resolver<ResolversTypes['Int'], ParentType, ContextType>;
+  createdAt?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  factKey?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  outstandingCoins?: Resolver<ResolversTypes['Int'], ParentType, ContextType>;
+  reason?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  reversedAt?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  reversedCoins?: Resolver<ResolversTypes['Int'], ParentType, ContextType>;
+  status?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+};
+
+export type RewardsCampaignOperationsResolvers<ContextType = any, ParentType extends ResolversParentTypes['RewardsCampaignOperations'] = ResolversParentTypes['RewardsCampaignOperations']> = {
+  budgets?: Resolver<Array<ResolversTypes['RewardsBudget']>, ParentType, ContextType>;
+  campaigns?: Resolver<Array<ResolversTypes['RewardsCampaign']>, ParentType, ContextType>;
+  deliveries?: Resolver<Array<ResolversTypes['RewardsDelivery']>, ParentType, ContextType>;
+  deliveryProvider?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  grants?: Resolver<Array<ResolversTypes['RewardsCampaignGrant']>, ParentType, ContextType>;
+};
+
 export type RewardsCatalogItemResolvers<ContextType = any, ParentType extends ResolversParentTypes['RewardsCatalogItem'] = ResolversParentTypes['RewardsCatalogItem']> = {
   active?: Resolver<ResolversTypes['Boolean'], ParentType, ContextType>;
   cost?: Resolver<ResolversTypes['Int'], ParentType, ContextType>;
+  fulfillment?: Resolver<ResolversTypes['RewardsFulfillment'], ParentType, ContextType>;
   id?: Resolver<ResolversTypes['ID'], ParentType, ContextType>;
   name?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  providerSku?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
 };
 
 export type RewardsChallengeResolvers<ContextType = any, ParentType extends ResolversParentTypes['RewardsChallenge'] = ResolversParentTypes['RewardsChallenge']> = {
@@ -11599,11 +12444,74 @@ export type RewardsCoinEntryResolvers<ContextType = any, ParentType extends Reso
   type?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
 };
 
+export type RewardsCoinGrantResolvers<ContextType = any, ParentType extends ResolversParentTypes['RewardsCoinGrant'] = ResolversParentTypes['RewardsCoinGrant']> = {
+  amount?: Resolver<ResolversTypes['Int'], ParentType, ContextType>;
+  approvedAt?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  approvedBy?: Resolver<Maybe<ResolversTypes['ID']>, ParentType, ContextType>;
+  reason?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  requestedAt?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  requestedBy?: Resolver<ResolversTypes['ID'], ParentType, ContextType>;
+  sourceId?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+};
+
+export type RewardsDeliveryResolvers<ContextType = any, ParentType extends ResolversParentTypes['RewardsDelivery'] = ResolversParentTypes['RewardsDelivery']> = {
+  attempts?: Resolver<ResolversTypes['Int'], ParentType, ContextType>;
+  createdAt?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  deliveredAt?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  lastError?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  nextAttemptAt?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  provider?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  providerReference?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  reconciledAt?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  redemptionId?: Resolver<ResolversTypes['ID'], ParentType, ContextType>;
+  sku?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  status?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+};
+
+export type RewardsFeatureResolvers<ContextType = any, ParentType extends ResolversParentTypes['RewardsFeature'] = ResolversParentTypes['RewardsFeature']> = {
+  actionHref?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  actionLabel?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  confirmation?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  description?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  duration?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  graceEndsAt?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  grantedAt?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  icon?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  key?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  lockedDescription?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  lockedTitle?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  name?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  revocation?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  source?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  state?: Resolver<ResolversTypes['RewardsFeatureState'], ParentType, ContextType>;
+  unlockedBy?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  unlockedByName?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  vestedAt?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+};
+
+export type RewardsFeatureAccessStateResolvers<ContextType = any, ParentType extends ResolversParentTypes['RewardsFeatureAccessState'] = ResolversParentTypes['RewardsFeatureAccessState']> = {
+  features?: Resolver<Array<ResolversTypes['RewardsFeature']>, ParentType, ContextType>;
+  notifications?: Resolver<Array<ResolversTypes['RewardsNotification']>, ParentType, ContextType>;
+  storeId?: Resolver<ResolversTypes['ID'], ParentType, ContextType>;
+};
+
 export type RewardsLevelResolvers<ContextType = any, ParentType extends ResolversParentTypes['RewardsLevel'] = ResolversParentTypes['RewardsLevel']> = {
   color?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
   icon?: Resolver<ResolversTypes['RewardsLevelIcon'], ParentType, ContextType>;
   minXp?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
   name?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+};
+
+export type RewardsLevelTransitionResolvers<ContextType = any, ParentType extends ResolversParentTypes['RewardsLevelTransition'] = ResolversParentTypes['RewardsLevelTransition']> = {
+  direction?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  fromLevel?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  fromXp?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  occurredAt?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  programVersion?: Resolver<ResolversTypes['Int'], ParentType, ContextType>;
+  reason?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  seq?: Resolver<ResolversTypes['Int'], ParentType, ContextType>;
+  toLevel?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  toXp?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
 };
 
 export type RewardsMerchantLevelResolvers<ContextType = any, ParentType extends ResolversParentTypes['RewardsMerchantLevel'] = ResolversParentTypes['RewardsMerchantLevel']> = {
@@ -11613,6 +12521,76 @@ export type RewardsMerchantLevelResolvers<ContextType = any, ParentType extends 
   publishedAt?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
   remainingXp?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
   version?: Resolver<ResolversTypes['Int'], ParentType, ContextType>;
+  xp?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+};
+
+export type RewardsMetricOptionResolvers<ContextType = any, ParentType extends ResolversParentTypes['RewardsMetricOption'] = ResolversParentTypes['RewardsMetricOption']> = {
+  key?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  label?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  unit?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+};
+
+export type RewardsNotificationResolvers<ContextType = any, ParentType extends ResolversParentTypes['RewardsNotification'] = ResolversParentTypes['RewardsNotification']> = {
+  createdAt?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  id?: Resolver<ResolversTypes['ID'], ParentType, ContextType>;
+  kind?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  payload?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+};
+
+export type RewardsProfileResolvers<ContextType = any, ParentType extends ResolversParentTypes['RewardsProfile'] = ResolversParentTypes['RewardsProfile']> = {
+  achievements?: Resolver<Array<ResolversTypes['RewardsAchievement']>, ParentType, ContextType>;
+  confirmedAt?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  confirmedLevel?: Resolver<Maybe<ResolversTypes['RewardsProgramLevel']>, ParentType, ContextType>;
+  confirmedXp?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  features?: Resolver<Array<ResolversTypes['RewardsFeature']>, ParentType, ContextType>;
+  highest?: Resolver<ResolversTypes['RewardsProgramLevel'], ParentType, ContextType>;
+  historicalXp?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  history?: Resolver<Array<ResolversTypes['RewardsLevelTransition']>, ParentType, ContextType>;
+  level?: Resolver<ResolversTypes['RewardsProgramLevel'], ParentType, ContextType>;
+  levels?: Resolver<Array<ResolversTypes['RewardsProgramLevel']>, ParentType, ContextType>;
+  metricsAt?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  missingRequirements?: Resolver<Array<ResolversTypes['String']>, ParentType, ContextType>;
+  next?: Resolver<Maybe<ResolversTypes['RewardsProgramLevel']>, ParentType, ContextType>;
+  notifications?: Resolver<Array<ResolversTypes['RewardsNotification']>, ParentType, ContextType>;
+  pausedXp?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  programName?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  programVersion?: Resolver<ResolversTypes['Int'], ParentType, ContextType>;
+  progressBasisPoints?: Resolver<ResolversTypes['Int'], ParentType, ContextType>;
+  remainingXp?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  storeId?: Resolver<ResolversTypes['ID'], ParentType, ContextType>;
+  streak?: Resolver<ResolversTypes['Int'], ParentType, ContextType>;
+  sync?: Resolver<ResolversTypes['RewardsSyncState'], ParentType, ContextType>;
+  xp?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+};
+
+export type RewardsProgramDraftResolvers<ContextType = any, ParentType extends ResolversParentTypes['RewardsProgramDraft'] = ResolversParentTypes['RewardsProgramDraft']> = {
+  definitionJson?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  metricCatalog?: Resolver<Array<ResolversTypes['RewardsMetricOption']>, ParentType, ContextType>;
+  metrics?: Resolver<Array<ResolversTypes['String']>, ParentType, ContextType>;
+  publishedAt?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  source?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  version?: Resolver<ResolversTypes['Int'], ParentType, ContextType>;
+};
+
+export type RewardsProgramLevelResolvers<ContextType = any, ParentType extends ResolversParentTypes['RewardsProgramLevel'] = ResolversParentTypes['RewardsProgramLevel']> = {
+  code?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  color?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  description?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  icon?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  minXp?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  name?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  rarity?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  requires?: Resolver<Array<ResolversTypes['String']>, ParentType, ContextType>;
+  requiresNames?: Resolver<Array<ResolversTypes['String']>, ParentType, ContextType>;
+  state?: Resolver<ResolversTypes['RewardsLevelState'], ParentType, ContextType>;
+  unlocks?: Resolver<Array<ResolversTypes['String']>, ParentType, ContextType>;
+};
+
+export type RewardsProgramPreviewResolvers<ContextType = any, ParentType extends ResolversParentTypes['RewardsProgramPreview'] = ResolversParentTypes['RewardsProgramPreview']> = {
+  currentLevel?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  newAchievements?: Resolver<Array<ResolversTypes['String']>, ParentType, ContextType>;
+  projectedLevel?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  removedAchievements?: Resolver<Array<ResolversTypes['String']>, ParentType, ContextType>;
   xp?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
 };
 
@@ -11634,11 +12612,36 @@ export type RewardsRuleSimulationResolvers<ContextType = any, ParentType extends
   matched?: Resolver<Maybe<ResolversTypes['Boolean']>, ParentType, ContextType>;
 };
 
+export type RewardsSyncCredentialResolvers<ContextType = any, ParentType extends ResolversParentTypes['RewardsSyncCredential'] = ResolversParentTypes['RewardsSyncCredential']> = {
+  installationId?: Resolver<ResolversTypes['ID'], ParentType, ContextType>;
+  token?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+};
+
+export type RewardsSyncInstallationResolvers<ContextType = any, ParentType extends ResolversParentTypes['RewardsSyncInstallation'] = ResolversParentTypes['RewardsSyncInstallation']> = {
+  coverageFrom?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  createdAt?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  createdBy?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  installationId?: Resolver<ResolversTypes['ID'], ParentType, ContextType>;
+  label?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  lastSeenAt?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  revokedAt?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  status?: Resolver<ResolversTypes['RewardsSyncInstallationStatus'], ParentType, ContextType>;
+  watermark?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+};
+
+export type RewardsSyncStateResolvers<ContextType = any, ParentType extends ResolversParentTypes['RewardsSyncState'] = ResolversParentTypes['RewardsSyncState']> = {
+  capturedThrough?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  pending?: Resolver<ResolversTypes['Int'], ParentType, ContextType>;
+  quarantined?: Resolver<ResolversTypes['Int'], ParentType, ContextType>;
+  status?: Resolver<ResolversTypes['RewardsSyncStatus'], ParentType, ContextType>;
+};
+
 export type RewardsWalletAccessResolvers<ContextType = any, ParentType extends ResolversParentTypes['RewardsWalletAccess'] = ResolversParentTypes['RewardsWalletAccess']> = {
   actorId?: Resolver<ResolversTypes['ID'], ParentType, ContextType>;
   available?: Resolver<ResolversTypes['Boolean'], ParentType, ContextType>;
   canOperate?: Resolver<ResolversTypes['Boolean'], ParentType, ContextType>;
   canRedeem?: Resolver<ResolversTypes['Boolean'], ParentType, ContextType>;
+  isPlatformOperator?: Resolver<ResolversTypes['Boolean'], ParentType, ContextType>;
 };
 
 export type RewardsXpEntryResolvers<ContextType = any, ParentType extends ResolversParentTypes['RewardsXpEntry'] = ResolversParentTypes['RewardsXpEntry']> = {
@@ -12065,6 +13068,8 @@ export type SaleRefundViewResolvers<ContextType = any, ParentType extends Resolv
   cashSessionId?: Resolver<Maybe<ResolversTypes['ID']>, ParentType, ContextType>;
   confirmedAt?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
   confirmedBy?: Resolver<Maybe<ResolversTypes['ID']>, ParentType, ContextType>;
+  confirmedByEmployeeId?: Resolver<Maybe<ResolversTypes['ID']>, ParentType, ContextType>;
+  confirmedByName?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
   externalReference?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
   id?: Resolver<ResolversTypes['ID'], ParentType, ContextType>;
   items?: Resolver<Array<ResolversTypes['SaleRefundItemView']>, ParentType, ContextType>;
@@ -12073,6 +13078,8 @@ export type SaleRefundViewResolvers<ContextType = any, ParentType extends Resolv
   reason?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
   requestedAt?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
   requestedBy?: Resolver<ResolversTypes['ID'], ParentType, ContextType>;
+  requestedByEmployeeId?: Resolver<Maybe<ResolversTypes['ID']>, ParentType, ContextType>;
+  requestedByName?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
   saleId?: Resolver<ResolversTypes['ID'], ParentType, ContextType>;
   saleReference?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
   scope?: Resolver<ResolversTypes['SaleRefundScope'], ParentType, ContextType>;
@@ -12276,6 +13283,18 @@ export type StoreLegalProfileUpdateResponseResolvers<ContextType = any, ParentTy
   version?: Resolver<Maybe<ResolversTypes['StoreTaxProfileVersion']>, ParentType, ContextType>;
 };
 
+export type StoreLegalProfileViewResolvers<ContextType = any, ParentType extends ResolversParentTypes['StoreLegalProfileView'] = ResolversParentTypes['StoreLegalProfileView']> = {
+  businessName?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  documentType?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  incResponsible?: Resolver<Maybe<ResolversTypes['Boolean']>, ParentType, ContextType>;
+  isFranchise?: Resolver<ResolversTypes['Boolean'], ParentType, ContextType>;
+  personType?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  taxRegime?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  tradeName?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  vatResponsible?: Resolver<Maybe<ResolversTypes['Boolean']>, ParentType, ContextType>;
+  versions?: Resolver<Array<ResolversTypes['StoreTaxProfileVersion']>, ParentType, ContextType>;
+};
+
 export type StoreOrdersResolvers<ContextType = any, ParentType extends ResolversParentTypes['StoreOrders'] = ResolversParentTypes['StoreOrders']> = {
   boardColumnId?: Resolver<Maybe<ResolversTypes['ID']>, ParentType, ContextType>;
   boardStatusId?: Resolver<Maybe<ResolversTypes['ID']>, ParentType, ContextType>;
@@ -12371,18 +13390,22 @@ export type StoreTaxProfileResolvers<ContextType = any, ParentType extends Resol
   regime?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
   regimeSource?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
   taxEnabled?: Resolver<ResolversTypes['Boolean'], ParentType, ContextType>;
+  vatResponsible?: Resolver<Maybe<ResolversTypes['Boolean']>, ParentType, ContextType>;
 };
 
 export type StoreTaxProfileVersionResolvers<ContextType = any, ParentType extends ResolversParentTypes['StoreTaxProfileVersion'] = ResolversParentTypes['StoreTaxProfileVersion']> = {
   actorId?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  createdAt?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
   effectiveFrom?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
   incResponsible?: Resolver<Maybe<ResolversTypes['Boolean']>, ParentType, ContextType>;
   isFranchise?: Resolver<ResolversTypes['Boolean'], ParentType, ContextType>;
   previousTaxRegime?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
   reason?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  status?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
   stpvId?: Resolver<ResolversTypes['ID'], ParentType, ContextType>;
   taxRegime?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
   tradeName?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  vatResponsible?: Resolver<Maybe<ResolversTypes['Boolean']>, ParentType, ContextType>;
 };
 
 export type SubModuleResolvers<ContextType = any, ParentType extends ResolversParentTypes['SubModule'] = ResolversParentTypes['SubModule']> = {
@@ -12703,14 +13726,75 @@ export type WeeklyStockChangeResolvers<ContextType = any, ParentType extends Res
   weekStart?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
 };
 
+export type WhatsappCampaignResultResolvers<ContextType = any, ParentType extends ResolversParentTypes['WhatsappCampaignResult'] = ResolversParentTypes['WhatsappCampaignResult']> = {
+  campaignId?: Resolver<Maybe<ResolversTypes['Int']>, ParentType, ContextType>;
+  code?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  message?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  queued?: Resolver<ResolversTypes['Int'], ParentType, ContextType>;
+  success?: Resolver<ResolversTypes['Boolean'], ParentType, ContextType>;
+  totalContacts?: Resolver<ResolversTypes['Int'], ParentType, ContextType>;
+};
+
+export type WhatsappContactResolvers<ContextType = any, ParentType extends ResolversParentTypes['WhatsappContact'] = ResolversParentTypes['WhatsappContact']> = {
+  alreadyClient?: Resolver<ResolversTypes['Boolean'], ParentType, ContextType>;
+  displayPhone?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  name?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  phone?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  pushname?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  saved?: Resolver<ResolversTypes['Boolean'], ParentType, ContextType>;
+};
+
+export type WhatsappContactImportResultResolvers<ContextType = any, ParentType extends ResolversParentTypes['WhatsappContactImportResult'] = ResolversParentTypes['WhatsappContactImportResult']> = {
+  code?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  created?: Resolver<ResolversTypes['Int'], ParentType, ContextType>;
+  invalid?: Resolver<ResolversTypes['Int'], ParentType, ContextType>;
+  message?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  skipped?: Resolver<ResolversTypes['Int'], ParentType, ContextType>;
+  success?: Resolver<ResolversTypes['Boolean'], ParentType, ContextType>;
+};
+
+export type WhatsappContactsResultResolvers<ContextType = any, ParentType extends ResolversParentTypes['WhatsappContactsResult'] = ResolversParentTypes['WhatsappContactsResult']> = {
+  code?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  contacts?: Resolver<Array<ResolversTypes['WhatsappContact']>, ParentType, ContextType>;
+  message?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  success?: Resolver<ResolversTypes['Boolean'], ParentType, ContextType>;
+};
+
+export type WhatsappRecipientResolvers<ContextType = any, ParentType extends ResolversParentTypes['WhatsappRecipient'] = ResolversParentTypes['WhatsappRecipient']> = {
+  displayPhone?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  id?: Resolver<ResolversTypes['ID'], ParentType, ContextType>;
+  name?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  phone?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  saved?: Resolver<Maybe<ResolversTypes['Boolean']>, ParentType, ContextType>;
+  sendable?: Resolver<ResolversTypes['Boolean'], ParentType, ContextType>;
+};
+
+export type WhatsappRecipientsResultResolvers<ContextType = any, ParentType extends ResolversParentTypes['WhatsappRecipientsResult'] = ResolversParentTypes['WhatsappRecipientsResult']> = {
+  code?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  message?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  recipients?: Resolver<Array<ResolversTypes['WhatsappRecipient']>, ParentType, ContextType>;
+  success?: Resolver<ResolversTypes['Boolean'], ParentType, ContextType>;
+  truncated?: Resolver<ResolversTypes['Boolean'], ParentType, ContextType>;
+};
+
+export type WhatsappSendResultResolvers<ContextType = any, ParentType extends ResolversParentTypes['WhatsappSendResult'] = ResolversParentTypes['WhatsappSendResult']> = {
+  code?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  message?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  success?: Resolver<ResolversTypes['Boolean'], ParentType, ContextType>;
+};
+
 export type WhatsappSenderResolvers<ContextType = any, ParentType extends ResolversParentTypes['WhatsappSender'] = ResolversParentTypes['WhatsappSender']> = {
   canManage?: Resolver<ResolversTypes['Boolean'], ParentType, ContextType>;
+  failureKind?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  health?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
   id?: Resolver<ResolversTypes['ID'], ParentType, ContextType>;
+  incomingMessages?: Resolver<Maybe<ResolversTypes['Int']>, ParentType, ContextType>;
   label?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
   lastStatusAt?: Resolver<Maybe<ResolversTypes['DateTime']>, ParentType, ContextType>;
   linked?: Resolver<Maybe<ResolversTypes['Boolean']>, ParentType, ContextType>;
   nextRetryAt?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
   notice?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  outgoingMessages?: Resolver<Maybe<ResolversTypes['Int']>, ParentType, ContextType>;
   phase?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
   phone?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
   qr?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
@@ -12803,6 +13887,8 @@ export type Resolvers<ContextType = any> = {
   CategoryProductImage?: CategoryProductImageResolvers<ContextType>;
   CategoryProductsPaginatedResult?: CategoryProductsPaginatedResultResolvers<ContextType>;
   City?: CityResolvers<ContextType>;
+  ClientMutationResponse?: ClientMutationResponseResolvers<ContextType>;
+  ClientStatusCounts?: ClientStatusCountsResolvers<ContextType>;
   Clients?: ClientsResolvers<ContextType>;
   ConfigurationBulkMutationResponse?: ConfigurationBulkMutationResponseResolvers<ContextType>;
   ConfigurationEvent?: ConfigurationEventResolvers<ContextType>;
@@ -12990,15 +14076,34 @@ export type Resolvers<ContextType = any> = {
   ResponseScheduleStore?: ResponseScheduleStoreResolvers<ContextType>;
   ResponseShoppingCart?: ResponseShoppingCartResolvers<ContextType>;
   ResponseUploadLogo?: ResponseUploadLogoResolvers<ContextType>;
+  RewardsAchievement?: RewardsAchievementResolvers<ContextType>;
+  RewardsBudget?: RewardsBudgetResolvers<ContextType>;
+  RewardsCampaign?: RewardsCampaignResolvers<ContextType>;
+  RewardsCampaignGrant?: RewardsCampaignGrantResolvers<ContextType>;
+  RewardsCampaignOperations?: RewardsCampaignOperationsResolvers<ContextType>;
   RewardsCatalogItem?: RewardsCatalogItemResolvers<ContextType>;
   RewardsChallenge?: RewardsChallengeResolvers<ContextType>;
   RewardsChallengeProgress?: RewardsChallengeProgressResolvers<ContextType>;
   RewardsChallengeVersion?: RewardsChallengeVersionResolvers<ContextType>;
   RewardsCoinEntry?: RewardsCoinEntryResolvers<ContextType>;
+  RewardsCoinGrant?: RewardsCoinGrantResolvers<ContextType>;
+  RewardsDelivery?: RewardsDeliveryResolvers<ContextType>;
+  RewardsFeature?: RewardsFeatureResolvers<ContextType>;
+  RewardsFeatureAccessState?: RewardsFeatureAccessStateResolvers<ContextType>;
   RewardsLevel?: RewardsLevelResolvers<ContextType>;
+  RewardsLevelTransition?: RewardsLevelTransitionResolvers<ContextType>;
   RewardsMerchantLevel?: RewardsMerchantLevelResolvers<ContextType>;
+  RewardsMetricOption?: RewardsMetricOptionResolvers<ContextType>;
+  RewardsNotification?: RewardsNotificationResolvers<ContextType>;
+  RewardsProfile?: RewardsProfileResolvers<ContextType>;
+  RewardsProgramDraft?: RewardsProgramDraftResolvers<ContextType>;
+  RewardsProgramLevel?: RewardsProgramLevelResolvers<ContextType>;
+  RewardsProgramPreview?: RewardsProgramPreviewResolvers<ContextType>;
   RewardsRedemption?: RewardsRedemptionResolvers<ContextType>;
   RewardsRuleSimulation?: RewardsRuleSimulationResolvers<ContextType>;
+  RewardsSyncCredential?: RewardsSyncCredentialResolvers<ContextType>;
+  RewardsSyncInstallation?: RewardsSyncInstallationResolvers<ContextType>;
+  RewardsSyncState?: RewardsSyncStateResolvers<ContextType>;
   RewardsWalletAccess?: RewardsWalletAccessResolvers<ContextType>;
   RewardsXpEntry?: RewardsXpEntryResolvers<ContextType>;
   Road?: RoadResolvers<ContextType>;
@@ -13047,6 +14152,7 @@ export type Resolvers<ContextType = any> = {
   StockUpdatedByIdPayload?: StockUpdatedByIdPayloadResolvers<ContextType>;
   Store?: StoreResolvers<ContextType>;
   StoreLegalProfileUpdateResponse?: StoreLegalProfileUpdateResponseResolvers<ContextType>;
+  StoreLegalProfileView?: StoreLegalProfileViewResolvers<ContextType>;
   StoreOrders?: StoreOrdersResolvers<ContextType>;
   StoreSchedule?: StoreScheduleResolvers<ContextType>;
   StoreTable?: StoreTableResolvers<ContextType>;
@@ -13085,6 +14191,13 @@ export type Resolvers<ContextType = any> = {
   Upload?: GraphQLScalarType;
   User?: UserResolvers<ContextType>;
   WeeklyStockChange?: WeeklyStockChangeResolvers<ContextType>;
+  WhatsappCampaignResult?: WhatsappCampaignResultResolvers<ContextType>;
+  WhatsappContact?: WhatsappContactResolvers<ContextType>;
+  WhatsappContactImportResult?: WhatsappContactImportResultResolvers<ContextType>;
+  WhatsappContactsResult?: WhatsappContactsResultResolvers<ContextType>;
+  WhatsappRecipient?: WhatsappRecipientResolvers<ContextType>;
+  WhatsappRecipientsResult?: WhatsappRecipientsResultResolvers<ContextType>;
+  WhatsappSendResult?: WhatsappSendResultResolvers<ContextType>;
   WhatsappSender?: WhatsappSenderResolvers<ContextType>;
   catProducts?: CatProductsResolvers<ContextType>;
   catProductsWithProduct?: CatProductsWithProductResolvers<ContextType>;

@@ -244,7 +244,7 @@ class SqlRefundUnit implements RefundWork {
   }
 
   async settleExternal(refund: SaleRefund, original: RefundOriginalPayment, actorId: string,
-    externalReference: string): Promise<string> {
+    externalReference: string | null): Promise<string> {
     ensure(original.paymentKind !== 'CASH', 'REFUND_WRONG_METHOD', 'El efectivo no requiere confirmación externa')
     // Noncash refunds do not touch the cash register or create an artificial cash movement.
     return this.insertPayment(refund, original, actorId, original.sessionId, externalReference, original.policySnapshot)

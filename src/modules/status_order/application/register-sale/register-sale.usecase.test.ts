@@ -171,6 +171,27 @@ describe('RegisterSaleUseCase', () => {
     expect(calls.indexOf('publish')).toBeGreaterThan(calls.indexOf('tx:commit'))
   })
 
+  it('avisa la venta nueva con su total solo después del commit', async () => {
+    const notifySale = jest.fn()
+    const { useCase, calls } = harness({ notifySale: (sale: unknown) => { calls.push('notify'); notifySale(sale) } })
+    await useCase.execute(command([line('prod-a', 1)], 10000), actor)
+    expect(notifySale).toHaveBeenCalledTimes(1)
+    expect(notifySale).toHaveBeenCalledWith({ idStore: 'store-1', pCodeRef: 'SALE-1', total: expect.any(String) })
+    expect(Number(notifySale.mock.calls[0][0].total)).toBe(10000)
+    expect(calls.indexOf('notify')).toBeGreaterThan(calls.indexOf('tx:commit'))
+  })
+
+  it('no avisa al reintentar una venta ya registrada', async () => {
+    const notifySale = jest.fn()
+    const { useCase } = harness({
+      notifySale,
+      orders: { findByReference: async () => ({ success: true, data: { stPId: 'sale-0', pCodeRef: 'SALE-1', idStore: 'store-1' } }), create: async () => { throw new Error('no debe crear') } }
+    })
+    const result = await useCase.execute(command([line('prod-a', 1)], 10000), actor)
+    expect(result).toMatchObject({ success: true, message: 'Sale already registered' })
+    expect(notifySale).not.toHaveBeenCalled()
+  })
+
   it('una línea inválida se rechaza antes de abrir la transacción', async () => {
     const { useCase, calls } = harness({
       validation: { line: () => [{ message: 'cantProducts inválido', path: ['cantProducts'], type: 'number.base' }], header: sale => ({ errors: null, value: sale }) }

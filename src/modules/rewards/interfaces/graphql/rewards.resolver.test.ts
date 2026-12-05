@@ -10,6 +10,7 @@ jest.mock('@modules/cash_management/infrastructure/validators/cash-access', () =
 jest.mock('../../infrastructure/progress.factory', () => ({ createRewardsProgress: jest.fn() }))
 jest.mock('../../infrastructure/challenges.factory', () => ({ createRewardChallenges: jest.fn() }))
 jest.mock('../../infrastructure/sales-challenge.factory', () => ({ createSalesChallengeEvaluator: jest.fn() }))
+jest.mock('../../infrastructure/central-wallet.factory', () => ({ isRewardPlatformOperator: (id: string) => id === 'platform-operator', isCentralRewardsAvailable: () => true, createCentralRewardsWallet: jest.fn() }))
 
 describe('rewards simulation resolver', () => {
   const context = {} as never
@@ -37,9 +38,25 @@ describe('rewards simulation resolver', () => {
 })
 
 describe('challenge administration authorization', () => {
-  it('rejects a non-owner before creating the service', async () => {
+  it('rejects the merchant owner: a store never defines the XP that raises its own level', async () => {
+    jest.mocked(createRewardChallenges).mockClear()
+    jest.mocked(requirePermission).mockReturnValue({ idStore: 'tenant-a', isOwner: true } as never)
+    jest.mocked(sessionActor).mockReturnValue({ storeId: 'tenant-a', id: 'owner' } as never)
+    const args = { id: 'c', expectedRevision: 1, name: 'Reto', ruleJson: '{}', idempotencyKey: 'a', xp: 5000 }
+    for (const op of ['createRewardsChallenge', 'updateRewardsChallenge', 'publishRewardsChallenge'] as const) {
+      await expect(Promise.resolve().then(() => (rewardsResolvers.Mutation[op] as (...a: unknown[]) => unknown)(null, args, {} as never))).rejects.toMatchObject({ extensions: { code: 'FORBIDDEN' } })
+    }
+    expect(createRewardChallenges).not.toHaveBeenCalled()
+  })
+  it('lets a platform operator author challenges for the active store only', async () => {
     jest.mocked(requirePermission).mockReturnValue({ idStore: 'tenant-a', isOwner: false } as never)
-    await expect(Promise.resolve().then(() => rewardsResolvers.Mutation.createRewardsChallenge(null, { name: 'Reto', ruleJson: '{}', idempotencyKey: 'a' }, {} as never))).rejects.toThrow('Solo el propietario')
+    jest.mocked(sessionActor).mockReturnValue({ storeId: 'tenant-a', id: 'platform-operator' } as never)
+    const create = jest.fn().mockResolvedValue({ id: 'c' })
+    jest.mocked(createRewardChallenges).mockReturnValue({ create } as never)
+    await rewardsResolvers.Mutation.createRewardsChallenge(null, { name: 'Reto', ruleJson: '{}', idempotencyKey: 'a', xp: 100 }, {} as never)
+    expect(createRewardChallenges).toHaveBeenCalledWith('tenant-a', 'platform-operator')
+    jest.mocked(sessionActor).mockReturnValue({ storeId: 'tenant-b', id: 'platform-operator' } as never)
+    await expect(Promise.resolve().then(() => rewardsResolvers.Mutation.createRewardsChallenge(null, { name: 'Reto', ruleJson: '{}', idempotencyKey: 'b' }, {} as never))).rejects.toMatchObject({ extensions: { code: 'FORBIDDEN' } })
   })
   it('requires settings read to list', async () => {
     jest.mocked(requirePermission).mockImplementation(() => { throw new Error('FORBIDDEN') })

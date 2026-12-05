@@ -95,6 +95,7 @@ export class RegisterSaleUseCase {
     // Grouped tab ("unificar mesas"): the sale records every table it served, not only the main one.
     let groupTableName: string | null = null
     let settledVersion: number | null = null
+    let committedTotal: string | null = null
     let settledEvents: NonNullable<Awaited<ReturnType<NonNullable<RegisterSaleDeps['tableSessions']>['settle']>>['events']> = []
     const tableId = normalizeTableId(command.tableId)
     const tableSessionId = normalizeTableId(command.tableSessionId)
@@ -293,6 +294,7 @@ export class RegisterSaleUseCase {
           deliveryTerms: financialTerms
         } as Parameters<typeof calculateSalePricing>[1])
         const { header, discount: discountInput } = pricing
+        committedTotal = String(pricing.totals.settlement.checkoutTotal)
         assertDiscountAuthority(discountAuthority, {
           hasFree, discount: discountInput, eligibleMinor: cents(pricing.totals.exact.discountableSubtotal, 'discountableSubtotal')
         })
@@ -304,7 +306,7 @@ export class RegisterSaleUseCase {
         if (deliveryTerms) assertClientMoney(pricing.totals.settlement.checkoutTotal, command.expectedCheckoutTotal, 'checkout.total')
         // TAX-2.3: no line taxed (store disabled or every line null) → the sale is exactly as before.
         const lineTaxHeader = lineTaxes.length > 0 ? this.taxHeader(pricing.totals) : null
-        // H5: domicilio PROPIO gravado con el default efectivo de la tienda, siempre incluido (el cobro no
+        // H5: domicilio PROPIO gravado (default de la tienda o, C5, la tarifa del pedido), siempre incluido (el cobro no
         // cambia). Solo en ventas con desglose fiscal; el de terceros (thirdPartyPayable) nunca.
         const settlement = pricing.totals.settlement
         const deliveryTax = lineTaxHeader && taxProfile && deps.taxes
@@ -312,7 +314,9 @@ export class RegisterSaleUseCase {
             store: taxProfile,
             at: taxAt,
             ownDelivery: settlement?.classification === 'CLASSIFIED' ? settlement.deliveryRevenue : null,
-            resolve: input => deps.taxes!.resolveLineTax(input)
+            resolve: input => deps.taxes!.resolveLineTax(input),
+            // C5: en comercio el domicilio sigue la tarifa del pedido (art. 447 ET).
+            cartTaxes: lineTaxes.map(line => line.tax)
           })
           : null
         // taxIncludedTotal sigue siendo solo mercancía; la porción del domicilio va en taxDeliveryTotal.
@@ -399,6 +403,10 @@ export class RegisterSaleUseCase {
 
       // Only reached after commit.
       await deps.publishSale({ id: String(created.data.id ?? ''), idStore, pCodeRef: String(created.data.pCodeRef ?? '') })
+      if (deps.notifySale && committedTotal !== null) {
+        // Fire and forget: a slow or failing notice never delays nor fails the committed sale.
+        deps.notifySale({ idStore, pCodeRef: String(created.data.pCodeRef ?? ''), total: committedTotal })
+      }
       // Assigned inside the transaction callback (TS cannot see it).
       const committedTable = saleTable as SaleTable | null
       if (committedTable && deps.publishTableSale) {

@@ -93,6 +93,7 @@ export default {
         ...taxesResolvers.ProductFood
     },
     ExtProductFood: inventoryAvailabilityResolvers.ExtProductFood,
+    SaleRefundView: saleRefundResolvers.SaleRefundView,
     StoreTaxProfile: taxesResolvers.StoreTaxProfile,
     StoreTaxProfileVersion: merchantLegalResolvers.StoreTaxProfileVersion,
     TableSessionItem: tableSessionsResolvers.TableSessionItem,

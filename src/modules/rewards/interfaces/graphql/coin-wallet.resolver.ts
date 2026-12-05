@@ -21,7 +21,8 @@ export const coinWalletResolvers = {
       const actor = sessionActor(context)
       const available = isCentralRewardsAvailable()
       const canWrite = available && actor.storeId === access.idStore && hasPermission(access.permissions, 'settings', 'update')
-      return { actorId: actor.id, available, canOperate: canWrite && isRewardPlatformOperator(actor.id), canRedeem: canWrite && access.isOwner }
+      const isPlatformOperator = actor.storeId === access.idStore && hasPermission(access.permissions, 'settings', 'update') && isRewardPlatformOperator(actor.id)
+      return { actorId: actor.id, available, canOperate: available && isPlatformOperator, isPlatformOperator, canRedeem: canWrite && access.isOwner }
     },
     rewardsCoinGrants: (_: unknown, __: unknown, context: GraphQLContext) => writeContext(context, 'platform').wallet.grants(),
     rewardsCoinBalance: (_: unknown, __: unknown, context: GraphQLContext) => readWallet(context).balance(),

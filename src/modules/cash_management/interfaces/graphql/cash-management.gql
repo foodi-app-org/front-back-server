@@ -7,7 +7,7 @@ type CashMovementView { id: ID! sessionId: ID! sequence: Int! type: String! dire
 type CashMovementGroup { type: String! amountMinor: String! }
 type CashPaymentGroup { kind: String! appliedMinor: String! settledMinor: String! count: Int! }
 type CashSessionReconciliation { physicalRetainedMinor: String countsHistory: [CashCountHistoryView!]! byPayment: [CashPaymentGroup!]! confirmedPayments: Int! "Redondeo de efectivo neto del turno: absorbido en cobros (negativo) menos lo revertido en devoluciones. Igual al movimiento de la cuenta 5395." roundingMinor: String! paymentPostingVerification: String!  session: CashSessionView! reconstructedMinor: String! projectionDriftMinor: String! byType: [CashMovementGroup!]! counts: [CashCountView!]! issues: [String!]! movementCount: Int! }
-type CashManagementContext { allowSelfApproval: Boolean! storeId: ID! enabled: Boolean! canRead: Boolean! canManage: Boolean! canOpen: Boolean! canCollect: Boolean! canMove: Boolean! canClose: Boolean! canApprove: Boolean! canAudit: Boolean! actorId: ID }
+type CashManagementContext { allowSelfApproval: Boolean! "SUPERADMIN (dueño): exento de las reglas de segunda persona." isSuperAdmin: Boolean! storeId: ID! enabled: Boolean! canRead: Boolean! canManage: Boolean! canOpen: Boolean! canCollect: Boolean! canMove: Boolean! canClose: Boolean! canApprove: Boolean! canAudit: Boolean! actorId: ID }
 input CashRegisterInput { id: ID expectedRevision: Int code: String! name: String! defaultFloat: String! minimumFloat: String! closingTolerance: String! blindCountRequired: Boolean! active: Boolean! }
 input CashDenominationInput { denominationMinor: String! quantity: Int! }
 enum CashOpeningSource { PREVIOUS_SESSION TREASURY OTHER_DOCUMENTED }

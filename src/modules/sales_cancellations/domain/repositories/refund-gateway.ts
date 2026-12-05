@@ -17,7 +17,7 @@ export interface CancellationRefundGateway {
   }): Promise<CancellationRefund>
   confirmExternal(input: {
     refundId: string
-    externalReference: string
+    externalReference: string | null
     externallyVerified: boolean
     idempotencyKey: string
   }): Promise<CancellationRefund>

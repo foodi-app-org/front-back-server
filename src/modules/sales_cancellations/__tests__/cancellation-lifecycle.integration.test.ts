@@ -12,6 +12,8 @@ const STORE = 'store-cancel-lifecycle-it'
 const cashier = { id: 'cashier-1', storeId: STORE }
 const supervisor = { id: 'supervisor-1', storeId: STORE }
 const auditor = { id: 'auditor-1', storeId: STORE }
+/** SUPERADMIN (dueño): exento de las reglas de segunda persona. */
+const owner = { id: 'owner-1', storeId: STORE, rbac: { isOwner: true, permissions: {} } }
 const sandbox = createTenantSandbox(STORE, cashier)
 
 jest.setTimeout(120_000)
@@ -92,6 +94,49 @@ describe('Ciclo de vida de cancelaciones — integración', () => {
   }
   const returns = () => read(tx => lazy().accounting.conceptBalanceMinor(tx, STORE, 'SALES_RETURNS'))
   const yesterday = () => new Date(Date.now() - 86_400_000).toISOString()
+
+  it('superadmin (dueño): solicita, confirma el abono y concilia su propia cancelación; un supervisor no', async () => {
+    await sell('CARD-OWNER', cardId)
+    const pending = await lazy().cancellations(owner).request({ saleReference: 'CARD-OWNER', reason: 'Cliente desiste', idempotencyKey: 'cancel-CARD-OWNER', disposition: 'RESTOCK' })
+    const refundId = pending.latestCancellationRefund.id
+    expect(await lazy().cancellations(owner).confirmExternal({ refundId, externalReference: null, externallyVerified: true, idempotencyKey: 'card-owner-ok' }))
+      .toMatchObject({ operationPhase: 'OPERATOR_CONFIRMED' })
+    const evidence = { operationId: pending.operationId, providerReference: 'EXTRACTO-OWNER', settledAmountMinor: '1000000', settledAt: yesterday() }
+    expect(await lazy().cancellations(owner).verifyProviderSettlement(evidence)).toMatchObject({ operationPhase: 'PROVIDER_VERIFIED', providerVerified: true })
+
+    // Sin rol de dueño la regla sigue: quien solicitó no confirma.
+    await sell('CARD-SUP', cardId)
+    const other = await lazy().cancellations(supervisor).request({ saleReference: 'CARD-SUP', reason: 'Cliente desiste', idempotencyKey: 'cancel-CARD-SUP', disposition: 'RESTOCK' })
+    await expect(lazy().cancellations(supervisor).confirmExternal({ refundId: other.latestCancellationRefund.id, externalReference: null, externallyVerified: true, idempotencyKey: 'card-sup-ok' }))
+      .rejects.toMatchObject({ code: expect.stringMatching(/SECOND_APPROVER/) })
+  })
+
+  it('tarjeta sin comprobante: el operador confirma sin referencia (null), el reintento es idempotente y el extracto sigue obligatorio', async () => {
+    const refundRef = async (refundId: string) => (await read(tx => tx.query(
+      `SELECT "externalReference","status" FROM ${tx.table('sale_refunds')} WHERE "id"=:refundId`, { refundId })))[0]
+    const confirmWithout = async (ref: string, key: string) => {
+      await sell(ref, cardId)
+      const pending = await cancel(ref, false)
+      const refundId = pending.latestCancellationRefund.id
+      const input = { refundId, externalReference: '   ', externallyVerified: true, idempotencyKey: key }
+      const confirmed = await lazy().cancellations(supervisor).confirmExternal(input)
+      expect(confirmed).toMatchObject({ operationPhase: 'OPERATOR_CONFIRMED', cancellationStatus: 'RECONCILIATION_REQUIRED' })
+      expect(await refundRef(refundId)).toMatchObject({ externalReference: null, status: 'COMPLETED' })
+      // Mismo idempotencyKey y referencia nula: devuelve la misma confirmación, sin otro desembolso.
+      const returnsAfter = await returns()
+      expect(await lazy().cancellations(supervisor).confirmExternal({ ...input, externalReference: null }))
+        .toMatchObject({ operationPhase: 'OPERATOR_CONFIRMED' })
+      expect(await returns()).toBe(returnsAfter)
+      return pending.operationId
+    }
+    const operationId = await confirmWithout('CARD-NOREF-1', 'card-noref-1-ok')
+    // Varios reembolsos sin comprobante conviven (UNIQUE admite varios NULL).
+    await confirmWithout('CARD-NOREF-2', 'card-noref-2-ok')
+    await books()
+    // La referencia del extracto (conciliación final) sigue siendo obligatoria.
+    await expect(lazy().cancellations(auditor).verifyProviderSettlement({ operationId, providerReference: '  ', settledAmountMinor: '1000000', settledAt: yesterday() }))
+      .rejects.toMatchObject({ code: 'CANCELLATION_INVALID_INPUT' })
+  })
 
   it('tarjeta: pendiente → operador → proveedor (otra persona, importe exacto) → nota crédito', async () => {
     await sell('CARD-1', cardId)

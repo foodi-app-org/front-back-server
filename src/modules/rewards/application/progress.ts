@@ -48,6 +48,32 @@ export async function readRewardsXpBalance(tx: TransactionPort, store: string): 
   return row.total
 }
 
+/**
+ * Standing used for the CURRENT level. Medals are history and keep their XP in the ledger, but a medal
+ * whose facts no longer hold (`unbackedSince`, e.g. its only sale was refunded) does not support the
+ * current level: neither its requirement nor its XP count until the backing returns. The historical
+ * XP and the highest level reached are never reduced by this.
+ */
+export type RewardsStanding = { xp: string; historicalXp: string; pausedXp: string; backed: Set<string> }
+
+export async function readRewardsStanding(tx: TransactionPort, store: string): Promise<RewardsStanding> {
+  const historicalXp = BigInt(await readRewardsXpBalance(tx, store))
+  const medals = await tx.query<{ code: string; unbackedSince: string | null }>(
+    `SELECT "code","unbackedSince" FROM ${tx.table('rewards_achievements')} WHERE "idStore"=:store AND "status"='EARNED'`, { store })
+  const paused = medals.filter(m => m.unbackedSince).map(m => `ach:${m.code}`.slice(0, 36))
+  let pausedXp = 0n
+  if (paused.length) {
+    const [row] = await tx.query<{ total: string }>(`SELECT CAST(COALESCE(SUM("delta"),0) AS TEXT) AS "total" FROM ${tx.table('rewards_xp_ledger')}
+      WHERE "idStore"=:store AND "challengeId" IN (:paused)`, { store, paused })
+    pausedXp = BigInt(row.total)
+  }
+  const xp = historicalXp - pausedXp
+  return {
+    xp: (xp < 0n ? 0n : xp).toString(), historicalXp: historicalXp.toString(), pausedXp: pausedXp.toString(),
+    backed: new Set(medals.filter(m => !m.unbackedSince).map(m => m.code))
+  }
+}
+
 export class RewardsProgressService {
   constructor(
     private readonly repository: CashRepository,

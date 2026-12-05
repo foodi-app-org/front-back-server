@@ -58,6 +58,8 @@ export interface StoreLegalProfile {
   isFranchise?: boolean
   /** D-11 (RT-03-01): responsable de INC. null = sin declarar (legacy): se deriva en loadTaxProfile. */
   incResponsible?: boolean | null
+  /** C1: responsable de IVA. null = sin declarar: se deriva del régimen (solo NO_RESPONSABLE_IVA → no). */
+  vatResponsible?: boolean | null
   /** R4.13 (ONB-4): nombre comercial, distinto de la razón social (`businessName`). */
   tradeName?: string | null
   termsVersion: string
@@ -83,6 +85,8 @@ export interface StoreFiscalSnapshot {
   tradeName: string | null
   /** D-11: responsable de INC; ausente/null en versiones anteriores = sin declarar. */
   incResponsible?: boolean | null
+  /** C1: responsable de IVA; ausente/null en versiones anteriores = sin declarar. */
+  vatResponsible?: boolean | null
 }
 
 /** Cambio del perfil fiscal pedido por el propietario. `effectiveFrom` ausente = inmediato. */
@@ -92,6 +96,8 @@ export interface StoreLegalProfileUpdateInput {
   tradeName?: string | null
   /** D-11: responsable de INC; omitido = sin declarar (null), igual que tradeName. */
   incResponsible?: boolean | null
+  /** C1: responsable de IVA; omitido = sin declarar (null). Con REGIMEN_SIMPLE distingue al no responsable (art. 437 par. 4 ET). */
+  vatResponsible?: boolean | null
   /** ISO 8601; futuro = cambio programado. No se acepta retroactivo. */
   effectiveFrom?: string | null
   reason: string
@@ -116,4 +122,32 @@ export interface StoreTaxProfileVersion {
 export interface StoreFiscalChangeResult {
   version: StoreTaxProfileVersion
   supersededCount: number
+}
+
+/** Estado de una versión del perfil fiscal en un instante dado. */
+export const FiscalVersionStatus = {
+  /** Rige ahora. */
+  CURRENT: 'CURRENT',
+  /** Programada: aún no rige (`effectiveFrom` futuro). */
+  SCHEDULED: 'SCHEDULED',
+  /** Rigió y fue sustituida por una versión posterior. */
+  PAST: 'PAST',
+  /** Programada que nunca rigió: cancelada o reemplazada por un cambio inmediato (H5). */
+  REPLACED: 'REPLACED'
+} as const
+export type FiscalVersionStatus = typeof FiscalVersionStatus[keyof typeof FiscalVersionStatus]
+
+export interface StoreTaxProfileVersionView extends StoreTaxProfileVersion {
+  status: FiscalVersionStatus
+}
+
+/** Vista del perfil fiscal para el propietario: identidad, estado vigente y versiones recientes. */
+export interface StoreLegalProfileView {
+  personType: PersonType
+  documentType: DocumentType
+  businessName: string
+  /** Estado fiscal vigente: la versión que rige ahora o, sin versiones, el perfil guardado. */
+  current: StoreFiscalSnapshot
+  /** Más recientes primero. */
+  versions: StoreTaxProfileVersionView[]
 }

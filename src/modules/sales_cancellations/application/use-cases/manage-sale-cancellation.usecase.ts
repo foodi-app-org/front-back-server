@@ -1,3 +1,4 @@
+import {isSuperAdmin} from '@modules/cash_management/application/use-cases/cash-operations'
 import { createHash } from 'node:crypto'
 import type { CancellationReadRepository } from '../../domain/repositories/cancellation.repository'
 import type { CancellationOperationRepository } from '../../domain/repositories/cancellation-operation.repository'
@@ -9,7 +10,7 @@ import type {
   SaleCancellationView, CancellationRefund, VerifyProviderSettlementInput, RegisterCreditNoteInput, CancellationFollowUp
 } from '../../domain/cancellation.types'
 import {
-  CancellationError, assertCancellation, assertRetainedChargesAcknowledged, mandatoryText, minorUnits,
+  CancellationError, assertCancellation, assertRetainedChargesAcknowledged, mandatoryText, optionalText, minorUnits,
   projectCancellation, validateCancelablePayment
 } from '../../domain/cancellation.policy'
 
@@ -38,7 +39,7 @@ export class ManageSaleCancellationUseCase {
     private readonly repo:CancellationReadRepository,
     private readonly refunds:CancellationRefundGateway,
     private readonly operations:CancellationOperationRepository,
-    private readonly actor:{id:string;storeId:string}
+    private readonly actor:{id:string;storeId:string;rbac?:{isOwner:boolean}}
   ) {
     assertCancellation(Boolean(actor.id) && repo.storeId===actor.storeId && operations.storeId===actor.storeId,
       'CANCELLATION_FORBIDDEN','Operador o comercio inválido')
@@ -182,7 +183,8 @@ export class ManageSaleCancellationUseCase {
   }
   async confirmExternal(input:CompleteExternalCancellationInput):Promise<SaleCancellationView> {
     const refundId=mandatoryText(input.refundId,'Reembolso',100)
-    const externalReference=mandatoryText(input.externalReference,'Comprobante',200)
+    // Opcional: no toda transferencia o datáfono entrega comprobante (vacío → null).
+    const externalReference=optionalText(input.externalReference,'Comprobante',200)
     const idempotencyKey=mandatoryText(input.idempotencyKey,'Idempotencia',100)
     assertCancellation(input.externallyVerified===true,'CANCELLATION_EXTERNAL_UNCONFIRMED',
       'Debe confirmar expresamente el operador responsable')
@@ -258,7 +260,7 @@ export class ManageSaleCancellationUseCase {
       'Solo se verifica una devolución ya confirmada por el operador')
     assertCancellation(refund.amountMinor===amountMinor,'CANCELLATION_PROVIDER_AMOUNT_MISMATCH',
       'El importe liquidado por el proveedor no coincide con la devolución')
-    await this.operations.verifyProviderSettlement(op.id,{reference,amountMinor,settledAt},this.actor.id)
+    await this.operations.verifyProviderSettlement(op.id,{reference,amountMinor,settledAt},this.actor.id,isSuperAdmin(this.actor))
     return this.get(op.saleReference)
   }
   /** Registra la nota crédito emitida para una cancelación cerrada (CREDIT_NOTE_PENDING → CREDIT_NOTE_ISSUED). */

@@ -4,7 +4,7 @@ cashRoundDown: el cajero aceptó cobrar en efectivo el múltiplo inferior de la
 moneda mínima cuando el total no es representable. La venta no cambia; la
 diferencia queda registrada como redondeo de efectivo (cuenta 5395).
 authorizationReference: referencia de autorización del datáfono o de la transferencia;
-obligatoria en medios CARD y BANK_TRANSFER (PAYMENT_REFERENCE_REQUIRED).
+opcional en todos los medios (vacía se guarda null).
 """
 input SalePaymentInput { methodId: ID! amountApplied: String! cashTendered: String expectedChange: String idempotencyKey: String! confirmed: Boolean! cashRoundDown: Boolean authorizationReference: String }
 type CashPaymentMethodView { payId: ID! name: String! financialKind: FinancialPaymentKind! state: String! }

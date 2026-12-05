@@ -248,9 +248,9 @@ export class RewardsCampaigns {
 
   private async facts(tx: TransactionPort, c: Campaign): Promise<Fact[]> {
     if (c.triggerKind === 'ACHIEVEMENT_EARNED') {
-      const rows = await tx.query<{ status: string; earnedAt: string | null; confirmation: string | null }>(`SELECT "status","earnedAt","confirmation"
+      const rows = await tx.query<{ status: string; earnedAt: string | null; confirmation: string | null; unbackedSince: string | null }>(`SELECT "status","earnedAt","confirmation","unbackedSince"
         FROM ${tx.table('rewards_achievements')} WHERE "idStore"=:store AND "code"=:code`, { store: this.store, code: c.triggerRef })
-      return rows.filter(r => r.earnedAt).map(r => ({ key: `achievement:${c.triggerRef}`, at: r.earnedAt as string, valid: r.status === 'EARNED' && r.confirmation === 'CENTRAL' }))
+      return rows.filter(r => r.earnedAt).map(r => ({ key: `achievement:${c.triggerRef}`, at: r.earnedAt as string, valid: r.status === 'EARNED' && r.confirmation === 'CENTRAL' && !r.unbackedSince }))
     }
     if (c.triggerKind === 'LEVEL_REACHED') {
       // First time the store reached the level at the authority; a later descent does not take it back.

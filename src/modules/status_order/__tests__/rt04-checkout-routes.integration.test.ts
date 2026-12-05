@@ -101,7 +101,7 @@ describe('RT-04 rutas de cobro con payload del hook (perfil dev)', () => {
       ['efectivo 1899 sin redondeo (REJECT)', { lines: [['combo899', 1], ['combo1000', 1]], kind: 'CASH', net: 1899, received: 1900, change: 1 }, false],
       ['efectivo 1899 redondeo recibe 2000 cambio 150', { lines: [['combo899', 1], ['combo1000', 1]], kind: 'CASH', net: 1899, payable: 1850, received: 2000, change: 150 }, true],
       ['transferencia 1899 con referencia', { lines: [['combo899', 1], ['combo1000', 1]], kind: 'BANK_TRANSFER', net: 1899, authorizationReference: 'TRX-1' }, true],
-      ['transferencia 1899 sin referencia', { lines: [['combo899', 1], ['combo1000', 1]], kind: 'BANK_TRANSFER', net: 1899 }, false],
+      ['transferencia 1899 sin referencia (opcional, PAY-5)', { lines: [['combo899', 1], ['combo1000', 1]], kind: 'BANK_TRANSFER', net: 1899 }, true],
       ['tarjeta 2000 con referencia (no habilitada en sesión)', { lines: [['p2000', 1]], kind: 'CARD', net: 2000, authorizationReference: 'AUT-1' }, false],
       ['descuento 10% 1899→1709.10 redondeo 1700', { lines: [['combo899', 1], ['combo1000', 1]], kind: 'CASH', net: 1709.1, payable: 1700, received: 1700, discount: { type: 'PERCENT', value: 10 } }, true],
       ['descuento AMOUNT 99 → 1800', { lines: [['combo899', 1], ['combo1000', 1]], kind: 'CASH', net: 1800, received: 1800, discount: { type: 'AMOUNT', value: 99 } }, true],

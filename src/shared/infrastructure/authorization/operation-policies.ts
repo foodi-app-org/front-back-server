@@ -65,6 +65,8 @@ export const QUERY_POLICIES: Record<string, OperationPolicy> = {
   // (POS/checkout lo necesita igual que los feature flags de configuración).
   taxCategories: PRODUCT_CATALOG,
   storeTaxProfile: MEMBER,
+  // Perfil fiscal completo (régimen declarado, versiones, motivos): solo el propietario, como su edición.
+  storeLegalProfile: OWNER,
   // TAX-2.7: reporte fiscal = reporte contable (misma política que trialBalance/generalLedger).
   taxReport: can(['finance', 'read']),
   simulateRewardsSalesRule: can(['finance', 'read']),
@@ -226,6 +228,7 @@ export const QUERY_POLICIES: Record<string, OperationPolicy> = {
   // Must answer precisely when membership is gone (suspended/removed).
   myAccessStatus: ACCOUNT,
   myPendingInvitations: ACCOUNT,
+  myPendingInvitationsPage: ACCOUNT,
   permissionCatalog: MEMBER,
   ...fill(['employees', 'employee', 'employeeInvitations', 'employeeActivity', 'employeeSalesAnalytics'], can(['employees', 'read'])),
   ...fill(['employeeCashSessions', 'employeeCashSession'], can(['finance', 'read'])),
@@ -294,6 +297,8 @@ export const MUTATION_POLICIES: Record<string, OperationPolicy> = {
   // clients
   createClients: can(['clients', 'create'], SELLING),
   editOneClient: can(['clients', 'update']),
+  // Desactivar/reactivar conserva el registro: se autoriza como edición, no como borrado.
+  setClientStatus: can(['clients', 'update']),
   deleteClient: can(['clients', 'delete']),
 
   // dashboard

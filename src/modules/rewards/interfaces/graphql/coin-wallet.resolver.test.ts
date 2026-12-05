@@ -55,15 +55,18 @@ describe('central rewards authorization', () => {
 
     access(false, ['read', 'update'])
     jest.mocked(sessionActor).mockReturnValue({ id: 'reviewer', storeId: 'store-a' } as never)
-    expect(read()).toEqual({ actorId: 'reviewer', available: true, canOperate: true, canRedeem: false })
+    expect(read()).toEqual({ actorId: 'reviewer', available: true, canOperate: true, isPlatformOperator: true, canRedeem: false })
     access(false, ['read'])
-    expect(read()).toMatchObject({ available: true, canOperate: false, canRedeem: false })
+    expect(read()).toMatchObject({ available: true, canOperate: false, isPlatformOperator: false, canRedeem: false })
     access(true, ['read', 'update'])
     jest.mocked(sessionActor).mockReturnValue({ id: 'owner', storeId: 'store-a' } as never)
-    expect(read()).toMatchObject({ available: true, canOperate: false, canRedeem: true })
+    expect(read()).toMatchObject({ available: true, canOperate: false, isPlatformOperator: false, canRedeem: true })
     jest.mocked(sessionActor).mockReturnValue({ id: 'reviewer', storeId: 'store-b' } as never)
-    expect(read()).toMatchObject({ available: true, canOperate: false, canRedeem: false })
+    expect(read()).toMatchObject({ available: true, canOperate: false, isPlatformOperator: false, canRedeem: false })
+    access(false, ['read', 'update'])
+    jest.mocked(sessionActor).mockReturnValue({ id: 'reviewer', storeId: 'store-a' } as never)
     process.env.POS_ORCHESTRATED = '1'
-    expect(read()).toMatchObject({ available: false, canOperate: false, canRedeem: false })
+    // Local installation: no wallet operations, but the operator may still author challenges.
+    expect(read()).toMatchObject({ available: false, canOperate: false, isPlatformOperator: true, canRedeem: false })
   })
 })

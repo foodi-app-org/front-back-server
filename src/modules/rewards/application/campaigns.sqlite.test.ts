@@ -9,6 +9,7 @@ import { up as migrateProgress } from '../infrastructure/db/sequelize/migrations
 import { up as migrateWallet } from '../infrastructure/db/sequelize/migrations/ddl/20261204160000-rewards-wallet'
 import { up as migrateSync } from '../infrastructure/db/sequelize/migrations/ddl/20261205150000-rewards-sync'
 import { up as migrateProgram } from '../infrastructure/db/sequelize/migrations/ddl/20261205170000-rewards-program'
+import { up as migrateEligibility } from '../infrastructure/db/sequelize/migrations/ddl/20261205210000-rewards-eligibility'
 import { up as migrateCampaigns, down as dropCampaigns } from '../infrastructure/db/sequelize/migrations/ddl/20261205190000-rewards-campaigns'
 import { createRewardsRepository } from '../infrastructure/sqlite-repository'
 import { RewardsCampaigns } from './campaigns'
@@ -32,6 +33,7 @@ async function tenant(db: Sequelize, store: string): Promise<void> {
   await migrateWallet(qi, schema)
   await migrateSync(qi, schema)
   await migrateProgram(qi, schema)
+  await migrateEligibility(qi, schema)
   await migrateCampaigns(qi, schema)
 }
 
@@ -216,7 +218,11 @@ describe('Rewards campaigns, budgets and deliveries on SQLite', () => {
     const advance = (ms: number) => { now = new Date(now.getTime() + ms) }
     const delivery = async () => (await deliveries().list())[0]
 
-    beforeEach(() => { provider = new FakeProvider() })
+    beforeEach(() => {
+      provider = new FakeProvider()
+      // The wallet queues deliveries with the real clock: the runner's clock must not be behind it.
+      now = new Date(Date.now() + 1_000)
+    })
 
     it('queues with the debit, delivers with the same idempotency key and reconciles', async () => {
       await fund(100)

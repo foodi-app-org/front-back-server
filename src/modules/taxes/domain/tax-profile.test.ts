@@ -41,7 +41,7 @@ describe('defaultTaxCodeFor', () => {
 describe('buildTaxProfile', () => {
   it('sin configuración: impuestos desactivados (nada cambia)', () => {
     expect(buildTaxProfile({}, null)).toEqual({
-      taxEnabled: false, activity: null, activitySource: null, primaryActivity: null, regime: null, isFranchise: false, incResponsible: true, defaultTaxCode: null, pricesIncludeTax: null, deliveryTaxable: true
+      taxEnabled: false, activity: null, activitySource: null, primaryActivity: null, regime: null, isFranchise: false, vatResponsible: true, incResponsible: true, defaultTaxCode: null, pricesIncludeTax: null, deliveryTaxable: true
     })
   })
 

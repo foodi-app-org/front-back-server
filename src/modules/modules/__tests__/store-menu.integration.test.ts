@@ -38,6 +38,12 @@ describe('Menú de la tienda — integración SQLite', () => {
     for (const p of paths) expect(p.length).toBeLessThanOrEqual(50)
   })
 
+  it('Recompensas aparece una vez bajo Tienda con la vista settings', async () => {
+    const found = await rows<{ smName: string; view: string; mPath: string }>(
+      `SELECT s."smName", s."view", m."mPath" FROM ${table('sub_modules')} s JOIN ${table('modules')} m ON m."mId" = s."mId" WHERE s."smPath" = 'rewards'`)
+    expect(found).toEqual([{ smName: 'Recompensas', view: 'settings', mPath: 'configuration' }])
+  })
+
   it('el SUPERADMIN tiene lectura en todas las vistas del menú, también las de submódulos', async () => {
     const views = await rows<{ view: string }>(
       `SELECT "view" FROM ${table('modules')} UNION SELECT "view" FROM ${table('sub_modules')}`)

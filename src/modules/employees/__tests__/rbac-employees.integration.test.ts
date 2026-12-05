@@ -519,6 +519,31 @@ describe('Ciclo de vida de invitaciones', () => {
     expect(delivery.inviteUrl).toMatch(/^http:\/\/(\d{1,3}(-\d{1,3}){3}\.nip\.io|\d{1,3}(\.\d{1,3}){3}|localhost):3000\/invitation\//)
   })
 
+  it('una invitación pendiente no se acepta mientras el beneficio está en pausa; se conserva y se acepta al recuperarse', async () => {
+    const service = await employeesService(OWNER_A, STORE_A)
+    const { eId, delivery } = await service.invite({ name: 'Iris', email: 'iris@example.com', idRole: roleCashier, channel: 'EMAIL' })
+    const token = decodeURIComponent(delivery.inviteUrl.split('/invitation/')[1])
+    const gates = require('@shared/infrastructure/authorization/feature-gates')
+    let state = 'RESTRICTED'
+    const asked: Array<[string, string]> = []
+    gates.registerFeatureAccessChecker(async (store: string, feature: string) => {
+      asked.push([store, feature])
+      return state === 'RESTRICTED' ? { allowed: false, state } : { allowed: true }
+    })
+    try {
+      await expect(acceptance().accept(token, { password: 'secreta123' })).rejects.toMatchObject({ message: expect.stringContaining('Tu invitación sigue vigente'), extensions: { code: 'FEATURE_LOCKED' } })
+      expect(asked).toEqual([[STORE_A, 'employees.invite']]) // the inviting store, never the caller's header
+      // Nothing is deleted: the invitation stays pending and no account was created.
+      const pending = await app.Invitation.schema(app.tenant(STORE_A)).findOne({ where: { eId } })
+      expect(pending.status).not.toBe('ACCEPTED')
+      expect(await app.models.User.schema('public').findOne({ where: { email: 'iris@example.com' } })).toBeNull()
+      state = 'PROVISIONAL'
+      await expect(acceptance().accept(token, { password: 'secreta123' })).resolves.toMatchObject({ success: true, idStore: STORE_A })
+    } finally {
+      gates.registerFeatureAccessChecker(null)
+    }
+  })
+
   it('revocar una invitación impide aceptarla', async () => {
     const service = await employeesService(OWNER_A, STORE_A)
     const { eId, delivery } = await service.invite({ name: 'Eva', email: 'eva@example.com', idRole: roleCashier, channel: 'EMAIL' })

@@ -17,6 +17,7 @@ import { up as migrateProgress } from '../infrastructure/db/sequelize/migrations
 import { up as migrateJobs } from '../infrastructure/db/sequelize/migrations/ddl/20261204150000-rewards-reconcile-jobs'
 import { up as migrateWallet } from '../infrastructure/db/sequelize/migrations/ddl/20261204160000-rewards-wallet'
 import { up as migrateProgram } from '../infrastructure/db/sequelize/migrations/ddl/20261205170000-rewards-program'
+import { up as migrateEligibility } from '../infrastructure/db/sequelize/migrations/ddl/20261205210000-rewards-eligibility'
 import { up as migrateCampaigns } from '../infrastructure/db/sequelize/migrations/ddl/20261205190000-rewards-campaigns'
 import { up as migrateLevels } from '../infrastructure/db/sequelize/migrations/ddl/20261205130000-rewards-level-versions'
 import { coinWalletResolvers } from '../interfaces/graphql/coin-wallet.resolver'
@@ -106,6 +107,7 @@ describe('Rewards SQLite runtime', () => {
     try {
       await migrateWallet(db.getQueryInterface(), getTenantName(storeId))
       await migrateProgram(db.getQueryInterface(), getTenantName(storeId))
+      await migrateEligibility(db.getQueryInterface(), getTenantName(storeId))
       await migrateCampaigns(db.getQueryInterface(), getTenantName(storeId))
       jest.mocked(connect).mockReturnValue(db)
       const schema = makeExecutableSchema({
@@ -164,6 +166,7 @@ describe('Rewards SQLite runtime', () => {
       await migrateJobs(qi, tenant)
       await migrateWallet(qi, tenant)
       await migrateProgram(qi, tenant)
+      await migrateEligibility(qi, tenant)
       await migrateCampaigns(qi, tenant)
 
       jest.mocked(connect).mockReturnValue(firstDb)

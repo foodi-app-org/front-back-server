@@ -4,11 +4,12 @@ import { models } from '../../../../shared/infrastructure/db/sequelize/orm/model
 import { MigrationFolder } from '@shared/infrastructure/db/sequelize/migrations/umzug.config'
 import { EconomicActivity } from '../../domain/entities/economic-activity.entity'
 import { LegalProfileError } from '../../domain/errors/legal-profile.error'
-import { StoreFiscalChangeResult, StoreFiscalSnapshot, StoreLegalProfile, StoreTaxProfileVersion } from '../../domain/entities/store-legal-profile.entity'
+import { StoreFiscalChangeResult, StoreFiscalSnapshot, StoreLegalProfile, StoreLegalProfileView, StoreTaxProfileVersion } from '../../domain/entities/store-legal-profile.entity'
 import {
   EconomicActivityRepository,
   StoreLegalProfileRepository
 } from '../../domain/repositories/merchant-legal.repository'
+import { fiscalResponsibilityErrors, fiscalVersionStatus } from '../../domain/rules/legal-profile.rules'
 import { StateEconomicActivityEnum } from '../db/sequelize/models/sequelize-economic-activity.model'
 
 export class SequelizeEconomicActivityRepository implements EconomicActivityRepository {
@@ -52,7 +53,8 @@ const parseFiscalSnapshot = (value: unknown): StoreFiscalSnapshot | null => {
 
 const sameFiscal = (row: StoreLegalProfile, snapshot: StoreFiscalSnapshot): boolean =>
   row.taxRegime === snapshot.taxRegime && (row.isFranchise === true) === (snapshot.isFranchise === true) &&
-  (row.tradeName ?? null) === (snapshot.tradeName ?? null) && (row.incResponsible ?? null) === (snapshot.incResponsible ?? null)
+  (row.tradeName ?? null) === (snapshot.tradeName ?? null) && (row.incResponsible ?? null) === (snapshot.incResponsible ?? null) &&
+  (row.vatResponsible ?? null) === (snapshot.vatResponsible ?? null)
 
 export class SequelizeStoreLegalProfileRepository implements StoreLegalProfileRepository {
   constructor(private readonly tenant: string = MigrationFolder.Public) { }
@@ -107,6 +109,9 @@ export class SequelizeStoreLegalProfileRepository implements StoreLegalProfileRe
       const existing = await Profile.findOne({ where: { idStore }, transaction, lock: transaction.LOCK.UPDATE })
       if (!existing) throw new LegalProfileError('El comercio no tiene perfil legal registrado')
       const current = existing.get({ plain: true }) as StoreLegalProfile
+      // C2: se valida con el tipo de persona leído bajo el bloqueo; nada se escribe si la regla falla.
+      const responsibilityErrors = fiscalResponsibilityErrors(current.personType, snapshot)
+      if (responsibilityErrors.length) throw new LegalProfileError(responsibilityErrors.join('. '))
       const effective = await Version.findOne({
         where: { idStore, effectiveFrom: { [Op.lte]: now }, supersededAt: null },
         order: [['effectiveFrom', 'DESC'], ['createdAt', 'DESC']],
@@ -117,7 +122,8 @@ export class SequelizeStoreLegalProfileRepository implements StoreLegalProfileRe
         taxRegime: current.taxRegime,
         isFranchise: current.isFranchise === true,
         tradeName: current.tradeName ?? null,
-        incResponsible: current.incResponsible ?? null
+        incResponsible: current.incResponsible ?? null,
+        vatResponsible: current.vatResponsible ?? null
       }
       const immediate = meta.effectiveFrom.getTime() <= now.getTime()
       if (!immediate && effectiveSnapshot && !sameFiscal(current, effectiveSnapshot)) {
@@ -135,6 +141,43 @@ export class SequelizeStoreLegalProfileRepository implements StoreLegalProfileRe
       }
       return { version: version.get({ plain: true }) as StoreTaxProfileVersion, supersededCount }
     })
+  }
+
+  async findFiscalView(idStore: string, now: Date, limit: number): Promise<StoreLegalProfileView | null> {
+    const Profile = models.StoreLegalProfile.schema(this.tenant)
+    const Version = models.StoreTaxProfileVersion.schema(this.tenant)
+    const row = await Profile.findOne({ where: { idStore } })
+    if (!row) return null
+    const profile = row.get({ plain: true }) as StoreLegalProfile
+    // Misma regla que loadTaxProfile: rige la versión no reemplazada con mayor `effectiveFrom <= now`.
+    const effective = await Version.findOne({
+      where: { idStore, effectiveFrom: { [Op.lte]: now }, supersededAt: null },
+      order: [['effectiveFrom', 'DESC'], ['createdAt', 'DESC']]
+    })
+    const currentId = effective ? effective.get('stpvId') as string : null
+    const snapshot = effective ? parseFiscalSnapshot(effective.get('snapshot')) : null
+    const rows = await Version.findAll({ where: { idStore }, order: [['createdAt', 'DESC'], ['effectiveFrom', 'DESC']], limit })
+    return {
+      personType: profile.personType,
+      documentType: profile.documentType,
+      businessName: profile.businessName,
+      current: {
+        taxRegime: snapshot?.taxRegime ?? profile.taxRegime,
+        isFranchise: (snapshot ? snapshot.isFranchise : profile.isFranchise) === true,
+        tradeName: (snapshot ? snapshot.tradeName : profile.tradeName) ?? null,
+        incResponsible: (snapshot ? snapshot.incResponsible : profile.incResponsible) ?? null,
+        vatResponsible: (snapshot ? snapshot.vatResponsible : profile.vatResponsible) ?? null
+      },
+      versions: rows.map(item => {
+        const version = item.get({ plain: true }) as StoreTaxProfileVersion
+        return {
+          ...version,
+          snapshot: parseFiscalSnapshot(version.snapshot) ?? version.snapshot,
+          previousSnapshot: parseFiscalSnapshot(version.previousSnapshot),
+          status: fiscalVersionStatus(version, now, currentId)
+        }
+      })
+    }
   }
 
   async cancelScheduledVersion(idStore: string, stpvId: string, now: Date): Promise<StoreTaxProfileVersion> {

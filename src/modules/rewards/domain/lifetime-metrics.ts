@@ -43,7 +43,15 @@ const bogotaDay = (iso: string): number => Math.floor((Date.parse(iso) - BOGOTA_
  * Sales metrics over the whole life of the store at `cutoff`, derived only from settleSale and
  * computeSalesIndicators: a pending, cancelled or fully refunded sale is never effective.
  */
-export function lifetimeSalesReadings(cohort: readonly SaleFacts[], cutoff: string): Map<string, MetricReading> {
+/**
+ * A $0 sale is a real sale (100% discount, courtesy, promotion): it counts as one effective sale and
+ * adds $0 to monetary goals. Rewards only ignores records without merchandise AND without value
+ * (no units sold, no amount): they carry no commercial fact. Reports keep their own definition.
+ */
+export const isRewardableSale = (sale: SaleFacts): boolean => sale.soldUnits > 0 || sale.originalMinor > 0n
+
+export function lifetimeSalesReadings(all: readonly SaleFacts[], cutoff: string): Map<string, MetricReading> {
+  const cohort = all.filter(isRewardableSale)
   const indicators = computeSalesIndicators({ cohort, periodRefunds: [], movements: [], cutoff })
   if (indicators.issues.length > 0 || indicators.effectiveNetAmountMinor < 0n) throw new Error('REWARDS_UNRELIABLE_SALES_FACTS')
   const days = new Set<number>()

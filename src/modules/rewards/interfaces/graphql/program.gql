@@ -21,6 +21,12 @@ enum RewardsFeatureState {
   NOT_GATED
   REVOKED
   EXPIRED
+  "Unlocked and usable; consolidates with sustained sales."
+  PROVISIONAL
+  "Its backing was lost (e.g. a full refund); still usable until graceEndsAt."
+  GRACE_PERIOD
+  "Expansion operations paused until the next effective sale; data and team are kept."
+  RESTRICTED
 }
 
 enum RewardsSyncStatus {
@@ -65,6 +71,10 @@ type RewardsAchievement {
   target: String
   earnedAt: String
   confirmation: String
+  "Earned medal whose facts still hold; false = kept as history after a refund; null when not earned."
+  backed: Boolean
+  "Feature that must be usable before this medal can be worked on (e.g. whatsapp.access)."
+  requiresFeature: String
   unlocks: [String!]!
 }
 
@@ -85,6 +95,9 @@ type RewardsFeature {
   source: String
   confirmation: String
   grantedAt: String
+  "When the benefit consolidated (no longer affected by refunds)."
+  vestedAt: String
+  graceEndsAt: String
 }
 
 type RewardsLevelTransition {
@@ -117,7 +130,12 @@ type RewardsProfile {
   storeId: ID!
   programName: String!
   programVersion: Int!
+  "XP that supports the current level (medals without current backing excluded)."
   xp: String!
+  "All XP ever earned (medals are history; never reduced by refunds)."
+  historicalXp: String!
+  "XP of medals whose facts no longer hold (e.g. refunded); counts again with the next effective sale."
+  pausedXp: String!
   level: RewardsProgramLevel!
   next: RewardsProgramLevel
   highest: RewardsProgramLevel!

@@ -51,6 +51,8 @@ export function RegisterSaleFactory (options: {
   publish: (order: { id: string; idStore: string; pCodeRef: string }) => Promise<void>
   /** Post-commit table activity (never throws). */
   publishTableSale?: (event: TableSaleEvent) => Promise<void>
+  /** Post-commit sale notice (never throws). */
+  notifySale?: RegisterSaleDeps['notifySale']
   /** Closes table sessions inside the sale transaction (phase 2). */
   tableSessions?: (db: ReturnType<typeof connect>) => TableSessionSettlement
   /** Completes the charged POS waitlist order inside the sale transaction. */
@@ -175,7 +177,8 @@ export function RegisterSaleFactory (options: {
       }
     },
     publishSale: options.publish,
-    ...(options.publishTableSale ? { publishTableSale: options.publishTableSale } : {})
+    ...(options.publishTableSale ? { publishTableSale: options.publishTableSale } : {}),
+    ...(options.notifySale ? { notifySale: options.notifySale } : {})
   }
 
   const useCase = new RegisterSaleUseCase(deps)

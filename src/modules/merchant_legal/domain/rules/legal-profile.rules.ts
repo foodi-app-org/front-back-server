@@ -1,5 +1,6 @@
 import {
   DocumentType,
+  FiscalVersionStatus,
   PersonType,
   StoreLegalInput,
   StoreLegalProfileUpdateInput,
@@ -83,7 +84,7 @@ export const validateStoreLegalInput = (input: StoreLegalInput | null | undefine
     errors.push('Régimen tributario inválido')
   } else if (input.personType === PersonType.JURIDICA && input.taxRegime === TaxRegime.NO_RESPONSABLE_IVA) {
     // ONB-14: la no responsabilidad de IVA es solo para personas naturales (art. 437 par. 3 ET).
-    errors.push('Una persona jurídica no puede ser no responsable de IVA')
+    errors.push(LEGAL_ENTITY_VAT_ERROR)
   }
 
   const primary = String(input.primaryActivity ?? '').trim()
@@ -114,6 +115,39 @@ export const activityCodesOf = (input: StoreLegalInput): string[] => [
   ...(input.secondaryActivities ?? []).map(c => String(c).trim()).filter(Boolean)
 ]
 
+export const VAT_REGIME_MISMATCH_ERROR = 'La responsabilidad de IVA declarada no coincide con el régimen tributario'
+
+/**
+ * C1: coherencia entre el régimen y la responsabilidad de IVA declarada. RESPONSABLE_IVA no admite
+ * `false`; NO_RESPONSABLE_IVA no admite `true`; REGIMEN_SIMPLE admite ambos (numeral 1 del art. 908 ET
+ * → no responsable). null/ausente = sin declarar.
+ */
+export const vatResponsibilityMismatch = (taxRegime: unknown, vatResponsible: boolean | null | undefined): boolean =>
+  (taxRegime === TaxRegime.RESPONSABLE_IVA && vatResponsible === false) ||
+  (taxRegime === TaxRegime.NO_RESPONSABLE_IVA && vatResponsible === true)
+
+export const LEGAL_ENTITY_VAT_ERROR = 'Una persona jurídica no puede ser no responsable de IVA'
+export const LEGAL_ENTITY_INC_ERROR = 'Una persona jurídica siempre es responsable del impuesto al consumo'
+
+/**
+ * C2: responsabilidades que solo puede declarar una persona natural. La no responsabilidad de IVA
+ * (art. 437 par. 3 ET) y la de INC de restaurantes y bares (art. 512-13 ET) no aplican a personas
+ * jurídicas. Pura: recibe el tipo de persona del perfil vigente y el estado fiscal que se quiere guardar.
+ * `incResponsible` null/ausente = sin declarar (no se valida).
+ */
+export const fiscalResponsibilityErrors = (
+  personType: PersonType | string | null | undefined,
+  fiscal: { taxRegime?: unknown, incResponsible?: boolean | null, vatResponsible?: boolean | null }
+): string[] => {
+  if (personType !== PersonType.JURIDICA) return []
+  const errors: string[] = []
+  // C1: una persona jurídica solo deja de responder por IVA dentro del SIMPLE (art. 437 par. 4 ET).
+  const outsideSimple = fiscal.taxRegime !== TaxRegime.REGIMEN_SIMPLE
+  if (fiscal.taxRegime === TaxRegime.NO_RESPONSABLE_IVA || (fiscal.vatResponsible === false && outsideSimple)) errors.push(LEGAL_ENTITY_VAT_ERROR)
+  if (fiscal.incResponsible === false) errors.push(LEGAL_ENTITY_INC_ERROR)
+  return errors
+}
+
 /** Tolerancia de reloj para `effectiveFrom` "ahora" enviado por el cliente. */
 export const EFFECTIVE_FROM_CLOCK_SKEW_MS = 5 * 60 * 1000
 
@@ -130,6 +164,7 @@ export const validateLegalProfileUpdate = (
   if (!input) return { errors: ['Datos del perfil requeridos'], effectiveFrom: now }
   if (!(Object.values(TaxRegime) as string[]).includes(String(input.taxRegime))) errors.push('Régimen tributario no válido')
   if (typeof input.isFranchise !== 'boolean') errors.push('Indica si el comercio opera como franquicia')
+  if (vatResponsibilityMismatch(input.taxRegime, input.vatResponsible)) errors.push(VAT_REGIME_MISMATCH_ERROR)
   const reason = String(input.reason ?? '').trim()
   if (!reason) errors.push('El motivo del cambio es obligatorio')
   if (reason.length > 255) errors.push('El motivo no puede superar 255 caracteres')
@@ -142,4 +177,18 @@ export const validateLegalProfileUpdate = (
     else effectiveFrom = parsed.getTime() < now.getTime() ? now : parsed
   }
   return { errors, effectiveFrom }
+}
+
+/**
+ * Estado de una versión en `now`. `currentId` es la versión que rige (mayor `effectiveFrom <= now` sin
+ * reemplazar). Pura.
+ */
+export const fiscalVersionStatus = (
+  version: { stpvId: string, effectiveFrom: Date | string, supersededAt?: Date | string | null },
+  now: Date,
+  currentId: string | null
+): FiscalVersionStatus => {
+  if (version.supersededAt != null) return FiscalVersionStatus.REPLACED
+  if (new Date(version.effectiveFrom).getTime() > now.getTime()) return FiscalVersionStatus.SCHEDULED
+  return version.stpvId === currentId ? FiscalVersionStatus.CURRENT : FiscalVersionStatus.PAST
 }

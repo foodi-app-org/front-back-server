@@ -1,33 +1,60 @@
-import { Clients, ClientsPagination } from '../entities/clients.entity'
+import {
+  Clients,
+  ClientListQuery,
+  ClientListResult,
+  ClientProfilePatch,
+  ClientStatus,
+  ClientStatusCounts,
+  ClientsPagination
+} from '../entities/clients.entity'
 
 /**
- * Repository interface for managing Clients.
+ * Puerto de persistencia de clientes. Cada implementación está ligada a un tenant.
  */
 export interface ClientsRepository {
   /**
-   * Creates a new Table.
-   * @param table - Table entity to be created.
-   * @returns The created Table or null if failed.
+   * Creates a new client.
+   * @param table - Client entity to be created.
+   * @returns The created client or null if failed.
    */
   create(table: Clients): Promise<Clients | null>
 
   /**
-   * Retrieves all Clients.
-   * @returns An array of Clients or null if no clients found.
+   * Retrieves all clients of a store (legacy listing).
+   * @deprecated Usar `list` con filtros y paginación en backend.
    */
   getAll(idStore: string): Promise<ClientsPagination | null>
 
   /**
-   * Finds a Client by its ID.
-   * @param id - The ID of the Client to find.
-   * @returns The Client entity or null if not found.
+   * Finds an ACTIVE client by its ID (flujos comerciales: POS, cliente por defecto).
    */
   findById(id: string): Promise<Clients | null>
 
-
-  /**   * Finds a Client by its legal ID.
-   * @param legalId - The legal ID of the Client to find.
-   * @returns The Client entity or null if not found.
+  /**
+   * Finds a client in any state, including INACTIVE (historial de ventas).
+   * Los registros DELETED tampoco se excluyen: conservan la identidad de ventas antiguas.
    */
+  findAnyById(cliId: string): Promise<Clients | null>
+
+  /** Finds an ACTIVE client by its legal ID. */
   findByLegalId(legalId: string): Promise<Clients | null>
+
+  /** Paginated, filtered listing by status. Excludes DELETED rows. */
+  list(query: ClientListQuery): Promise<ClientListResult>
+
+  /** Counts non-deleted clients per visible status for a store. */
+  countByStatus(idStore: string): Promise<ClientStatusCounts>
+
+  /**
+   * Updates profile fields of a client. When `expectedUpdatedAt` is provided, the
+   * update applies only if the stored version still matches (optimistic concurrency).
+   * @returns the updated client, `null` if not found or the version does not match.
+   */
+  updateProfile(cliId: string, idStore: string, patch: ClientProfilePatch, expectedUpdatedAt?: Date): Promise<Clients | null>
+
+  /** Sets the persisted state of a client. */
+  setStatus(cliId: string, idStore: string, status: ClientStatus): Promise<boolean>
+
+  /** Number of sales (orders_statuses) that reference the client. Used to guard deletion. */
+  countSalesReferencing(cliId: string): Promise<number>
 }

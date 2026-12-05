@@ -1,3 +1,4 @@
+import type { Actor } from '@modules/cash_management/application/use-cases/cash-operations'
 import type { CashRepository, TransactionPort } from '@modules/cash_management/domain/repositories/cash.repository'
 import { SequelizeCashRepository } from '@modules/cash_management/infrastructure/repositories/sequelize-cash.repository'
 import { GetRefundAccounting } from '@modules/sales_refunds/application/read-models/get-refund-accounting'
@@ -10,7 +11,7 @@ import type {
 /** Anti-corruption adapter: cancellation cannot write payments, cash or stock directly. */
 export class RefundsCancellationGateway implements CancellationRefundGateway {
   private readonly repo: CashRepository
-  constructor(private readonly actor: { id: string; storeId: string }) {
+  constructor(private readonly actor: Actor) {
     this.repo = new SequelizeCashRepository(actor.storeId)
   }
   private get refunds() {

@@ -36,6 +36,8 @@ type StoreTaxProfile {
   deliveryTaxable: Boolean!
   # D-11 (RT-03-01): responsable de INC efectivo (perfil legal; sin declarar → false solo con taxDefaultCode NO_GRAVADO)
   incResponsible: Boolean
+  # C1: responsable de IVA efectivo (perfil legal; sin declarar → derivado del régimen)
+  vatResponsible: Boolean
 }
 
 # Vista previa base/impuesto del ProPrice (informativa: no es lo cobrado).

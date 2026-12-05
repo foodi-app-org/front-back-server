@@ -34,7 +34,8 @@ export interface CancelSaleInput {
 }
 export interface CompleteExternalCancellationInput {
   refundId: string
-  externalReference: string
+  /** Comprobante del proveedor; opcional (null si no existe). */
+  externalReference?: string | null
   externallyVerified: boolean
   idempotencyKey: string
 }

@@ -226,4 +226,6 @@ export interface RegisterSaleDeps {
   publishSale(order: { id: string; idStore: string; pCodeRef: string }): Promise<void>
   /** Called only after commit, for sales registered on a table. Must never throw. */
   publishTableSale?(event: TableSaleEvent): Promise<void>
+  /** Called only after commit of a new sale (never on a replay). Must not throw nor block. */
+  notifySale?(sale: { idStore: string; pCodeRef: string; total: string }): void
 }

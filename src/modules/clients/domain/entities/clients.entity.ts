@@ -26,6 +26,53 @@ export class Clients {
 }
 
 
+/**
+ * Estados persistidos en `clients.clState`.
+ * INACTIVE conserva el registro e historial; DELETED solo se permite sin ventas asociadas.
+ */
+export const CLIENT_STATUS = {
+  INACTIVE: 0,
+  ACTIVE: 1,
+  DELETED: -1
+} as const
+
+export type ClientStatus = typeof CLIENT_STATUS[keyof typeof CLIENT_STATUS]
+
+export type ClientListStatus = 'active' | 'inactive'
+
+export type ClientSortKey = 'newest' | 'oldest' | 'name'
+
+export interface ClientListQuery {
+  idStore: string
+  status: ClientListStatus
+  search?: string
+  fromDate?: Date
+  toDate?: Date
+  page: number
+  pageSize: number
+  sort: ClientSortKey
+}
+
+export interface ClientListResult {
+  items: Clients[]
+  totalRecords: number
+}
+
+export interface ClientStatusCounts {
+  active: number
+  inactive: number
+}
+
+/** Campos editables de perfil (no incluye estado, tenant ni fechas). */
+export interface ClientProfilePatch {
+  clientName: string | null
+  clientLastName: string | null
+  clientAddress: string | null
+  clientNumber: string | null
+  ccClient: string | null
+  gender: number
+}
+
 export class PaginationMeta {
   public totalRecords: number
   public totalPages: number
