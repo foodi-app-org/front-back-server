@@ -3,13 +3,13 @@ export type RefundableLine = { lineId: string; soldQuantity: number; grossMinor:
 export type AllocatedLine = RefundableLine & { netMinor: bigint }
 
 export class RefundError extends Error {
-  constructor(public readonly code: string, message: string) {
+  constructor(public readonly code: string, message: string, public readonly details?: Readonly<Record<string, unknown>>) {
     super(message)
     this.name = 'RefundError'
   }
 }
-export function ensure(condition: unknown, code: string, message: string): asserts condition {
-  if (!condition) throw new RefundError(code, message)
+export function ensure(condition: unknown, code: string, message: string, details?: Readonly<Record<string, unknown>>): asserts condition {
+  if (!condition) throw new RefundError(code, message, details)
 }
 export function qty(value: unknown, label = 'Cantidad'): number {
   ensure(typeof value === 'number' && Number.isSafeInteger(value) && value > 0 && value <= 1000000,

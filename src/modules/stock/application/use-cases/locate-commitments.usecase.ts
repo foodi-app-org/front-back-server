@@ -44,6 +44,11 @@ const UNIT_ID = /^[a-zA-Z0-9_-]{1,64}$/
 const USER_ID = /^[a-zA-Z0-9_-]{1,36}$/
 const text = (value: unknown): string | null => value === null || value === undefined ? null : String(value)
 const iso = (value: unknown): string => value instanceof Date ? value.toISOString() : String(value ?? '')
+const optionalTimestamp = (value: unknown): string | null => {
+  if (value == null) return null
+  const date = value instanceof Date ? value : new Date(String(value))
+  return Number.isFinite(date.getTime()) ? date.toISOString() : null
+}
 const logger = new ConsoleLogger()
 
 /**
@@ -72,12 +77,16 @@ export const loadCommitmentRows = async (tx: TransactionPort, storeId: string, u
               (r."quantity"-r."consumedQty"-r."releasedQty") AS "outstanding",
               r."createdBy" AS "reservedBy",r."createdAt",
               s."status" AS "sessionStatus",s."openedBy" AS "sessionOpenedBy",s."assignedTo" AS "sessionAssignedTo",s."openedAt" AS "sessionOpenedAt",
+              s."updatedAt" AS "sessionUpdatedAt",
+              NULLIF(TRIM(COALESCE(c."clientName", '') || ' ' || COALESCE(c."clientLastName", '')), '') AS "sessionCustomerName",
               p."createdBy" AS "pendingCreatedBy",p."claimedBy" AS "pendingClaimedBy",p."ticket" AS "pendingTicket",
-              p."customerName" AS "pendingCustomerName",p."reference" AS "pendingReference",p."status" AS "pendingStatus"
+              p."customerName" AS "pendingCustomerName",p."reference" AS "pendingReference",p."status" AS "pendingStatus",
+              p."createdAt" AS "pendingCreatedAt",p."updatedAt" AS "pendingUpdatedAt"
          FROM ${tx.table('inventory_reservations')} AS r
          LEFT JOIN ${tx.table('store_tables')} AS t ON t."tableId"=r."tableId"
-         LEFT JOIN ${tx.table('table_sessions')} AS s ON s."sessionId"=r."sessionId" AND r."sourceType"<>'PENDING_SALE_LINE'
-         LEFT JOIN ${tx.table('pending_sales')} AS p ON p."id"=r."sessionId" AND r."sourceType"='PENDING_SALE_LINE'
+         LEFT JOIN ${tx.table('table_sessions')} AS s ON s."sessionId"=r."sessionId" AND s."idStore"=r."idStore" AND r."sourceType"<>'PENDING_SALE_LINE'
+         LEFT JOIN ${tx.table('clients')} AS c ON c."cliId"=s."clientId" AND c."idStore"=r."idStore"
+         LEFT JOIN ${tx.table('pending_sales')} AS p ON p."id"=r."sessionId" AND p."idStore"=r."idStore" AND r."sourceType"='PENDING_SALE_LINE'
         WHERE r."idStore"=:store AND r."status"='ACTIVE' AND r."unitType"=:unitType AND r."unitId"=:unitId
           AND (r."quantity"-r."consumedQty"-r."releasedQty")>0
         ORDER BY r."createdAt",r."sessionId"`, { store: storeId, unitType, unitId })
@@ -92,15 +101,24 @@ export const loadCommitmentRows = async (tx: TransactionPort, storeId: string, u
       sessionStatus: text(row.sessionStatus),
       sessionOpenedBy: text(row.sessionOpenedBy),
       sessionAssignedTo: text(row.sessionAssignedTo),
-      sessionOpenedAt: row.sessionOpenedAt ? iso(row.sessionOpenedAt) : null,
+      sessionOpenedAt: optionalTimestamp(row.sessionOpenedAt),
       pendingCreatedBy: text(row.pendingCreatedBy),
       pendingClaimedBy: text(row.pendingClaimedBy),
       pendingTicket: text(row.pendingTicket),
       pendingCustomerName: text(row.pendingCustomerName),
       pendingReference: text(row.pendingReference),
-      pendingStatus: text(row.pendingStatus)
+      sessionUpdatedAt: optionalTimestamp(row.sessionUpdatedAt),
+      sessionCustomerName: text(row.sessionCustomerName),
+      pendingStatus: text(row.pendingStatus),
+      pendingCreatedAt: optionalTimestamp(row.pendingCreatedAt),
+      pendingUpdatedAt: optionalTimestamp(row.pendingUpdatedAt)
   }))
 }
+
+const viewDetail = ({ handlerIds, ...detail }: NonNullable<CommitmentEntry['detail']>, names: Map<string, string | null>) => ({
+  ...detail,
+  handlers: handlerIds.map(userId => ({ userId, name: names.get(userId) ?? null }))
+})
 
 /**
  * Where the committed units of a product/extra are (open table tabs and POS waitlist),
@@ -145,18 +163,7 @@ export class LocateCommitmentsUseCase {
       viewerHasFullAccess: viewer.scopes.tables === 'ALL' && viewer.scopes.orders === 'ALL',
       entries: entries.map(({ detail, ...entry }) => ({
         ...entry,
-        detail: detail
-          ? {
-              tableId: detail.tableId,
-              tableName: detail.tableName,
-              sessionId: detail.sessionId,
-              ticket: detail.ticket,
-              customerName: detail.customerName,
-              reference: detail.reference,
-              status: detail.status,
-              handlers: detail.handlerIds.map(userId => ({ userId, name: names.get(userId) ?? null }))
-            }
-          : null
+        detail: detail ? viewDetail(detail, names) : null
       }))
     }
   }

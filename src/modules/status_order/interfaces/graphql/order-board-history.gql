@@ -1,3 +1,15 @@
+"""Current relationship of the actor with the store. REVOKED = removed; SUSPENDED = access paused."""
+enum BoardActorEmployment { ACTIVE SUSPENDED REVOKED INVITED }
+
+"""Who moved the order, resolved against the store today (a person can be owner and employee)."""
+type OrderBoardActor {
+  isOwner: Boolean!
+  """Null when the user has never been an employee of this store (or the match is ambiguous)."""
+  employment: BoardActorEmployment
+  """Present only when the reader has employees.read and the profile is still openable."""
+  employeeId: ID
+}
+
 """One persisted board movement. Historical names can be null when a status was deleted."""
 type OrderBoardHistoryItem {
   id: ID!
@@ -8,8 +20,14 @@ type OrderBoardHistoryItem {
   toStatusId: ID!
   fromStatusName: String
   toStatusName: String
+  """Colors configured today for the status type; null if it no longer exists."""
+  fromStatusColor: String
+  fromStatusBackgroundColor: String
+  toStatusColor: String
+  toStatusBackgroundColor: String
   movedBy: ID!
   movedByName: String
+  actor: OrderBoardActor
   createdAt: String!
 }
 

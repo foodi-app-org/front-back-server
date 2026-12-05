@@ -235,6 +235,15 @@ describe('RegisterSaleUseCase · D-12 cortesías y descuentos (RT-06-02)', () =>
     expect(result.data).toMatchObject({ netTotal: 9500, discountAmount: 500, discountAppliedBy: 'cashier-1' })
   })
 
+  it('el descuento se persiste en los campos estructurados; la columna heredada discount (INTEGER) queda en null', async () => {
+    const pct = await harness().useCase.execute(command([line('prod-a', 1)], 9500, percent(5)), actor)
+    expect(pct.success).toBe(true)
+    expect(pct.data).toMatchObject({ discount: null, discountType: 'PERCENT', discountValue: 5, discountAmount: 500, netTotal: 9500 })
+    const amt = await harness().useCase.execute(command([line('prod-a', 1)], 9500, amount(500)), actor)
+    expect(amt.success).toBe(true)
+    expect(amt.data).toMatchObject({ discount: null, discountType: 'AMOUNT', discountValue: 500, discountAmount: 500, netTotal: 9500 })
+  })
+
   it('cajero con 15 % o con cortesía → SALE_DISCOUNT_FORBIDDEN antes de abrir la transacción', async () => {
     const { useCase, calls } = harness()
     const over = await useCase.execute(command([line('prod-a', 1)], 8500, percent(15)), actor)

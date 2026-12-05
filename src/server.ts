@@ -42,6 +42,7 @@ import { createPushNotificationsModule } from '@modules/push_notifications'
 import morgan from 'morgan'
 import { context } from './shared/infrastructure/graphql/context'
 import { PubSub } from 'graphql-subscriptions'
+import { startWhatsappEventRelay, stopWhatsappEventRelay } from './modules/whatsapp_sessions/infrastructure/realtime/whatsapp-session-events'
 import fs from 'node:fs'
 import path from 'node:path'
 import { LogInfo } from '@shared/utils/logger.utils'
@@ -55,6 +56,10 @@ import connect from '@shared/infrastructure/db/sequelize/sequelize.connect'
 import { bootstrapReportWorker } from '@modules/reports/main/report-worker.bootstrap'
 import { runTenantMigrations } from '@shared/infrastructure/db/sequelize/migrations/tenant-runner'
 import { bootstrapCancellationRecovery } from '@modules/sales_cancellations/main/cancellation-recovery.bootstrap'
+import { startRewardsReconciliation } from '@modules/rewards/infrastructure/reconcile-worker'
+import { startRewardsSync } from '@modules/rewards/infrastructure/sync/sync-worker'
+import { startRewardsAchievements } from '@modules/rewards/infrastructure/achievements-worker'
+import { startRewardsCampaigns } from '@modules/rewards/infrastructure/campaigns-worker'
 
 import { bootstrapPrintManager, stopPrintManager } from './modules/pos_print_manager'
 
@@ -72,6 +77,10 @@ process.on('exit', cleanup)
 
 // Listeners closed on shutdown (the HTTP server and, when bound, its ::1 guard).
 const listeners: Array<{ close: () => unknown }> = []
+let stopRewardsReconciliation: (() => void) | undefined
+let stopRewardsSync: (() => void) | undefined
+let stopRewardsAchievements: (() => void) | undefined
+let stopRewardsCampaigns: (() => void) | undefined
 
 // Print jobs are drained (max 3 s) so a ticket is not cut mid-transfer.
 const shutdown = createShutdown({
@@ -81,6 +90,11 @@ const shutdown = createShutdown({
   },
   stop: () => {
     for (const listener of listeners) listener.close()
+    stopWhatsappEventRelay()
+    stopRewardsReconciliation?.()
+    stopRewardsSync?.()
+    stopRewardsAchievements?.()
+    stopRewardsCampaigns?.()
     return stopPrintManager()
   },
   exit: () => process.exit()
@@ -165,6 +179,8 @@ const server = new ApolloServer({
   // Recover paid cancellations stuck between "prepared" and "refund linked".
   bootstrapCancellationRecovery()
   await server.start()
+  // WhatsApp session changes (microservice → store topic) for the whatsappSessionChanged subscription.
+  startWhatsappEventRelay(pubsub)
   // Only the Electron LAN gateway can supply the remote address used by auth
   // limits and employee audits. Direct local requests keep the socket address.
   const lanProxyKey = process.env.POS_LAN_PROXY_KEY
@@ -472,6 +488,10 @@ const server = new ApolloServer({
 
   // Re-publishes inventory events left pending by a crash or a failed publish.
   startInventoryOutboxSweeper()
+  stopRewardsReconciliation = startRewardsReconciliation()
+  stopRewardsSync = startRewardsSync()
+  stopRewardsAchievements = startRewardsAchievements()
+  stopRewardsCampaigns = startRewardsCampaigns()
   void printManagerReady.then((printManager) => {
     announceReady({
       service: 'backend',

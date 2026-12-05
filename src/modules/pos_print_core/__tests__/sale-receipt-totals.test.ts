@@ -58,6 +58,16 @@ describe('TAX-2.6 totales del ticket desde lo persistido', () => {
     expect(() => buildReceiptTotals({ ...view, tip: 'abc' as unknown as number }, null)).toThrow(/monto inválido/)
   })
 
+  it('H1: venta legada con descuento > bruto o montos negativos no tumba el recibo; omite "Neto de mercancía"', () => {
+    const view = { gross: 1000, discountAmount: 0, delivery: 0, tip: 0, payableTotal: 1000, breakdownVerified: true, calculated: null, tax: null }
+    expect(buildReceiptTotals({ ...view, discountAmount: 200 }, null).merchandiseNet).toBe(800)
+    for (const bad of [{ discountAmount: 1500 }, { discountAmount: -50 }, { gross: -1000, discountAmount: 10 }]) {
+      const totals = buildReceiptTotals({ ...view, ...bad }, null)
+      expect(totals.merchandiseNet).toBeNull()
+      expect(printTotals(totals)).not.toContain('Neto de mercancía')
+    }
+  })
+
   it('venta antigua con vat=19 en ProductSold: total = lo cobrado (sin +19%), con domicilio y propina', () => {
     const totals = computeSaleReceiptTotals(
       { totalProductsPrice: 20000, netTotal: 20000, discountAmount: 0, valueDelivery: 3000, tip: 1000 },
@@ -82,8 +92,8 @@ describe('TAX-2.6 totales del ticket desde lo persistido', () => {
     )
     expect(totals).toMatchObject({ subtotal: 50000, globalDiscountValue: 5000, globalDiscountPercent: 0, grandTotalAfterGlobalDiscount: 45000 })
     const ticket = printTotals(totals)
-    expect(ticket).toMatch(/Descuento\s+-\$5\.000/)
-    expect(ticket).not.toContain('Descuento (')
+    expect(ticket).toMatch(/Descuento comercial\s+-\$5\.000/)
+    expect(ticket).not.toContain('Descuento comercial (')
     expect(ticket).toMatch(/TOTAL\s+\$45\.000/)
     expect(whatsapp(totals)).toContain('Descuento global: -$ 5.000')
     expect(whatsapp(totals)).toContain('*Total: $ 45.000*')

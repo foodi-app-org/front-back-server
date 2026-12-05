@@ -1,5 +1,6 @@
 import type { TableSession, TableSessionItem } from './table-session'
 import { tableTicket } from './table-ticket'
+import { ReceiptPrinter } from '@modules/pos_print_core/infrastructure/adapters/helpers/receipt-printer'
 
 const session = { sessionId: 'abcdef12-0000', status: 'OPEN', guests: 3 } as unknown as TableSession
 const item = (overrides: Partial<TableSessionItem>): TableSessionItem => ({
@@ -15,9 +16,20 @@ describe('tableTicket', () => {
     ] })
     expect(doc.products).toHaveLength(2)
     expect(doc.products[0]).toMatchObject({ cantProducts: 2, comments: 'sin cebolla', products: { pName: 'Hamburguesa', ProPrice: 7000, dataExtra: [{ extraName: 'Queso', extraPrice: 1000, quantity: 1 }] } })
-    expect(doc.totals).toEqual({ subtotal: 17500.5, totalExtras: 1000, grandTotalAfterGlobalDiscount: 18500.5, paymentMethod: 'Pendiente de pago' })
+    // H10: el subtotal incluye los complementos (lineTotalMinor), igual que el ticket de venta.
+    expect(doc.totals).toEqual({ subtotal: 18500.5, grandTotalAfterGlobalDiscount: 18500.5, paymentMethod: 'Pendiente de pago' })
     expect(doc.info).toMatchObject({ title: 'PRECUENTA', pCodeRef: 'ABCDEF12' })
     expect(doc.info.lines).toEqual(['Mesa: Mesa 1 · Salón', 'Comensales: 3', 'Documento no válido como factura'])
+  })
+
+  it('H10: precuenta impresa con complemento y sin descuento: Subtotal cobrable == TOTAL', () => {
+    const doc = tableTicket({ kind: 'PRE_BILL', tableName: 'Mesa 1', section: null, session, items: [item({})] })
+    const out: string[] = []
+    const printer = { feed: () => undefined, justify: () => undefined, selectPrintMode: () => undefined, setEmphasis: () => undefined, text: (value: string) => { out.push(value.replace(/\n$/, '')) }, qrCode: () => undefined, printBase64Image: () => undefined }
+    new ReceiptPrinter(printer as never, { width: 48 }).printTotals(doc.totals)
+    const text = out.join('\n')
+    expect(text).toMatch(/^Subtotal cobrable\s+\$15\.000$/m)
+    expect(text).toMatch(/^TOTAL\s+\$15\.000$/m)
   })
 
   it('comanda: solo el pedido indicado y sin totales', () => {

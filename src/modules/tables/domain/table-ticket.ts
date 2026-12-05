@@ -52,14 +52,13 @@ export function tableTicket (input: {
   }
 
   const totals = sessionTotals(input.session, active)
-  const extras = active.reduce((sum, item) =>
-    sum + item.extras.reduce((acc, extra) => acc + BigInt(extra.unitPriceMinor) * BigInt(extra.quantity), BigInt(0)), BigInt(0))
 
   return {
     products,
     totals: {
-      subtotal: amount(totals.consumedMinor - extras),
-      totalExtras: amount(extras),
+      // Σ lineTotalMinor already includes the extras, as the sale ticket's subtotal does: the printer has
+      // no extras row, so splitting them out left 'Subtotal cobrable' ≠ TOTAL without explanation.
+      subtotal: amount(totals.consumedMinor),
       grandTotalAfterGlobalDiscount: amount(totals.consumedMinor),
       paymentMethod: 'Pendiente de pago'
     },

@@ -4,7 +4,9 @@ import { v4 as uuidv4 } from 'uuid'
 import { PRODUCT_MODEL } from '../../models/sequelize-product.model'
 
 const TOTAL_PRODUCTS = 0
-const CHUNK_SIZE = 0
+// Keep each INSERT bounded; a zero size produces an empty bulkInsert (and an
+// infinite loop) instead of advancing through the seed data.
+const CHUNK_SIZE = 500
 
 /**
  * Generate fake products for seeding
@@ -65,6 +67,10 @@ const generateProducts = (count: number) => {
  * Insert 100k products in chunks
  */
 export const up = async (queryInterface, schemaName) => {
+  if (CHUNK_SIZE <= 0) {
+    throw new Error('CHUNK_SIZE must be greater than zero to seed products')
+  }
+
   for (let inserted = 0; inserted < TOTAL_PRODUCTS; inserted += CHUNK_SIZE) {
     const products = generateProducts(
       Math.min(CHUNK_SIZE, TOTAL_PRODUCTS - inserted)

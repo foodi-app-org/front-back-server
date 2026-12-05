@@ -1,3 +1,5 @@
+import { SequelizeCashRepository } from '../../../cash_management/infrastructure/repositories/sequelize-cash.repository'
+import { hasPermission, normalizePermissionMap } from '@shared/infrastructure/authorization/permission-catalog'
 import {
   col,
   fn,
@@ -379,6 +381,13 @@ export class SequelizeRolesRepository implements IRoleRepository {
     return priority
   }
 
+  private async requireClosedCashShifts(idRole: string, transaction: Transaction): Promise<void> {
+    const cash = new SequelizeCashRepository(this.idStore, this.sequelize)
+    if (await cash.roleHasOperationalShift(idRole, transaction)) {
+      throw new RoleError('CASH_SHIFT_ACTIVE', 'Completa el cierre de los turnos de caja de este rol antes de quitarle acceso a caja.')
+    }
+  }
+
   /**
    * Updates the information of an existing custom role.
    */
@@ -409,6 +418,14 @@ export class SequelizeRolesRepository implements IRoleRepository {
 
           if (Object.keys(changes).length === 0) {
             return this.toRole(role)
+          }
+
+          if (changes.permissions !== undefined) {
+            const permissions = normalizePermissionMap(changes.permissions)
+            const creates = hasPermission(permissions, 'finance', 'create')
+            const canClose = creates || hasPermission(permissions, 'finance', 'update')
+            const canRead = creates || hasPermission(permissions, 'finance', 'read') || hasPermission(permissions, 'orders', 'create')
+            if (!canClose || !canRead) await this.requireClosedCashShifts(idRole, transaction)
           }
 
           await role.update(
@@ -547,6 +564,7 @@ export class SequelizeRolesRepository implements IRoleRepository {
             continue
           }
 
+          await this.requireClosedCashShifts(role.idRole, transaction)
           await role.update(
             {
               state: StateRole.INACTIVE

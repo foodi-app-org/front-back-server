@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import type { Transaction } from 'sequelize'
 
 import type { TableSessionSettlement } from '@modules/status_order/application/register-sale/register-sale.ports'
-import { handlesTab } from '@shared/infrastructure/authorization/visibility-scope'
+import { handlesTab, isPersonId } from '@shared/infrastructure/authorization/visibility-scope'
 
 import { TableSessionService } from '../../application/table-sessions.service'
 import { failSession, type TableEventType } from '../../domain/table-session'
@@ -13,6 +13,51 @@ import { SequelizeTableSessionRepository } from '../../infrastructure/repositori
 
 export function TableSessionsFactory (storeId: string): TableSessionService {
   return new TableSessionService(storeId, new SequelizeTableSessionRepository(storeId), new SequelizeSessionCatalog(storeId), busTableActivityPublisher)
+}
+
+type SettledSession = { status?: string, saleReference?: string | null, assignedTo?: string | null, openedBy?: string | null } | null
+
+function settledAttendant (session: SettledSession, saleReference: string): string | null {
+  if (session?.status !== 'CLOSED' || session.saleReference !== saleReference) return null
+  if (isPersonId(session.assignedTo)) return session.assignedTo.trim()
+
+  return isPersonId(session.openedBy) ? session.openedBy.trim() : null
+}
+
+/** The closed tab preserves its operational assignee independently of its cashier. */
+export async function findSettledTableAttendant (storeId: string, sessionId: string, saleReference: string): Promise<string | null> {
+  const session = await new SequelizeTableSessionRepository(storeId).read(tx => tx.findSession(sessionId))
+
+  return settledAttendant(session, saleReference)
+}
+
+/**
+ * Per-request loader: every attendant lookup queued in the same tick (one per sale in a list)
+ * shares a single read transaction instead of opening one each.
+ */
+export function settledTableAttendantLoader (storeId: string): (sessionId: string, saleReference: string) => Promise<string | null> {
+  let queue: Array<{ sessionId: string, saleReference: string, resolve: (actorId: string | null) => void, reject: (error: unknown) => void }> = []
+
+  const flush = async (): Promise<void> => {
+    const batch = queue
+    queue = []
+    try {
+      const sessions = await new SequelizeTableSessionRepository(storeId).read(async tx => {
+        const found = new Map<string, SettledSession>()
+        for (const sessionId of new Set(batch.map(entry => entry.sessionId))) found.set(sessionId, await tx.findSession(sessionId))
+
+        return found
+      })
+      for (const entry of batch) entry.resolve(settledAttendant(sessions.get(entry.sessionId) ?? null, entry.saleReference))
+    } catch (error) {
+      for (const entry of batch) entry.reject(error)
+    }
+  }
+
+  return async (sessionId, saleReference) => await new Promise<string | null>((resolve, reject) => {
+    queue.push({ sessionId, saleReference, resolve, reject })
+    if (queue.length === 1) void Promise.resolve().then(flush)
+  })
 }
 
 /**

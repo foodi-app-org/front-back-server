@@ -77,6 +77,16 @@ describe('Venta, devolución y cancelación — integración SQLite', () => {
     expect(await balance()).toBe('12000000')
   })
 
+  it('expone operador, caja y sesión reales en la evidencia de la venta', async () => {
+    const { orders } = lazy()
+    const payments = await orders.Type.StoreOrders.cashPaymentEvidence({ idStore: STORE, pCodeRef: 'SALE-1' }, {}, context)
+    expect(payments).toHaveLength(1)
+    expect(payments[0]).toMatchObject({ actorId: cashier.id, actorName: cashier.id, sessionId, registerName: 'Caja principal', direction: 'COLLECTION' })
+    expect(payments[0]).toMatchObject({ registerId: expect.any(String), sessionOpenedAt: expect.any(String) })
+    const foreign = await orders.Type.StoreOrders.cashPaymentEvidence({ idStore: 'other-store', pCodeRef: 'SALE-1' }, {}, context)
+    expect(foreign).toBeNull()
+  })
+
   it('reintentar la misma venta no descuenta ni cobra dos veces', async () => {
     const result = await sell('SALE-1', 2)
     expect(result).toMatchObject({ success: true })

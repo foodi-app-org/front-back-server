@@ -63,6 +63,10 @@ export class SequelizeOrderBoardHistoryRepository implements OrderBoardHistoryRe
         h."fromStatusId", h."toStatusId", h."movedBy", h."createdAt",
         origin."name" AS "fromStatusName",
         destination."name" AS "toStatusName",
+        origin."color" AS "fromStatusColor",
+        origin."backgroundColor" AS "fromStatusBackgroundColor",
+        destination."color" AS "toStatusColor",
+        destination."backgroundColor" AS "toStatusBackgroundColor",
         COALESCE(
           NULLIF(TRIM(COALESCE(u."name", '') || ' ' || COALESCE(u."lastName", '')), ''),
           NULLIF(u."username", '')

@@ -1,4 +1,5 @@
 import { GraphQLError } from 'graphql'
+import { enforceFeatureGate } from './feature-gates'
 
 import type { GraphQLContext } from '../../types/context'
 import {
@@ -352,6 +353,8 @@ const wrapField = (
       policy,
       context
     )
+
+    await enforceFeatureGate(name, context)
 
     return await resolver(
       parent,

@@ -177,6 +177,12 @@ type MyPendingInvitation {
   expiresAt: DateTime!
 }
 
+"Página de invitaciones pendientes para el correo verificado de la sesión."
+type MyPendingInvitationsPage {
+  items: [MyPendingInvitation!]!
+  nextPage: Int
+}
+
 "Datos para transferir la propiedad del comercio activo."
 input TransferStoreOwnershipInput {
   "Empleado ACTIVO (con cuenta) que será el nuevo propietario."
@@ -205,6 +211,96 @@ type TransferStoreOwnershipResult {
 }
 
 "Una acción sobre empleados del comercio (auditoría)."
+type EmployeeSalesAnalytics {
+  available: Boolean!
+  timezone: String!
+  from: String!
+  to: String!
+  count: Int!
+  merchandiseMinor: String!
+  averageMinor: String!
+  byDay: [EmployeeSalesDay!]!
+  byHour: [EmployeeSalesHour!]!
+  products: [EmployeeSalesCount!]!
+  paymentMethods: [EmployeeSalesMoneyGroup!]!
+  refunds: EmployeeSalesRefunds
+}
+
+type EmployeeSalesDay {
+  date: String!
+  count: Int!
+  amountMinor: String!
+}
+
+type EmployeeSalesHour {
+  hour: Int!
+  count: Int!
+}
+
+type EmployeeSalesCount {
+  label: String!
+  count: Int!
+}
+
+type EmployeeSalesMoneyGroup {
+  label: String!
+  count: Int!
+  amountMinor: String!
+}
+
+type EmployeeSalesRefunds {
+  count: Int!
+  sales: Int!
+  amountMinor: String!
+  reasons: [EmployeeSalesMoneyGroup!]!
+}
+
+type EmployeeCashSession {
+  id: ID!
+  registerName: String!
+  status: String!
+  businessDate: String!
+  openedAt: String!
+  closedAt: String
+  openedByEmployee: Boolean!
+  closedByEmployee: Boolean!
+  approvedByEmployee: Boolean!
+}
+
+type EmployeeCashSessionsPage {
+  sessions: [EmployeeCashSession!]!
+  hasMore: Boolean!
+}
+
+type EmployeeCashSessionTotals {
+  count: Int!
+  merchandiseMinor: String!
+  collectedMinor: String!
+  refundedMinor: String!
+}
+
+type EmployeeCashSessionEvent {
+  id: ID!
+  kind: String!
+  direction: String
+  at: String!
+  status: String
+  reference: String
+  method: String
+  reason: String
+  amountMinor: String
+}
+
+type EmployeeCashSessionDetail {
+  session: EmployeeCashSession!
+  traceAvailable: Boolean!
+  summary: EmployeeCashSessionTotals
+  products: [EmployeeSalesCount!]!
+  productsTruncated: Boolean!
+  events: [EmployeeCashSessionEvent!]!
+  hasMore: Boolean!
+}
+
 type EmployeeActivityItem {
   id: ID!
   "EMPLOYEE_INVITED | EMPLOYEE_INVITATION_RESENT | EMPLOYEE_INVITATION_REVOKED | EMPLOYEE_INVITATION_ACCEPTED | EMPLOYEE_ROLE_CHANGED | EMPLOYEE_SUSPENDED | EMPLOYEE_REACTIVATED | EMPLOYEE_REMOVED | STORE_OWNERSHIP_TRANSFERRED"
@@ -230,6 +326,7 @@ type MyStore {
   idStore: ID!
   storeName: String!
   isOwner: Boolean!
+  roleName: String
 }
 
 type Query {
@@ -241,14 +338,21 @@ type Query {
   myStores: [MyStore!]!
   "Estado del usuario en el comercio activo: OWNER | ACTIVE | INVITED | SUSPENDED | REVOKED | NONE."
   myAccessStatus: String!
-  "Invitaciones pendientes para el correo verificado de la sesión (sin necesidad del enlace)."
+  "Invitaciones pendientes para el correo verificado; devuelve la primera página para compatibilidad."
   myPendingInvitations: [MyPendingInvitation!]!
-  "Historial de acciones sobre empleados del comercio activo (opcional: de un empleado)."
-  employeeActivity(eId: ID, page: Int, max: Int): EmployeeActivityResponse!
+  "Página de invitaciones con cursor por número de página."
+  myPendingInvitationsPage(page: Int, max: Int): MyPendingInvitationsPage!
+  "Historial del comercio activo. performedBy filtra por las acciones del empleado indicado."
+  employeeActivity(eId: ID, performedBy: Boolean, page: Int, max: Int): EmployeeActivityResponse!
   "Catálogo de vistas y acciones configurables en los roles."
   permissionCatalog: PermissionCatalog!
 
   employees(search: String, status: EmployeeStatus, page: Int, max: Int): EmployeeMembersResponse!
+  "Perfil de un empleado visible en el comercio activo."
+  employee(eId: ID!): EmployeeMember
+  employeeSalesAnalytics(eId: ID!, days: Int!): EmployeeSalesAnalytics!
+  employeeCashSessions(eId: ID!, page: Int): EmployeeCashSessionsPage!
+  employeeCashSession(eId: ID!, sessionId: ID!, page: Int): EmployeeCashSessionDetail
   employeeInvitations(eId: ID): [EmployeeInvitation!]!
   "Información pública de una invitación (pantalla de aceptación)."
   employeeInvitationPreview(token: String!): InvitationPreview!

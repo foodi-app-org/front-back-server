@@ -61,6 +61,7 @@ type SaleCalculatedExact {
 }
 
 type SaleCalculatedExtra {
+  tax: SaleLineTax
   id: ID!
   quantity: Float!
   gross: Float!
@@ -128,6 +129,11 @@ type SaleCalculatedLine {
 }
 
 type SaleCalculatedTotals {
+  taxIncluded: Float
+  taxAdded: Float
+  taxTotal: Float
+  taxBase: Float
+  taxBorneByMerchant: Float
   subtotal: Float!
   totalExtras: Float!
   """Impuesto sumado encima del precio (con snapshot fiscal = taxAdded). No incluye el impuesto incluido."""
@@ -185,6 +191,14 @@ type SaleTable {
   section: String
 }
 
+"""Employee assigned to the settled table account."""
+type SaleAttendant {
+  """Present only when the reader may open the employee profile (employees.read) and it is still active."""
+  employeeId: ID
+  name: String
+  role: SalePaymentActorRole
+}
+
 type StoreOrders {
   pdpId: ID
   id: ID
@@ -192,6 +206,7 @@ type StoreOrders {
   """Table session (open tab) this sale settled, if any."""
   tableSessionId: ID
   table: SaleTable
+  saleAttendant: SaleAttendant
   idStore: ID
   ppState: Int
   channel: Int

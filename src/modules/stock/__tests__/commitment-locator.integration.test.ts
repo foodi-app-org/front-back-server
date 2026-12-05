@@ -101,8 +101,9 @@ describe('Localizador de unidades comprometidas — integración SQLite', () => 
     const { tab, waitlist, anomalies } = bySource(view)
     expect(tab).toMatchObject({ outstanding: 3, access: 'ALLOWED', reason: 'FULL_ACCESS', anomaly: null })
     // Responsable operativo único: quien atiende la cuenta (cargar una línea no lo hace responsable).
+    expect(tab?.detail).toMatchObject({ channel: 'POS', createdAt: expect.any(String), updatedAt: expect.any(String) })
     expect(tab?.detail?.handlers).toEqual([{ userId: 'waiter-1', name: 'Mesero Uno' }])
-    expect(waitlist?.detail).toMatchObject({ ticket: 'ESP-L1', customerName: 'Ana', status: 'IN_PROGRESS' })
+    expect(waitlist?.detail).toMatchObject({ ticket: 'ESP-L1', customerName: 'Ana', status: 'IN_PROGRESS', channel: 'POS', createdAt: expect.any(String), updatedAt: expect.any(String) })
     expect(anomalies.map(entry => [entry.anomaly, entry.outstanding]).sort()).toEqual([['CLOSED_TABLE_WITH_ACTIVE_RESERVATIONS', 1], ['ORPHAN_RESERVATION', 2]])
     // Ruido de otra tienda y reserva liberada no cuentan; keys opacas.
     expect(view.entries.every(entry => !/noise|ghost|order_loc|-/.test(entry.key.split(':')[1]))).toBe(true)

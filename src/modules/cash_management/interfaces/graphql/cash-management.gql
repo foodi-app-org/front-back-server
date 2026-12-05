@@ -1,5 +1,6 @@
 # All *Minor fields are decimal INTEGER strings in centésimas of COP.
-type CashRegisterView { id: ID! code: String! name: String! deviceId: ID currency: String! defaultFloatMinor: String! minimumFloatMinor: String! closingToleranceMinor: String! blindCountRequired: Boolean! active: Boolean! revision: Int! policyVersion: Int! }
+enum CashRegisterAvailability { AVAILABLE OWN_SHIFT OCCUPIED }
+type CashRegisterView { availability: CashRegisterAvailability id: ID! code: String! name: String! deviceId: ID currency: String! defaultFloatMinor: String! minimumFloatMinor: String! closingToleranceMinor: String! blindCountRequired: Boolean! active: Boolean! revision: Int! policyVersion: Int! }
 type CashSessionView { id: ID! registerId: ID! status: String! currency: String! openedAt: String! businessDate: String! openedBy: ID! openingMinor: String openingSource: String! previousSessionId: ID openingVarianceMinor: String version: Int! movementSequence: Int! blindCountRequired: Boolean! roundingUnitMinor: String! roundingRule: String! closingCountId: ID expectedAtCountMinor: String countAtCloseMinor: String varianceMinor: String retainedMinor: String transferredMinor: String expectedBalanceMinor: String closedAt: String closedBy: ID approvedBy: ID closingDestination: String reason: String }
 type CashCountView { id: ID! sessionId: ID! phase: String! attemptNumber: Int! countedMinor: String! expectedMinor: String varianceMinor: String asOfSequence: Int! countedAt: String! countedBy: ID! }
 type CashMovementView { id: ID! sessionId: ID! sequence: Int! type: String! direction: String! amountMinor: String! paymentId: ID originalMovementId: ID reference: String reason: String! createdAt: String! actorId: ID! "R7.02: OPERATING_EXPENSES | SUPPLIER_ADVANCES en pagos a proveedor." accountingConcept: String }
@@ -31,7 +32,7 @@ input OpenCashSessionInput {
   """
   selectedPaymentMethodIds: [ID!]!
 }
-enum CashManualMovementType { MANUAL_IN MANUAL_OUT EXPENSE SUPPLIER_PAYMENT CASH_DROP }
+enum CashManualMovementType { MANUAL_IN MANUAL_OUT EXPENSE SUPPLIER_PAYMENT TIP_PAYOUT CASH_DROP }
 input RecordCashMovementInput { sessionId: ID! type: CashManualMovementType! amount: String! reason: String! reference: String idempotencyKey: String! "R7.02: obligatorio en SUPPLIER_PAYMENT: OPERATING_EXPENSES (gasto) | SUPPLIER_ADVANCES (anticipo)." accountingConcept: String }
 input ReverseCashMovementInput { sessionId: ID! movementId: ID! reason: String! idempotencyKey: String! }
 enum CashCountPhase { INTERMEDIATE CLOSING }

@@ -8,6 +8,11 @@ export interface OrderBoardHistoryItem {
   toStatusId: string
   fromStatusName: string | null
   toStatusName: string | null
+  /** Current colors configured for the status type (null when the status was deleted). */
+  fromStatusColor?: string | null
+  fromStatusBackgroundColor?: string | null
+  toStatusColor?: string | null
+  toStatusBackgroundColor?: string | null
   movedBy: string
   movedByName: string | null
   createdAt: string

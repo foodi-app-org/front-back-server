@@ -1,0 +1,109 @@
+enum RewardsBudgetPeriod {
+  TOTAL
+  MONTHLY
+}
+
+enum RewardsCampaignTrigger {
+  ACHIEVEMENT_EARNED
+  LEVEL_REACHED
+  CHALLENGE_MATCHED
+}
+
+enum RewardsCampaignStatus {
+  DRAFT
+  ACTIVE
+  PAUSED
+  ENDED
+}
+
+type RewardsBudget {
+  id: ID!
+  name: String!
+  capCoins: Int!
+  period: RewardsBudgetPeriod!
+  status: String!
+  periodKey: String!
+  usedCoins: Int!
+  reservedCoins: Int!
+  createdBy: ID!
+  createdAt: String!
+  closedAt: String
+}
+
+type RewardsCampaign {
+  id: ID!
+  name: String!
+  triggerKind: RewardsCampaignTrigger!
+  triggerRef: String!
+  coins: Int!
+  budgetId: ID!
+  startsAt: String!
+  endsAt: String
+  status: RewardsCampaignStatus!
+  createdBy: ID!
+  createdAt: String!
+  activatedBy: ID
+  activatedAt: String
+  endedAt: String
+}
+
+type RewardsCampaignGrant {
+  campaignId: ID!
+  factKey: String!
+  status: String!
+  coins: Int!
+  reversedCoins: Int!
+  outstandingCoins: Int!
+  createdAt: String!
+  reversedAt: String
+  reason: String
+}
+
+type RewardsDelivery {
+  redemptionId: ID!
+  provider: String!
+  sku: String!
+  status: String!
+  attempts: Int!
+  nextAttemptAt: String!
+  providerReference: String
+  lastError: String
+  createdAt: String!
+  deliveredAt: String
+  reconciledAt: String
+}
+
+type RewardsCampaignOperations {
+  budgets: [RewardsBudget!]!
+  campaigns: [RewardsCampaign!]!
+  grants: [RewardsCampaignGrant!]!
+  deliveries: [RewardsDelivery!]!
+  deliveryProvider: String
+}
+
+input RewardsCampaignInput {
+  name: String!
+  triggerKind: RewardsCampaignTrigger!
+  triggerRef: String!
+  coins: Int!
+  budgetId: ID!
+  startsAt: String!
+  endsAt: String
+}
+
+extend type Query {
+  "Platform operators of the central authority only."
+  rewardsCampaignOperations: RewardsCampaignOperations!
+}
+
+extend type Mutation {
+  createRewardsBudget(idempotencyKey: String!, name: String!, capCoins: Int!, period: RewardsBudgetPeriod!): RewardsBudget!
+  closeRewardsBudget(id: ID!): Boolean!
+  "Created as DRAFT; a different operator must activate it before it credits coins."
+  createRewardsCampaign(idempotencyKey: String!, input: RewardsCampaignInput!): RewardsCampaign!
+  activateRewardsCampaign(id: ID!): RewardsCampaign!
+  pauseRewardsCampaign(id: ID!): RewardsCampaign!
+  endRewardsCampaign(id: ID!): RewardsCampaign!
+  createRewardsExternalCatalogItem(idempotencyKey: String!, name: String!, cost: Int!, providerSku: String!): RewardsCatalogItem!
+  retryRewardsDelivery(redemptionId: ID!): Boolean!
+}

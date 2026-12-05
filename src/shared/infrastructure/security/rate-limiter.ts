@@ -208,6 +208,17 @@ export const bodyEmail = (req: Request): string | null => {
   return typeof email === 'string' && email.trim() ? email.trim().toLowerCase() : null
 }
 
+/**
+ * Device identifier supplied by the POS for throttling only. Hash it before
+ * using it as a limiter key so the raw browser/device fingerprint is not kept
+ * in the limiter store or its database records.
+ */
+export const bodyDeviceId = (req: Request): string | null => {
+  const deviceId = (req.body as { deviceId?: unknown } | undefined)?.deviceId
+  if (typeof deviceId !== 'string' || !/^[A-Za-z0-9_-]{16,128}$/.test(deviceId)) return null
+  return createHash('sha256').update(deviceId).digest('hex')
+}
+
 /** Express middleware: 429 with Retry-After when any rule is exceeded. */
 export const rateLimit = (rules: RateRule[], limiter: RateLimiter = authRateLimiter) =>
   async (req: Request, res: Response, next: NextFunction): Promise<void> => {

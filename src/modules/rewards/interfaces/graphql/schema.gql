@@ -1,0 +1,71 @@
+"""Read-only simulation for an already closed calendar month in Bogotá. No rewards are granted."""
+type RewardsRuleSimulation {
+  matched: Boolean
+  explanation: String!
+}
+
+extend type Query {
+  simulateRewardsSalesRule(ruleJson: String!, startAt: DateTime!, endAt: DateTime!): RewardsRuleSimulation!
+}
+
+"""Tenant-scoped configuration; this is not a global campaign."""
+type RewardsChallenge {
+  id: ID!
+  name: String!
+  draftRule: String!
+  draftXp: Int!
+  revision: Int!
+  publishedVersion: Int!
+}
+type RewardsChallengeVersion {
+  id: ID!
+  challengeId: ID!
+  version: Int!
+  name: String!
+  rule: String!
+  xp: Int!
+  publishedBy: String!
+  publishedAt: String!
+}
+extend type Query {
+  evaluatePublishedRewardsChallenge(id: ID!, version: Int!, startAt: DateTime!, endAt: DateTime!): RewardsRuleSimulation!
+  rewardsChallenges: [RewardsChallenge!]!
+  rewardsChallengeVersions(id: ID!): [RewardsChallengeVersion!]!
+}
+extend type Mutation {
+  createRewardsChallenge(name: String!, ruleJson: String!, idempotencyKey: String!, xp: Int): RewardsChallenge!
+  updateRewardsChallenge(id: ID!, expectedRevision: Int!, name: String!, ruleJson: String!, xp: Int): RewardsChallenge!
+  publishRewardsChallenge(id: ID!, expectedRevision: Int!, idempotencyKey: String!): RewardsChallengeVersion!
+}
+
+type RewardsChallengeProgress {
+  challengeId: ID!
+  periodStart: String!
+  challengeVersion: Int!
+  evaluatedAt: String!
+  matched: Boolean!
+  explanation: String!
+  xp: Int!
+}
+
+type RewardsXpEntry {
+  id: ID!
+  challengeId: ID!
+  challengeVersion: Int!
+  periodStart: String!
+  revision: Int!
+  delta: Int!
+  actorId: ID!
+  createdAt: String!
+}
+
+extend type Query {
+  rewardsChallengeProgress(id: ID!, month: String!): RewardsChallengeProgress
+  rewardsXpBalance: String!
+  rewardsXpHistory(limit: Int = 50): [RewardsXpEntry!]!
+}
+
+extend type Mutation {
+  """Recalculates a closed Bogotá month (YYYY-MM) and records any XP adjustment."""
+  reconcileRewardsChallenge(id: ID!, month: String!): RewardsChallengeProgress!
+}

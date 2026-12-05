@@ -99,6 +99,75 @@ describe('Indicadores de ventas — integración SQLite', () => {
     expect(order).toEqual({ name: 'CONCLUIDA' })
   })
 
+  it('atribuye ventas concluidas por el cobro y separa productos, pagos y motivos de devolución', async () => {
+    const { employeeSalesAnalytics } = require('../application/employee-sales-analytics')
+    const input = { storeId: STORE, actorId: cashier.id, days: 7, timezone: day().timezone, includeRefunds: true }
+    const result = await employeeSalesAnalytics(input)
+    expect(result).toMatchObject({
+      available: true, count: 2, merchandiseMinor: '3000000', averageMinor: '1500000',
+      products: [{ label: 'Arepa', count: 3 }],
+      paymentMethods: [expect.objectContaining({ count: 2, amountMinor: '3000000' })],
+      refunds: { count: 1, sales: 1, amountMinor: '1000000', reasons: [{ label: 'Cancelación total: Error', count: 1, amountMinor: '1000000' }] }
+    })
+    expect(result.byDay).toHaveLength(7)
+    expect(result.byDay.at(-1)).toMatchObject({ count: 2, amountMinor: '3000000' })
+    expect(result.byHour.reduce((total: number, item: { count: number }) => total + item.count, 0)).toBe(2)
+    await expect(employeeSalesAnalytics({ ...input, actorId: supervisor.id })).resolves.toMatchObject({ count: 0 })
+    await expect(employeeSalesAnalytics({ ...input, actorId: null })).resolves.toMatchObject({ available: false, count: 0 })
+    await expect(employeeSalesAnalytics({ ...input, includeRefunds: false })).resolves.toMatchObject({ refunds: null })
+  })
+
+  it('traza cobros, productos, arqueos y reembolsos del empleado dentro de un turno', async () => {
+    const { employeeCashSessions, employeeCashSessionActivity } = require('../application/employee-cash-sessions')
+    const scope = { storeId: STORE, employeeId: cashier.id }
+    expect(await employeeCashSessions(scope, 1)).toMatchObject({
+      sessions: [{ id: sessionId, registerName: 'Caja', openedByEmployee: true, closedByEmployee: false }],
+      hasMore: false
+    })
+    const detail = await employeeCashSessionActivity({
+      ...scope, sessionId, viewerId: supervisor.id, page: 1, includeRefundReasons: true
+    })
+    expect(detail).toMatchObject({
+      traceAvailable: true,
+      summary: { count: 2, merchandiseMinor: '3000000', collectedMinor: '3000000', refundedMinor: '1000000' },
+      products: [{ label: 'Arepa', count: 3 }],
+      events: expect.arrayContaining([
+        expect.objectContaining({ kind: 'OPEN' }),
+        expect.objectContaining({ kind: 'COUNT_OPENING' }),
+        expect.objectContaining({ kind: 'COLLECTION', direction: 'IN', reference: 'A-1', amountMinor: '2000000' }),
+        expect.objectContaining({ kind: 'REFUND', direction: 'OUT', reference: 'A-2', amountMinor: '1000000' }),
+        expect.objectContaining({ kind: 'REFUND_CASH', direction: 'OUT' })
+      ])
+    })
+    const nonParticipant = { ...scope, employeeId: supervisor.id }
+    expect(await employeeCashSessions(nonParticipant, 1)).toEqual({ sessions: [], hasMore: false })
+    await expect(employeeCashSessionActivity({
+      ...nonParticipant, sessionId, viewerId: supervisor.id, page: 1, includeRefundReasons: true
+    })).resolves.toBeNull()
+  })
+
+  it('respeta el arqueo ciego para el titular del turno al mostrar la trazabilidad personal', async () => {
+    const { employeeCashSessionActivity } = require('../application/employee-cash-sessions')
+    const register = await lazy().cash.operations.saveRegister({
+      code: 'CAJA-CIEGA', name: 'Caja ciega', defaultFloat: '100000.00', minimumFloat: '50000.00',
+      closingTolerance: '0.00', blindCountRequired: true, active: true
+    })
+    const session = await lazy().cash.operations.open({
+      registerId: register.id, details: [{ denominationMinor: '5000000', quantity: 2 }], source: 'TREASURY',
+      reference: 'Fondo', idempotencyKey: 'open-blind', selectedPaymentMethodIds: [cashId]
+    })
+    const input = {
+      storeId: STORE, employeeId: cashier.id, sessionId: session.id,
+      viewerId: cashier.id, page: 1, includeRefundReasons: false
+    }
+    await expect(employeeCashSessionActivity(input)).resolves.toMatchObject({
+      traceAvailable: false, summary: null, products: [], events: []
+    })
+    await expect(employeeCashSessionActivity({ ...input, viewerId: supervisor.id })).resolves.toMatchObject({
+      traceAvailable: true, events: expect.arrayContaining([expect.objectContaining({ kind: 'OPEN' })])
+    })
+  })
+
   it('itemsCount: unidades vendidas de cada orden, del mismo lote que settlement', async () => {
     const context_ = context()
     const count = (ref: string) => lazy().sales.Type.StoreOrders.itemsCount({ pCodeRef: ref, idStore: STORE }, null, context_)

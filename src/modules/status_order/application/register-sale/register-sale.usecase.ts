@@ -337,7 +337,9 @@ export class RegisterSaleUseCase {
           pSState: LINE_ACTIVE,
           shoppingCartRefCode,
           locationUser: '',
-          discount: discountInput,
+          // Columna heredada (INTEGER en el modelo; antes un porcentaje): el objeto {type, value} quedaba como
+          // "[object Object]" (SQLite) o puede rechazarse en Postgres. El descuento vive en discountType/Value/Amount y netTotal.
+          discount: null,
           ...header,
           // D-12: quién aplicó la cortesía o el descuento: quien la guardó en el pendiente, o si no quien cobra
           // (venta directa: aplica y cobra la misma persona; la mesa no admite cortesías ni descuentos).

@@ -47,10 +47,19 @@ export class SequelizeShoppingCartRepository implements ShoppingCartRepository {
         throw new Error(`Product with pId=${data.pId} not found`)
       }
 
+      // El snapshot pertenece a la VENTA: en un tenant nunca hereda el idStore del catálogo. Con el de otro comercio
+      // el reembolso (que une por idStore) no ve la línea y el bruto de la venta deja de cuadrar con sus líneas.
+      // R3: la venta (register-sale) lo pasa siempre desde el contexto; sin él se falla. Solo la mutación pública
+      // legada registerShoppingCart (esquema public, sin contexto, idStore opcional) conserva el del catálogo.
+      const saleStoreId = data.idStore ?? (this.tenant === MigrationFolder.Public ? product.idStore : undefined)
+      if (saleStoreId == null || String(saleStoreId).trim() === '') {
+        throw new Error('La línea vendida requiere el idStore de la venta (no se toma del catálogo)')
+      }
       // Prepare ProductSold
       const productSoldData = {
         ...product.get({ plain: true }),
         pId: uuidv4(),
+        idStore: String(saleStoreId),
         pCodeRef: String(data.pCodeRef ?? ''),
         pName: String(product.pName ?? ''),
         pCode: String(product.pCode ?? ''),

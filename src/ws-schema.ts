@@ -4,6 +4,7 @@ import { authorizeCashSubscriber } from '@modules/cash_management/infrastructure
 import { tableActivity } from '@modules/tables/interfaces/graphql/subscriptions/table-activity.subscription'
 import { pendingSalesActivity } from '@modules/pending_sales/interfaces/graphql/subscriptions/pending-sales-activity.subscription'
 import { inventoryAvailability } from '@modules/stock/interfaces/graphql/subscriptions/inventory-availability.subscription'
+import { whatsappSessionChanged } from '@modules/whatsapp_sessions/interfaces/graphql/subscriptions/whatsapp-session-changed.subscription'
 import { QUERY_POLICIES } from '@shared/infrastructure/authorization/operation-policies'
 import { enforcePolicy } from '@shared/infrastructure/authorization/authorize'
 import { LogWarning } from '@shared/utils/logger.utils'
@@ -131,6 +132,8 @@ export const wsSchema = new GraphQLSchema({
       pendingSalesActivity,
       // Committed inventory availability (on hand / reserved / available) per store.
       inventoryAvailability,
+      // WhatsApp session status/QR invalidations per store (authorized per event, no QR in the payload).
+      whatsappSessionChanged,
       greetings: {
         type: GraphQLString,
         subscribe: async function* () {

@@ -139,6 +139,13 @@ export const assertValidConfigurationValue = (input: {
     throw new Error('El valor de configuración es demasiado grande')
   }
 
+  if (input.componentName === 'QuickShortcuts') {
+    if (input.scope !== ConfigurationScope.USER || !/^shortcut_[A-Za-z0-9_-]{1,108}$/.test(input.key) || input.value !== true) {
+      throw new Error('El acceso rápido debe guardarse como una preferencia personal válida')
+    }
+    return
+  }
+
   const schema = CONFIGURATION_SCHEMAS[input.componentName]
   if (!schema) return
 

@@ -4,12 +4,14 @@ import type { CashRepository, TransactionPort } from '../../../cash_management/d
 import { SequelizeCashRepository } from '../../../cash_management/infrastructure/repositories/sequelize-cash.repository'
 import { find, insert, lockSession, now, postMovement, fingerprint, normalize } from '../../../cash_management/application/use-cases/cash-operations'
 import { assertOpen, policyOf } from '../../../cash_management/domain/services/cash-state'
-import { asMinor, decimalMinor, nonnegative, text } from '../../../cash_management/domain/services/cash-money'
+import { asMinor, decimalMinor, nonnegative, signedMinor, text } from '../../../cash_management/domain/services/cash-money'
 import type { SalePayment } from '../../../payments/domain/entities/sale-payment.entity'
 import { loadRefundTaxFacts, recordRefundPayment } from '../../../accounting/application/record-operations'
 import type { SaleRefund, SaleRefundItem } from '../../domain/refund.entity'
 import { asSafeInt, ensure, extraDelta } from '../../domain/refund-math'
-import type { RefundSaleSnapshot, RefundOriginalPayment, SoldRefundLine, StoredRefund, RefundWork, SaleRefundsRepository } from '../../domain/repositories/sale-refunds.repository'
+import { assertRefundCash } from '../../domain/refund-cash-eligibility'
+import type { CashSession } from '../../../cash_management/domain/entities/cash.entity'
+import type { RefundCashSessionInfo, RestockBlock, RestockUnit, RefundSaleSnapshot, RefundOriginalPayment, SoldRefundLine, StoredRefund, RefundWork, SaleRefundsRepository } from '../../domain/repositories/sale-refunds.repository'
 
 type SaleRow = { stPId: string; pCodeRef: string; shoppingCartRefCode: string; totalProductsPrice: string | number; netTotal: string | number | null; taxEngineVersion: number | string | null }
 type SoldRow = { shoppingCartId: string; soldPid: string; pName: string; catalogProductId: string; cantProducts: number | string; soldRecordedQuantity: number | string; priceProduct: number | string; free: boolean | number | string
@@ -57,6 +59,14 @@ class SqlRefundUnit implements RefundWork {
       ORDER BY c."shoppingCartId" LIMIT 1001`,
       { store: this.store, cartRef: sale.shoppingCartRefCode, reference })
     ensure(sold.length > 0 && sold.length <= 1000, 'REFUND_SALE_INVALID', 'No se encontraron líneas vendidas válidas')
+    // Cada línea del carrito debe tener su producto vendido de ESTA venta (pCodeRef e idStore). Si falta alguna, el bruto
+    // de la cabecera ya no se puede reconstruir: se dice cuáles son en vez de fallar luego con un descuadre opaco.
+    const [{ lines: cartLines }] = await this.tx.query<{ lines: number | string }>(`SELECT COUNT(*) AS "lines"
+      FROM ${this.tx.table('shopping_carts')} WHERE "shoppingCartRefCode"=:cartRef AND "idStore"=:store`,
+      { store: this.store, cartRef: sale.shoppingCartRefCode })
+    ensure(Number(cartLines) === sold.length, 'REFUND_SALE_INVALID',
+      'Hay líneas de la venta cuyo producto vendido no pertenece a esta venta (pCodeRef/idStore). Requiere conciliación antes de devolver',
+      { reference, cartLines: Number(cartLines), soldLines: sold.length })
     // Bulk load all historical extras to avoid N+1 DB calls for large POS carts.
     type SoldExtraWithPid = SoldExtraRow & { pId: string }
     const allExtras = await this.tx.query<SoldExtraWithPid>(`SELECT "pId", "originalExPid", "extraPrice", "quantity"
@@ -77,8 +87,9 @@ class SqlRefundUnit implements RefundWork {
       const extras = soldExtras.map(e => ({ catalogExtraId: e.originalExPid,
         soldQuantity: asSafeInt(e.quantity, 'Cantidad del complemento') }))
       const isFree = active(item.free)
-      const gross = isFree ? 0n : minorAmount(item.priceProduct) * BigInt(soldQuantity) +
-        soldExtras.reduce((sum, e) => sum + minorAmount(e.extraPrice) * BigInt(asSafeInt(e.quantity, 'Cantidad complemento')), 0n)
+      // Igual que el motor de totales: la cortesía no cobra el producto principal, pero sus complementos sí se cobran.
+      const extrasGross = soldExtras.reduce((sum, e) => sum + minorAmount(e.extraPrice) * BigInt(asSafeInt(e.quantity, 'Cantidad complemento')), 0n)
+      const gross = (isFree ? 0n : minorAmount(item.priceProduct) * BigInt(soldQuantity)) + extrasGross
       lines.push({ lineId: item.shoppingCartId, soldProductId: item.soldPid, productName: item.pName,
         catalogProductId: item.catalogProductId, soldQuantity, grossMinor: gross, extras,
         // Solo ventas con versión fiscal: el snapshot persistido, nunca recalculado con el catálogo.
@@ -190,19 +201,36 @@ class SqlRefundUnit implements RefundWork {
     return nonnegative(policyOf(normalize(session)).rounding.unitMinor)
   }
 
+  markCatalogChanged(): void {
+    this.tx.markCashChanged?.('CATALOG')
+  }
+
+  /** Sesiones no cerradas del comercio con su caja física: base de getRefundCashOptions. */
+  async listActiveCashSessions(): Promise<RefundCashSessionInfo[]> {
+    const rows = await this.tx.query<CashSession & { registerName: string | null }>(`SELECT s.*, r."name" AS "registerName"
+      FROM ${this.tx.table('cash_sessions')} s
+      LEFT JOIN ${this.tx.table('cash_registers')} r ON r."id"=s."registerId" AND r."idStore"=s."idStore"
+      WHERE s."idStore"=:store AND s."status"<>'CLOSED' ORDER BY s."openedAt", s."id" LIMIT 501`, { store: this.store })
+    ensure(rows.length <= 500, 'REFUND_REPORT_LIMIT', 'Demasiadas cajas abiertas')
+    return rows.map(row => {
+      const { registerName, ...raw } = row
+      const session = normalize(raw as CashSession)
+      const policy = policyOf(session)
+      return { id: session.id, registerId: session.registerId, registerName: registerName ?? null, status: session.status,
+        openedBy: session.openedBy, expectedBalanceMinor: signedMinor(session.expectedBalanceMinor),
+        unitMinor: nonnegative(policy.rounding.unitMinor), blindCountRequired: policy.blindCountRequired }
+    })
+  }
+
   async settleCash(refund: SaleRefund, original: RefundOriginalPayment, actorId: string, physicalOf?: (unitMinor: bigint) => bigint): Promise<string> {
     ensure(original.paymentKind === 'CASH', 'REFUND_WRONG_METHOD', 'La venta original no se cobró en efectivo')
     ensure(refund.cashSessionId, 'REFUND_CASH_SESSION_REQUIRED', 'Selecciona una sesión de caja abierta')
     const session = await lockSession(this.tx, this.store, refund.cashSessionId)
-    assertOpen(session)
-    ensure(session.openedBy === actorId, 'REFUND_CASH_OPERATOR', 'Solo el operador de la caja puede entregar efectivo')
+    assertRefundCash(session, actorId)
     const unit = nonnegative(policyOf(session).rounding.unitMinor)
     const amount = physicalOf ? physicalOf(unit) : nonnegative(refund.amountMinor)
     ensure(amount >= 0n && amount <= nonnegative(refund.amountMinor) + unit, 'REFUND_AMOUNT', 'Importe de devolución inválido')
-    ensure(amount % unit === 0n, 'REFUND_CASH_NOT_REPRESENTABLE',
-      'Este reembolso no es representable con las denominaciones de efectivo del turno')
-    ensure(amount <= nonnegative(session.expectedBalanceMinor), 'REFUND_CASH_INSUFFICIENT',
-      'No hay saldo esperado suficiente en esta caja para el reembolso')
+    assertRefundCash(session, actorId, { amountMinor: amount, unitMinor: unit, expectedBalanceMinor: nonnegative(session.expectedBalanceMinor) })
     // Refund cash uses a current OPEN session; the sale's original session may already be CLOSED.
     const paymentId = await this.insertPayment(refund, original, actorId, session.id, null, session.policySnapshot, amount)
     if (amount > 0n) await postMovement(this.tx, session, { id: actorId, storeId: this.store }, {
@@ -247,6 +275,36 @@ class SqlRefundUnit implements RefundWork {
         refundItemId: refundItem.id, saleId: refund.saleId, kind }),
       createdAt: now(), updatedAt: now()
     })
+  }
+
+  async lockInventory(lines: readonly SoldRefundLine[]): Promise<void> {
+    // Mismo orden en toda transacción (productos y luego complementos, cada uno por id): dos devoluciones
+    // con líneas en orden distinto ya no se esperan en cruz. Reintegro y kardex siguen el orden de los ítems.
+    const products = [...new Set(lines.map(line => line.catalogProductId))].sort()
+    const extras = [...new Set(lines.flatMap(line => line.extras.map(extra => extra.catalogExtraId)).filter(Boolean))].sort()
+    for (const id of products) await this.tx.exec(`UPDATE ${this.tx.table('product_models')} SET "stock"="stock"
+      WHERE "pId"=:id AND "idStore"=:store`, { id, store: this.store })
+    for (const id of extras) await this.tx.exec(`UPDATE ${this.tx.table('products_extras')} SET "stock"="stock"
+      WHERE "exPid"=:id AND "idStore"=:store`, { id, store: this.store })
+  }
+
+  async restockBlocks(units: readonly RestockUnit[]): Promise<RestockBlock[]> {
+    const blocks: RestockBlock[] = []
+    for (const [kind, table, pk] of [['PRODUCT', 'product_models', 'pId'], ['EXTRA', 'products_extras', 'exPid']] as const) {
+      const ids = [...new Set(units.filter(unit => unit.kind === kind).map(unit => unit.id))]
+      if (!ids.length) continue
+      // Diagnóstico de solo lectura sin filtro de tienda: distingue «de otro comercio» de «no existe».
+      // La decisión es la misma de increaseInventory: solo cuenta la fila con el idStore del comercio.
+      const rows = await this.tx.query<{ id: string; idStore: string; manageStock: boolean | number | string }>(
+        `SELECT "${pk}" AS "id","idStore","manageStock" FROM ${this.tx.table(table)} WHERE "${pk}" IN (:ids)`, { ids })
+      for (const id of ids) {
+        const found = rows.filter(row => String(row.id) === id)
+        const own = found.find(row => row.idStore === this.store)
+        const reason = own ? (active(own.manageStock) ? null : 'UNMANAGED') : found.length ? 'OTHER_STORE' : 'MISSING'
+        if (reason) blocks.push({ kind, id, reason })
+      }
+    }
+    return blocks
   }
 
   async restoreStock(refund: SaleRefund, sold: SoldRefundLine,

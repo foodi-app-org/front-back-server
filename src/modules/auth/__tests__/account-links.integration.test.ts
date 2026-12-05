@@ -29,7 +29,7 @@ const service = (overrides: Record<string, unknown> = {}) => new AccountLinkServ
   accounts,
   identities: { findBySubject: async () => null, link: async (x: unknown) => x },
   security,
-  verifier: { verify: async (token: string) => ({ subject: `sub-${token}`, email: token === 'google-owner' ? `${OWNER}@test.local` : 'nadie@test.local', name: 'x' }) },
+  verifier: { verify: async (token: string) => ({ subject: `sub-${token}`, email: token === 'google-owner' ? `${OWNER}@test.local` : 'nadie@test.local', emailVerified: true, name: 'x', picture: null }) },
   verifyPassword: async (email: string, password: string) => {
     if (email === `${OWNER}@test.local` && password === 'clave-dueno-123') return { id: OWNER }
     throw new Error('bad')
@@ -202,6 +202,249 @@ describe('Reautenticación al cambiar de cuenta (V4)', () => {
     res = mockRes()
     await controller.switchAccount({ headers, body: { userId: OWNER, password: 'no-es' }, cookies: {} }, res)
     expect(res.statusCode).toBe(401)
+  })
+
+  it('rechaza el cambio si el vínculo se elimina durante la verificación de identidad', async () => {
+    await service().linkWithPassword(EMPLOYEE, `${OWNER}@test.local`, 'clave-dueno-123')
+    const unlinkDuringProof = service({
+      now: later,
+      identities: {
+        findBySubject: async () => {
+          await service().unlink(EMPLOYEE, OWNER)
+          return null
+        },
+        link: async () => ({ userId: OWNER })
+      }
+    })
+
+    await expect(unlinkDuringProof.assertLinked(EMPLOYEE, OWNER, {
+      identity: {
+        subject: 'google-owner-subject',
+        email: `${OWNER}@test.local`,
+        emailVerified: true,
+        name: 'Owner',
+        picture: null
+      }
+    })).rejects.toMatchObject({ code: 'NOT_LINKED' })
+  })
+})
+
+describe('Cambio de cuenta mediante el broker OIDC', () => {
+  const brokerModule = require('@modules/auth/infrastructure/services/identity-broker.service')
+  const broker = brokerModule.identityBroker
+  const jwt = require('jsonwebtoken')
+  const { generateKeyPairSync, randomUUID } = require('node:crypto')
+  const { forgetAuthVersion } = require('@modules/auth/infrastructure/services/auth-version.service')
+  const versionOf = async (id: string) => (await security.get(id)).authVersion
+  const sessionFamilyId = 'broker-test-family-employee'
+  const refreshCookieName = require('@modules/auth/interfaces/res/cookies/refresh-token.cookie').REFRESH_COOKIE_NAME
+  const refreshCookie = (userId: string, familyId = sessionFamilyId) => ({
+    [refreshCookieName]: tokenService.generateRefreshToken({ sub: userId, email: `${userId}@test.local`, name: userId, familyId, av: 0 })
+  })
+  const originalEnv = {
+    enabled: process.env.AUTH_BROKER_ENABLED,
+    url: process.env.AUTH_BROKER_URL,
+    signingKey: process.env.AUTH_BROKER_SIGNING_PUBLIC_KEY
+  }
+  let privateKey: string
+  let publicKey: string
+  let installationId: string
+
+  beforeAll(() => {
+    const keys = generateKeyPairSync('rsa', { modulusLength: 2048 })
+    privateKey = keys.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString()
+    publicKey = keys.publicKey.export({ type: 'spki', format: 'pem' }).toString()
+    process.env.AUTH_BROKER_ENABLED = 'true'
+    process.env.AUTH_BROKER_URL = 'https://auth-broker-service.vercel.app'
+    process.env.AUTH_BROKER_SIGNING_PUBLIC_KEY = publicKey
+    installationId = broker.installationId
+    forgetAuthVersion(EMPLOYEE)
+    forgetAuthVersion(OWNER)
+  })
+
+  afterAll(() => {
+    if (originalEnv.enabled === undefined) delete process.env.AUTH_BROKER_ENABLED
+    else process.env.AUTH_BROKER_ENABLED = originalEnv.enabled
+    if (originalEnv.url === undefined) delete process.env.AUTH_BROKER_URL
+    else process.env.AUTH_BROKER_URL = originalEnv.url
+    if (originalEnv.signingKey === undefined) delete process.env.AUTH_BROKER_SIGNING_PUBLIC_KEY
+    else process.env.AUTH_BROKER_SIGNING_PUBLIC_KEY = originalEnv.signingKey
+  })
+
+  const transaction = (overrides: Record<string, unknown> = {}, email = `${OWNER}@test.local`) => {
+    const transactionId = randomUUID()
+    const oidcNonce = Buffer.from(randomUUID()).toString('base64url')
+    const purpose = 'ACCOUNT_SWITCH'
+    broker.pending.set(transactionId, {
+      sessionFamilyId, installationId, purpose,
+      actorUserId: EMPLOYEE, targetUserId: OWNER,
+      storeId: STORE_OWN, invitationRef: null, expectedEmail: null, invitationToken: null,
+      oidcNonce, expiresAt: Date.now() + 60_000, ...overrides
+    })
+    const issuer = new URL('https://auth-broker-service.vercel.app').origin
+    const assertion = jwt.sign({
+      iss: issuer, aud: installationId, sub: `broker-${transactionId}`,
+      email, email_verified: true, name: 'Owner',
+      transaction_id: transactionId, nonce: oidcNonce
+    }, privateKey, { algorithm: 'RS256', expiresIn: '60s' })
+    return { transactionId, assertion }
+  }
+
+  it('verifica firma, actor, destino y comercio; emite sesión destino una vez', async () => {
+    await service().linkWithPassword(EMPLOYEE, `${OWNER}@test.local`, 'clave-dueno-123')
+    const proof = transaction()
+    const req = {
+      headers: bearer(EMPLOYEE, { av: await versionOf(EMPLOYEE) }),
+      body: proof,
+      cookies: refreshCookie(EMPLOYEE),
+      ip: '127.0.0.1'
+    }
+    const res = mockRes()
+    await controller.identityComplete(req, res)
+
+    expect(res.statusCode).toBe(200)
+    expect(res.body.data.user.id).toBe(OWNER)
+    expect(res.body.data.store.idStore).toBe(STORE_OWN)
+    expect(tokenService.verify(res.body.data.token).sub).toBe(OWNER)
+
+    const replay = mockRes()
+    await controller.identityComplete(req, replay)
+    expect(replay.statusCode).toBe(404)
+  })
+
+  it('rechaza completar la transacción desde otra cuenta y no consume el intento', async () => {
+    const proof = transaction()
+    const req = {
+      headers: bearer(STRANGER, { av: await security.get(STRANGER).then((value: { authVersion: number }) => value.authVersion) }),
+      body: proof,
+      cookies: refreshCookie(STRANGER, 'broker-test-family-stranger')
+    }
+    const res = mockRes()
+    await controller.identityComplete(req, res)
+    expect(res.statusCode).toBe(403)
+    expect(broker.pending.has(proof.transactionId)).toBe(true)
+  })
+
+  it('vincula la cuenta destino con la identidad verificada por el broker sin emitir otra sesión', async () => {
+    await service().unlink(EMPLOYEE, OWNER)
+    const proof = transaction({ purpose: 'ACCOUNT_LINK', targetUserId: null, storeId: null })
+    const req = {
+      headers: bearer(EMPLOYEE, { av: await versionOf(EMPLOYEE) }),
+      body: proof,
+      cookies: refreshCookie(EMPLOYEE),
+      ip: '127.0.0.1'
+    }
+    const res = mockRes()
+    await controller.identityComplete(req, res)
+
+    expect(res.statusCode).toBe(200)
+    expect(res.body.data.userId).toBe(OWNER)
+    expect(res.body.data.email).toBe(`${OWNER}@test.local`)
+    expect(res.cookies).toHaveLength(0)
+    expect((await service().list(EMPLOYEE)).map((account: { userId: string }) => account.userId)).toContain(OWNER)
+  })
+
+  it('rechaza completar desde otra familia de sesión del mismo usuario', async () => {
+    const proof = transaction()
+    const req = {
+      headers: bearer(EMPLOYEE, { av: await versionOf(EMPLOYEE) }),
+      body: proof,
+      cookies: refreshCookie(EMPLOYEE, 'another-session-family')
+    }
+    const res = mockRes()
+    await controller.identityComplete(req, res)
+    expect(res.statusCode).toBe(403)
+    expect(broker.pending.has(proof.transactionId)).toBe(true)
+  })
+
+  it('no inicia una vinculación broker sin cookie de sesión renovable', async () => {
+    const req = {
+      headers: bearer(EMPLOYEE, { av: await versionOf(EMPLOYEE) }),
+      body: { purpose: 'ACCOUNT_LINK' },
+      cookies: {},
+      get: () => 'http://localhost:3000'
+    }
+    const res = mockRes()
+    await controller.identityStart(req, res)
+    expect(res.statusCode).toBe(401)
+  })
+
+  it('vincula el inicio de la operación a la familia de refresh de la sesión', async () => {
+    const start = jest.spyOn(broker, 'start').mockResolvedValue({
+      transactionId: randomUUID(),
+      authorizationUrl: 'https://auth-broker-service.vercel.app/authorize/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa?state=state',
+      expiresAt: new Date(Date.now() + 60_000).toISOString()
+    })
+    try {
+      const req = {
+        headers: bearer(EMPLOYEE, { av: await versionOf(EMPLOYEE) }),
+        body: { purpose: 'ACCOUNT_LINK' },
+        cookies: refreshCookie(EMPLOYEE),
+        get: () => 'http://localhost:3000'
+      }
+      const res = mockRes()
+      await controller.identityStart(req, res)
+      expect(res.statusCode).toBe(201)
+      expect(start).toHaveBeenCalledWith(expect.objectContaining({
+        purpose: 'ACCOUNT_LINK', actorUserId: EMPLOYEE, sessionFamilyId
+      }))
+    } finally {
+      start.mockRestore()
+    }
+  })
+
+  it('clasifica una clave pública ausente como fallo de configuración, no como credencial inválida', async () => {
+    const proof = transaction()
+    const originalKey = process.env.AUTH_BROKER_SIGNING_PUBLIC_KEY
+    delete process.env.AUTH_BROKER_SIGNING_PUBLIC_KEY
+    try {
+      const req = {
+        headers: bearer(EMPLOYEE, { av: await versionOf(EMPLOYEE) }),
+        body: proof,
+        cookies: refreshCookie(EMPLOYEE)
+      }
+      const res = mockRes()
+      await controller.identityComplete(req, res)
+      expect(res.statusCode).toBe(503)
+      expect(res.body.code).toBe('IDENTITY_BROKER_MISCONFIGURED')
+      expect(broker.pending.has(proof.transactionId)).toBe(true)
+    } finally {
+      if (originalKey === undefined) delete process.env.AUTH_BROKER_SIGNING_PUBLIC_KEY
+      else process.env.AUTH_BROKER_SIGNING_PUBLIC_KEY = originalKey
+    }
+  })
+
+  it('reserva 401 para una aserción inválida y no consume la transacción', async () => {
+    const proof = transaction()
+    const req = {
+      headers: bearer(EMPLOYEE, { av: await versionOf(EMPLOYEE) }),
+      body: { ...proof, assertion: 'not-a-signed-assertion' },
+      cookies: refreshCookie(EMPLOYEE)
+    }
+    const res = mockRes()
+    await controller.identityComplete(req, res)
+    expect(res.statusCode).toBe(401)
+    expect(res.body.code).toBe('INVALID_IDENTITY_ASSERTION')
+    expect(broker.pending.has(proof.transactionId)).toBe(true)
+  })
+
+  it('el inicio con una aserción de Google válida limpia el bloqueo de contraseña', async () => {
+    const { authRateLimiter } = require('@shared/infrastructure/security/rate-limiter')
+    const { LOGIN_EMAIL_LIMIT, readAccessLocks } = require('../infrastructure/services/access-locks')
+    const email = 'broker-login@test.local'
+    const key = `${LOGIN_EMAIL_LIMIT.name}:${email}`
+    for (let i = 0; i < LOGIN_EMAIL_LIMIT.limit; i++) {
+      await authRateLimiter.consume(key, LOGIN_EMAIL_LIMIT.limit, LOGIN_EMAIL_LIMIT.windowMs)
+    }
+    expect(await readAccessLocks(email, null)).toEqual([expect.objectContaining({ reason: 'PASSWORD_ATTEMPTS' })])
+
+    const proof = transaction({ purpose: 'LOGIN', storeId: null }, email)
+    const res = mockRes()
+    await controller.identityComplete({ body: proof, headers: {} }, res)
+
+    expect(res.statusCode).toBe(200)
+    expect(res.body.data.user.email).toBe(email)
+    expect(await readAccessLocks(email, null)).toEqual([])
   })
 })
 

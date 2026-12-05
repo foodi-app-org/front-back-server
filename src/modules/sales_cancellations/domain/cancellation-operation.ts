@@ -4,7 +4,64 @@ import type { CancelSaleInput, CancellationDisposition } from './cancellation.ty
 
 export type CancellationOperationKind = 'PAID_REFUND' | 'UNPAID_ORDER' | 'MANUAL_REVIEW'
 export type CancellationOperationPhase = 'PREPARED' | 'PENDING_EXTERNAL' | 'RECORDED_CASH' |
-  'OPERATOR_CONFIRMED' | 'ORDER_REJECTED' | 'NEEDS_REVIEW' | 'WITHDRAWN' | 'RECOVERY_REQUIRED'
+  'OPERATOR_CONFIRMED' | 'PROVIDER_VERIFIED' | 'ORDER_REJECTED' | 'NEEDS_REVIEW' | 'WITHDRAWN' | 'RECOVERY_REQUIRED'
+export type CancellationFiscalStatus = 'NOT_EVALUATED' | 'NOT_REQUIRED' | 'CREDIT_NOTE_PENDING' | 'CREDIT_NOTE_ISSUED'
+
+export const CANCELLATION_KINDS: readonly CancellationOperationKind[] = ['PAID_REFUND', 'UNPAID_ORDER', 'MANUAL_REVIEW']
+export const CANCELLATION_FISCAL_STATUSES: readonly CancellationFiscalStatus[] =
+  ['NOT_EVALUATED', 'NOT_REQUIRED', 'CREDIT_NOTE_PENDING', 'CREDIT_NOTE_ISSUED']
+
+/**
+ * Única máquina de estados de la operación. Las fases finales no tienen salida: ninguna escritura
+ * (enlace tardío, reintento, confirmación repetida) puede devolver una operación cerrada a una fase anterior.
+ */
+export const CANCELLATION_TRANSITIONS: Readonly<Record<CancellationOperationPhase, readonly CancellationOperationPhase[]>> = {
+  PREPARED: ['PENDING_EXTERNAL', 'RECORDED_CASH', 'OPERATOR_CONFIRMED', 'WITHDRAWN', 'RECOVERY_REQUIRED', 'ORDER_REJECTED'],
+  RECOVERY_REQUIRED: ['PENDING_EXTERNAL', 'RECORDED_CASH', 'OPERATOR_CONFIRMED', 'WITHDRAWN'],
+  PENDING_EXTERNAL: ['OPERATOR_CONFIRMED', 'WITHDRAWN'],
+  OPERATOR_CONFIRMED: ['PROVIDER_VERIFIED'],
+  NEEDS_REVIEW: [],
+  RECORDED_CASH: [],
+  PROVIDER_VERIFIED: [],
+  ORDER_REJECTED: [],
+  WITHDRAWN: []
+}
+export const CANCELLATION_PHASES = Object.keys(CANCELLATION_TRANSITIONS) as CancellationOperationPhase[]
+
+/** `to` es alcanzable desde `from` (o es la misma fase): el estado actual ya incluye ese paso. */
+function reaches(from: CancellationOperationPhase, to: CancellationOperationPhase): boolean {
+  const seen = new Set<CancellationOperationPhase>()
+  const queue: CancellationOperationPhase[] = [from]
+  while (queue.length) {
+    const phase = queue.shift()!
+    if (phase === to) return true
+    if (seen.has(phase)) continue
+    seen.add(phase)
+    queue.push(...CANCELLATION_TRANSITIONS[phase])
+  }
+  return false
+}
+
+/**
+ * Decide un cambio de fase:
+ * - APPLY: transición permitida;
+ * - ALREADY: la operación ya está en `to` o más adelante en el mismo camino (reintento o lectura tardía);
+ * - CONFLICT: cualquier otro caso (p. ej. retirar algo ya confirmado o reabrir una fase final).
+ */
+export function decideTransition(current: CancellationOperationPhase, to: CancellationOperationPhase): 'APPLY' | 'ALREADY' | 'CONFLICT' {
+  if (current === to) return 'ALREADY'
+  if (CANCELLATION_TRANSITIONS[current].includes(to)) return 'APPLY'
+  return reaches(to, current) ? 'ALREADY' : 'CONFLICT'
+}
+
+/** Fiscal: al cerrar financieramente nace la obligación de nota crédito; sin dinero movido no aplica. */
+export function fiscalStatusAfter(phase: CancellationOperationPhase, current: CancellationFiscalStatus): CancellationFiscalStatus {
+  if (current === 'CREDIT_NOTE_ISSUED' || current === 'CREDIT_NOTE_PENDING') return current
+  if (phase === 'RECORDED_CASH' || phase === 'PROVIDER_VERIFIED') return 'CREDIT_NOTE_PENDING'
+  if (phase === 'WITHDRAWN' || phase === 'ORDER_REJECTED') return 'NOT_REQUIRED'
+  return current
+}
+export const CREDIT_NOTE_REQUIRED_EVENT = 'SALE_CANCELLATION_CREDIT_NOTE_REQUIRED'
 
 /** This record, NOT user-controllable refund reason/key prefixes, is the source of cancellation identity. */
 export interface CancellationOperation {
@@ -24,8 +81,15 @@ export interface CancellationOperation {
   updatedAt: string
   externalReference: string | null
   fiscalDocumentReference: string | null
-  fiscalStatus: string
+  fiscalStatus: CancellationFiscalStatus
+  fiscalIssuedAt: string | null
+  fiscalIssuedBy: string | null
   providerVerified: boolean
+  providerReference: string | null
+  providerAmountMinor: string | null
+  providerSettledAt: string | null
+  providerVerifiedBy: string | null
+  providerVerifiedAt: string | null
 }
 export interface NewCancellationOperation {
   saleId: string; saleReference: string; kind: CancellationOperationKind
@@ -55,7 +119,9 @@ export function requestFingerprint(input: CancelSaleInput, actorId: string): str
     reason: mandatoryText(input.reason,'Motivo',970),
     disposition: input.disposition,
     cashSessionId: input.cashSessionId ?? null,
-    lineDispositions: canonicalLineDispositions(input.lineDispositions)
+    lineDispositions: canonicalLineDispositions(input.lineDispositions),
+    // Solo si viene: las operaciones previas (sin cargos conservados) mantienen su hash.
+    ...(input.retainedChargesMinor != null ? { retainedChargesMinor: input.retainedChargesMinor } : {})
   })).digest('hex')
 }
 

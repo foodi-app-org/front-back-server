@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import type { PubSub } from 'graphql-subscriptions'
 import { QueryTypes } from 'sequelize'
 
+import { INVENTORY_OUTBOX_EVENT } from '../reservations/reservation-sql'
 import { SequelizeCashRepository } from '@modules/cash_management/infrastructure/repositories/sequelize-cash.repository'
 import type { DomainEvent, DomainSubscriber } from '@shared/domain/EventBus'
 import { eventBus } from '@shared/infrastructure/event-bus'
@@ -73,7 +74,10 @@ async function flushBatch (storeId: string): Promise<number> {
     const cash = new SequelizeCashRepository(storeId)
     const pending = await cash.transaction(async tx => {
       const rows = await tx.query<{ eventId: string; payload: string }>(
-        `SELECT "eventId","payload" FROM ${tx.table('outbox_events')} WHERE "publishedAt" IS NULL ORDER BY "createdAt" LIMIT ${BATCH}`)
+        `SELECT "eventId","payload" FROM ${tx.table('outbox_events')} WHERE "publishedAt" IS NULL AND "type"=:type ORDER BY "createdAt" LIMIT ${BATCH}`,
+        // Solo eventos de inventario: la outbox es compartida (p. ej. SALE_CANCELLATION_CREDIT_NOTE_REQUIRED) y este
+        // relay marcaba como publicados eventos que no entiende.
+        { type: INVENTORY_OUTBOX_EVENT })
       if (rows.length === 0) return null
       const units = new Map<string, InventoryUnitRef>()
       for (const row of rows) {
@@ -179,7 +183,8 @@ const quote = (storeId: string, tableName: string): string => {
 
 async function hasPending (storeId: string): Promise<boolean> {
   try {
-    const rows = await connect().query(`SELECT 1 AS "x" FROM ${quote(storeId, 'outbox_events')} WHERE "publishedAt" IS NULL LIMIT 1`, { type: QueryTypes.SELECT })
+    const rows = await connect().query(`SELECT 1 AS "x" FROM ${quote(storeId, 'outbox_events')} WHERE "publishedAt" IS NULL AND "type"=:type LIMIT 1`,
+      { type: QueryTypes.SELECT, replacements: { type: INVENTORY_OUTBOX_EVENT } })
 
     return rows.length > 0
   } catch {
@@ -190,8 +195,8 @@ async function hasPending (storeId: string): Promise<boolean> {
 /** Published rows are kept 7 days for diagnosis, then removed (the table never grows unbounded). */
 async function purgePublished (storeId: string): Promise<void> {
   try {
-    await connect().query(`DELETE FROM ${quote(storeId, 'outbox_events')} WHERE "publishedAt" IS NOT NULL AND "publishedAt" < :limit`,
-      { replacements: { limit: new Date(Date.now() - 7 * 24 * 3600_000).toISOString() } })
+    await connect().query(`DELETE FROM ${quote(storeId, 'outbox_events')} WHERE "publishedAt" IS NOT NULL AND "publishedAt" < :limit AND "type"=:type`,
+      { replacements: { limit: new Date(Date.now() - 7 * 24 * 3600_000).toISOString(), type: INVENTORY_OUTBOX_EVENT } })
   } catch {
     // Missing table (tenant not migrated yet): nothing to purge.
   }

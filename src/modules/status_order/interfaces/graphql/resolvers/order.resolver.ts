@@ -2,7 +2,9 @@ import { canApproveDiscount, visibilityScope } from '@shared/infrastructure/auth
 import { scheduleInventoryFlush } from '@modules/stock/infrastructure/outbox/inventory-outbox.relay'
 import { pendingSaleSettlement } from '@modules/pending_sales/main/factories/pending-sales.factory'
 import { publishPendingSalesActivity } from '@modules/pending_sales/infrastructure/realtime/pending-sales-activity'
-import { publishTableSaleActivity, tableSessionSettlement } from '@modules/tables/main/factories/table-sessions.factory'
+import { publishTableSaleActivity, settledTableAttendantLoader, tableSessionSettlement } from '@modules/tables/main/factories/table-sessions.factory'
+import { requirePermission } from '@shared/infrastructure/authorization/authorize'
+import { findAttendantIdentity } from '@modules/payments/interfaces/graphql/resolvers/payment-actor.resolver'
 import { DeliveryServicesTenantFactory } from '@modules/delivery/main/factories/delivery-services.factory'
 import { validateQuote } from '@modules/delivery/infrastructure/validators/delivery.validator'
 import { DeliveryError } from '@modules/delivery/domain/services/delivery-error'
@@ -228,6 +230,7 @@ async function nothingCommitted (idStore: string, reference: string): Promise<bo
 
 
 /** Evidencia de pagos por venta resuelta una sola vez por request (cashPaymentEvidence y cashRounding la comparten). */
+const attendantLoaders = new WeakMap<object, ReturnType<typeof settledTableAttendantLoader>>()
 const saleEvidenceCache = new WeakMap<object, WeakMap<object, Promise<SalePayment[] | null>>>()
 
 /**
@@ -249,7 +252,16 @@ function saleEvidence (parent: { idStore?: string | null, pCodeRef?: string | nu
       const actor = authorizedCash(context, 'read')
       // Se lee siempre con la tienda del actor; una venta de otro comercio no se consulta.
       if (actor.storeId !== idStore || !cashEnabled(actor.storeId)) return null
-      return await new SequelizeCashRepository(actor.storeId).read(tx => listPaymentEvidence(tx, actor.storeId, pCodeRef))
+      const payments = await new SequelizeCashRepository(actor.storeId).read(tx => listPaymentEvidence(tx, actor.storeId, pCodeRef))
+      const operators = new Map(await Promise.all([...new Set(payments.map(payment => payment.actorId))].map(async actorId => {
+        try {
+          const user = await UserServices.findById.execute(actorId)
+          return [actorId, user?.name ?? null] as const
+        } catch {
+          return [actorId, null] as const
+        }
+      })))
+      return payments.map(payment => ({ ...payment, actorName: operators.get(payment.actorId) ?? null }))
     } catch (error) {
       // Sin permiso de caja o caja deshabilitada es lo normal para algunos roles: no es un error.
       const code = (error as { code?: unknown } | null)?.code
@@ -287,6 +299,32 @@ export const orderResolvers = {
           tableName: tableField(parent, 'tableNameSnapshot'),
           section: tableField(parent, 'tableSectionSnapshot')
         }
+      },
+      saleAttendant: async (parent: TableParent & { idStore?: string | null, pCodeRef?: string | null }, _: unknown, context: GraphQLContext) => {
+        const { idStore, pCodeRef } = parent
+        const sessionId = tableField(parent, 'tableSessionId')
+        if (!idStore || !pCodeRef || !sessionId || idStore !== context.restaurant) return null
+        let canOpenProfile = false
+        try {
+          requirePermission(context, 'orders', 'read')
+        } catch {
+          return null
+        }
+        try {
+          canOpenProfile = requirePermission(context, 'employees', 'read').idStore === idStore
+        } catch {
+          // Sin employees.read se conserva el nombre de quien atendió, pero no el perfil.
+        }
+        let load = attendantLoaders.get(context)
+        if (!load) {
+          load = settledTableAttendantLoader(idStore)
+          attendantLoaders.set(context, load)
+        }
+        const actorId = await load(sessionId, pCodeRef)
+        const identity = actorId ? await findAttendantIdentity(idStore, actorId, context) : null
+        if (!identity) return null
+
+        return { employeeId: canOpenProfile ? identity.profile?.eId ?? null : null, name: identity.name, role: identity.role }
       },
       cashPaymentEvidence: async (parent: { idStore?: string | null, pCodeRef?: string | null }, _args: Record<string, unknown>, context: GraphQLContext) =>
         await saleEvidence(parent, context),

@@ -67,14 +67,27 @@ export const QUERY_POLICIES: Record<string, OperationPolicy> = {
   storeTaxProfile: MEMBER,
   // TAX-2.7: reporte fiscal = reporte contable (misma política que trialBalance/generalLedger).
   taxReport: can(['finance', 'read']),
+  simulateRewardsSalesRule: can(['finance', 'read']),
+  evaluatePublishedRewardsChallenge: can(['finance', 'read']),
+  rewardsChallengeProgress: can(['finance', 'read']),
+  ...fill(['rewardsCoinGrants', 'rewardsSyncInstallations'], can(['settings', 'update'])),
+  ...fill(['rewardsProgramDraft', 'previewRewardsProgram'], can(['settings', 'update'])),
+  rewardsCampaignOperations: can(['settings', 'update']),
+  rewardsProfile: can(['settings', 'read']),
+  // Commercial availability of gated features: any member must see why WhatsApp or invitations are locked.
+  rewardsFeatureAccess: MEMBER,
+  ...fill(['rewardsWalletAccess', 'rewardsMerchantLevel', 'rewardsCoinBalance', 'rewardsCoinHistory', 'rewardsRedemptionCatalog', 'rewardsRedemptions'], can(['settings', 'read'])),
+  ...fill(['rewardsXpBalance', 'rewardsXpHistory'], can(['settings', 'read'])),
+  ...fill(['rewardsChallenges', 'rewardsChallengeVersions'], can(['settings', 'read'])),
   // R10.03: simulación del cambio de perfil fiscal (pantalla de configuración general).
   taxProfileImpact: can(['settings', 'read']),
 
   // cash_management
-  ...fill(['getPreviousCashFloat', 'cashSchemaStatus', 'getCashUnlinkedSales'], can(['finance', 'read'])),
+  getPreviousCashFloat: can(['finance', 'read'], ['finance', 'create'], SELLING),
+  ...fill(['cashSchemaStatus', 'getCashUnlinkedSales'], can(['finance', 'read'])),
   getSessionPaymentPolicy: can(['finance', 'read'], SELLING),
   // Selling needs to know whether a cash session is open.
-  ...fill(['cashManagementContext', 'getCashRegisters', 'getCurrentCashSession'], can(['finance', 'read'], SELLING)),
+  ...fill(['cashManagementContext', 'getCashRegisters', 'getCurrentCashSession'], can(['finance', 'read'], ['finance', 'create'], SELLING)),
   ...fill(['getCashSessions', 'getCashSession', 'getCashMovements', 'getCashSessionReconciliation'], can(['finance', 'read'])),
   getSalePaymentEvidence: can(ORDERS_READ, ['finance', 'read']),
 
@@ -125,7 +138,7 @@ export const QUERY_POLICIES: Record<string, OperationPolicy> = {
 
   // payment_method / payments
   ...fill(['getPaymentMethod', 'getAllPaymentMethods'], can(ORDERS_READ, ['settings', 'read'], ['finance', 'read'])),
-  getFinancialPaymentMethods: can(['finance', 'read'], ['settings', 'read']),
+  getFinancialPaymentMethods: can(['finance', 'read'], ['finance', 'create'], SELLING),
 
   // product_optional_extra
   ...fill([
@@ -153,9 +166,9 @@ export const QUERY_POLICIES: Record<string, OperationPolicy> = {
   getFinancialActivity: can(['finance', 'read'], ['dashboard', 'read']),
 
   // sales_cancellations / reconciliation / refunds
-  ...fill(['getSaleCancellation', 'getSaleCancellationLedger'], can(['refunds', 'read'], ORDERS_READ)),
+  ...fill(['getSaleCancellation', 'getSaleCancellationLedger', 'getSaleCancellationFollowUps'], can(['refunds', 'read'], ORDERS_READ)),
   getSalesReconciliation: can(ORDERS_READ),
-  ...fill(['getSaleRefundPreview', 'getSaleRefunds', 'getSaleRefundKardexAudit', 'quoteSaleRefundCash'], can(['refunds', 'read'])),
+  ...fill(['getSaleRefundPreview', 'getSaleRefunds', 'getSaleRefundKardexAudit', 'quoteSaleRefundCash', 'getRefundCashOptions', 'getSaleRefundByKey'], can(['refunds', 'read'])),
   ...fill(['getSaleRefundAccounting', 'getRefundSettlementLedger'], can(['refunds', 'read'], ['finance', 'read'])),
 
   // schedule_store (open/closed state is shown everywhere)
@@ -214,20 +227,38 @@ export const QUERY_POLICIES: Record<string, OperationPolicy> = {
   myAccessStatus: ACCOUNT,
   myPendingInvitations: ACCOUNT,
   permissionCatalog: MEMBER,
-  ...fill(['employees', 'employee', 'employeeInvitations', 'employeeActivity'], can(['employees', 'read'])),
+  ...fill(['employees', 'employee', 'employeeInvitations', 'employeeActivity', 'employeeSalesAnalytics'], can(['employees', 'read'])),
+  ...fill(['employeeCashSessions', 'employeeCashSession'], can(['finance', 'read'])),
   employeeInvitationPreview: PUBLIC,
   // temporary access QR
   employeeAccessPreview: PUBLIC,
   employeeAccessStatus: can(['employees', 'update']),
 
   // whatsapp sessions (ownership is enforced in the use case)
-  ...fill(['whatsappSenders', 'whatsappSession'], MEMBER),
+  // `whatsappSessionChanged` is the realtime subscription (scope checked per event).
+  ...fill(['whatsappSenders', 'whatsappSession', 'whatsappSessionChanged'], MEMBER),
+  // Reads the store's address book: managers only (the use case also requires clients:create).
+  storeWhatsappContacts: can(['whatsapp', 'update'] as const),
+  // Recipient picker: managers of the store's WhatsApp; CLIENTS also needs clients:read (checked in the use case).
+  whatsappRecipients: can(['whatsapp', 'update'] as const),
 
   // demo subscription helper
   currentNumber: PUBLIC
 }
 
 export const MUTATION_POLICIES: Record<string, OperationPolicy> = {
+  reconcileRewardsChallenge: OWNER,
+  redeemRewardsCatalogItem: OWNER,
+  ...fill(['registerRewardsSyncInstallation', 'revokeRewardsSyncInstallation'], can(['settings', 'update'])),
+  ...fill(['publishRewardsProgram', 'revokeRewardsEntitlement'], can(['settings', 'update'])),
+  ...fill([
+    'createRewardsBudget', 'closeRewardsBudget', 'createRewardsCampaign', 'activateRewardsCampaign',
+    'pauseRewardsCampaign', 'endRewardsCampaign', 'createRewardsExternalCatalogItem', 'retryRewardsDelivery'
+  ], can(['settings', 'update'])),
+  refreshRewardsProgress: can(['settings', 'read']),
+  acknowledgeRewardsNotification: MEMBER,
+  ...fill(['publishRewardsLevels', 'requestRewardsCoinGrant', 'approveRewardsCoinGrant', 'createRewardsCatalogItem', 'deactivateRewardsCatalogItem', 'resolveRewardsRedemption'], can(['settings', 'update'])),
+  ...fill(['createRewardsChallenge', 'updateRewardsChallenge', 'publishRewardsChallenge'], can(['settings', 'update'])),
   // app_configurations
   // Scope-aware: USER preferences (theme…) for any member; STORE needs
   // settings:update (checked in the resolver).
@@ -237,12 +268,14 @@ export const MUTATION_POLICIES: Record<string, OperationPolicy> = {
   ...fill(['registerUser', 'loginUser'], PUBLIC),
 
   // cash_management
-  ...fill(['saveCashRegister', 'recordDeliveryCashPayout'], can(['finance', 'create'])),
+  saveCashRegister: can(['finance', 'update']),
+  recordDeliveryCashPayout: can(['finance', 'create']),
   ...fill(['openCashSession', 'recordCashMovement'], can(['finance', 'create'])),
-  ...fill(['reverseCashMovement', 'beginCashClose', 'submitCashCount'], can(['finance', 'update'])),
+  reverseCashMovement: can(['finance', 'update']),
+  ...fill(['beginCashClose', 'submitCashCount', 'recountCashClose', 'finalizeCashClose'], can(['finance', 'update'], ['finance', 'create'])),
   // R7.10: mapeos contables y reclasificación de 2815 (asientos futuros / ajuste, nunca edita el diario).
   ...fill(['updateAccountingMapping', 'reclassifyUnclassifiedCharges'], can(['finance', 'update'])),
-  ...fill(['recountCashClose', 'approveCashClose', 'finalizeCashClose'], can(['finance', 'approve'])),
+  approveCashClose: can(['finance', 'approve']),
 
   // category_products
   // catalog_images: products/complements need products.update, categories need
@@ -328,7 +361,8 @@ export const MUTATION_POLICIES: Record<string, OperationPolicy> = {
   removeRoles: can(['roles', 'delete']),
 
   // sales_cancellations
-  ...fill(['recoverStuckSaleCancellation', 'confirmExternalSaleCancellation'], can(['refunds', 'approve'])),
+  ...fill(['recoverStuckSaleCancellation', 'confirmExternalSaleCancellation', 'verifyCancellationProviderSettlement',
+    'registerCancellationCreditNote'], can(['refunds', 'approve'])),
   cancelUnpaidSaleOrder: can(['orders', 'cancel']),
   ...fill(['requestCancellationManualReview', 'requestFullSaleCancellation'], can(['refunds', 'create'], ['orders', 'cancel'])),
   withdrawPendingSaleCancellation: can(['refunds', 'cancel']),
@@ -405,5 +439,7 @@ export const MUTATION_POLICIES: Record<string, OperationPolicy> = {
   requestPasswordSetupLink: ACCOUNT,
 
   // whatsapp sessions (scope ownership is enforced in the use case)
-  ...fill(['linkWhatsappSession', 'disconnectWhatsappSession', 'reconnectWhatsappSession'], MEMBER)
+  ...fill(['linkWhatsappSession', 'disconnectWhatsappSession', 'reconnectWhatsappSession'], MEMBER),
+  // Manual sends from the store's number: whatsapp:update re-checked in the use case.
+  ...fill(['sendStoreWhatsappMessage', 'sendStoreWhatsappCampaign', 'importStoreWhatsappContacts'], can(['whatsapp', 'update'] as const))
 }

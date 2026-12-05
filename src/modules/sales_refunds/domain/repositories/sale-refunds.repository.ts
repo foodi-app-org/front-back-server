@@ -36,6 +36,11 @@ export interface RefundSaleSnapshot {
 }
 export type StoredRefund = SaleRefund & { items: SaleRefundItem[] }
 
+/** Sesión de caja no cerrada, con su política ya resuelta (unidad de efectivo y conteo ciego). */
+export type RefundCashSessionInfo = {
+  id: string; registerId: string; registerName: string | null; status: string; openedBy: string
+  expectedBalanceMinor: bigint; unitMinor: bigint; blindCountRequired: boolean
+}
 export interface RefundWork {
   loadSale(reference: string): Promise<RefundSaleSnapshot>
   lockSale(reference: string): Promise<void>
@@ -52,10 +57,22 @@ export interface RefundWork {
   settleExternal(refund: SaleRefund, original: RefundOriginalPayment, actorId: string, externalReference: string): Promise<string>
   /** Refund-specific RESTOCK transaction with refund IDs in stock_history meta. */
   restoreStock(refund: SaleRefund, line: SoldRefundLine, refundItem: SaleRefundItem, previouslyReservedQty: number): Promise<void>
+  /** Bloquea antes de reintegrar las filas de producto y complemento de estas líneas en orden fijo (id): sin interbloqueos. */
+  lockInventory(lines: readonly SoldRefundLine[]): Promise<void>
+  /** Solo lectura: unidades de catálogo que no admiten reintegro en este comercio (misma regla que restoreStock). */
+  restockBlocks(units: readonly RestockUnit[]): Promise<RestockBlock[]>
   /** Moneda mínima vigente de una sesión de caja abierta del comercio. */
   cashUnit(sessionId: string): Promise<bigint>
+  /** Sesiones de caja no cerradas del comercio (getRefundCashOptions). */
+  listActiveCashSessions(): Promise<RefundCashSessionInfo[]>
+  /** Avisa tras el commit que el inventario cambió (el front refresca el catálogo). */
+  markCatalogChanged(): void
   loadDecision(refundId: string): Promise<{ status: RefundStatus; confirmationKey: string | null; confirmationHash: string | null; cancelKey: string | null; cancelHash: string | null } | null>
 }
+export type RestockUnit = { kind: 'PRODUCT' | 'EXTRA'; id: string }
+/** OTHER_STORE: la fila existe con otro idStore; MISSING: no existe; UNMANAGED: sin control de inventario. */
+export type RestockBlockReason = 'OTHER_STORE' | 'MISSING' | 'UNMANAGED'
+export type RestockBlock = RestockUnit & { reason: RestockBlockReason }
 export interface SaleRefundsRepository {
   readonly idStore: string
   transaction<T>(fn: (work: RefundWork) => Promise<T>): Promise<T>

@@ -41,6 +41,8 @@ export interface Device {
   aliases?: string[]
   state?: PrinterState
   reasons?: PrinterReason[]
+  /** Unfinished jobs reported by the operating system, when supported. */
+  pendingJobs?: number
   stateReason?: string
   protocol?: Protocol
   model?: string

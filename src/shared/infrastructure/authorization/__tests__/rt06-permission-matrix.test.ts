@@ -55,10 +55,10 @@ memberships.set(`u-me@${STORE}`, { isOwner: false, permissions: { reports: ['rea
 
 // Resolver sentinela: si la política deja pasar, devuelve 'ALLOWED'.
 const SENTINEL = async () => 'ALLOWED'
-const QUERIES = ['profitAndLoss', 'taxReport', 'taxProfileImpact', 'stockReconciliation', 'getCashMovements', 'trialBalance']
+const QUERIES = ['profitAndLoss', 'taxReport', 'taxProfileImpact', 'stockReconciliation', 'getCashMovements', 'trialBalance', 'getPreviousCashFloat']
 const MUTATIONS = ['updateStoreLegalProfile', 'cancelScheduledTaxProfileVersion', 'updateAccountingMapping', 'reclassifyUnclassifiedCharges',
   'requestReportExport', 'downloadReport', 'cancelUnpaidSaleOrder', 'requestFullSaleCancellation', 'recordCashMovement', 'reverseCashMovement',
-  'editOneCategoryProduct', 'editProductFoods', 'updateProductCategory', 'registerSalesStore']
+  'editOneCategoryProduct', 'editProductFoods', 'updateProductCategory', 'registerSalesStore', 'beginCashClose', 'submitCashCount', 'finalizeCashClose', 'approveCashClose']
 const wrapped = applyAuthorization({
   Query: Object.fromEntries(QUERIES.map(q => [q, SENTINEL])),
   Mutation: Object.fromEntries(MUTATIONS.map(m => [m, SENTINEL]))
@@ -84,6 +84,11 @@ const EXPECTED: Record<string, Record<string, string>> = {
   'Query.trialBalance': { owner: A, admin: A, cashier: F, limited: F, noFinance: F },
   'Query.getCashMovements': { owner: A, admin: A, cashier: F, limited: F, noFinance: F },
   'Mutation.recordCashMovement': { owner: A, admin: A, cashier: A, limited: F, noFinance: F },
+  'Query.getPreviousCashFloat': { owner: A, admin: A, cashier: A, limited: A, noFinance: A },
+  'Mutation.beginCashClose': { owner: A, admin: A, cashier: A, limited: F, noFinance: F },
+  'Mutation.submitCashCount': { owner: A, admin: A, cashier: A, limited: F, noFinance: F },
+  'Mutation.finalizeCashClose': { owner: A, admin: A, cashier: A, limited: F, noFinance: F },
+  'Mutation.approveCashClose': { owner: A, admin: A, cashier: F, limited: F, noFinance: F },
   'Mutation.reverseCashMovement': { owner: A, admin: A, cashier: F, limited: F, noFinance: F },
   'Mutation.cancelUnpaidSaleOrder': { owner: A, admin: A, cashier: F, limited: F, noFinance: A },
   'Mutation.registerSalesStore': { owner: A, admin: A, cashier: A, limited: A, noFinance: A }

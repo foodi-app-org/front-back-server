@@ -4,7 +4,8 @@ import { authorizedCash } from '@modules/cash_management/infrastructure/validato
 import { CancellationError } from '../../../domain/cancellation.policy'
 import type { CancelUnpaidOrderInput, CancellationManualReviewInput } from '../../../application/use-cases/manage-sale-cancellation.usecase'
 import type {
-  CancelSaleInput, CompleteExternalCancellationInput, WithdrawSaleCancellationInput
+  CancelSaleInput, CompleteExternalCancellationInput, WithdrawSaleCancellationInput,
+  VerifyProviderSettlementInput, RegisterCreditNoteInput
 } from '../../../domain/cancellation.types'
 import { SaleCancellationRecoveryFactory, SaleCancellationsFactory } from '../../../main/factories/sale-cancellations.factory'
 import type { RecoverCancellationInput } from '../../../application/use-cases/recover-sale-cancellation.usecase'
@@ -52,7 +53,9 @@ export const saleCancellationResolvers = {
         const range = dateRange(args.from, args.to, await loadStoreTimezone(actor.storeId))
         const result = await getCancellationSettlementLedger(actor.storeId, range.start, range.endExclusive)
         return { ...result, from:args.from, to:args.to, timezone:range.timezone, currency:'COP' }
-      })
+      }),
+    getSaleCancellationFollowUps: (_: unknown, args: { limit?: number | null }, context: GraphQLContext) =>
+      wrap(() => SaleCancellationsFactory(authorizedCash(context, 'audit')).followUps(args.limit ?? 100))
   },
   Mutation: {
     cancelUnpaidSaleOrder: (_: unknown, args: {input:CancelUnpaidOrderInput}, context:GraphQLContext) =>
@@ -75,6 +78,11 @@ export const saleCancellationResolvers = {
       wrap(() => SaleCancellationsFactory(authorizedCash(context, 'approve')).confirmExternal(args.input)),
     withdrawPendingSaleCancellation: (_: unknown, args: { input: WithdrawSaleCancellationInput }, context: GraphQLContext) =>
       wrap(() => SaleCancellationsFactory(authorizedCash(context, 'move')).withdraw(args.input)),
+    // Conciliación: acción de supervisor; el caso de uso exige que no sea quien confirmó la devolución.
+    verifyCancellationProviderSettlement: (_: unknown, args: { input: VerifyProviderSettlementInput }, context: GraphQLContext) =>
+      wrap(() => SaleCancellationsFactory(authorizedCash(context, 'approve')).verifyProviderSettlement(args.input)),
+    registerCancellationCreditNote: (_: unknown, args: { input: RegisterCreditNoteInput }, context: GraphQLContext) =>
+      wrap(() => SaleCancellationsFactory(authorizedCash(context, 'approve')).registerCreditNote(args.input)),
     // Supervisor action for C-01: any approver may resolve it, not only the original cashier.
     recoverStuckSaleCancellation: (_: unknown, args: { input: RecoverCancellationInput }, context: GraphQLContext) =>
       wrap(async () => {

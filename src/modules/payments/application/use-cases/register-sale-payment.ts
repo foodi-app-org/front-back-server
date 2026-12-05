@@ -58,4 +58,23 @@ async function insertPayment(tx:TransactionPort,prepared:PreparedPayment,saleId:
  if(cash&&nonnegative(p.settlementAmountMinor)>ZERO)await postMovement(tx,session,actor,{type:'SALE_CASH',direction:'IN',amountMinor:p.settlementAmountMinor,paymentId:p.id,idempotencyKey:`payment:${p.id}`,reason:'Cobro de venta confirmado',reference:saleId},hash)
  return p
 }
-export async function listPaymentEvidence(tx:TransactionPort,store:string,reference:string){const sale=(await tx.query<{stPId:string}>(`SELECT "stPId" FROM ${tx.table('orders_statuses')} WHERE "pCodeRef"=:reference AND "idStore"=:store`,{reference,store}))[0];if(!sale)return [];return (await tx.query<SalePayment>(`SELECT * FROM ${tx.table('sale_payments')} WHERE "saleId"=:sale AND "idStore"=:store ORDER BY "createdAt","id" LIMIT 101`,{sale:sale.stPId,store})).map(normalize)}
+export async function listPaymentEvidence(tx: TransactionPort, store: string, reference: string) {
+  const sale = (await tx.query<{ stPId: string }>(
+    `SELECT "stPId" FROM ${tx.table('orders_statuses')} WHERE "pCodeRef"=:reference AND "idStore"=:store`,
+    { reference, store }
+  ))[0]
+  if (!sale) return []
+  const payments = await tx.query<SalePayment & {
+    registerId: string | null
+    registerName: string | null
+    sessionOpenedAt: string | null
+  }>(
+    `SELECT p.*, s."registerId", s."openedAt" AS "sessionOpenedAt", r."name" AS "registerName"
+     FROM ${tx.table('sale_payments')} p
+     LEFT JOIN ${tx.table('cash_sessions')} s ON s."id"=p."sessionId" AND s."idStore"=p."idStore"
+     LEFT JOIN ${tx.table('cash_registers')} r ON r."id"=s."registerId" AND r."idStore"=p."idStore"
+     WHERE p."saleId"=:sale AND p."idStore"=:store ORDER BY p."createdAt", p."id" LIMIT 101`,
+    { sale: sale.stPId, store }
+  )
+  return payments.map(normalize)
+}

@@ -45,6 +45,8 @@ import {  salesReconciliationResolvers } from '@modules/sales_reconciliation/int
 import { cashManagementResolvers } from '@modules/cash_management/interfaces/graphql/resolvers/cash.resolver'
 import { accountingResolvers } from '@modules/accounting/interfaces/graphql/resolvers/accounting.resolver'
 import { paymentsResolvers } from '@modules/payments/interfaces/graphql/resolvers/payments.resolver'
+import { paymentActorResolvers } from '@modules/payments/interfaces/graphql/resolvers/payment-actor.resolver'
+import { orderBoardHistoryResolvers } from '@modules/status_order/interfaces/graphql/resolvers/order-board-history.resolver'
 import { sessionPaymentPolicyResolvers } from '@modules/cash_management/interfaces/graphql/resolvers/session-payment-policy.resolver'
 import { saleRefundResolvers } from '@modules/sales_refunds/interfaces/graphql/resolvers/sale-refunds.resolver'
 import { saleCancellationResolvers } from '@modules/sales_cancellations/interfaces/graphql/resolvers/sale-cancellations.resolver'
@@ -52,6 +54,12 @@ import { rolesResolvers } from '@modules/roles/interfaces/graphql/resolvers/role
 import { employeesResolvers } from '@modules/employees/interfaces/graphql/resolvers/employees.resolver'
 import { whatsappSessionsResolvers } from '@modules/whatsapp_sessions/interfaces/graphql/resolvers/whatsapp-sessions.resolver'
 import { taxesResolvers } from '@modules/taxes/interfaces/graphql/resolvers/taxes.resolver'
+import { rewardsResolvers } from '@modules/rewards/interfaces/graphql/rewards.resolver'
+import { registerFeatureAccessChecker } from '@shared/infrastructure/authorization/feature-gates'
+import { rewardsFeatureAccessChecker } from '@modules/rewards/infrastructure/feature-access'
+
+// Commercial availability (Rewards entitlements) is checked after RBAC for the operations in FEATURE_GATES.
+registerFeatureAccessChecker(rewardsFeatureAccessChecker)
 
 
 const pubsub = new PubSub() // create a PubSub instance with correct type
@@ -72,6 +80,8 @@ export default {
     ...deliveryResolvers.Type,
     // StoreOrders gets fields from several modules: merge them instead of letting
     // the last spread win (cancellationSummary was silently dropped before).
+    SalePaymentEvidence: paymentActorResolvers,
+    OrderBoardHistoryItem: orderBoardHistoryResolvers,
     StoreOrders: {
         ...orderResolvers.Type.StoreOrders,
         ...saleCancellationResolvers.Type.StoreOrders,
@@ -136,6 +146,7 @@ export default {
         ...employeesResolvers.Query,
         ...whatsappSessionsResolvers.Query,
         ...taxesResolvers.Query,
+        ...rewardsResolvers.Query,
         // eslint-disable-next-line
         currentNumber: async () => {
             setTimeout(incrementNumber, 1000)
@@ -145,6 +156,7 @@ export default {
 
     },
     Mutation: {
+        ...rewardsResolvers.Mutation,
         ...userResolvers.Mutation,
         ...authResolvers.Mutation,
         ...storeResolvers.Mutation,

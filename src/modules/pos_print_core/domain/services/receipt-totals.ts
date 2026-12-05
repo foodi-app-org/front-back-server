@@ -42,6 +42,8 @@ export interface ReceiptTotals {
   totalVat: number
   /** totalVat rotulado por familia ("IVA:", "INC:"); "Impuestos:" si no se puede atribuir. Σ amount = totalVat. */
   taxAddedRows: Array<{ label: string, amount: number }>
+  /** Gross minus the sale discount, exact: the merchandise net the order detail shows. null if not representable (legacy negative data). */
+  merchandiseNet: number | null
   totalDiscounts: number
   globalDiscountPercent: number
   globalDiscountValue: number
@@ -92,6 +94,19 @@ export function taxAddedRows (totalVat: number, taxIncluded: number, rows: reado
   return ['IVA', 'INC'].filter(f => byFamily.has(f)).map(f => ({ label: `${f}:`, amount: moneyNumber(byFamily.get(f)!) }))
 }
 
+/**
+ * Informative row only: a legacy sale with negative amounts or discount > gross must not stop the
+ * reprint/WhatsApp (the engine rejects negatives). Not representable → null and the row is omitted.
+ */
+const merchandiseNetOf = (gross: number, discount: number): number | null => {
+  try {
+    const net = productMinor(gross, 1, 'half-up', 'receipt.gross') - productMinor(discount, 1, 'half-up', 'receipt.discount')
+    return net < BigInt(0) ? null : moneyNumber(net)
+  } catch {
+    return null
+  }
+}
+
 export function buildReceiptTotals (view: ReceiptFinancialView, taxSummary: readonly ReceiptTaxRow[] | null): ReceiptTotals {
   const percent = view.breakdownVerified && view.calculated?.globalDiscountType === 'PERCENT'
     ? fin(view.calculated.globalDiscountPercent)
@@ -104,6 +119,7 @@ export function buildReceiptTotals (view: ReceiptFinancialView, taxSummary: read
     totalExtras: 0,
     totalVat,
     taxAddedRows: taxAddedRows(totalVat, taxIncluded, view.tax ? taxSummary ?? [] : []),
+    merchandiseNet: merchandiseNetOf(fin(view.gross), fin(view.discountAmount)),
     totalDiscounts: 0,
     globalDiscountPercent: percent,
     globalDiscountValue: fin(view.discountAmount),

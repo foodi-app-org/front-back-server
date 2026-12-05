@@ -1,3 +1,5 @@
+import type { WhatsappAddressBookEntry } from './client-directory.port'
+
 export type RemoteSessionStatus =
   | 'disconnected'
   | 'connecting'
@@ -6,10 +8,35 @@ export type RemoteSessionStatus =
   | 'ready'
   | 'unavailable'
 
+/**
+ * Detailed lifecycle phase from the microservice (optional: older service
+ * versions only report `status`).
+ */
+export type RemoteSessionPhase =
+  | 'stopped'
+  | 'queued'
+  | 'starting'
+  | 'qr_required'
+  | 'authenticated'
+  | 'ready'
+  | 'reconnecting'
+  | 'reauth_required'
+  | 'error'
+
 export interface RemoteSessionState {
   status: RemoteSessionStatus
   qr: string | null
   phone: string | null
+  phase?: RemoteSessionPhase
+  /** Credentials stored on the device that runs the session. */
+  linked?: boolean
+  qrGeneration?: number
+  qrIssuedAt?: string | null
+  nextRetryAt?: string | null
+  lastErrorKind?: string | null
+  health?: 'ok' | 'degraded' | null
+  /** Messages seen by the session since the service started. */
+  messages?: { incoming: number, outgoing: number }
 }
 
 export type SendFailureReason =
@@ -17,11 +44,43 @@ export type SendFailureReason =
   | 'SESSION_NOT_READY'
   | 'NUMBER_NOT_ON_WHATSAPP'
   | 'INVALID_PHONE'
+  /** The service rejected the content (e.g. an image that is not JPG/PNG/WebP). */
+  | 'INVALID_INPUT'
+  /** The provider may have accepted the message: never resend automatically. */
+  | 'UNCONFIRMED'
   | 'UNKNOWN'
+
+/** Image already validated by the backend (JPG/PNG/WebP, ≤ 5 MB); the service validates it again. */
+export interface OutgoingImage {
+  /** Base64 without a data: prefix. */
+  data: string
+  filename: string
+}
 
 export type SendResult =
   | { ok: true }
   | { ok: false, reason: SendFailureReason, message: string }
+
+/**
+ * `confirmed`: WhatsApp removed the linked device. `skipped`/`failed`: only
+ * the local credentials were removed (the phone may still list the device).
+ */
+export type RemoteLogoutResult = 'confirmed' | 'failed' | 'skipped'
+
+export type CampaignFailureReason = 'SERVICE_UNAVAILABLE' | 'SESSION_NOT_READY' | 'CAMPAIGN_RUNNING' | 'INVALID_INPUT' | 'UNCONFIRMED' | 'UNKNOWN'
+
+/** A campaign is accepted and processed in the background by the service. */
+export type CampaignResult =
+  | { ok: true, campaignId: number, totalContacts: number, queued: number }
+  | { ok: false, reason: CampaignFailureReason, message: string }
+
+export type ContactsResult =
+  | { ok: true, contacts: WhatsappAddressBookEntry[] }
+  | { ok: false, reason: 'SERVICE_UNAVAILABLE' | 'SESSION_NOT_READY' | 'UNKNOWN', message: string }
+
+export type LogoutResult =
+  | { ok: true, remote: RemoteLogoutResult }
+  | { ok: false, message: string }
 
 /**
  * Port to the multi-session WhatsApp microservice.
@@ -31,6 +90,11 @@ export type SendResult =
 export interface WhatsappGatewayPort {
   start(sessionId: string): Promise<RemoteSessionState>
   status(sessionId: string): Promise<RemoteSessionState>
-  send(sessionId: string, phone: string, message: string): Promise<SendResult>
-  logout(sessionId: string): Promise<void>
+  /** With an image, `message` is its caption (may be empty). */
+  send(sessionId: string, phone: string, message: string, image?: OutgoingImage): Promise<SendResult>
+  /** Starts a bulk campaign from the session (numbers already validated). */
+  sendCampaign(sessionId: string, phones: string[], message: string, name?: string, image?: OutgoingImage): Promise<CampaignResult>
+  /** The session's saved contacts and individual chats (read-only). */
+  listContacts(sessionId: string): Promise<ContactsResult>
+  logout(sessionId: string): Promise<LogoutResult>
 }

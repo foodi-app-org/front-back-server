@@ -64,6 +64,7 @@ typings/
 
 # Output of 'npm pack'
 *.tgz
+!vendor/exact-cart-totals-16.0.0.tgz
 
 # Yarn Integrity file
 .yarn-integrity

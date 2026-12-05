@@ -172,6 +172,43 @@ describe('Contabilidad de partida doble — integración SQLite', () => {
     await assertBooks()
   })
 
+  it('pago de propinas (TIP_PAYOUT): baja 2380 contra caja, nunca más de lo cobrado', async () => {
+    const ops = m.cash().operations
+    const tipsBefore = await conceptBalance('TIPS_PAYABLE')
+    const total = (PRICE + 5000).toFixed(2)
+    expect(await m.orders.Mutation.registerSalesStore(null, {
+      input: [{ pId: productId, shoppingCartRefCode: 'CART-TIP', refCodePid: 'REF-TIP', cantProducts: 1, comments: '', dataExtra: [], dataOptional: [] }],
+      pCodeRef: 'S-TIP', shoppingCartRefCode: 'CART-TIP', payId: cashId, cashSessionId: sessionId,
+      change: 0, tip: 5000, valueDelivery: 0, totalProductsPrice: PRICE,
+      paymentInput: { methodId: cashId, amountApplied: total, idempotencyKey: 'pay-S-TIP', confirmed: true, cashTendered: total, expectedChange: '0.00' }
+    }, context)).toMatchObject({ success: true })
+    expect(await conceptBalance('TIPS_PAYABLE')).toBe(tipsBefore - 500000n)
+    const cashBefore = await expectedCash()
+    const entriesBefore = await entryCount()
+    // Más de lo que hay en 2380: se rechaza sin asiento ni movimiento.
+    await expect(ops.move({ sessionId, type: 'TIP_PAYOUT', amount: '5050.00', reason: 'Propinas turno', reference: 'Planilla 1', idempotencyKey: 'tip-x' }))
+      .rejects.toMatchObject({ code: 'TIP_PAYOUT_EXCEEDS_PAYABLE' })
+    await expect(ops.move({ sessionId, type: 'TIP_PAYOUT', amount: '3000.00', reason: 'Propinas turno', idempotencyKey: 'tip-noref' }))
+      .rejects.toMatchObject({ code: 'REFERENCE_REQUIRED' })
+    expect(await entryCount()).toBe(entriesBefore)
+    const paid = await ops.move({ sessionId, type: 'TIP_PAYOUT', amount: '3000.00', reason: 'Propinas turno', reference: 'Planilla 1', idempotencyKey: 'tip-1' })
+    expect(paid).toMatchObject({ type: 'TIP_PAYOUT', direction: 'OUT', amountMinor: '300000' })
+    // Reintento idempotente: mismo movimiento, sin segundo asiento.
+    expect(await ops.move({ sessionId, type: 'TIP_PAYOUT', amount: '3000.00', reason: 'Propinas turno', reference: 'Planilla 1', idempotencyKey: 'tip-1' })).toMatchObject({ id: paid.id })
+    expect(await entryCount()).toBe(entriesBefore + 1)
+    expect(await conceptBalance('TIPS_PAYABLE')).toBe(tipsBefore - 200000n)
+    expect(await expectedCash()).toBe(cashBefore - 300000n)
+    // Ni gasto ni traslado.
+    const expensesBefore = await conceptBalance('OPERATING_EXPENSES')
+    await expect(ops.move({ sessionId, type: 'TIP_PAYOUT', amount: '2050.00', reason: 'Resto', reference: 'Planilla 2', idempotencyKey: 'tip-2' }))
+      .rejects.toMatchObject({ code: 'TIP_PAYOUT_EXCEEDS_PAYABLE' })
+    await ops.move({ sessionId, type: 'TIP_PAYOUT', amount: '2000.00', reason: 'Resto', reference: 'Planilla 2', idempotencyKey: 'tip-3' })
+    expect(await conceptBalance('TIPS_PAYABLE')).toBe(tipsBefore)
+    expect(await conceptBalance('OPERATING_EXPENSES')).toBe(expensesBefore)
+    expect(await conceptBalance('COLLECTION_CASH')).toBe(await expectedCash())
+    await assertBooks()
+  })
+
   it('redondeo de efectivo con consentimiento: la venta queda completa, la caja recibe lo cobrado y la diferencia va a 5395', async () => {
     // $10.020 no se puede pagar con moneda mínima de $50: se cobran $10.000 si el cajero lo acepta.
     const odd = await sandbox.db.models.Product.schema(sandbox.db.tenant).create({

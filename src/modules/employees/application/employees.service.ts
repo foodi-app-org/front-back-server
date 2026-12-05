@@ -1,5 +1,6 @@
+import { SequelizeCashRepository } from '../../cash_management/infrastructure/repositories/sequelize-cash.repository'
 import type { AccessEventKind, AccessEventReason, AccessEventsPort } from '../../../shared/infrastructure/realtime/access-events'
-import { Op, type WhereOptions } from 'sequelize'
+import { Op, type Transaction, type WhereOptions } from 'sequelize'
 
 import { SUPERADMIN_ROLE, type StoreMembership } from '../../../shared/infrastructure/authorization/access-resolver'
 import { hasPermission, normalizePermissionMap, type PermissionMap } from '../../../shared/infrastructure/authorization/permission-catalog'
@@ -204,8 +205,9 @@ export class EmployeesService {
     const employee = await this.findEmployee(eId)
     if (!this.deps.accessLocks || !employee.eEmail) return 0
     const before = await this.deps.accessLocks.read(employee.eEmail, employee.ePhone)
+    if (before.length === 0) return 0
     await this.deps.accessLocks.clear(employee.eEmail, employee.ePhone)
-    await this.record('EMPLOYEE_ACCESS_UNLOCKED', employee, { reasons: before.map(lock => lock.reason).join(',') || 'NONE' })
+    await this.record('EMPLOYEE_ACCESS_UNLOCKED', employee, { reasons: before.map(lock => lock.reason).join(',') })
     return 1
   }
 
@@ -289,10 +291,22 @@ export class EmployeesService {
   /* Queries                                                       */
   /* ------------------------------------------------------------ */
 
-  async list (args: { search?: string | null, status?: string | null, page?: number | null, max?: number | null }) {
+  async profile (eId: string) {
+    const { data } = await this.list({ eId, max: 1 })
+    return data[0] ?? null
+  }
+
+  async activityActorId (eId: string): Promise<string | null> {
+    const employee = await this.findEmployee(eId)
+    if (employee.eState <= 0) throw new EmployeeError('EMPLOYEE_NOT_FOUND', 'El empleado no existe.')
+    return employee.idUser
+  }
+
+  async list (args: { eId?: string, search?: string | null, status?: string | null, page?: number | null, max?: number | null }) {
     const max = Math.min(Math.max(Number(args.max) || 25, 1), MAX_PAGE_SIZE)
     const page = Math.max(Number(args.page) || 1, 1)
     const where: Record<string, unknown> = { idStore: this.access.idStore, eState: { [Op.gt]: 0 } }
+    if (args.eId !== undefined) where.eId = args.eId
 
     if (args.status && Object.values(EmployeeStatus).includes(args.status as EmployeeStatus)) {
       where.status = args.status
@@ -474,6 +488,22 @@ export class EmployeesService {
     return true
   }
 
+  private async changeAccessAfterCashClose (
+    employee: SequelizeEmployeeModel,
+    apply: (transaction?: Transaction) => Promise<unknown>
+  ): Promise<void> {
+    if (!employee.idUser) {
+      await apply()
+      return
+    }
+    await new SequelizeCashRepository(this.access.idStore).beforeEmployeeAccessChange(
+      employee.eId,
+      employee.idUser,
+      apply,
+      () => { throw new EmployeeError('CASH_SHIFT_ACTIVE', 'El empleado tiene un turno de caja pendiente. Completa el cierre de caja antes de quitarle el acceso.') }
+    )
+  }
+
   async updateRole (eId: string, idRole: string) {
     const employee = await this.findEmployee(eId)
     await this.assertManageable(employee)
@@ -481,7 +511,13 @@ export class EmployeesService {
     const previous = employee.idRole
       ? await models.Role.schema(this.tenant).findOne({ attributes: ['name'], where: { idRole: employee.idRole }, raw: true }) as { name: string } | null
       : null
-    await employee.update({ idRole: role.idRole })
+    const nextPermissions = normalizePermissionMap(role.permissions)
+    const apply = (transaction?: Transaction) => employee.update({ idRole: role.idRole }, { transaction })
+    const canClose = hasPermission(nextPermissions, 'finance', 'create') || hasPermission(nextPermissions, 'finance', 'update')
+    const canRead = hasPermission(nextPermissions, 'finance', 'create') || hasPermission(nextPermissions, 'finance', 'read') ||
+      hasPermission(nextPermissions, 'orders', 'create')
+    if (canClose && canRead) await apply()
+    else await this.changeAccessAfterCashClose(employee, apply)
     await this.notify(employee, 'CHANGED', 'ROLE_CHANGED')
     await this.record('EMPLOYEE_ROLE_CHANGED', employee, { from: previous?.name ?? null, to: role.name })
     return { eId: employee.eId, role: { idRole: role.idRole, name: role.name } }
@@ -501,7 +537,9 @@ export class EmployeesService {
       const from = status === EmployeeStatus.SUSPENDED ? EmployeeStatus.ACTIVE : EmployeeStatus.SUSPENDED
       if (employee.status !== from) continue
 
-      await employee.update({ status })
+      if (status === EmployeeStatus.SUSPENDED) {
+        await this.changeAccessAfterCashClose(employee, transaction => employee.update({ status }, { transaction }))
+      } else await employee.update({ status })
       if (status === EmployeeStatus.SUSPENDED) await this.notify(employee, 'REVOKED', 'SUSPENDED')
       else await this.notify(employee, 'CHANGED', 'PERMISSIONS_CHANGED')
       await this.record(status === EmployeeStatus.SUSPENDED ? 'EMPLOYEE_SUSPENDED' : 'EMPLOYEE_REACTIVATED', employee)
@@ -522,8 +560,10 @@ export class EmployeesService {
     for (const eId of new Set(eIds)) {
       const employee = await this.findEmployee(eId)
       await this.assertManageable(employee)
+      await this.changeAccessAfterCashClose(employee, transaction =>
+        employee.update({ status: EmployeeStatus.REVOKED, eState: 0 }, { transaction })
+      )
       await this.revokePending(employee.eId)
-      await employee.update({ status: EmployeeStatus.REVOKED, eState: 0 })
       await unindexPendingInvitation(this.access.idStore, employee.eId)
       await this.notify(employee, 'REVOKED', 'REMOVED')
       await this.record('EMPLOYEE_REMOVED', employee)

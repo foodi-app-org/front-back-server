@@ -12,7 +12,8 @@ export default {
     '^@shared/(.*)$': '<rootDir>/src/shared/$1',
     '^@modules/(.*)$': '<rootDir>/src/modules/$1',
     '^@config/(.*)$': '<rootDir>/src/config/$1',
-    '^@api/(.*)$': '<rootDir>/src/api/$1'
+    '^@api/(.*)$': '<rootDir>/src/api/$1',
+    '^generated/(.*)$': '<rootDir>/src/generated/$1'
   },
 
   transform: {

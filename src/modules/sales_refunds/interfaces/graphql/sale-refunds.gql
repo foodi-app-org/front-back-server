@@ -61,8 +61,36 @@ type SaleRefundPreviewLine {
   productName: String!
   soldQuantity: Int!
   alreadyReservedQuantity: Int!
+  "Unidades ya devueltas (devoluciones COMPLETED)."
+  returnedQuantity: Int!
+  "Unidades en devoluciones externas pendientes (PENDING_EXTERNAL)."
+  pendingQuantity: Int!
   remainingQuantity: Int!
+  "Por qué la línea no admite más devolución; null si quedan unidades."
+  blockedReason: SaleRefundLineBlockReason
+  "Por qué la línea no admite «A inventario» (el producto o un complemento no es reintegrable en este comercio); null si sí. No bloquea la devolución."
+  restockBlockedReason: SaleRefundRestockBlockReason
   allocatedMinor: String!
+  """Importe que aún se puede devolver de las unidades restantes de la línea (0 si no quedan)."""
+  remainingMinor: String!
+}
+enum SaleRefundLineBlockReason { NO_REMAINING PENDING_REFUND }
+enum SaleRefundRestockBlockReason { STOCK_MISSING STOCK_UNMANAGED }
+enum RefundCashIneligibleReason { NOT_OWNER NOT_OPEN INSUFFICIENT NOT_REPRESENTABLE }
+"Caja no cerrada del comercio candidata a entregar el efectivo de una devolución."
+type RefundCashOption {
+  sessionId: ID!
+  registerId: ID!
+  registerName: String
+  eligible: Boolean!
+  reason: RefundCashIneligibleReason
+  "Efectivo exacto a entregar con la unidad de esta caja."
+  cashMinor: String!
+  "Si el saldo esperado alcanza; null en cajas ajenas o no abiertas."
+  sufficient: Boolean
+  "Solo para el operador de la caja y fuera de conteo ciego."
+  expectedBalanceMinor: String
+  balanceAfterMinor: String
 }
 type SaleRefundPreview {
   saleReference: String!
@@ -70,6 +98,10 @@ type SaleRefundPreview {
   paymentKind: FinancialPaymentKind!
   merchandiseNetMinor: String!
   refundableMerchandiseMinor: String!
+  """Suma de lo que aún se puede devolver; no es la base original de la venta."""
+  remainingRefundableMinor: String!
+  "Devolución externa pendiente (PENDING_EXTERNAL) que bloquea toda nueva solicitud de la venta; null si no hay. Misma regla que REFUND_PENDING_EXISTS."
+  pendingRefundId: ID
   lines: [SaleRefundPreviewLine!]!
 }
 input SaleRefundCashQuoteInput {
@@ -93,6 +125,9 @@ extend type Query {
   getSaleRefundPreview(saleReference: String!): SaleRefundPreview!
   quoteSaleRefundCash(input: SaleRefundCashQuoteInput!): SaleRefundCashQuote!
   getSaleRefunds(saleReference: String!): [SaleRefundView!]!
+  getRefundCashOptions(saleReference: String!, scope: SaleRefundScope!, items: [SaleRefundLineInput!], defaultDisposition: SaleRefundDisposition): [RefundCashOption!]!
+  "Devolución creada con esta llave de idempotencia en esa venta; null si no existe, es de otra venta o no es visible para el actor. Espera al request en curso de la venta (mismo candado) antes de responder."
+  getSaleRefundByKey(idempotencyKey: String!, saleReference: String!): SaleRefundView
 }
 extend type Mutation {
   requestSaleRefund(input: RequestSaleRefundInput!): SaleRefundView!

@@ -33,12 +33,13 @@ describe('CUPS discovery is locale independent', () => {
       calls.push({ cmd, args, input })
       if (args[0] === '-e') return 'Xprinter_USB_Printer_Port\n'
       if (args[0] === '-d') return DEFAULTS.es
+      if (args[0] === '-W') return 'Xprinter_USB_Printer_Port-39 operador 6144\nOtra-Cola-9 operador 6144\nXprinter_USB_Printer_Port-40 operador 6144\n'
       if (cmd.endsWith('lpoptions')) return LPOPTIONS
       return 'la solicitud es Xprinter_USB_Printer_Port-12 (1 archivo(s))'
     }) as typeof run
     const driver = new CupsDriver(defaultProfile, runner)
     const [device] = await driver.list()
-    expect(device).toMatchObject({ name: 'Xprinter_USB_Printer_Port', transport: 'cups', isDefault: true, state: 'ready', reasons: [] })
+    expect(device).toMatchObject({ name: 'Xprinter_USB_Printer_Port', transport: 'cups', isDefault: true, state: 'ready', reasons: [], pendingJobs: 2 })
     expect(identify(device).protocol).toBe('escpos')
     await driver.submit(device, Buffer.from([27, 64]), 'job-1')
     const lp = calls.at(-1)!

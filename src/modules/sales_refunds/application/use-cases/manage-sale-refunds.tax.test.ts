@@ -21,6 +21,7 @@ function harness (snapshot: RefundSaleSnapshot) {
   const stored: StoredRefund[] = []
   const work = {
     lockSale: async () => undefined,
+    restockBlocks: async () => [],
     findByKey: async (key: string) => stored.find(r => r.idempotencyKey === key) ?? null,
     loadSale: async () => snapshot,
     listSaleRefunds: async () => stored,
@@ -136,5 +137,25 @@ describe('devoluciones con snapshot fiscal (TAX-2.5)', () => {
     expect('taxEngineVersion' in refund).toBe(false)
     expect(Object.keys(refund.items[0]).sort()).toEqual(['amountMinor', 'disposition', 'id', 'idStore', 'quantity', 'refundId', 'shoppingCartId'])
     expect(book(refund)).toEqual({ SALES_RETURNS: 333333n, COLLECTION_CARD: -333333n })
+  })
+})
+
+describe('conciliación del bruto antes de devolver', () => {
+  it('un descuadre entre la cabecera y las líneas informa los importes y las líneas, no solo el mensaje', async () => {
+    const lines = [line('a', 5, 19700000n), line('b', 7, 16499n)]
+    const snapshot = { ...sale(lines, 19716499n), grossMinor: 19716499n + 1700000n }
+    const { useCase } = harness(snapshot)
+    const error = await useCase.preview('REF-1').catch(e => e)
+    expect(error).toMatchObject({ code: 'REFUND_FINANCIAL_MISMATCH' })
+    expect(error.details).toMatchObject({ reference: 'REF-1', headerGrossMinor: '21416499', linesGrossMinor: '19716499', differenceMinor: '1700000' })
+    expect(error.details.lines).toEqual([
+      { lineId: 'a', soldQuantity: 5, grossMinor: '19700000', extras: 0 },
+      { lineId: 'b', soldQuantity: 7, grossMinor: '16499', extras: 0 }
+    ])
+  })
+
+  it('una venta cuadrada se previsualiza sin error', async () => {
+    const { useCase } = harness(sale([line('a', 5, 19700000n), line('b', 7, 16499n)], 19716499n))
+    await expect(useCase.preview('REF-1')).resolves.toBeDefined()
   })
 })

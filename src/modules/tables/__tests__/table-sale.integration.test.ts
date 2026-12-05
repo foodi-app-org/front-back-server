@@ -22,6 +22,8 @@ describe('Venta real cobrando una cuenta de mesa — integración SQLite', () =>
   let SequelizeSessionCatalog: typeof import('../infrastructure/catalog/sequelize-session-catalog').SequelizeSessionCatalog
   let RegisterSaleFactory: typeof import('../../status_order/main/factories/register-sale.factory').RegisterSaleFactory
   let tableSessionSettlement: typeof import('../main/factories/table-sessions.factory').tableSessionSettlement
+  let findSettledTableAttendant: typeof import('../main/factories/table-sessions.factory').findSettledTableAttendant
+  let settledTableAttendantLoader: typeof import('../main/factories/table-sessions.factory').settledTableAttendantLoader
 
   const table = (name: string) => `"${sandbox.db.tenant}.${name}"`
   const sql = async <T = Record<string, unknown>>(query: string, replacements: Record<string, unknown> = {}) =>
@@ -62,7 +64,7 @@ describe('Venta real cobrando una cuenta de mesa — integración SQLite', () =>
     ;({ SequelizeTableSessionRepository } = await import('../infrastructure/repositories/sequelize-table-session.repository'))
     ;({ SequelizeSessionCatalog } = await import('../infrastructure/catalog/sequelize-session-catalog'))
     ;({ RegisterSaleFactory } = await import('../../status_order/main/factories/register-sale.factory'))
-    ;({ tableSessionSettlement } = await import('../main/factories/table-sessions.factory'))
+    ;({ tableSessionSettlement, findSettledTableAttendant, settledTableAttendantLoader } = await import('../main/factories/table-sessions.factory'))
     const { models } = await import('@shared/infrastructure/db/sequelize/orm/models')
     await models.Product.schema(sandbox.db.tenant).create({ pId: 'combo', idStore: STORE, pName: 'Combo', pCode: 'C1', pState: 1, sTateLogistic: 1, ProPrice: 1000, stock: 12, manageStock: true } as never)
     await models.ProductExtra.schema(sandbox.db.tenant).create({ exPid: 'cheese', pId: 'combo', idStore: STORE, extraName: 'Queso', extraPrice: 100, exState: 1, stock: 5, manageStock: true } as never)
@@ -90,6 +92,7 @@ describe('Venta real cobrando una cuenta de mesa — integración SQLite', () =>
     expect(await stock('product_models', 'pId', 'combo')).toBe(12)
 
     // Cobrar la Mesa 1 con la venta real.
+    await service().assign({ sessionId: tab1.sessionId, assignee: 'table-attendant' }, actor)
     const charged = await sell([line('combo', 3, [{ exPid: 'cheese', quantity: 2 }])], 3200, { tableId: T1, tableSessionId: tab1.sessionId })
     expect(charged.result).toMatchObject({ success: true })
     expect(await stock('product_models', 'pId', 'combo')).toBe(9)
@@ -99,6 +102,37 @@ describe('Venta real cobrando una cuenta de mesa — integración SQLite', () =>
     expect(await reserved('cheese')).toBe(0)
     const [closed] = await sql<{ status: string; saleReference: string }>(`SELECT "status","saleReference" FROM ${table('table_sessions')} WHERE "sessionId"=:s`, { s: tab1.sessionId })
     expect(closed).toMatchObject({ status: 'CLOSED', saleReference: charged.pCodeRef })
+    expect(await findSettledTableAttendant(STORE, tab1.sessionId, charged.pCodeRef)).toBe('table-attendant')
+    expect(await findSettledTableAttendant(STORE, tab1.sessionId, 'other-sale')).toBeNull()
+    const load = settledTableAttendantLoader(STORE)
+    expect(await Promise.all([load(tab1.sessionId, charged.pCodeRef), load(tab1.sessionId, 'other-sale'), load('missing-session', charged.pCodeRef)]))
+      .toEqual(['table-attendant', null, null])
+    const { SequelizeEmployeeModel } = await import('../../employees/infrastructure/db/sequelize/models/sequelize-employee.model')
+    const member = await SequelizeEmployeeModel.schema(sandbox.db.tenant).create({
+      idStore: STORE, idUser: 'table-attendant', name: 'María Díaz'
+    })
+    const { orderResolvers } = await import('../../status_order/interfaces/graphql/resolvers/order.resolver')
+    const sale = { idStore: STORE, pCodeRef: charged.pCodeRef, tableSessionId: tab1.sessionId }
+    const resolveAttendant = orderResolvers.Type.StoreOrders.saleAttendant
+    const context = {
+      restaurant: STORE,
+      access: { idStore: STORE, permissions: { orders: ['read'], employees: ['read'] } }
+    } as unknown as Parameters<typeof resolveAttendant>[2]
+    expect(await resolveAttendant(sale, null, context)).toEqual({ employeeId: member.eId, name: 'María Díaz', role: 'EMPLOYEE' })
+    // Sin employees.read se conserva el nombre, pero no el perfil.
+    expect(await resolveAttendant(sale, null, { ...context, access: { ...context.access!, permissions: { orders: ['read'] } } }))
+      .toEqual({ employeeId: null, name: 'María Díaz', role: 'EMPLOYEE' })
+    // Sin orders.read no hay atribución.
+    expect(await resolveAttendant(sale, null, { ...context, access: { ...context.access!, permissions: { employees: ['read'] } } })).toBeNull()
+    // Un empleado dado de baja conserva el nombre en el histórico, sin perfil abrible (contexto nuevo: no hay caché).
+    await SequelizeEmployeeModel.schema(sandbox.db.tenant).update({ eState: 0 }, { where: { eId: member.eId } })
+    expect(await resolveAttendant(sale, null, { ...context })).toEqual({ employeeId: null, name: 'María Díaz', role: 'EMPLOYEE' })
+    expect(await resolveAttendant({ ...sale, idStore: 'otra-tienda' }, null, context)).toBeNull()
+    // El dueño de la tienda no es empleado: se atribuye como SUPERADMIN, sin perfil.
+    const { models } = await import('@shared/infrastructure/db/sequelize/orm/models')
+    await models.Store.schema('public').update({ id: 'owner-attendant' } as never, { where: { idStore: STORE } })
+    const { findAttendantIdentity } = await import('../../payments/interfaces/graphql/resolvers/payment-actor.resolver')
+    expect(await findAttendantIdentity(STORE, 'owner-attendant', { ...context })).toMatchObject({ role: 'SUPERADMIN', profile: null })
     const [saleRow] = await sql<{ tableId: string; tableNameSnapshot: string; tableSessionId: string }>(
       `SELECT "tableId","tableNameSnapshot","tableSessionId" FROM ${table('orders_statuses')} WHERE "pCodeRef"=:ref`, { ref: charged.pCodeRef })
     expect(saleRow).toMatchObject({ tableId: T1, tableNameSnapshot: 'Mesa 1', tableSessionId: tab1.sessionId })
@@ -121,6 +155,15 @@ describe('Venta real cobrando una cuenta de mesa — integración SQLite', () =>
     expect(second.result.success).toBe(true)
     expect(await stock('product_models', 'pId', 'combo')).toBe(2)
     expect(await reserved('combo')).toBe(0)
+  })
+
+  it('el producto vendido queda con el comercio de la venta aunque el catálogo traiga otro idStore (reembolsable)', async () => {
+    const { models } = await import('@shared/infrastructure/db/sequelize/orm/models')
+    await models.Product.schema(sandbox.db.tenant).create({ pId: 'foreign', idStore: 'otro-comercio', pName: 'Importado', pCode: 'F1', pState: 1, sTateLogistic: 1, ProPrice: 1000, stock: 5, manageStock: true } as never)
+    const sold = await sell([line('foreign', 1)], 1000)
+    expect(sold.result).toMatchObject({ success: true })
+    const rows = await sql<{ idStore: string; pCodeRef: string }>(`SELECT "idStore","pCodeRef" FROM ${table('product_models_sold')} WHERE "pCodeRef"=:ref`, { ref: sold.pCodeRef })
+    expect(rows).toEqual([{ idStore: STORE, pCodeRef: sold.pCodeRef }])
   })
 
   it('unificar mesas: una sola venta para el grupo, con todas sus mesas en el ticket, y el grupo queda libre', async () => {

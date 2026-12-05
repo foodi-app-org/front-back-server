@@ -39,6 +39,9 @@ type InventoryCommitmentLocationDetail {
   customerName: String
   reference: String
   status: String
+  createdAt: DateTime
+  updatedAt: DateTime
+  channel: String
   handlers: [InventoryCommitmentHandler!]!
 }
 

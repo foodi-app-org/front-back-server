@@ -124,10 +124,10 @@ describe('Ticket profesional: venta completa', () => {
     expect(ticket).toContain('• Término:')
     expect(ticket).toContain('- Tres cuartos')
     expect(ticket).toContain('Nota: Sin cebolla')
-    expect(ticket).toMatch(/^Descuento \(10%\)\s+-\$9\.850$/m)
+    expect(ticket).toMatch(/^Descuento comercial \(10%\)\s+-\$9\.850$/m)
     expect(ticket).toMatch(/^INC\s+\$7\.092$/m)
-    // 9.850 global + 1.500 línea + 9.000 cortesía.
-    expect(ticket).toContain('¡Ahorraste $20.350!')
+    // 9.850 de descuento de la venta (ya incluye el de cada línea) + 9.000 de cortesía: sin contar dos veces.
+    expect(ticket).toContain('¡Ahorraste $18.850!')
   })
 
   it('pagos reales: método, recibido, cambio y referencia', () => {

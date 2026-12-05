@@ -55,13 +55,16 @@ export async function reservedQuantity (tenant: string, unitType: InventoryUnitT
   }
 }
 
+/** Type of the rows the inventory relay consumes; outbox_events is shared with other modules. */
+export const INVENTORY_OUTBOX_EVENT = 'INVENTORY_AVAILABILITY_CHANGED'
+
 /** Outbox row in the caller's transaction: availability of this unit changed. */
 export async function enqueueAvailabilityChange (tenant: string, idStore: string, unitType: InventoryUnitType, unitId: string, transaction?: Transaction): Promise<void> {
   if (!await hasReservationTables(tenant)) return
   try {
     await connect().query(`INSERT INTO ${quote(tenant, 'outbox_events')} ("eventId","idStore","type","payload","createdAt","publishedAt","attempts")
-      VALUES (:id,:store,'INVENTORY_AVAILABILITY_CHANGED',:payload,:at,NULL,0)`, {
-      replacements: { id: randomUUID(), store: idStore, payload: JSON.stringify({ units: [{ unitType, unitId }] }), at: new Date().toISOString() },
+      VALUES (:id,:store,:type,:payload,:at,NULL,0)`, {
+      replacements: { id: randomUUID(), store: idStore, type: INVENTORY_OUTBOX_EVENT, payload: JSON.stringify({ units: [{ unitType, unitId }] }), at: new Date().toISOString() },
       transaction
     })
   } catch (error) {

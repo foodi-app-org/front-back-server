@@ -52,6 +52,19 @@ describe('normalizeDraft', () => {
   })
 })
 
+it('contabiliza un cobro con fecha ISO si ICU usa barras y coloca el mes primero', () => {
+  const formatter = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/Bogota', year: 'numeric', month: '2-digit', day: '2-digit'
+  })
+  const dateTimeFormat = jest.spyOn(Intl, 'DateTimeFormat').mockReturnValue(formatter)
+  try {
+    const draft = saleCollectionEntry(payment({ confirmedAt: '2026-11-30T03:00:00Z' }), settlement())
+    expect(normalizeDraft(draft!).accountingDate).toBe('2026-11-29')
+  } finally {
+    dateTimeFormat.mockRestore()
+  }
+})
+
 describe('saleCollectionEntry', () => {
   it('la propina es una obligación con el personal, no un ingreso', () => {
     const draft = saleCollectionEntry(payment({ amountAppliedMinor: '11000000', settlementAmountMinor: '11000000' }),

@@ -1,4 +1,5 @@
 import { Request, Response } from 'express'
+import { createPublicKey } from 'node:crypto'
 import jwt from 'jsonwebtoken'
 
 import { InvalidResetTokenError, PasswordPolicyError, assertPasswordPolicy } from '../../../application/use-cases/password-reset.use-case'
@@ -15,29 +16,44 @@ import {
   setRefreshCookie
 } from '../cookies/refresh-token.cookie'
 import { clearAccessLocks, clearLoginAttempts, LOGIN_EMAIL_LIMIT } from '../../../infrastructure/services/access-locks'
-import { identityBroker } from '../../../infrastructure/services/identity-broker.service'
+import { identityBroker, IdentityBrokerUnavailableError } from '../../../infrastructure/services/identity-broker.service'
 import { InvitationAcceptanceService } from '../../../../employees/application/invitation-acceptance.service'
 import { BcryptEncrypterService } from '../../../infrastructure/services/encrypter.service'
 import { SequelizeUserSecurityRepository } from '../../../infrastructure/repositories/sequelize-user-security.repository'
+
+class BrokerAssertionError extends Error {}
+class BrokerConfigurationError extends Error {}
 
 const verifyBrokerIdentity = (
   assertion: string,
   input: { transactionId: string, installationId: string, nonce: string }
 ): { subject: string, email: string, emailVerified: true, name: string, picture: null } => {
   const rawKey = process.env.AUTH_BROKER_SIGNING_PUBLIC_KEY?.trim()
-  if (!rawKey) {throw new Error('Broker signing key is not configured.')}
-  const publicKey = rawKey.includes('BEGIN PUBLIC KEY')
-    ? rawKey.replaceAll('\\n', '\n')
-    : Buffer.from(rawKey, 'base64').toString('utf8')
-  const issuer = new URL(process.env.AUTH_BROKER_URL || 'https://auth-broker-service.vercel.app').origin
-  const claims = jwt.verify(assertion, publicKey, {
-    algorithms: ['RS256'], issuer, audience: input.installationId, clockTolerance: 5
-  }) as jwt.JwtPayload
+  if (!rawKey) {throw new BrokerConfigurationError('La clave de verificación del servicio de identidad no está configurada.')}
+  let publicKey: ReturnType<typeof createPublicKey>
+  let issuer: string
+  try {
+    const encodedKey = rawKey.includes('BEGIN PUBLIC KEY')
+      ? rawKey.replaceAll('\\n', '\n')
+      : Buffer.from(rawKey, 'base64').toString('utf8')
+    publicKey = createPublicKey(encodedKey)
+    issuer = new URL(process.env.AUTH_BROKER_URL || 'https://auth-broker-service.vercel.app').origin
+  } catch {
+    throw new BrokerConfigurationError('La configuración de verificación del servicio de identidad no es válida.')
+  }
+  let claims: jwt.JwtPayload
+  try {
+    claims = jwt.verify(assertion, publicKey, {
+      algorithms: ['RS256'], issuer, audience: input.installationId, clockTolerance: 5
+    }) as jwt.JwtPayload
+  } catch {
+    throw new BrokerAssertionError('La credencial de identidad no es válida o venció.')
+  }
   const subject = typeof claims.sub === 'string' ? claims.sub : ''
   const email = typeof claims.email === 'string' ? claims.email.trim().toLowerCase() : ''
   const name = typeof claims.name === 'string' && claims.name.trim() ? claims.name.trim() : email
   if (!subject || !email || claims.email_verified !== true || claims.transaction_id !== input.transactionId || claims.nonce !== input.nonce) {
-    throw new Error('Broker identity assertion does not match the local transaction.')
+    throw new BrokerAssertionError('La credencial de identidad no corresponde a esta operación.')
   }
   return { subject, email, emailVerified: true, name, picture: null }
 }
@@ -106,6 +122,21 @@ const requireAccountSession = async (req: Request): Promise<string> => {
     throw new AccountLinkError('NOT_LINKED', 'Tu sesión fue cerrada. Inicia sesión de nuevo.', 401)
   }
   return userId
+}
+
+/** Binds account actions to the stable refresh-token family, which survives rotation. */
+const requireSessionFamily = (req: Request, userId: string): string => {
+  const refreshToken = readRefreshToken(req)
+  if (!refreshToken) throw new AccountLinkError('NOT_LINKED', 'No se pudo identificar la sesión. Inicia sesión nuevamente.', 401)
+  try {
+    const claims = AuthCollaborators.tokenService.verifyRefresh<{ sub?: string, familyId?: string }>(refreshToken)
+    if (claims.sub !== userId || typeof claims.familyId !== 'string' || !claims.familyId) {
+      throw new Error('Refresh token session mismatch')
+    }
+    return claims.familyId
+  } catch {
+    throw new AccountLinkError('NOT_LINKED', 'La sesión cambió. Inicia nuevamente la operación.', 401)
+  }
 }
 
 const sendLinkError = (res: Response, error: unknown): void => {
@@ -190,20 +221,22 @@ export class AuthController {
         password: typeof body.password === 'string' ? body.password : null
       })
 
-      // One account per browser session: the previous refresh family ends.
-      await AuthServices.revokeToken.execute(readRefreshToken(req)).catch(() => undefined)
-      await AuthCollaborators.audit.record({
-        type: 'ACCOUNT_SWITCHED',
-        userId: other.id,
-        actorId: userId,
-        idStore: typeof body.idStore === 'string' ? body.idStore : null,
-        ip: req.ip ?? null
+      await this.respondWithSession(req, res, other, body.idStore, undefined, async () => {
+        await AuthServices.accountLinks.assertLinked(userId, other.id)
+        // Audit before revoking the initiating family. If audit fails, the
+        // existing session remains usable and the new refresh is discarded.
+        await AuthCollaborators.audit.record({
+          type: 'ACCOUNT_SWITCHED',
+          userId: other.id,
+          actorId: userId,
+          idStore: typeof body.idStore === 'string' ? body.idStore : null,
+          ip: req.ip ?? null
+        })
+        await AuthServices.revokeToken.execute(readRefreshToken(req))
       })
 
       // Security e-mail to the account being entered (throttled, never blocks).
       void AuthServices.accountLinks.noticeSwitch(userId, other).catch(() => undefined)
-
-      await this.respondWithSession(req, res, other, body.idStore)
     } catch (error) {
       sendLinkError(res, error)
     }
@@ -226,7 +259,8 @@ export class AuthController {
     res: Response,
     user: { id?: unknown, email?: unknown, name?: unknown },
     preferredStore: unknown,
-    authVersion?: number
+    authVersion?: number,
+    beforeRespond?: () => Promise<void>
   ): Promise<void> => {
     const userId = user?.id ? String(user.id) : ''
     if (!userId) throw new Error('Login failed')
@@ -259,6 +293,14 @@ export class AuthController {
       userAgent: req.headers['user-agent'] ?? null,
       authVersion: av
     })
+    try {
+      await beforeRespond?.()
+    } catch (error) {
+      // Do not leave an undisclosed target refresh token live if the switch
+      // audit/revocation step fails before the response is sent.
+      await AuthServices.revokeToken.execute(issued.refreshToken).catch(() => undefined)
+      throw error
+    }
     setRefreshCookie(res, issued.refreshToken, issued.refreshExpiresInSeconds)
 
     res.status(200).json({
@@ -273,6 +315,19 @@ export class AuthController {
         // Hint only; the actual refresh token lives in the HttpOnly cookie.
         refreshExpiresInSeconds: issued.refreshExpiresInSeconds
       }
+    })
+  }
+
+  private respondWithGoogleSession = async (
+    req: Request,
+    res: Response,
+    login: Awaited<ReturnType<typeof AuthServices.googleLogin.execute>>,
+    preferredStore: unknown
+  ): Promise<void> => {
+    await AuthServices.accountLinks.recordAuthentication(login.account.id)
+    await this.respondWithSession(req, res, login.account, preferredStore, login.authVersion, async () => {
+      // A verified login resets only the password attempts for this account.
+      await clearLoginAttempts(login.account.email).catch(() => undefined)
     })
   }
 
@@ -302,9 +357,7 @@ export class AuthController {
       }
 
       const result = await AuthServices.googleLogin.execute(idToken)
-      // A real login is a fresh proof for switching into this account.
-      await AuthServices.accountLinks.recordAuthentication(result.account.id)
-      await this.respondWithSession(req, res, result.account, idStore, result.authVersion)
+      await this.respondWithGoogleSession(req, res, result, idStore)
     } catch (error) {
       if (error instanceof GoogleVerificationError) {
         const status = error.code === 'GOOGLE_NOT_CONFIGURED' ? 503 : 401
@@ -339,13 +392,53 @@ export class AuthController {
         }) })
         return
       }
+      if (body.purpose === 'ACCOUNT_SWITCH') {
+        const actorUserId = await requireAccountSession(req)
+        const sessionFamilyId = requireSessionFamily(req, actorUserId)
+        const targetUserId = typeof body.targetUserId === 'string' ? body.targetUserId : ''
+        if (!targetUserId || targetUserId === actorUserId) {
+          res.status(400).json({ success: false, error: 'La cuenta de destino no es válida.' })
+          return
+        }
+        // Verify the link exists before sending the user to Google. STEP_UP_REQUIRED
+        // is expected here; other link errors must stop the flow.
+        try {
+          await AuthServices.accountLinks.assertLinked(actorUserId, targetUserId)
+        } catch (error) {
+          if (!(error instanceof AccountLinkError) || error.code !== 'STEP_UP_REQUIRED') throw error
+        }
+        res.status(201).json({ success: true, data: await identityBroker.start({
+          purpose: 'ACCOUNT_SWITCH', actorUserId, sessionFamilyId, targetUserId,
+          storeId: typeof body.idStore === 'string' ? body.idStore : null,
+          returnOrigin, callbackUrl, callbackSecret
+        }) })
+        return
+      }
+      if (body.purpose === 'ACCOUNT_LINK') {
+        const actorUserId = await requireAccountSession(req)
+        const sessionFamilyId = requireSessionFamily(req, actorUserId)
+        res.status(201).json({ success: true, data: await identityBroker.start({
+          purpose: 'ACCOUNT_LINK', actorUserId, sessionFamilyId, returnOrigin, callbackUrl, callbackSecret
+        }) })
+        return
+      }
       if (body.purpose !== 'LOGIN') {
         res.status(400).json({ success: false, error: 'Tipo de autenticación no válido.' })
         return
       }
       res.status(201).json({ success: true, data: await identityBroker.start({ purpose: 'LOGIN', returnOrigin, callbackUrl, callbackSecret }) })
     } catch (error) {
-      const status = (error as { extensions?: { code?: string } })?.extensions?.code === 'INVITATION_EXPIRED' ? 410 : 400
+      if (error instanceof AccountLinkError) {
+        sendLinkError(res, error)
+        return
+      }
+      if (error instanceof IdentityBrokerUnavailableError) {
+        const status = error.message.includes('AUTH_BROKER_DISABLED') ? 503 : error.status
+        res.status(status).json({ success: false, code: 'IDENTITY_BROKER_UNAVAILABLE', error: error.message })
+        return
+      }
+      const errorCode = (error as { extensions?: { code?: string } })?.extensions?.code
+      const status = errorCode === 'INVITATION_EXPIRED' ? 410 : errorCode ? 400 : 500
       res.status(status).json({ success: false, error: error instanceof Error ? error.message : 'No fue posible iniciar la autenticación.' })
     }
   }
@@ -382,6 +475,16 @@ export class AuthController {
         }
         expectedEmail = latest.expectedEmail
       }
+      if (pending.purpose === 'ACCOUNT_SWITCH' || pending.purpose === 'ACCOUNT_LINK') {
+        const actorUserId = await requireAccountSession(req)
+        const sessionFamilyId = requireSessionFamily(req, actorUserId)
+        const invalidPurposeContext = pending.purpose === 'ACCOUNT_SWITCH' && !pending.targetUserId
+        if (!pending.actorUserId || actorUserId !== pending.actorUserId || !pending.sessionFamilyId ||
+            sessionFamilyId !== pending.sessionFamilyId || invalidPurposeContext) {
+          res.status(403).json({ success: false, error: 'La sesión cambió. Inicia nuevamente la operación.' })
+          return
+        }
+      }
       const verified = verifyBrokerIdentity(assertion, {
         transactionId: String(transactionId), installationId: pending.installationId, nonce: pending.oidcNonce
       })
@@ -396,11 +499,57 @@ export class AuthController {
         res.status(409).json({ success: false, error: 'El resultado de autenticación ya fue utilizado.' })
         return
       }
+      if (context.purpose === 'ACCOUNT_LINK') {
+        if (!context.actorUserId) {
+          res.status(403).json({ success: false, error: 'La vinculación de cuenta ya no está disponible.' })
+          return
+        }
+        const linked = await AuthServices.accountLinks.linkWithVerifiedIdentity(context.actorUserId, verified, req.ip ?? null)
+        res.status(200).json({ success: true, data: linked })
+        return
+      }
+      if (context.purpose === 'ACCOUNT_SWITCH') {
+        const actorUserId = context.actorUserId
+        const targetUserId = context.targetUserId
+        if (!actorUserId || !targetUserId) {
+          res.status(403).json({ success: false, error: 'El cambio de cuenta ya no está disponible.' })
+          return
+        }
+        const other = await AuthServices.accountLinks.assertLinked(actorUserId, targetUserId, { identity: verified })
+        if (context.storeId) {
+          const availableStores = await listUserStores(other.id)
+          if (!availableStores.some(store => store.idStore === context.storeId)) {
+            res.status(403).json({ success: false, error: 'La cuenta no tiene acceso al comercio seleccionado.' })
+            return
+          }
+        }
+        await this.respondWithSession(req, res, other, context.storeId, undefined, async () => {
+          await AuthServices.accountLinks.assertLinked(actorUserId, other.id)
+          await AuthCollaborators.audit.record({
+            type: 'ACCOUNT_SWITCHED', userId: other.id, actorId: actorUserId,
+            idStore: context.storeId, ip: req.ip ?? null
+          })
+          await AuthServices.revokeToken.execute(readRefreshToken(req))
+        })
+        void AuthServices.accountLinks.noticeSwitch(actorUserId, other).catch(() => undefined)
+        return
+      }
       const login = await AuthServices.googleLogin.executeVerified(verified)
-      await AuthServices.accountLinks.recordAuthentication(login.account.id)
-      await this.respondWithSession(req, res, login.account, context.storeId, login.authVersion)
-    } catch {
-      res.status(401).json({ success: false, error: 'No fue posible completar la autenticación.' })
+      await this.respondWithGoogleSession(req, res, login, context.storeId)
+    } catch (error) {
+      if (error instanceof AccountLinkError) {
+        sendLinkError(res, error)
+        return
+      }
+      if (error instanceof BrokerAssertionError) {
+        res.status(401).json({ success: false, code: 'INVALID_IDENTITY_ASSERTION', error: error.message })
+        return
+      }
+      if (error instanceof BrokerConfigurationError) {
+        res.status(503).json({ success: false, code: 'IDENTITY_BROKER_MISCONFIGURED', error: error.message })
+        return
+      }
+      res.status(500).json({ success: false, code: 'IDENTITY_COMPLETION_FAILED', error: 'No fue posible completar la autenticación por un error del servicio.' })
     }
   }
 

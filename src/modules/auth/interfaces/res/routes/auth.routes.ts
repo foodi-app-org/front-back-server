@@ -3,6 +3,7 @@ import { Router } from 'express'
 import { bodyEmail, clientIp, rateLimit } from '../../../../../shared/infrastructure/security/rate-limiter'
 import { AuthController } from '../controllers/auth.controller'
 import { LOGIN_EMAIL_LIMIT } from '../../../infrastructure/services/access-locks'
+import { createIdentityBrokerStartRules } from './identity-broker-rate-limits'
 
 const router = Router()
 const authController = new AuthController()
@@ -17,7 +18,8 @@ const MINUTE = 60_000
 const googleLimits = rateLimit([
   { name: 'google:ip', limit: 30, windowMs: 15 * MINUTE, key: clientIp }
 ])
-const brokerStartLimits = rateLimit([{ name: 'identity-broker-start:ip', limit: 10, windowMs: 15 * MINUTE, key: clientIp }])
+const isDevelopment = process.env.NODE_ENV === 'development'
+const brokerStartLimits = rateLimit(createIdentityBrokerStartRules({ development: isDevelopment }))
 const brokerPollLimits = rateLimit([{ name: 'identity-broker-poll:ip', limit: 300, windowMs: 15 * MINUTE, key: clientIp }])
 
 const loginLimits = rateLimit([

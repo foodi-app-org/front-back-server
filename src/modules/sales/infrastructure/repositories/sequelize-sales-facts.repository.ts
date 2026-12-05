@@ -204,9 +204,9 @@ export class SequelizeSalesFactsRepository {
   }
 
   /** Facts by sale id (activity scope). */
-  async bySaleIds (saleIds: readonly string[]): Promise<SaleFacts[]> {
+  async bySaleIds (saleIds: readonly string[], within?: TransactionPort): Promise<SaleFacts[]> {
     if (!saleIds.length) return []
-    return this.read(async tx => this.attachRefunds(tx, await tx.query<SaleRow>(
+    return this.within(within, async tx => this.attachRefunds(tx, await tx.query<SaleRow>(
       `${this.saleSelect(tx)} WHERE o."idStore" = :store AND o."stPId" IN (:ids)`,
       { store: this.storeId, ids: [...new Set(saleIds)] })))
   }

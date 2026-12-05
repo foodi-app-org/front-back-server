@@ -5,6 +5,7 @@ import type { TransactionPort } from '@modules/cash_management/domain/repositori
 import { reservationLines } from '@modules/pending_sales/domain/pending-sale'
 
 import { InsufficientStockError } from '../../domain/errors/errors'
+import { INVENTORY_OUTBOX_EVENT } from './reservation-sql'
 import {
   aggregateRequirements, availability, type Availability, compareUnits, firstShortfall, type InventoryUnitRef, shortfallMessage, unitKey
 } from '../../domain/inventory-reservation'
@@ -330,8 +331,8 @@ export class InventoryLedger {
   async enqueue (units: readonly InventoryUnitRef[]): Promise<void> {
     if (units.length === 0) return
     await this.tx.exec(`INSERT INTO ${this.table(OUTBOX)} ("eventId","idStore","type","payload","createdAt","publishedAt","attempts")
-      VALUES (:id,:store,'INVENTORY_AVAILABILITY_CHANGED',:payload,:at,NULL,0)`, {
-      id: randomUUID(), store: this.storeId, at: new Date().toISOString(),
+      VALUES (:id,:store,:type,:payload,:at,NULL,0)`, {
+      id: randomUUID(), store: this.storeId, type: INVENTORY_OUTBOX_EVENT, at: new Date().toISOString(),
       payload: JSON.stringify({ units: units.map(unit => ({ unitType: unit.unitType, unitId: unit.unitId })) })
     })
   }

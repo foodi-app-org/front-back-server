@@ -4,6 +4,7 @@ import { getTenantName } from '@shared/utils/tenant.utils'
 import connect from '@shared/infrastructure/db/sequelize/sequelize.connect'
 import { AccountingError } from '../domain/journal'
 import { ensureAccountingSchema } from '../infrastructure/accounting-schema'
+import { lockStoreMappings } from './ledger'
 
 /**
  * Read side of the ledger. Every figure is computed here, in exact integer
@@ -132,6 +133,19 @@ export async function conceptBalanceMinor (tx: TransactionPort, store: string, c
      WHERE e."idStore"=:store AND m."concept"=:concept AND e."accountingDate" <= :to`,
     { store, concept, to: range(null, to).to })
   return toBig(rows[0]?.net)
+}
+
+/**
+ * Propinas por pagar (2380) disponibles para pagar a los trabajadores, en unidades mínimas.
+ * Toma el candado por tienda que todo asiento toma antes del consecutivo (lockStoreMappings, orden
+ * mapeo → contador): dos pagos concurrentes desde cajas distintas se serializan y el segundo ve el
+ * saldo ya rebajado. Debe llamarse dentro de la transacción que registra el pago.
+ */
+export async function lockedTipsPayableMinor (tx: TransactionPort, store: string): Promise<bigint> {
+  await ensure(tx, store)
+  await lockStoreMappings(tx, store)
+  // Pasivo: saldo acreedor. conceptBalanceMinor devuelve débitos - créditos.
+  return -(await conceptBalanceMinor(tx, store, 'TIPS_PAYABLE'))
 }
 
 /**

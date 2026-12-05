@@ -147,7 +147,7 @@ export class PrintManager {
       description: device.description ?? '', protocol: device.protocol, model: device.model, isDefault: device.isDefault ?? false,
       isConfiguredDefault: device.name === local.defaultPrinter, roles: roles.filter(([, n]) => n === device.name).map(([r]) => r),
       eligible: this.eligible(device), listed: this.listed(device), state: device.state ?? 'unknown', reasons: device.reasons ?? [],
-      stateReason: device.stateReason, profile: device.profile, provenance: device.provenance ?? {}
+      stateReason: device.stateReason, pendingJobs: device.pendingJobs, profile: device.profile, provenance: device.provenance ?? {}
     }))
   }
 
@@ -224,7 +224,7 @@ export class PrintManager {
         throw new PrintError(404, 'PRINTER_NOT_FOUND', 'Printer not found or not enabled')
       }
       const { device, driver } = found
-      if (device.state === 'stopped') throw new PrintError(503, 'PRINTER_STOPPED', 'Printer queue is paused; resume it in the system printer settings')
+      if (device.state === 'stopped') throw new PrintError(503, 'PRINTER_STOPPED', 'La cola está en pausa. Abre Impresoras y escáneres en el equipo donde está instalada la impresora. Revisa los trabajos pendientes antes de reanudar la cola y volver a imprimir.')
       const encoder = encoders[device.protocol ?? 'unknown']
       if (!encoder) throw new PrintError(422, 'PROTOCOL_UNSUPPORTED', 'No encoder for this printer protocol')
       this.jobs.transition(jobId, 'ENCODING', { transport: device.transport })
