@@ -31,6 +31,8 @@ export interface DashboardFilter {
   sortBy?: string
   /** Sort direction. */
   sortDirection?: 'ASC' | 'DESC'
+  /** Explicit trend granularity; absent = resolved from the range length. */
+  granularity?: 'hour' | 'day' | 'week' | 'month'
 }
 
 /**
@@ -52,14 +54,41 @@ export interface KpiMetric {
 
 /**
  * One point of a time-series sparkline/trend.
+ *
+ * Two date perspectives live in a point and are never mixed inside a figure:
+ * sale-date figures (`grossRevenue`, `discounts`, `tips`, `delivery`, `orders`,
+ * `unitsSold`) belong to the bucket in which the sale was created; refund
+ * figures (`refunds`, `refundCount`) to the bucket in which the refund was
+ * CONFIRMED. `revenue` and `taxes` are the period flow: sale-date amount minus
+ * what was refunded in the bucket, so both may be negative.
  */
 export interface TrendPoint {
   /** Local bucket key (ISO-ish) in the business timezone. */
   bucket: string
-  /** Revenue within the bucket. */
+  /** NET sales: `grossRevenue − refunds`. Negative when refunds exceed sales. */
   revenue: number
-  /** Order count within the bucket. */
+  /** Concluded sales created in the bucket (refunded or not). */
   orders: number
+  /** Concluded sales after discount, before refunds. */
+  grossRevenue: number
+  /** Completed refunds confirmed in the bucket (positive magnitude). */
+  refunds: number
+  /** Number of completed refunds confirmed in the bucket. */
+  refundCount: number
+  /** Money discounted on the concluded sales of the bucket. */
+  discounts: number
+  /** Tax collected on merchandise (included + added) minus tax refunded in the bucket. */
+  taxes: number
+  /** Tips collected for the staff (liability, never income). */
+  tips: number
+  /** Delivery charged to customers (not part of merchandise revenue). */
+  delivery: number
+  /** Units sold on the concluded sales of the bucket. */
+  unitsSold: number
+  /** `grossRevenue / orders` of the bucket (0 without sales). */
+  averageTicket: number
+  /** `closed`, `open` (contains now) or `future` (no confirmed figure yet). */
+  status: 'closed' | 'open' | 'future'
 }
 
 /**
@@ -102,16 +131,48 @@ export interface DashboardSummary {
  * Trend series with granularity metadata.
  */
 export interface SalesTrend {
-  granularity: 'hour' | 'day' | 'week'
+  granularity: 'hour' | 'day' | 'week' | 'month'
   points: TrendPoint[]
+  /**
+   * Same series for the immediately preceding period of equal duration, as it
+   * closed, aligned by index with `points`.
+   */
+  previousPoints: TrendPoint[]
+  /** Period of `points`. */
+  range: { startAt: string; endAt: string; timezone: string }
+  /** Period of `previousPoints`. */
+  previousRange: { startAt: string; endAt: string; timezone: string }
+  /** True while the period has not ended: its totals are partial. */
+  isPartial: boolean
+  /** Instant the figures were read at (ISO UTC). */
+  asOf: string
   /** Total revenue across the series (consistent with KPI revenue). */
   totalRevenue: number
   /** Concluded sales before refunds. */
   totalGrossRevenue: number
   /** Completed refunds confirmed in the period. */
   totalRefunds: number
-  /** Total orders across the series. */
+  /** Effective sales (concluded, not fully refunded) of the period. */
   totalOrders: number
+  /** Concluded sales created in the period, refunded or not (= Σ points.orders). */
+  totalGrossOrders: number
+  /** Net of effective sales divided by their count (sales-indicators engine). */
+  averageTicket: number
+  totalDiscounts: number
+  totalTaxes: number
+  totalTips: number
+  totalDelivery: number
+  totalUnitsSold: number
+  /** Completed refunds confirmed in the period (count). */
+  totalRefundCount: number
+  /** Refunds requested on the period's sales and not confirmed yet (not deducted). */
+  pendingRefunds: number
+  /** Sales of the period cancelled before/after collection (never revenue). */
+  cancelledOrders: number
+  /** Sales of the period partially refunded at the cut-off. */
+  partiallyRefundedOrders: number
+  /** Sales of the period fully refunded at the cut-off. */
+  fullyRefundedOrders: number
 }
 
 /**
@@ -184,7 +245,31 @@ export interface RecentOrdersPage {
  * Port for the commercial dashboard aggregations. Implementations must scope
  * every query to the authenticated tenant and never leak cross-tenant rows.
  */
+/** Ventas de UN producto del catálogo en un mes del año (importes en moneda, sin float acumulado fuera de la consulta). */
+export interface ProductSalesMonth {
+  month: number
+  unitsSold: number
+  /** Producto + complementos a precio de lista (sin cortesías) de ventas concluidas creadas en el mes. */
+  grossRevenue: number
+  /** Parte del descuento de cada venta que le corresponde a este producto. */
+  discountedRevenue: number
+  /** Valor de venta: bruto − descuentos repartidos. NO resta devoluciones (ver `refundedUnits`). */
+  soldRevenue: number
+  /** Unidades devueltas con devolución confirmada en el mes. */
+  refundedUnits: number
+}
+
+export interface ProductSalesByMonth {
+  productId: string
+  year: number
+  timezone: string
+  /** El año aún no termina: el mes en curso puede cambiar. */
+  isPartial: boolean
+  months: ProductSalesMonth[]
+}
+
 export interface IDashboardCommercialRepository {
+  getProductSalesByMonth(productId: string, year: number, timezone: string): Promise<ProductSalesByMonth>
   getSummary(filter: DashboardFilter): Promise<DashboardSummary>
   getSalesTrend(filter: DashboardFilter): Promise<SalesTrend>
   getSalesByCategory(filter: DashboardFilter): Promise<SalesByCategory>

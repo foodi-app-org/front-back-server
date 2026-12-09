@@ -1,4 +1,5 @@
 /** @jest-environment node */
+import { insertSales, saleHistorySchema } from '../../status_order/__tests__/support/sale-history-fixture'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -29,13 +30,13 @@ describe('rewards challenge versions on isolated SQLite', () => {
   let db: Sequelize
   const repo = (idStore: string, connection = db): CashRepository => {
     const bind = (transaction: unknown): TransactionPort => ({
-      table: name => `"tenant.${name}"`,
+      table: name => `"tenant_store-a.${name}"`,
       query: async <T = Row>(sql: string, params: Row = {}) => await connection.query(sql, { replacements: params as never, transaction: transaction as Transaction, type: QueryTypes.SELECT }) as T[],
       exec: async (sql: string, params: Row = {}) => { await connection.query(sql, { replacements: params as never, transaction: transaction as Transaction }) }
     })
     return { idStore, bind, transaction: async fn => connection.transaction({ type: Transaction.TYPES.IMMEDIATE }, tx => fn(bind(tx))) }
   }
-  beforeEach(async () => { db = new Sequelize({ dialect: 'sqlite', storage: ':memory:', logging: false }); await up(db.getQueryInterface(), 'tenant'); await migrateProgress(db.getQueryInterface(), 'tenant') })
+  beforeEach(async () => { db = new Sequelize({ dialect: 'sqlite', storage: ':memory:', logging: false }); await up(db.getQueryInterface(), 'tenant_store-a'); await migrateProgress(db.getQueryInterface(), 'tenant_store-a') })
   afterEach(async () => db.close())
   it('preserves published snapshots after a draft changes and rejects stale revisions', async () => {
     const service = new RewardChallenges(repo('store-a'), 'operator-a')
@@ -52,7 +53,7 @@ describe('rewards challenge versions on isolated SQLite', () => {
     await expect(service.publishedVersion(draft.id, 2)).rejects.toThrow('REWARDS_VERSION_NOT_FOUND')
     const second = await service.publish(draft.id, 3, 'publish-2')
     expect([first.version, second.version]).toEqual([1, 2])
-    const rows = await db.query<{ name: string; rule: string }>('SELECT "name", "rule" FROM "tenant.rewards_challenge_versions" ORDER BY "version"', { type: QueryTypes.SELECT })
+    const rows = await db.query<{ name: string; rule: string }>('SELECT "name", "rule" FROM "tenant_store-a.rewards_challenge_versions" ORDER BY "version"', { type: QueryTypes.SELECT })
     expect(rows.map(row => [row.name, JSON.parse(row.rule).value])).toEqual([['Reto', '1'], ['Reto nuevo', '3']])
   })
   it('does not allow a different tenant to update or publish the challenge', async () => {
@@ -69,24 +70,22 @@ describe('rewards challenge versions on isolated SQLite', () => {
     const first = await challenges.publish(draft.id, 1, 'xp-publish')
     await challenges.update(draft.id, 2, 'Otro umbral', { ...rule, value: '3' }, 900)
     const second = await challenges.publish(draft.id, 3, 'xp-publish-2')
-    await db.query(`UPDATE "tenant.rewards_challenge_versions" SET "publishedAt"=:first WHERE "id"=:id`, {
+    await db.query(`UPDATE "tenant_store-a.rewards_challenge_versions" SET "publishedAt"=:first WHERE "id"=:id`, {
       replacements: { first: '2026-11-30T12:00:00.000Z', id: first.id }
     })
-    await db.query(`UPDATE "tenant.rewards_challenge_versions" SET "publishedAt"=:second WHERE "id"=:id`, {
+    await db.query(`UPDATE "tenant_store-a.rewards_challenge_versions" SET "publishedAt"=:second WHERE "id"=:id`, {
       replacements: { second: '2026-12-05T12:00:00.000Z', id: second.id }
     })
 
     for (const statement of [
-      'CREATE TABLE "tenant.orders_statuses" ("stPId" TEXT, "pCodeRef" TEXT, "idStatus" TEXT, "idStore" TEXT, "createdAt" TEXT, "netTotal" REAL, "totalProductsPrice" REAL, "discountAmount" REAL, "shoppingCartRefCode" TEXT)',
-      'CREATE TABLE "tenant.order_status_types" ("idStatus" TEXT, "state" INTEGER)',
-      'CREATE TABLE "tenant.shopping_carts" ("cantProducts" INTEGER, "shoppingCartRefCode" TEXT)',
-      'CREATE TABLE "tenant.sale_refunds" ("id" TEXT, "saleId" TEXT, "idStore" TEXT, "status" TEXT, "amountMinor" INTEGER, "confirmedAt" TEXT, "cancelledAt" TEXT, "requestedAt" TEXT)',
-      'CREATE TABLE "tenant.sale_refund_items" ("refundId" TEXT, "quantity" INTEGER)',
-      `INSERT INTO "tenant.order_status_types" VALUES ('concluded',4)`,
-      `INSERT INTO "tenant.orders_statuses" VALUES ('sale-a','A','concluded','store-a','2026-12-02 05:00:00.000 +00:00',100,100,0,'cart-a')`,
-      `INSERT INTO "tenant.orders_statuses" VALUES ('sale-b','B','concluded','store-b','2026-12-02 05:00:00.000 +00:00',200,200,0,'cart-b')`,
-      `INSERT INTO "tenant.shopping_carts" VALUES (1,'cart-a'),(1,'cart-b')`
+      'CREATE TABLE "tenant_store-a.order_status_types" ("idStatus" TEXT, "state" INTEGER)',
+      'CREATE TABLE "tenant_store-a.sale_refunds" ("id" TEXT, "saleId" TEXT, "idStore" TEXT, "status" TEXT, "amountMinor" INTEGER, "confirmedAt" TEXT, "cancelledAt" TEXT, "requestedAt" TEXT)',
+      'CREATE TABLE "tenant_store-a.sale_refund_items" ("refundId" TEXT, "quantity" INTEGER)',
+      `INSERT INTO "tenant_store-a.order_status_types" VALUES ('concluded',4)`,
     ]) await db.query(statement)
+    // ADR-P10: each tenant schema holds only its own store's sales (light history).
+    await saleHistorySchema(db, 'tenant_store-a')
+    await insertSales(db, 'tenant_store-a', [{ id: 'sale-a', ref: 'A', status: 'concluded', createdAt: '2026-12-02 05:00:00.000 +00:00', netTotal: 100, units: 1 }])
 
     let now = new Date('2027-01-01T05:00:00.000Z')
     const facts = new SequelizeSalesFactsRepository('store-a', repository)
@@ -97,13 +96,13 @@ describe('rewards challenge versions on isolated SQLite', () => {
     expect(await progress.xpBalance()).toBe('500')
     expect(await progress.get(draft.id, '2026-12')).toMatchObject({ matched: true, xp: 500 })
     now = new Date('2027-01-10T05:00:00.000Z')
-    await db.query(`INSERT INTO "tenant.sale_refunds" VALUES ('refund-a','sale-a','store-a','PENDING_EXTERNAL',10000,NULL,NULL,'2027-01-08T05:00:00.000Z')`)
-    await db.query(`INSERT INTO "tenant.sale_refund_items" VALUES ('refund-a',1)`)
+    await db.query(`INSERT INTO "tenant_store-a.sale_refunds" VALUES ('refund-a','sale-a','store-a','PENDING_EXTERNAL',10000,NULL,NULL,'2027-01-08T05:00:00.000Z')`)
+    await db.query(`INSERT INTO "tenant_store-a.sale_refund_items" VALUES ('refund-a',1)`)
     expect((await progress.reconcile(draft.id, '2026-12', 'operator-a')).xp).toBe(500)
-    await db.query(`UPDATE "tenant.sale_refunds" SET "status"='COMPLETED', "confirmedAt"='2027-01-09T05:00:00.000Z' WHERE "id"='refund-a'`)
+    await db.query(`UPDATE "tenant_store-a.sale_refunds" SET "status"='COMPLETED', "confirmedAt"='2027-01-09T05:00:00.000Z' WHERE "id"='refund-a'`)
     expect(await progress.reconcile(draft.id, '2026-12', 'operator-a')).toMatchObject({ challengeVersion: 1, matched: false, xp: 0 })
     expect(await progress.xpBalance()).toBe('0')
-    const rows = await db.query<{ delta: number }>('SELECT "delta" FROM "tenant.rewards_xp_ledger" ORDER BY "revision"', { type: QueryTypes.SELECT })
+    const rows = await db.query<{ delta: number }>('SELECT "delta" FROM "tenant_store-a.rewards_xp_ledger" ORDER BY "revision"', { type: QueryTypes.SELECT })
     expect(rows.map(row => row.delta)).toEqual([500, -500])
     expect((await progress.xpHistory(1)).map(row => row.delta)).toEqual([-500])
 
@@ -124,7 +123,7 @@ describe('rewards challenge versions on isolated SQLite', () => {
     await expect(progress.reconcile(draft.id, '2026-12', 'operator-a')).rejects.toThrow('REWARDS_VERSION_NOT_FOUND')
     expect(cohort).not.toHaveBeenCalled()
     const version = await new RewardChallenges(repository, 'operator-a').publish(draft.id, 1, 'draft-publish')
-    await db.query(`UPDATE "tenant.rewards_challenge_versions" SET "publishedAt"=:first WHERE "id"=:id`, {
+    await db.query(`UPDATE "tenant_store-a.rewards_challenge_versions" SET "publishedAt"=:first WHERE "id"=:id`, {
       replacements: { first: '2026-11-30T12:00:00.000Z', id: version.id }
     })
     await expect(progress.reconcile(draft.id, '2026-12', 'operator-a')).rejects.toThrow('facts unavailable')
@@ -138,12 +137,12 @@ describe('rewards challenge versions on isolated SQLite', () => {
     const first = new Sequelize(options)
     const second = new Sequelize(options)
     try {
-      await up(first.getQueryInterface(), 'tenant')
-      await migrateProgress(first.getQueryInterface(), 'tenant')
+      await up(first.getQueryInterface(), 'tenant_store-a')
+      await migrateProgress(first.getQueryInterface(), 'tenant_store-a')
       const challenges = new RewardChallenges(repo('store-a', first), 'operator-a')
       const draft = await challenges.create('Reto', rule, 'race', 100)
       const version = await challenges.publish(draft.id, draft.revision, 'race-publish')
-      await first.query('UPDATE "tenant.rewards_challenge_versions" SET "publishedAt"=:at WHERE "id"=:id', {
+      await first.query('UPDATE "tenant_store-a.rewards_challenge_versions" SET "publishedAt"=:at WHERE "id"=:id', {
         replacements: { at: '2026-11-30T12:00:00.000Z', id: version.id }
       })
       const facts = { cohort: async (): Promise<SaleFacts[]> => [{
@@ -154,7 +153,7 @@ describe('rewards challenge versions on isolated SQLite', () => {
       const results = await Promise.all([first, second].map(connection =>
         new RewardsProgressService(repo('store-a', connection), facts, clock).reconcile(draft.id, '2026-12', 'operator-a')))
       expect(results.map(result => result.xp)).toEqual([100, 100])
-      const ledger = await first.query<{ delta: number }>('SELECT "delta" FROM "tenant.rewards_xp_ledger"', { type: QueryTypes.SELECT })
+      const ledger = await first.query<{ delta: number }>('SELECT "delta" FROM "tenant_store-a.rewards_xp_ledger"', { type: QueryTypes.SELECT })
       expect(ledger).toEqual([{ delta: 100 }])
     } finally {
       await Promise.all([first.close(), second.close()])
@@ -163,12 +162,12 @@ describe('rewards challenge versions on isolated SQLite', () => {
   })
 
   it('discovers closed months after downtime and recovers an expired job without double completion', async () => {
-    await migrateJobs(db.getQueryInterface(), 'tenant')
+    await migrateJobs(db.getQueryInterface(), 'tenant_store-a')
     const repository = repo('store-a')
     const challenges = new RewardChallenges(repository, 'owner-a')
     const draft = await challenges.create('Mensual', rule, 'automatic-challenge', 100)
     const version = await challenges.publish(draft.id, draft.revision, 'automatic-publish')
-    await db.query('UPDATE "tenant.rewards_challenge_versions" SET "publishedAt"=:date WHERE "id"=:id', {
+    await db.query('UPDATE "tenant_store-a.rewards_challenge_versions" SET "publishedAt"=:date WHERE "id"=:id', {
       replacements: { date: '2026-11-25T12:00:00.000Z', id: version.id }
     })
     const now = new Date('2027-02-05T05:00:00.000Z')
@@ -198,10 +197,10 @@ describe('rewards challenge versions on isolated SQLite', () => {
   })
 
   it('keeps reviewed credits and redemption compensations idempotent and tenant scoped', async () => {
-    await migrateWallet(db.getQueryInterface(), 'tenant')
-    await migrateProgram(db.getQueryInterface(), 'tenant')
-    await migrateEligibility(db.getQueryInterface(), 'tenant')
-    await migrateCampaigns(db.getQueryInterface(), 'tenant')
+    await migrateWallet(db.getQueryInterface(), 'tenant_store-a')
+    await migrateProgram(db.getQueryInterface(), 'tenant_store-a')
+    await migrateEligibility(db.getQueryInterface(), 'tenant_store-a')
+    await migrateCampaigns(db.getQueryInterface(), 'tenant_store-a')
     const wallet = new RewardsCoinWallet(repo('store-a'))
     const other = new RewardsCoinWallet(repo('store-b'))
     const grant = await wallet.requestGrant('requester', 'campaign-award-1', 125, 'Entrega revisada')
@@ -240,10 +239,10 @@ describe('rewards challenge versions on isolated SQLite', () => {
     const first = new Sequelize(options)
     const second = new Sequelize(options)
     try {
-      await migrateWallet(first.getQueryInterface(), 'tenant')
-      await migrateProgram(first.getQueryInterface(), 'tenant')
-      await migrateEligibility(first.getQueryInterface(), 'tenant')
-      await migrateCampaigns(first.getQueryInterface(), 'tenant')
+      await migrateWallet(first.getQueryInterface(), 'tenant_store-a')
+      await migrateProgram(first.getQueryInterface(), 'tenant_store-a')
+      await migrateEligibility(first.getQueryInterface(), 'tenant_store-a')
+      await migrateCampaigns(first.getQueryInterface(), 'tenant_store-a')
       const [left, right] = [first, second].map(connection => new RewardsCoinWallet(repo('store-a', connection)))
       const item = await left.createCatalogItem('reviewer', 'catalog-1', 'Premio', 100)
       await left.requestGrant('requester', 'campaign-award-1', 100, 'Entrega revisada')

@@ -16,6 +16,7 @@ import {
   setRefreshCookie
 } from '../cookies/refresh-token.cookie'
 import { clearAccessLocks, clearLoginAttempts, LOGIN_EMAIL_LIMIT } from '../../../infrastructure/services/access-locks'
+import { desktopHandoff } from '../../../infrastructure/services/desktop-handoff.service'
 import { identityBroker, IdentityBrokerUnavailableError } from '../../../infrastructure/services/identity-broker.service'
 import { InvitationAcceptanceService } from '../../../../employees/application/invitation-acceptance.service'
 import { BcryptEncrypterService } from '../../../infrastructure/services/encrypter.service'
@@ -239,6 +240,53 @@ export class AuthController {
       void AuthServices.accountLinks.noticeSwitch(userId, other).catch(() => undefined)
     } catch (error) {
       sendLinkError(res, error)
+    }
+  }
+
+  /**
+   * POST /api/auth/handoff { idStore? }  (Bearer access token)
+   * Issues a one-time, 60 s code so this signed-in browser can open the desktop app
+   * (same backend) already authenticated. The code is the only thing that travels.
+   */
+  issueDesktopHandoff = async (req: Request, res: Response): Promise<void> => {
+    try {
+      const userId = await requireAccountSession(req)
+      const body = (req.body ?? {}) as Record<string, unknown>
+      const idStore = typeof body.idStore === 'string' && body.idStore ? body.idStore : null
+      const issued = desktopHandoff.issue({ userId, idStore, authVersion: await currentAuthVersion(userId) })
+      await AuthCollaborators.audit.record({ type: 'DESKTOP_HANDOFF_ISSUED', userId, idStore, ip: req.ip ?? null })
+      res.setHeader('Cache-Control', 'no-store')
+      res.status(200).json({ success: true, data: issued })
+    } catch (error) {
+      sendLinkError(res, error)
+    }
+  }
+
+  /**
+   * POST /api/auth/handoff/redeem { code }
+   * Exchanges the code (single use) for a regular session, exactly like a login.
+   * Every failure is the same generic 401: no hint about why a code was refused.
+   */
+  redeemDesktopHandoff = async (req: Request, res: Response): Promise<void> => {
+    const refuse = (): void => {
+      res.status(401).json({ success: false, code: 'HANDOFF_INVALID', error: 'El enlace de la aplicación venció. Inicia sesión de nuevo.' })
+    }
+    try {
+      const entry = desktopHandoff.redeem((req.body as Record<string, unknown> | undefined)?.code)
+      if (!entry) return refuse()
+
+      // A password change or "sign out everywhere" since the code was issued voids it.
+      if (entry.authVersion !== await currentAuthVersion(entry.userId)) return refuse()
+      const account = await AuthCollaborators.accountRepository.findById(entry.userId)
+      if (!account) return refuse()
+
+      res.setHeader('Cache-Control', 'no-store')
+      await this.respondWithSession(req, res, account, entry.idStore, entry.authVersion, async () => {
+        await AuthCollaborators.audit.record({ type: 'DESKTOP_HANDOFF_REDEEMED', userId: account.id, idStore: entry.idStore, ip: req.ip ?? null })
+      })
+    } catch (error) {
+      console.error('[auth] desktop handoff failed', error instanceof Error ? error.message : '')
+      res.status(500).json({ success: false, error: 'No fue posible abrir la sesión en la aplicación.' })
     }
   }
 

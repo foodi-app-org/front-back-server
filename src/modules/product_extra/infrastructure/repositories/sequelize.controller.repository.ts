@@ -1,4 +1,4 @@
-import { Op, Transaction } from 'sequelize'
+import { literal, Op } from 'sequelize'
 
 import { MigrationFolder } from '../../../../shared/infrastructure/db/sequelize/migrations/umzug.config'
 import { models } from '../../../../shared/infrastructure/db/sequelize/orm/models'
@@ -6,7 +6,7 @@ import { GenericService } from '../../../../shared/infrastructure/persistence'
 import { ProductExtra, ProductExtraPagination } from '../../domain/entities/product-optional-extra.entity'
 import { IProductExtraRepo } from '../../domain/repositories/product-optional-extra.repository'
 import { type SequelizeProductExtra,StateProductExtra } from '../db/sequelize/models/sequelize-product-extra.model/sequelize-product-extra.model'
-import { InputProductExtraInput } from '../../application/use-cases/bulk-insert-product-extra.usecase'
+import { ownerProductActiveSql } from '../owner-product-active.sql'
 
 export class SequelizeProductExtraRepository implements IProductExtraRepo {
   private readonly genericService: GenericService<SequelizeProductExtra>
@@ -34,6 +34,20 @@ export class SequelizeProductExtraRepository implements IProductExtraRepo {
       throw new Error(String(e))
     }
   }
+  async getDeletedByProductId(id: string): Promise<ProductExtra[] | null> {
+    try {
+      return await models.ProductExtra.schema(this.tenant).findAll({
+        where: { pId: id, exState: StateProductExtra.INACTIVE },
+        order: [['updatedAt', 'DESC']]
+      })
+    } catch (e) {
+      if (e instanceof Error) {
+        throw new Error(e.message)
+      }
+      throw new Error(String(e))
+    }
+  }
+
   async getAllByProductId(id: string): Promise<ProductExtra[] | null> {
     try {
       const extras = await models.ProductExtra.schema(this.tenant).findAll({
@@ -63,11 +77,16 @@ export class SequelizeProductExtraRepository implements IProductExtraRepo {
    */
   async getAllInStockByStore(): Promise<ProductExtra[] | null> {
     try {
+      // Solo extras de productos ACTIVOS: los de un producto desactivado no cuentan como inventario.
+      const owner = models.Product.schema(this.tenant)
+      const generator = (owner.sequelize?.getQueryInterface() as unknown as { queryGenerator: { quoteTable: (table: unknown) => string } }).queryGenerator
+      const productTable = generator.quoteTable(owner.getTableName())
       const extras = await models.ProductExtra.schema(this.tenant).findAll({
         where: {
           exState: StateProductExtra.ACTIVE,
           manageStock: true,
-          stock: { [Op.gt]: 0 }
+          stock: { [Op.gt]: 0 },
+          [Op.and]: [literal(ownerProductActiveSql(productTable))]
         },
         order: [['extraName', 'ASC']]
       })
@@ -131,16 +150,4 @@ export class SequelizeProductExtraRepository implements IProductExtraRepo {
     }
   }
 
-  async bulkInsert(data: InputProductExtraInput[], transaction: Transaction): Promise<ProductExtra[] | null> {
-    try {
-      const created = await models.ProductExtraSold.schema(this.tenant).bulkCreate(data, { transaction })
-      return created
-    } catch (e) {
-      console.log("🚀 ~ SequelizeProductExtraRepository ~ bulkInsert ~ e:", e)
-      if (e instanceof Error) {
-        throw new Error(e.message)
-      }
-      throw new Error(String(e))
-    }
-  }
 }

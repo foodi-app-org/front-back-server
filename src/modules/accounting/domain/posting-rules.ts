@@ -328,6 +328,18 @@ const movementDescription = (type: string): string => ({
   CLOSING_TRANSFER: 'Traslado de efectivo al cierre'
 } as Record<string, string>)[type] ?? 'Movimiento de caja'
 
+/**
+ * C10: fecha contable desde la que un sobrante de caja se reconoce como ingreso no operacional
+ * (`CASH_SURPLUS`) en vez de reducir el gasto de faltantes (`CASH_OVER_SHORT`). La regla depende solo de
+ * la fecha contable del propio hecho, así que reintentar una apertura o un cierre anterior reproduce el
+ * mismo asiento y la misma huella. Debe ser igual o posterior a la fecha real de despliegue.
+ */
+export const CASH_SURPLUS_INCOME_FROM = '2026-12-05'
+
+/** Concepto de una diferencia de caja: faltante (< 0) siempre al gasto; sobrante según la fecha de corte. */
+export const cashVarianceConcept = (variance: bigint, accountingDate: string): 'CASH_OVER_SHORT' | 'CASH_SURPLUS' =>
+  variance > 0n && accountingDate >= CASH_SURPLUS_INCOME_FROM ? 'CASH_SURPLUS' : 'CASH_OVER_SHORT'
+
 export interface OpeningFacts {
   sessionId: string
   registerId: string
@@ -359,7 +371,7 @@ export function openingEntry (opening: OpeningFacts): EntryDraft | null {
     return {
       ...base,
       description: 'Diferencia de conteo en la apertura',
-      lines: [debit('COLLECTION_CASH', variance, dims), credit('CASH_OVER_SHORT', variance, dims)]
+      lines: [debit('COLLECTION_CASH', variance, dims), credit(cashVarianceConcept(variance, base.accountingDate), variance, dims)]
     }
   }
   const amount = big(opening.openingMinor)
@@ -384,19 +396,21 @@ export interface ClosingFacts {
 /**
  * Recognizes an approved closing difference. Called only when the session is
  * finalized, i.e. after the count and any required approval.
- *   Shortage: Dr Cash over/short, Cr Cash.   Surplus: the opposite.
+ *   Shortage: Dr Cash over/short, Cr Cash.   Surplus: Dr Cash, Cr Cash surplus (income) from
+ *   CASH_SURPLUS_INCOME_FROM; before that date, Cr Cash over/short (the previous rule).
  */
 export function closingVarianceEntry (closing: ClosingFacts): EntryDraft | null {
   const variance = big(closing.varianceMinor)
   if (variance === 0n) return null
   const dims = { sessionId: closing.sessionId, registerId: closing.registerId }
+  const accountingDate = businessDate(closing.closedAt)
   return {
     sourceType: 'CASH_CLOSING_VARIANCE',
     sourceId: closing.sessionId,
-    accountingDate: businessDate(closing.closedAt),
+    accountingDate,
     description: variance < 0n ? 'Faltante de caja aprobado al cierre' : 'Sobrante de caja aprobado al cierre',
     createdBy: closing.actorId,
-    lines: [debit('COLLECTION_CASH', variance, dims), credit('CASH_OVER_SHORT', variance, dims)]
+    lines: [debit('COLLECTION_CASH', variance, dims), credit(cashVarianceConcept(variance, accountingDate), variance, dims)]
   }
 }
 

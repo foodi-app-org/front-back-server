@@ -41,7 +41,7 @@ const PENDING_NO_MODEL =
  * than hidden, matching the requirement to never present fictitious data.
  *
  * Implemented reports map to a data service in
- * {@link file://../../application/data/report-data.registry.ts}.
+ * {@link file://../../infrastructure/data/report-data.registry.ts}.
  */
 export const REPORT_DEFINITIONS: ReportDefinition[] = [
   // ----------------------------------------------------------------- SALES

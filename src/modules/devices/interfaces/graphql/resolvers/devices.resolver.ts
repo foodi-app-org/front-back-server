@@ -1,6 +1,6 @@
 /* eslint-disable no-restricted-imports */
 import { GraphQLContext } from '../../../../../shared/types/context'
-import { parseExtendedUserAgent } from '../../../../../shared/utils/deviceInfo.utils'
+import { clientDeviceName, parseExtendedUserAgent } from '../../../../../shared/utils/deviceInfo.utils'
 import { DeviceServicesFactory } from '../../../infrastructure/services'
 import { DeviceUserInput, deviceUserSchema } from '../../../infrastructure/validators'
 
@@ -33,31 +33,32 @@ export const deviceUserResolvers = {
         }
       }
 
-      // 2. Parsear userAgent desde headers
-      const userAgent = context?.req?.headers?.['user-agent'] || ''
-      const parsedInfo = parseExtendedUserAgent(userAgent)
+      // 2. Client details from its own User-Agent and address (never the server's).
+      const userAgent = String(context?.req?.headers?.['user-agent'] ?? '')
+      const ip = context?.req?.ip ?? context?.req?.socket?.remoteAddress ?? undefined
+      const client = parseExtendedUserAgent(userAgent, ip)
+      const known = (text?: string | null): string | null => (text && text !== 'Unknown' ? text : null)
 
-      // 3. Usar el servicio correcto con tenant/restaurant
       const deviceServices = DeviceServicesFactory(context.restaurant ?? '')
 
       try {
-        // 4. Construir DTO fusionando input + info detectada
+        // 3. The browser fingerprint sent by the client identifies the device ("Dispositivo actual").
         const dto = {
-          ...value,
-          deviceId: parsedInfo.deviceId,                     // fingerprint único
-          deviceName: value.deviceName ?? parsedInfo.model ?? 'Unknown',
-          type: value.type ?? parsedInfo.device ?? 'Unknown',
-          shortName: value.short_name ?? parsedInfo.short_name ?? '',
-          platform: value.platform ?? parsedInfo.platform ?? 'Unknown',
-          version: value.version ?? parsedInfo.version ?? 'Unknown',
-          family: value?.family ?? parsedInfo.family ?? 'Unknown',
-          os: parsedInfo.os ?? 'Unknown',
-          model: parsedInfo.model ?? 'Unknown',
-          ip: parsedInfo.ip ?? null,
-          isBot: parsedInfo.isBot,
+          userId: context.User?.id ?? null,
+          deviceId: value.deviceId,
+          deviceName: value.deviceName ?? clientDeviceName(client),
+          type: value.type ?? client.device,
+          shortName: known(client.short_name),
+          locationFormat: value.locationFormat ?? null,
+          platform: known(client.platform),
+          version: known(client.version),
+          family: known(client.family),
+          os: known(client.os),
+          model: known(client.model),
+          ip: client.ip ?? null,
+          isBot: client.isBot,
           dState: value.dState ?? 0
         }
-
 
         const data = await deviceServices.create.execute(dto)
 

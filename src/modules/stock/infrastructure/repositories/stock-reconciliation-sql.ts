@@ -1,3 +1,5 @@
+import { kardexBalanceSql } from '../persistence/kardex-rollup'
+
 /**
  * R7.01 (INV-12): kardex conciliable. Un producto cuadra cuando `stock` = Σ `delta` de su
  * `stock_history`. Lo usan la query `stockReconciliation` y la migración de saldo de apertura.
@@ -23,10 +25,13 @@ export const STOCK_RECONCILIATION_REPLACEMENTS = { managed: true, archived: -1 }
  * `product_models` y STRING(36) en `stock_history` (también guarda extras): se compara como texto.
  * @param table - Nombre calificado de la tabla del tenant.
  */
-export const stockReconciliationQuery = (table: (name: string) => string): string =>
+export const stockReconciliationQuery = (table: (name: string) => string, options: { rollup?: boolean } = {}): string =>
   `SELECT p."pId",p."pName",p."manageStock",COALESCE(p."stock",0) AS "stock",COALESCE(h."kardex",0) AS "kardex"
      FROM ${table('product_models')} AS p
-     LEFT JOIN (SELECT "pId",SUM("delta") AS "kardex" FROM ${table('stock_history')} GROUP BY "pId") AS h
+     LEFT JOIN (${options.rollup
+       // Kardex rollup (kardex-rollup.ts): the same balance from a few rows per product.
+       ? kardexBalanceSql(table)
+       : `SELECT "pId",SUM("delta") AS "kardex" FROM ${table('stock_history')} GROUP BY "pId"`}) AS h
        ON h."pId"=CAST(p."pId" AS VARCHAR(36))
     WHERE p."manageStock"=:managed AND COALESCE(p."pState",1)<>:archived
       AND COALESCE(p."stock",0)<>COALESCE(h."kardex",0)

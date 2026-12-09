@@ -56,6 +56,11 @@ export class ManageSaleCancellationUseCase {
     ]):[[],null,[],[]] as const
     const projected=projectCancellation({snapshot,refunds,accounting,proofs,settlements,
       cancellationRefundIds:[...verifiedIds]})
+    // Desglose fiscal de lo que se devuelve: solo informa; si no se puede leer, la cancelación no se ve afectada.
+    projected.confirmedTaxes=accounting?.confirmedTaxes??[]
+    projected.remainingTaxes=await (snapshot.historicalState===4&&this.refunds.remainingTaxes
+      ? this.refunds.remainingTaxes(saleReference).catch(()=>[])
+      : Promise.resolve([]))
     const op=operations.at(-1)
     if (op) {
       projected.operationId=op.id

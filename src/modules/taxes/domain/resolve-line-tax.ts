@@ -51,6 +51,7 @@ export class TaxResolutionError extends Error {
  *   sin ninguno → null (sin impuesto).
  * - No responsable de IVA (C1: declarado o derivado del régimen) → las categorías de familia IVA y el
  *   impuesto de bolsas (tributo DIAN 22, art. 512-15 ET: solo lo recauda el responsable de IVA) pasan a NO_GRAVADO.
+ * - C3: tienda declarada no productora de bienes exentos → `IVA_EXENTO` pasa a `IVA_EXCLUIDO`.
  * - included = producto ?? tienda ?? true (Ley 1480 art. 26: el precio exhibido incluye impuestos).
  * Lanza TaxResolutionError si el código no existe en el catálogo o no tiene tasa vigente en `at`.
  */
@@ -103,6 +104,8 @@ export const resolveLineTax = ({ product, category, store, at }: {
 
   let code: TaxCode = rawCode
   if (!isVatResponsible(store) && collectedOnlyByVatResponsible(code)) code = 'NO_GRAVADO'
+  // C3: quien se declaró no productor de bienes exentos los vende como excluidos (arts. 439 y 477 ET).
+  else if (code === 'IVA_EXENTO' && store.exemptProducer === false) code = 'IVA_EXCLUIDO'
 
   const taxCategory = getTaxCategory(code)
   const version = rateAt(code, at)

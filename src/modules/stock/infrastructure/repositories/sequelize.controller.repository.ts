@@ -1,16 +1,23 @@
+import { rollupGrandTotals } from '../../../sales/infrastructure/persistence/sale-rollup'
+import { hasKardexRollup, KARDEX_ROLLUP } from '../persistence/kardex-rollup'
+import { hasSaleTotals, readSaleTotalsWhere, type SaleStatusTotals } from '../../../sales/infrastructure/persistence/sale-totals'
 
 import { SequelizeCashRepository } from '@modules/cash_management/infrastructure/repositories/sequelize-cash.repository'
 import { InventoryLedger } from '../reservations/inventory-ledger'
 import { removeTenantPrefix } from '@shared/utils/tenant.utils'
 import { enqueueAvailabilityChange, reservedQuantity } from '../reservations/reservation-sql'
 import { QueryTypes, Transaction } from 'sequelize'
+import { LogWarning } from '@shared/utils/logger.utils'
+import { type StockSourceDocument } from '../../domain/types'
+import { sequelizeStockHistoryProbe, stockHistorySourceRow } from '../stock-history-source'
+import connect from '@shared/infrastructure/db/sequelize/sequelize.connect'
 import { models } from '../../../../shared/infrastructure/db/sequelize/orm/models'
 import { StockMovement } from '../../domain/entities/stock.entity'
 import { IStockMovementRepository, TopProductMovement } from '../../domain/repositories/stock.repository'
 import { PRODUCT_MODEL } from '@modules/products/infrastructure/db/sequelize/models/sequelize-product.model'
+import { ownerProductActiveSql } from '@modules/product_extra/infrastructure/owner-product-active.sql'
 import { EXTRA_PRODUCT_MODEL } from '@modules/product_extra/infrastructure/db/sequelize/models/sequelize-product-extra.model/sequelize-product-extra.model'
 import { STOCK_HISTORY_MODEL } from '@modules/stock/infrastructure/db/sequelize/models/sequelize-stock-history.model'
-import { STATUS_ORDER_MODEL } from '@modules/status_order/infrastructure/db/sequelize/models/sequelize-status_orders.model'
 import { ORDER_STATUS_TYPE_MODEL } from '@modules/status_order_types/infrastructure/db/sequelize/models/sequelize-status_orders_types.model'
 import { ManagedUnitsInStockResult, ProductStockRow } from '@modules/stock/domain/types'
 import { MigrationFolder } from '@shared/infrastructure/db/sequelize/migrations/umzug.config'
@@ -167,7 +174,7 @@ export class SequelizeStockRepository implements IStockMovementRepository {
   }
 
   createStockHistory = async (
-    payload: { pId: string; delta: number; type: 'RESERVE' | 'RELEASE' | 'DECREMENT' | 'RESTOCK' | 'ADJUST'; meta?: Record<string, unknown> },
+    payload: { pId: string; delta: number; type: 'RESERVE' | 'RELEASE' | 'DECREMENT' | 'RESTOCK' | 'ADJUST'; meta?: Record<string, unknown>; source?: StockSourceDocument | null },
     transaction?: Transaction
   ): Promise<void> => {
     const historyData = {
@@ -176,6 +183,10 @@ export class SequelizeStockRepository implements IStockMovementRepository {
       delta: payload.delta,
       type: payload.type,
       meta: JSON.stringify(payload.meta ?? {}),
+      // 2.4: documento de origen (venta o devolución). Las columnas solo se nombran si hay documento y el
+      // `stock_history` del comercio las tiene (migración 20261201172100); si faltan, el movimiento se registra
+      // sin origen y la operación no falla (mismo criterio que el reintegro de la devolución).
+      ...await stockHistorySourceRow(sequelizeStockHistoryProbe(connect(), this.tenant, transaction), payload.source),
       createdAt: new Date(),
       updatedAt: new Date()
     }
@@ -234,8 +245,30 @@ export class SequelizeStockRepository implements IStockMovementRepository {
       LIMIT :limit;
     `
 
+    // With the kardex rollup (SQLite, kept by triggers) the ranking reads one row per unit and slot
+    // instead of every movement. Its "sales" measure is Σ|delta| of DECREMENT/RESERVE rows, the same
+    // classification as describeStockMovement; DECREMENT rows always carry a negative delta and no flow
+    // writes RESERVE, so it equals Σ(-delta) of DECREMENT below.
+    const port = this.salePort()
+    const rollup = await hasKardexRollup(port) ? port.table(KARDEX_ROLLUP) : null
     const rows = await sequelize.query<{ productName: string; totalMovements: number | string; idProduct: string | null }>(
-      query,
+      rollup ? `
+      SELECT "productName", "totalMovements", "idProduct"
+      FROM (
+        SELECT p."pName" AS "productName", SUM(k."sales") AS "totalMovements", p."pId" AS "idProduct"
+        FROM "${this.tenant}.${PRODUCT_MODEL}" p
+        INNER JOIN ${rollup} k ON k."pId" = p."pId"
+        GROUP BY p."pId", p."pName"
+        HAVING SUM(k."sales") > 0
+        UNION ALL
+        SELECT e."extraName" AS "productName", SUM(k."sales") AS "totalMovements", e."exPid" AS "idProduct"
+        FROM "${this.tenant}.${EXTRA_PRODUCT_MODEL}" e
+        INNER JOIN ${rollup} k ON k."pId" = e."exPid"
+        GROUP BY e."exPid", e."extraName"
+        HAVING SUM(k."sales") > 0
+      ) AS ranked
+      ORDER BY "totalMovements" DESC
+      LIMIT :limit;` : query,
       {
         type: QueryTypes.SELECT,
         replacements: { decrementType: STOCK_HISTORY_DECREMENT, limit }
@@ -249,73 +282,71 @@ export class SequelizeStockRepository implements IStockMovementRepository {
     }))
   }
 
+  /** Query port over this tenant's tables, for the sale-history partition helpers. */
+  private salePort () {
+    const sequelize = models.Product.sequelize!
+    return {
+      query: async (sql: string, params?: Record<string, unknown>) =>
+        await sequelize.query(sql, { type: QueryTypes.SELECT, replacements: params ?? {} }) as never[],
+      table: (name: string) => `"${this.tenant}.${name}"`
+    }
+  }
+
+  private async concludedStatusIds (): Promise<string[]> {
+    return (await this.salePort().query(
+      `SELECT "idStatus" FROM "${this.tenant}.${ORDER_STATUS_TYPE_MODEL}" WHERE "state" = :concluded`,
+      { concluded: ORDER_STATE_CONCLUDED }
+    ) as Array<{ idStatus: string }>).map(row => row.idStatus)
+  }
+
+  /**
+   * All-time totals of the concluded sales (state = concluded), in integer minor units.
+   * SQLite: the transactional counters (sale-totals.ts) joined with the concluded statuses in one
+   * read-only statement: a handful of primary-key rows whatever the history size, no recalculation
+   * and no write. Postgres (or a tenant not yet migrated): the same figures computed live.
+   * gross = totalProductsPrice (before the global discount), discount = discountAmount,
+   * net = netTotal − completed refunds.
+   */
+  private async concludedTotals (): Promise<SaleStatusTotals[]> {
+    const port = this.salePort()
+    const concluded = { concluded: ORDER_STATE_CONCLUDED }
+    const statuses = `SELECT "idStatus" FROM "${this.tenant}.${ORDER_STATUS_TYPE_MODEL}" WHERE "state" = :concluded`
+    if (models.Product.sequelize?.getDialect() === 'sqlite' && await hasSaleTotals(port)) {
+      return await readSaleTotalsWhere(port, `"idStatus" IN (${statuses})`, concluded)
+    }
+    const totals = await rollupGrandTotals(port, await this.concludedStatusIds())
+    const refunds = await port.query(
+      `SELECT x."idStatus" AS "idStatus", COALESCE(SUM(r."amountMinor"), 0) AS "refundedMinor"
+        FROM "${this.tenant}.sale_refunds" r JOIN "${this.tenant}.sale_index" x ON x."saleId" = r."saleId"
+        WHERE r."status" = 'COMPLETED' AND x."idStatus" IN (${statuses}) GROUP BY x."idStatus"`, concluded) as Array<{ idStatus: string, refundedMinor: number | string }>
+    const refunded = new Map(refunds.map(row => [row.idStatus, BigInt(String(row.refundedMinor))]))
+    return totals.map(row => ({
+      idStatus: row.idStatus,
+      sales: row.sales,
+      grossMinor: row.grossMinor,
+      discountMinor: row.discountRawMinor,
+      netMinor: row.headerNetMinor,
+      refundedMinor: refunded.get(row.idStatus) ?? 0n
+    }))
+  }
+
   findTotalSales = async (): Promise<TotalSalesResult> => {
-    const sequelize = models.Product.sequelize
-    if (!sequelize) throw new Error('Sequelize instance is not available')
-
     try {
-      // Total revenue of concluded orders read directly from the persisted
-      // header `orders_statuses.totalProductsPrice`. That column is now the
-      // single source of truth: `registerSalesStore` computes it once at sale
-      // time as base (priceProduct * cantProducts) + extras (extraPrice *
-      // quantity) inside the sale transaction. Reading the header is O(1) per
-      // row and avoids the previous correlated subqueries that re-scanned
-      // shopping_carts and products_extras_sold for every order (O(N*M),
-      // unscalable for large histories). The INNER JOIN to order_status_types
-      // keeps the exact same "concluded" filter (state = 4) as before.
-      // This KPI is the GROSS value of concluded sales ("Valor total de ventas
-      // concluidas"): the catalog value actually sold, BEFORE the global
-      // discount. Free lines are already excluded upstream (persisted at
-      // priceProduct = 0), so they never inflate it.
-      //
-      // The discount-aware figures are returned ALONGSIDE as `totalDiscount`
-      // (real money discounted) and `netTotal` (gross - discount), so consumers
-      // that need net income have it without changing the headline KPI. The
-      // per-day and reports aggregates remain net; only this "value of sales"
-      // KPI is intentionally gross.
-      const rows = await sequelize.query<{
-        totalSales: number | string | null
-        totalDiscount: number | string | null
-        netTotal: number | string | null
-      }>(
-        `
-        SELECT
-          COALESCE(SUM(o."totalProductsPrice"), 0) AS "totalSales",
-          COALESCE(SUM(COALESCE(o."discountAmount", 0)), 0) AS "totalDiscount",
-          COALESCE(SUM(COALESCE(o."netTotal", o."totalProductsPrice")), 0) AS "netTotal"
-        FROM "${this.tenant}.${STATUS_ORDER_MODEL}" o
-        INNER JOIN "${this.tenant}.${ORDER_STATUS_TYPE_MODEL}" t
-          ON o."idStatus" = t."idStatus"
-        WHERE t."state" = :concluded;
-        `,
-        { type: QueryTypes.SELECT, replacements: { concluded: ORDER_STATE_CONCLUDED } }
-      )
-
-      // Completed refunds of concluded sales. netTotal is the money the store
-      // actually kept: gross - discount - refunds.
-      const refundRows = await sequelize.query<{ amountMinor: number | string | null }>(
-        `
-        SELECT COALESCE(SUM(r."amountMinor"), 0) AS "amountMinor"
-        FROM "${this.tenant}.sale_refunds" r
-        INNER JOIN "${this.tenant}.${STATUS_ORDER_MODEL}" o
-          ON o."stPId" = r."saleId"
-        INNER JOIN "${this.tenant}.${ORDER_STATUS_TYPE_MODEL}" t
-          ON o."idStatus" = t."idStatus"
-        WHERE r."status" = 'COMPLETED' AND t."state" = :concluded;
-        `,
-        { type: QueryTypes.SELECT, replacements: { concluded: ORDER_STATE_CONCLUDED } }
-      )
-      const totalRefunds = Number(BigInt(String(refundRows[0]?.amountMinor ?? 0))) / 100
+      const totals = await this.concludedTotals()
+      const sum = (key: 'grossMinor' | 'discountMinor' | 'netMinor' | 'refundedMinor'): bigint => totals.reduce((acc, row) => acc + row[key], 0n)
+      const major = (minor: bigint): number => Number(minor) / 100
+      const refunded = sum('refundedMinor')
 
       return {
         success: true,
         message: 'Total sales calculated successfully',
-        totalSales: Number(rows[0]?.totalSales ?? 0),
-        totalDiscount: Number(rows[0]?.totalDiscount ?? 0),
-        totalRefunds,
-        netTotal: Number(rows[0]?.netTotal ?? 0) - totalRefunds
+        totalSales: major(sum('grossMinor')),
+        totalDiscount: major(sum('discountMinor')),
+        totalRefunds: major(refunded),
+        netTotal: major(sum('netMinor') - refunded)
       }
-    } catch {
+    } catch (error) {
+      LogWarning(`[sale-totals] ${this.tenant}: ${error instanceof Error ? error.message : String(error)}`)
       return {
         success: false,
         message: 'An error occurred while calculating total sales.',
@@ -325,38 +356,30 @@ export class SequelizeStockRepository implements IStockMovementRepository {
   }
 
   findTotalSalesSold = async (): Promise<number> => {
-    const sequelize = models.Product.sequelize
-    if (!sequelize) throw new Error('Sequelize instance is not available')
-
-    const rows = await sequelize.query<{ totalProductsSold: number | string }>(
-      `
-      SELECT COUNT(*) AS "totalProductsSold"
-      FROM "${this.tenant}.${STATUS_ORDER_MODEL}" o
-      INNER JOIN "${this.tenant}.${ORDER_STATUS_TYPE_MODEL}" t
-        ON o."idStatus" = t."idStatus"
-      WHERE t."state" = :concluded;
-      `,
-      { type: QueryTypes.SELECT, replacements: { concluded: ORDER_STATE_CONCLUDED } }
-    )
-
-    return Number(rows[0]?.totalProductsSold ?? 0)
+    return (await this.concludedTotals()).reduce((acc, row) => acc + row.sales, 0)
   }
 
+  /**
+   * Units sold, net: units of the concluded sales minus the units of their completed refunds
+   * (a cancellation goes through a refund, so it is subtracted too). Same rule as the "Vendidas"
+   * column of the product list. The units come from the sale rollup (a counter per status kept
+   * by the sale_index triggers, dirty slots corrected live): a few rows, not the whole history.
+   * The refunds are read from sale_refunds/sale_refund_items (rows only for actual refunds).
+   */
   findTotalProductsSold = async (): Promise<number> => {
-    const sequelize = models.Product.sequelize
-    if (!sequelize) throw new Error('Sequelize instance is not available')
+    const port = this.salePort()
+    const statusIds = await this.concludedStatusIds()
+    if (!statusIds.length) return 0
+    const sold = (await rollupGrandTotals(port, statusIds)).reduce((acc, row) => acc + row.units, 0)
+    // Plain SQL: aggregate over a join with the global sale index (no Sequelize association for it).
+    const refunded = await port.query(
+      `SELECT COALESCE(SUM(ri."quantity"), 0) AS "units"
+        FROM "${this.tenant}.sale_refunds" r
+        INNER JOIN "${this.tenant}.sale_refund_items" ri ON ri."refundId" = r."id"
+        INNER JOIN "${this.tenant}.sale_index" x ON x."saleId" = r."saleId"
+        WHERE r."status" = 'COMPLETED' AND x."idStatus" IN (:statusIds)`, { statusIds }) as Array<{ units: number | string | null }>
 
-    // Total units that left inventory (sum of negative-delta DECREMENT rows).
-    const rows = await sequelize.query<{ totalProductsSold: number | string | null }>(
-      `
-      SELECT COALESCE(SUM(-h."delta"), 0) AS "totalProductsSold"
-      FROM "${this.tenant}.${STOCK_HISTORY_MODEL}" h
-      WHERE h."type" = :decrementType;
-      `,
-      { type: QueryTypes.SELECT, replacements: { decrementType: STOCK_HISTORY_DECREMENT } }
-    )
-
-    return Number(rows[0]?.totalProductsSold ?? 0)
+    return Math.max(0, sold - Number(refunded[0]?.units ?? 0))
   }
 
   findTotalProductsInStock = async (): Promise<number> => {
@@ -375,6 +398,7 @@ export class SequelizeStockRepository implements IStockMovementRepository {
           SELECT COALESCE(SUM("stock"), 0)
           FROM "${this.tenant}.${EXTRA_PRODUCT_MODEL}"
           WHERE "stock" > 0 AND "manageStock" = true AND "exState" = 1
+            AND ${ownerProductActiveSql(`"${this.tenant}.${PRODUCT_MODEL}"`)}
         ) AS "totalProductsInStock";
       `,
       { type: QueryTypes.SELECT }
@@ -427,7 +451,8 @@ export class SequelizeStockRepository implements IStockMovementRepository {
              (CASE WHEN "exState" = 1 THEN true ELSE false END) AS "active",
              "extraName" AS "sortName"
       FROM "${this.tenant}.${EXTRA_PRODUCT_MODEL}"
-      WHERE "stock" > 0 AND "manageStock" = true AND "exState" = 1 ${extraSearch}
+      WHERE "stock" > 0 AND "manageStock" = true AND "exState" = 1
+        AND ${ownerProductActiveSql(`"${this.tenant}.${PRODUCT_MODEL}"`)} ${extraSearch}
     `
 
     const [countRows, dataRows] = await Promise.all([

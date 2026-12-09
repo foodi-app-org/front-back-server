@@ -48,6 +48,23 @@ export const resolveFilter = async (args: DashboardArgs, idStore: string) => {
  */
 export const dashboardCommercialResolvers = {
   Query: {
+    getProductSalesByMonth: async (
+      _root: GraphQLResolveInfo,
+      args: { productId: string, year?: number | null, timezone?: string | null },
+      context: GraphQLContext
+    ) => {
+      const validator = new ContextValidator(context)
+      const idStore = validator.validateUserSession()
+      const productId = String(args.productId ?? '').trim()
+      if (productId === '' || productId.length > 64) { throw new Error('Producto inválido.') }
+      const timezone = args.timezone || 'America/Bogota'
+      try { new Intl.DateTimeFormat('en-US', { timeZone: timezone }) } catch { throw new Error('Zona horaria inválida.') }
+      const current = Number(new Intl.DateTimeFormat('en-US', { timeZone: timezone, year: 'numeric' }).format(new Date()))
+      const year = args.year ?? current
+      if (!Number.isInteger(year) || year < 2000 || year > current + 1) { throw new Error('Año inválido.') }
+      return repositoryFromContext(String(idStore)).getProductSalesByMonth(productId, year, timezone)
+    },
+
     getDashboardSummary: async (
       _root: GraphQLResolveInfo,
       args: DashboardArgs,

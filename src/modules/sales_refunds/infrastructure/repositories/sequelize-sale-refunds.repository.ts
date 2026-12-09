@@ -1,4 +1,7 @@
 import { InventoryLedger } from '@modules/stock/infrastructure/reservations/inventory-ledger'
+import { stockHistorySourceRow, tableHasColumns, type StockHistoryProbe } from '@modules/stock/infrastructure/stock-history-source'
+import connect from '@shared/infrastructure/db/sequelize/sequelize.connect'
+import { getTenantName } from '@shared/utils/tenant.utils'
 import { randomUUID } from 'node:crypto'
 import type { CashRepository, TransactionPort } from '../../../cash_management/domain/repositories/cash.repository'
 import { SequelizeCashRepository } from '../../../cash_management/infrastructure/repositories/sequelize-cash.repository'
@@ -12,6 +15,8 @@ import { asSafeInt, ensure, extraDelta } from '../../domain/refund-math'
 import { assertRefundCash } from '../../domain/refund-cash-eligibility'
 import type { CashSession } from '../../../cash_management/domain/entities/cash.entity'
 import type { RefundCashSessionInfo, RestockBlock, RestockUnit, RefundSaleSnapshot, RefundOriginalPayment, SoldRefundLine, StoredRefund, RefundWork, SaleRefundsRepository } from '../../domain/repositories/sale-refunds.repository'
+import { saleViewsOf } from '../../../status_order/infrastructure/persistence/sale-history.views'
+import { MAX_SALE_LINES } from '../../../status_order/domain/sale-limits'
 
 type SaleRow = { stPId: string; pCodeRef: string; shoppingCartRefCode: string; totalProductsPrice: string | number; netTotal: string | number | null; taxEngineVersion: number | string | null }
 type SoldRow = { shoppingCartId: string; soldPid: string; pName: string; catalogProductId: string; cantProducts: number | string; soldRecordedQuantity: number | string; priceProduct: number | string; free: boolean | number | string
@@ -19,6 +24,9 @@ type SoldRow = { shoppingCartId: string; soldPid: string; pName: string; catalog
 type SoldExtraRow = { originalExPid: string; extraPrice: number | string; quantity: number | string }
 type StockRow = { stock: number | string; manageStock: boolean | number | string; previousStock: number | string | null }
 type ExtendedRefund = SaleRefund & { confirmationKey: string | null; confirmationHash: string | null; cancelKey: string | null; cancelHash: string | null }
+
+/** Reparto fiscal de la línea devuelta (migración 20261130150000-refund-tax-split). */
+const REFUND_ITEM_TAX_COLUMNS = ['taxCode', 'taxRate', 'taxBaseMinor', 'taxAmountMinor'] as const
 
 function active(raw: unknown): boolean { return raw === true || raw === 1 || raw === '1' }
 function minorAmount(raw: unknown): bigint { return decimalMinor(String(raw ?? '')) }
@@ -28,13 +36,12 @@ class SqlRefundUnit implements RefundWork {
 
   async lockSale(reference: string): Promise<void> {
     // Portable pessimistic write lock: PostgreSQL locks this row; SQLite BEGIN IMMEDIATE serializes writers.
-    await this.tx.exec(`UPDATE ${this.tx.table('orders_statuses')} SET "updatedAt"="updatedAt"
-      WHERE "pCodeRef"=:reference AND "idStore"=:store`, { reference, store: this.store })
+    await this.tx.exec(`UPDATE ${this.tx.table('sale_index')} SET "updatedAtMs"="updatedAtMs" WHERE "pCodeRef"=:reference`, { reference, store: this.store })
   }
 
   async loadSale(reference: string): Promise<RefundSaleSnapshot> {
     const sale = (await this.tx.query<SaleRow>(`SELECT o."stPId",o."pCodeRef",o."shoppingCartRefCode",o."totalProductsPrice",o."netTotal",o."taxEngineVersion"
-      FROM ${this.tx.table('orders_statuses')} o
+      FROM ${(await saleViewsOf(this.tx)).orders} o
       JOIN ${this.tx.table('order_status_types')} status ON status."idStatus"=o."idStatus"
       WHERE o."idStore"=:store AND o."pCodeRef"=:reference AND status."state"=4 LIMIT 1`,
       { store: this.store, reference }))[0]
@@ -52,17 +59,17 @@ class SqlRefundUnit implements RefundWork {
     const sold = await this.tx.query<SoldRow>(`SELECT c."shoppingCartId", c."pId" AS "soldPid",
       p."optionalProductId" AS "catalogProductId", p."pName", p."ProQuantity" AS "soldRecordedQuantity", c."cantProducts", c."priceProduct", c."free",
       p."taxCode", p."taxKind", p."taxRate", p."taxIncluded", p."taxBase", p."taxAmount"
-      FROM ${this.tx.table('shopping_carts')} c
-      JOIN ${this.tx.table('product_models_sold')} p ON p."pId"=c."pId"
+      FROM ${(await saleViewsOf(this.tx)).carts} c
+      JOIN ${(await saleViewsOf(this.tx)).sold} p ON p."pId"=c."pId"
       WHERE c."shoppingCartRefCode"=:cartRef AND c."idStore"=:store
       AND p."pCodeRef"=:reference AND p."idStore"=:store
-      ORDER BY c."shoppingCartId" LIMIT 1001`,
+      ORDER BY c."shoppingCartId" LIMIT ${MAX_SALE_LINES + 1}`,
       { store: this.store, cartRef: sale.shoppingCartRefCode, reference })
-    ensure(sold.length > 0 && sold.length <= 1000, 'REFUND_SALE_INVALID', 'No se encontraron líneas vendidas válidas')
+    ensure(sold.length > 0 && sold.length <= MAX_SALE_LINES, 'REFUND_SALE_INVALID', 'No se encontraron líneas vendidas válidas')
     // Cada línea del carrito debe tener su producto vendido de ESTA venta (pCodeRef e idStore). Si falta alguna, el bruto
     // de la cabecera ya no se puede reconstruir: se dice cuáles son en vez de fallar luego con un descuadre opaco.
     const [{ lines: cartLines }] = await this.tx.query<{ lines: number | string }>(`SELECT COUNT(*) AS "lines"
-      FROM ${this.tx.table('shopping_carts')} WHERE "shoppingCartRefCode"=:cartRef AND "idStore"=:store`,
+      FROM ${(await saleViewsOf(this.tx)).carts} WHERE "shoppingCartRefCode"=:cartRef AND "idStore"=:store`,
       { store: this.store, cartRef: sale.shoppingCartRefCode })
     ensure(Number(cartLines) === sold.length, 'REFUND_SALE_INVALID',
       'Hay líneas de la venta cuyo producto vendido no pertenece a esta venta (pCodeRef/idStore). Requiere conciliación antes de devolver',
@@ -70,7 +77,7 @@ class SqlRefundUnit implements RefundWork {
     // Bulk load all historical extras to avoid N+1 DB calls for large POS carts.
     type SoldExtraWithPid = SoldExtraRow & { pId: string }
     const allExtras = await this.tx.query<SoldExtraWithPid>(`SELECT "pId", "originalExPid", "extraPrice", "quantity"
-      FROM ${this.tx.table('products_extras_sold')}
+      FROM ${(await saleViewsOf(this.tx)).extrasSold}
       WHERE "pId" IN (:ids) AND "pCodeRef"=:reference AND "idStore"=:store LIMIT 10001`,
       { ids: sold.map(s => s.soldPid), reference, store: this.store })
     ensure(allExtras.length <= 10000, 'REFUND_SALE_INVALID', 'Demasiados complementos vendidos')
@@ -110,16 +117,30 @@ class SqlRefundUnit implements RefundWork {
       grossMinor: minorAmount(sale.totalProductsPrice), netMinor: minorAmount(sale.netTotal), taxEngineVersion, lines, payment }
   }
 
+  /** Sonda del catálogo del comercio dentro de la transacción en curso. */
+  private catalogProbe(): StockHistoryProbe {
+    return { dialect: connect().getDialect(), schema: getTenantName(this.store), query: (sql, params) => this.tx.query(sql, params) }
+  }
+
   private async withItems(rows: ExtendedRefund[]): Promise<StoredRefund[]> {
     if (!rows.length) return []
     const ids = rows.map(r => r.id)
-    const items = await this.tx.query<SaleRefundItem>(`SELECT "id","idStore","refundId","shoppingCartId","quantity","amountMinor","disposition"
+    // Las columnas fiscales solo se nombran si el comercio las tiene; si la migración no corrió, la lectura
+    // (listar, previsualizar, confirmar, cancelar) no falla y el reparto fiscal sale null.
+    const fiscal = await tableHasColumns(this.catalogProbe(), 'sale_refund_items', REFUND_ITEM_TAX_COLUMNS)
+      ? `,${REFUND_ITEM_TAX_COLUMNS.map(column => `"${column}"`).join(',')}` : ''
+    const items = await this.tx.query<SaleRefundItem>(`SELECT "id","idStore","refundId","shoppingCartId","quantity","amountMinor","disposition"${fiscal}
       FROM ${this.tx.table('sale_refund_items')} WHERE "idStore"=:store AND "refundId" IN (:ids)
       ORDER BY "shoppingCartId","id"`, { store: this.store, ids })
     const byRefund = new Map<string, SaleRefundItem[]>()
     for (const item of items) {
       const collection = byRefund.get(item.refundId) ?? []
-      collection.push({ ...item, quantity: Number(item.quantity), amountMinor: String(item.amountMinor) })
+      // N1: reparto fiscal persistido de la línea (null en ventas sin versión fiscal); siempre como texto exacto.
+      const text = (value: unknown): string | null => value == null ? null : String(value)
+      collection.push({
+        ...item, quantity: Number(item.quantity), amountMinor: String(item.amountMinor),
+        taxCode: text(item.taxCode), taxRate: text(item.taxRate), taxBaseMinor: text(item.taxBaseMinor), taxAmountMinor: text(item.taxAmountMinor)
+      })
       byRefund.set(item.refundId, collection)
     }
     return rows.map(({ confirmationKey: _confirmationKey, confirmationHash: _confirmationHash,
@@ -273,6 +294,9 @@ class SqlRefundUnit implements RefundWork {
       id: randomUUID(), pId: catalogId, delta: amount, type: 'RESTOCK',
       meta: JSON.stringify({ reason: 'SALE_REFUND', refundId: refund.id,
         refundItemId: refundItem.id, saleId: refund.saleId, kind }),
+      // 2.4: documento de origen del reintegro. Las columnas solo se nombran si el `stock_history` del comercio
+      // las tiene (migración 20261201172100); si faltan, la fila queda sin origen y la devolución no falla.
+      ...await stockHistorySourceRow(this.catalogProbe(), { type: 'REFUND', id: refund.id }),
       createdAt: now(), updatedAt: now()
     })
   }

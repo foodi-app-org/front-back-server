@@ -159,3 +159,49 @@ describe('conciliación del bruto antes de devolver', () => {
     await expect(useCase.preview('REF-1')).resolves.toBeDefined()
   })
 })
+
+describe('desglose fiscal de lo que se devuelve (presentación)', () => {
+  it('preview informa el impuesto de lo que aún se puede devolver y baja al devolver; base + impuesto = importe', async () => {
+    const h = harness(sale([line('a', 3, 999999n, iva(840335n, 159664n))], 999999n))
+    const before = await h.useCase.preview('REF-1')
+    expect(before.remainingTaxes).toEqual([{ taxCode: 'IVA_19', rate: '19', baseMinor: '840335', taxMinor: '159664' }])
+    expect(BigInt(before.remainingTaxes[0].baseMinor) + BigInt(before.remainingTaxes[0].taxMinor)).toBe(BigInt(before.remainingRefundableMinor))
+
+    const first = await h.request({ items: [{ shoppingCartId: 'a', quantity: 1, disposition: 'RESTOCK' }] })
+    h.stored[0].status = 'COMPLETED'
+    const after = await h.useCase.preview('REF-1')
+    const returnedTax = BigInt(first.items[0].taxAmountMinor!)
+    expect(BigInt(after.remainingTaxes[0].taxMinor) + returnedTax).toBe(159664n)
+    expect(BigInt(after.remainingTaxes[0].baseMinor) + BigInt(after.remainingTaxes[0].taxMinor)).toBe(BigInt(after.remainingRefundableMinor))
+  })
+
+  it('venta agotada: sin impuesto restante', async () => {
+    const h = harness(sale([line('a', 1, 11900n, iva(10000n, 1900n))], 11900n))
+    await h.request({ scope: 'FULL_REMAINING' })
+    h.stored[0].status = 'COMPLETED'
+    expect((await h.useCase.preview('REF-1')).remainingTaxes).toEqual([])
+  })
+
+  it('venta antigua (sin versión fiscal): el desglose queda vacío, nunca inventado', async () => {
+    const h = harness(sale([line('a', 1, 11900n, null)], 11900n, null))
+    expect((await h.useCase.preview('REF-1')).remainingTaxes).toEqual([])
+  })
+
+  it('agrupa por tarifa: IVA 19% e INC 8% en la misma venta', async () => {
+    const inc = { taxCode: 'INC_8', rate: '8', included: true, baseMinor: 10000n, taxMinor: 800n }
+    const h = harness(sale([line('a', 1, 11900n, iva(10000n, 1900n)), line('b', 1, 10800n, inc)], 22700n))
+    const taxes = (await h.useCase.preview('REF-1')).remainingTaxes
+    expect(taxes.map(t => [t.taxCode, t.taxMinor])).toEqual([['IVA_19', '1900'], ['INC_8', '800']])
+  })
+
+  it('quote (tarjeta o transferencia): importe y desglose de la selección, sin escribir nada', async () => {
+    const h = harness(sale([line('a', 3, 999999n, iva(840335n, 159664n))], 999999n))
+    const quote = await h.useCase.quote({ saleReference: 'REF-1', scope: 'SELECTED', items: [{ shoppingCartId: 'a', quantity: 1, disposition: 'RESTOCK' }] } as never)
+    expect(quote).toEqual({ amountMinor: '333333', taxes: [{ taxCode: 'IVA_19', rate: '19', baseMinor: '280112', taxMinor: '53221' }] })
+    expect(h.stored).toHaveLength(0)
+    // Lo cotizado es exactamente lo que registra la solicitud.
+    const refund = await h.request({ items: [{ shoppingCartId: 'a', quantity: 1, disposition: 'RESTOCK' }] })
+    expect(refund.items[0]).toMatchObject({ amountMinor: quote.amountMinor, taxBaseMinor: quote.taxes[0].baseMinor, taxAmountMinor: quote.taxes[0].taxMinor })
+  })
+})
+

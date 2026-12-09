@@ -193,7 +193,7 @@ describe('Ciclo de vida de cancelaciones — integración', () => {
     expect((await lazy().cancellations(auditor).followUps()).some((f: { operationId: string }) => f.operationId === operationId)).toBe(false)
   })
 
-  it('efectivo con propina: cancela la mercancía, conserva la propina (2380) y exige confirmar el importe conservado', async () => {
+  it('efectivo con propina: cancela la mercancía, conserva la propina (28150501) y exige confirmar el importe conservado', async () => {
     const ref = 'CASH-TIP'
     const TIP = 5000
     const result = await lazy().orders.Mutation.registerSalesStore(null, {

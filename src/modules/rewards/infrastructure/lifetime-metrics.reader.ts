@@ -125,7 +125,8 @@ async function notOwner(tx: TransactionPort, publicTable: PublicTable): Promise<
 /** Used by the backfill: earlier sales, employees (other than the owner) or WhatsApp sessions grandfather the features. */
 export async function hasFeatureUsage(tx: TransactionPort, store: string, publicTable: PublicTable = sqlitePublicTable): Promise<boolean> {
   const params = { store }
-  const used = await countIfExists(tx, tx.table('orders_statuses'), '"idStore"=:store', params) +
+  // sale_index belongs to the tenant: every row is a sale of this store.
+  const used = await countIfExists(tx, tx.table('sale_index'), '1=1', params) +
     await countIfExists(tx, tx.table('employees'), `"idStore"=:store${await notOwner(tx, publicTable)}`, params) +
     await countIfExists(tx, publicTable('whatsapp_sessions'), '"idStore"=:store', params)
   return used > 0

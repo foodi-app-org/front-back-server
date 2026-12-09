@@ -32,7 +32,7 @@ describe('Flujo interno de estados — integración SQLite', () => {
     lazy().orders.Mutation.moveOrderBoardStatus(null, { input: { pCodeRef, expectedStatusId: from, toStatusId: to } }, context())
   const save = (input: Record<string, unknown>) => lazy().workflow.Mutation.saveOrderWorkflow(null, { input }, context())
   const createOrder = async (ref: string, idStatus: string) => {
-    await sandbox.db.models.StatusOrder.schema(sandbox.db.tenant).create({ pCodeRef: ref, idStore: STORE, idStatus, pSState: 1, shoppingCartRefCode: `C-${ref}`, totalProductsPrice: 0, payMethodPState: 0 })
+    await (require('../../status_order/__tests__/support/seed-sale') as typeof import('../../status_order/__tests__/support/seed-sale')).seedSale(STORE, { pCodeRef: ref, idStatus })
   }
 
   beforeAll(async () => {

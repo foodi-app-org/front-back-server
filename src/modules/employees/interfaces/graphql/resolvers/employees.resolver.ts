@@ -1,6 +1,6 @@
 import { loadStoreTimezone } from '@modules/app_configurations/infrastructure/store-timezone.reader'
-import { employeeCashSessionActivity, employeeCashSessions } from '@modules/sales/application/employee-cash-sessions'
-import { employeeSalesAnalytics } from '@modules/sales/application/employee-sales-analytics'
+import { employeeCashSessionActivity, employeeCashSessions } from '@modules/sales/infrastructure/queries/employee-cash-sessions'
+import { employeeSalesAnalytics } from '@modules/sales/infrastructure/queries/employee-sales-analytics'
 import { createHash } from 'node:crypto'
 
 import { SequelizeUserSecurityRepository } from '../../../../auth/infrastructure/repositories/sequelize-user-security.repository'

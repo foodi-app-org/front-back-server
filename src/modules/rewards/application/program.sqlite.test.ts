@@ -19,6 +19,7 @@ import { DEFAULT_PROGRAM_V1 } from '../domain/program-seed-v1'
 import { RewardsProgramService } from './program-service'
 import { auditRewards } from './rewards-audit'
 import { profileView } from './profile-view'
+import { insertSales, saleHistorySchema } from '../../status_order/__tests__/support/sale-history-fixture'
 
 jest.mock('@shared/infrastructure/db/sequelize/sequelize.connect', () => ({ __esModule: true, default: jest.fn() }))
 
@@ -31,9 +32,7 @@ async function tenant(db: Sequelize, store: string): Promise<void> {
   const qi = db.getQueryInterface()
   const schema = getTenantName(store)
   for (const statement of [
-    `CREATE TABLE ${T(store, 'orders_statuses')} ("stPId" TEXT, "pCodeRef" TEXT, "idStatus" TEXT, "idStore" TEXT, "createdAt" TEXT, "updatedAt" TEXT, "netTotal" REAL, "totalProductsPrice" REAL, "discountAmount" REAL, "shoppingCartRefCode" TEXT)`,
     `CREATE TABLE ${T(store, 'order_status_types')} ("idStatus" TEXT, "state" INTEGER)`,
-    `CREATE TABLE ${T(store, 'shopping_carts')} ("cantProducts" INTEGER, "shoppingCartRefCode" TEXT)`,
     `CREATE TABLE ${T(store, 'sale_refunds')} ("id" TEXT, "saleId" TEXT, "idStore" TEXT, "status" TEXT, "amountMinor" INTEGER, "confirmedAt" TEXT, "cancelledAt" TEXT, "requestedAt" TEXT)`,
     `CREATE TABLE ${T(store, 'sale_refund_items')} ("refundId" TEXT, "quantity" INTEGER)`,
     `CREATE TABLE ${T(store, 'product_models')} ("pId" TEXT, "pState" INTEGER, "ProBarCode" TEXT, "updatedAt" TEXT)`,
@@ -47,12 +46,11 @@ async function tenant(db: Sequelize, store: string): Promise<void> {
   await migrateSync(qi, schema)
   await migrateProgram(qi, schema)
   await migrateEligibility(qi, schema)
+  await saleHistorySchema(db, schema)
 }
 
-const sale = (db: Sequelize, store: string, id: string, status: string, createdAt: string, amount = 100) => db.query(
-  `INSERT INTO ${T(store, 'orders_statuses')} VALUES (:id,:id,:status,:store,:createdAt,:createdAt,:amount,:amount,0,:cart)`,
-  { replacements: { id, status, store, createdAt, amount, cart: `cart-${id}` } })
-  .then(() => db.query(`INSERT INTO ${T(store, 'shopping_carts')} VALUES (1,:cart)`, { replacements: { cart: `cart-${id}` } }))
+const sale = (db: Sequelize, store: string, id: string, status: string, createdAt: string, amount = 100) =>
+  insertSales(db, getTenantName(store), [{ id, status, createdAt, netTotal: amount }])
 
 describe('Rewards default program on SQLite', () => {
   let db: Sequelize
@@ -241,8 +239,7 @@ describe('Rewards default program on SQLite', () => {
 
   it('ignores records without merchandise and without value', async () => {
     await bootstrapMigration(db.getQueryInterface(), getTenantName(A))
-    await db.query(`INSERT INTO ${T(A, 'orders_statuses')} VALUES ('empty','empty','concluded',:store,'2026-12-05 11:00:00.000 +00:00','2026-12-05 11:00:00.000 +00:00',0,0,0,'cart-empty')`, { replacements: { store: A } })
-    await db.query(`INSERT INTO ${T(A, 'shopping_carts')} VALUES (0,'cart-empty')`)
+    await insertSales(db, getTenantName(A), [{ id: 'empty', status: 'concluded', createdAt: '2026-12-05 11:00:00.000 +00:00', netTotal: 0, units: 0 }])
     await evaluate()
     expect((await view()).achievements.find(a => a.code === 'first_sale')?.state).not.toBe('EARNED')
   })

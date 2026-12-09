@@ -111,7 +111,7 @@ export const QUERY_POLICIES: Record<string, OperationPolicy> = {
 
   // dashboard_commercial
   ...fill([
-    'getDashboardSummary', 'getDashboardSalesTrend', 'getDashboardSalesByCategory',
+    'getProductSalesByMonth', 'getDashboardSummary', 'getDashboardSalesTrend', 'getDashboardSalesByCategory',
     'getDashboardTopProducts', 'getDashboardRecentOrders'
   ], can(['dashboard', 'read'])),
 
@@ -136,6 +136,7 @@ export const QUERY_POLICIES: Record<string, OperationPolicy> = {
   ...fill(['getAllModules', 'modules', 'module', 'subModules', 'subModule'], MEMBER),
 
   // order_workflow
+  getOrderNotes: can(ORDERS_READ),
   getOrderWorkflow: can(ORDERS_READ, ['settings', 'read']),
 
   // payment_method / payments
@@ -144,7 +145,7 @@ export const QUERY_POLICIES: Record<string, OperationPolicy> = {
 
   // product_optional_extra
   ...fill([
-    'ExtProductFoodsOne', 'ExtProductFoodsAll', 'ExtProductFoodsInStock', 'ExtProductFoodsLogis',
+    'ExtProductFoodsOne', 'ExtProductFoodsAll', 'ExtProductFoodsDeleted', 'ExtProductFoodsOptionalDeleted', 'ExtProductFoodsInStock', 'ExtProductFoodsLogis',
     'ExtProductFoodsOptionalAll', 'ExtProductFoodsOptionalOne', 'ExtProductFoodsSubOptionalAll',
     'ExtProductFoodsSubOptionalOne'
   ], PRODUCT_CATALOG),
@@ -170,7 +171,7 @@ export const QUERY_POLICIES: Record<string, OperationPolicy> = {
   // sales_cancellations / reconciliation / refunds
   ...fill(['getSaleCancellation', 'getSaleCancellationLedger', 'getSaleCancellationFollowUps'], can(['refunds', 'read'], ORDERS_READ)),
   getSalesReconciliation: can(ORDERS_READ),
-  ...fill(['getSaleRefundPreview', 'getSaleRefunds', 'getSaleRefundKardexAudit', 'quoteSaleRefundCash', 'getRefundCashOptions', 'getSaleRefundByKey'], can(['refunds', 'read'])),
+  ...fill(['getSaleRefundPreview', 'getSaleRefunds', 'getSaleRefundKardexAudit', 'quoteSaleRefundCash', 'quoteSaleRefund', 'getRefundCashOptions', 'getSaleRefundByKey'], can(['refunds', 'read'])),
   ...fill(['getSaleRefundAccounting', 'getRefundSettlementLedger'], can(['refunds', 'read'], ['finance', 'read'])),
 
   // schedule_store (open/closed state is shown everywhere)
@@ -180,7 +181,7 @@ export const QUERY_POLICIES: Record<string, OperationPolicy> = {
   getAllShoppingCart: can(SELLING, ORDERS_READ),
 
   // status_order
-  ...fill(['getOneSalesStore', 'getAllSalesStore', 'getOrderBoardColumns', 'getOrderBoardHistory'], can(ORDERS_READ)),
+  ...fill(['getOneSalesStore', 'getAllSalesStore', 'getSalesStoreBoard', 'getOrderBoardColumns', 'getOrderBoardHistory'], can(ORDERS_READ)),
 
   // status_order_types
   ...fill(['getAllOrderStatusTypes', 'getOrderStatusTypeById'], can(ORDERS_READ, ['settings', 'read'])),
@@ -209,7 +210,9 @@ export const QUERY_POLICIES: Record<string, OperationPolicy> = {
   ...fill(['inventoryCommitments'], can(['inventory', 'read'], ['tables', 'read'])),
   // "N en pedidos" in the POS: sellers too; per-origin access is decided by the use case.
   ...fill(['inventoryCommitmentLocator'], can(SELLING, ['inventory', 'read'], ['tables', 'read'])),
-  ...fill(['productStockMovements'], can(['inventory', 'read'], ['products', 'read'])),
+  // Vista previa del diálogo de desactivar producto (solo lectura).
+  productDisableImpact: can(['products', 'update'], ['products', 'delete']),
+  ...fill(['productStockMovements', 'productStockMovementsByMonth'], can(['inventory', 'read'], ['products', 'read'])),
   // R7.01: conciliación kardex vs stock.
   ...fill(['stockReconciliation'], can(['inventory', 'read'])),
   // Socket policy of the legacy `newStoreOrder` subscription (it had no authorization).
@@ -325,6 +328,7 @@ export const MUTATION_POLICIES: Record<string, OperationPolicy> = {
   ...fill(['registerModule', 'editModule', 'deleteOneModule', 'createModule', 'deleteModule', 'createSubModule', 'deleteSubModule'], DENY),
 
   // order_workflow
+  addOrderNote: can(SELLING, ['orders', 'update']),
   saveOrderWorkflow: can(['settings', 'update']),
 
   // payment_method / payments
@@ -410,6 +414,8 @@ export const MUTATION_POLICIES: Record<string, OperationPolicy> = {
   ...fill(['updateStoreTable', 'storeTablesCreate', 'saveFloorLayout'], can(['settings', 'update'])),
   // Physical count / waste. Going below committed units additionally needs inventory.approve (checked in the use case).
   adjustInventoryStock: can(['inventory', 'update']),
+  // Disable a product with its inventory: products update/delete (WRITE_OFF also needs inventory.update, checked in the resolver).
+  disableProductWithInventory: can(['products', 'update'], ['products', 'delete']),
   // Anomaly release: inventory.update here; ALL scope on tables AND orders is checked in the use case.
   releaseAnomalousCommitments: can(['inventory', 'update']),
   openTableSession: can(['tables', 'create']),

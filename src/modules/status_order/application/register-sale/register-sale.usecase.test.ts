@@ -531,7 +531,11 @@ describe('RegisterSaleUseCase — impuestos (TAX-2.3)', () => {
 
   describe('H5: domicilio propio gravado', () => {
     const inc = { code: 'INC_8', kind: 'PERCENT', rate: 8, included: true, deductible: false }
-    const run = async (opts: { deliveryTaxable?: boolean, own?: boolean, echoDelivery?: boolean } = {}) => {
+    const run = async (opts: { deliveryTaxable?: boolean, own?: boolean, echoDelivery?: boolean, lineTax?: typeof inc, defaultTax?: typeof inc, freeLineTax?: typeof inc, onlyFree?: boolean } = {}) => {
+      // C5: la primera resolución es la de la línea vendida; la siguiente, el default para el domicilio.
+      const lineTax = opts.lineTax ?? inc
+      const defaultTax = opts.defaultTax ?? inc
+      let resolutions = 0
       const pricingModule = require('../sale-pricing') as typeof import('../sale-pricing')
       const real = pricingModule.calculateSalePricing
       const spy = jest.spyOn(pricingModule, 'calculateSalePricing').mockImplementation((rows, request) => {
@@ -542,12 +546,14 @@ describe('RegisterSaleUseCase — impuestos (TAX-2.3)', () => {
         return { ...out, totals: { ...out.totals, settlement } } as never
       })
       try {
-        const t = { ...taxes(() => inc), loadProfile: jest.fn(async () => ({ ...(profile as object), defaultTaxCode: 'INC_8', pricesIncludeTax: false, deliveryTaxable: opts.deliveryTaxable ?? true }) as never) }
+        // H7: con cortesía, la segunda resolución es la de la línea gratis.
+        const sequence = opts.freeLineTax ? [lineTax, opts.freeLineTax] : [lineTax]
+        const t = { ...taxes(() => sequence[resolutions++] ?? defaultTax), loadProfile: jest.fn(async () => ({ ...(profile as object), defaultTaxCode: 'INC_8', pricesIncludeTax: false, deliveryTaxable: opts.deliveryTaxable ?? true }) as never) }
         const created: Record<string, unknown>[] = []
         const base = harness({ taxes: t })
         const { useCase } = harness({
           taxes: t,
-          catalog: { ...base.deps.catalog, readSoldRows: async (...args) => (await base.deps.catalog.readSoldRows(...args)).map(row => ({ ...row, tax: inc })) as never },
+          catalog: { ...base.deps.catalog, readSoldRows: async (...args) => (await base.deps.catalog.readSoldRows(...args)).map((row, index) => ({ ...row, tax: index === 1 && opts.freeLineTax ? opts.freeLineTax : lineTax })) as never },
           orders: {
             findByReference: async () => null as never,
             create: async sale => {
@@ -558,7 +564,11 @@ describe('RegisterSaleUseCase — impuestos (TAX-2.3)', () => {
           }
         })
         ;(useCase as unknown as { deps: { cart: unknown } }).deps.cart = base.deps.cart
-        const result = await useCase.execute(command([line('prod-a', 1)], 10000), actor)
+        const result = opts.onlyFree
+          ? await useCase.execute(command([line('prod-a', 1, { free: true })], 0), approver)
+          : opts.freeLineTax
+          ? await useCase.execute(command([line('prod-a', 1), line('prod-b', 1, { free: true })], 10000), approver)
+          : await useCase.execute(command([line('prod-a', 1)], 10000), actor)
         return { result, header: created[0], rows: (t.recordSaleTaxLines.mock.calls[0] as unknown as [{ rows: unknown[] }] | undefined)?.[0]?.rows }
       } finally {
         spy.mockRestore()
@@ -579,6 +589,51 @@ describe('RegisterSaleUseCase — impuestos (TAX-2.3)', () => {
         expect(header).not.toHaveProperty('taxDeliveryTotal')
         expect(rows).toEqual([expect.objectContaining({ code: 'INC_8', tax: 740.74 })])
       }
+    })
+
+    describe('C5: en comercio el domicilio sigue la tarifa del pedido', () => {
+      const iva19 = { code: 'IVA_19', kind: 'PERCENT', rate: 19, included: true, deductible: true }
+      const iva5 = { code: 'IVA_5', kind: 'PERCENT', rate: 5, included: true, deductible: true }
+      const excluded = { code: 'IVA_EXCLUIDO', kind: 'PERCENT', rate: 0, included: true, deductible: false }
+
+      it('pedido al 5 % con default 19 %: domicilio 5.000 al 5 % → 238,10 con código IVA_5', async () => {
+        const { result, header, rows } = await run({ lineTax: iva5, defaultTax: iva19 })
+        expect(result.success).toBe(true)
+        expect(header).toMatchObject({ taxDeliveryTotal: '238.10', taxDeliveryCode: 'IVA_5' })
+        expect(rows).toEqual([expect.objectContaining({ code: 'IVA_5', rate: 5, lines: 1 })])
+      })
+
+      it('pedido solo de excluidos con default 19 %: el domicilio no causa impuesto', async () => {
+        const { result, header, rows } = await run({ lineTax: excluded, defaultTax: iva19 })
+        expect(result.success).toBe(true)
+        expect(header).not.toHaveProperty('taxDeliveryTotal')
+        expect(rows).toEqual([expect.objectContaining({ code: 'IVA_EXCLUIDO', tax: 0 })])
+      })
+
+      it('H7: excluidos pagados más una cortesía al 19 %: la cortesía no define la tarifa, el domicilio no causa impuesto', async () => {
+        const { result, header } = await run({ lineTax: excluded, freeLineTax: iva19, defaultTax: iva19 })
+        expect(result.success).toBe(true)
+        expect(header).not.toHaveProperty('taxDeliveryTotal')
+        expect(header).not.toHaveProperty('taxDeliveryCode')
+      })
+
+      it('H7: 5 % pagado más una cortesía al 19 %: el domicilio sigue lo cobrado (238,10 con IVA_5), no el default por mezcla', async () => {
+        const { result, header } = await run({ lineTax: iva5, freeLineTax: iva19, defaultTax: iva19 })
+        expect(result.success).toBe(true)
+        expect(header).toMatchObject({ taxDeliveryTotal: '238.10', taxDeliveryCode: 'IVA_5' })
+      })
+
+      it('R3: solo cortesía al 19 % con domicilio 5.000 y default 19 %: no hay pedido cobrado que seguir → default (798,32 con IVA_19)', async () => {
+        const { result, header } = await run({ lineTax: iva19, defaultTax: iva19, onlyFree: true })
+        expect(result.success).toBe(true)
+        expect(header).toMatchObject({ taxDeliveryTotal: '798.32', taxDeliveryCode: 'IVA_19' })
+      })
+
+      it('pedido al 19 % con default 19 %: igual que antes (798,32)', async () => {
+        const { result, header } = await run({ lineTax: iva19, defaultTax: iva19 })
+        expect(result.success).toBe(true)
+        expect(header).toMatchObject({ taxDeliveryTotal: '798.32', taxDeliveryCode: 'IVA_19' })
+      })
     })
 
     it('guard: la cabecera persistida sin taxDeliveryTotal se rechaza', async () => {

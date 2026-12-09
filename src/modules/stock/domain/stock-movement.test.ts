@@ -16,3 +16,23 @@ describe('describeStockMovement', () => {
     expect(describeStockMovement(row('RESTOCK', 1, '{no-json'))).toMatchObject({ kind: 'ENTRY' })
   })
 })
+
+import { aggregateMovementsByMonth } from './stock-movement'
+
+describe('aggregateMovementsByMonth', () => {
+  const m = (kind: 'ENTRY' | 'SALE' | 'REFUND' | 'ADJUST', delta: number, createdAt: string) => ({ id: createdAt + kind, kind, label: kind, delta, reason: null, createdAt })
+
+  it('agrupa por mes de la zona del negocio y conserva el signo en ajustes y neto', () => {
+    const months = aggregateMovementsByMonth([
+      m('ENTRY', 20, '2026-12-07 21:50:00.000 +00:00'),
+      m('SALE', -3, '2026-12-07T21:55:00.000Z'),
+      m('REFUND', 3, '2026-12-07T22:28:00.000Z'),
+      m('ADJUST', -13, '2026-12-07T21:44:00.000Z'),
+      m('ENTRY', 5, '2027-01-01T02:00:00.000Z'), // 31 dic 2026 en Bogotá
+      m('ENTRY', 9, '2025-12-31T12:00:00.000Z') // otro año
+    ], 2026, 'America/Bogota')
+    expect(months).toHaveLength(12)
+    expect(months[11]).toEqual({ month: 12, entries: 25, sales: 3, refunds: 3, adjustments: -13, net: 12 })
+    expect(months[0].net).toBe(0)
+  })
+})

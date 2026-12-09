@@ -48,6 +48,8 @@ const PRODUCTS: Record<Key, { price: number; taxCode: string }> = {
 }
 
 describe('Casos del brief §24 (8, 16, 17) — integración SQLite', () => {
+  // ADR-P10: sales are read through the light-history projections (same column names as before).
+  const v = () => (require('../infrastructure/persistence/sale-history.views') as typeof import('../infrastructure/persistence/sale-history.views')).saleViewsForTenant(t())
   let sessionId: string
   let cashMethodId: string
   let cardMethodId: string
@@ -81,7 +83,7 @@ describe('Casos del brief §24 (8, 16, 17) — integración SQLite', () => {
   })
 
   const t = () => sandbox.db.tenant
-  const header = async (ref: string) => (await sandbox.db.models.StatusOrder.schema(t()).findOne({ where: { pCodeRef: ref }, raw: true })) as Record<string, unknown>
+  const header = async (ref: string) => ((await sandbox.db.connect().query(`SELECT * FROM ${(await v()).orders} o WHERE "pCodeRef" = :ref`, { type: 'SELECT' as never, replacements: { ref } }) as unknown[])[0] ?? null) as Record<string, unknown>
   // Montos con fracción de 50 (47.880, 24.990…) no son representables en efectivo: se cobran con tarjeta.
   const sell = (ref: string, lines: Array<{ key: Key; quantity?: number }>, total: number, extra: Record<string, unknown> = {}, card = false) =>
     lazy().orders.Mutation.registerSalesStore(null, {
@@ -211,10 +213,10 @@ describe('Casos del brief §24 (8, 16, 17) — integración SQLite', () => {
   const card69 = (ref: string, extra: Record<string, unknown> = { authorizationReference: `AUT-${ref}` }) =>
     ({ methodId: cardMethodId, amountApplied: '69000.00', idempotencyKey: `pay-${ref}-2`, confirmed: true, ...extra })
   const taxLines = async (saleId: string) => (await sandbox.db.connect().query(
-    `SELECT "taxCode","taxKind","rate","base","tax" FROM "${t()}.sale_tax_lines" WHERE "saleId"=:saleId ORDER BY "taxCode","taxKind","rate"`,
+    `SELECT "taxCode","taxKind","rate","base","tax" FROM ${(await v()).taxLines} WHERE "saleId"=:saleId ORDER BY "taxCode","taxKind","rate"`,
     { replacements: { saleId }, type: 'SELECT' as never }) as Array<Record<string, unknown>>).map(r => [r.taxCode, r.taxKind, Number(r.rate), Number(r.base), Number(r.tax)])
 
-  it('caso 11: pago mixto 119.000 = efectivo 50.000 + tarjeta 69.000 → IVA 19.000 una sola vez; 1105 50.000, 1345 69.000; asiento cuadrado', async () => {
+  it('caso 11: pago mixto 119.000 = efectivo 50.000 + tarjeta 69.000 → IVA 19.000 una sola vez; 1105 50.000, 138095 69.000; asiento cuadrado', async () => {
     expect(await splitSale('C11', [cash50('C11'), card69('C11')])).toMatchObject({ success: true })
     const saleId = String((await header('C11')).stPId)
     const paid = await sandbox.db.connect().query(
@@ -223,7 +225,7 @@ describe('Casos del brief §24 (8, 16, 17) — integración SQLite', () => {
     expect(paid.map(p => [p.paymentKind, String(p.amountAppliedMinor), String(p.settlementAmountMinor), p.externalReference]))
       .toEqual([['CARD', '6900000', '6900000', 'AUT-C11'], ['CASH', '5000000', '5000000', null]])
     const entry = await book(saleId, { sourceType: 'SALE_PAYMENT' })
-    expect(entry).toEqual({ 1105: 5000000n, 1345: 6900000n, 4135: -10000000n, 2408: -1900000n })
+    expect(entry).toEqual({ 1105: 5000000n, 138095: 6900000n, 4135: -10000000n, 2408: -1900000n })
     expect(Object.values(entry).reduce((a, b) => a + b, 0n)).toBe(0n)
     const entries = await sandbox.db.connect().query(
       `SELECT COUNT(DISTINCT e."id") AS "n" FROM "${t()}.journal_entries" e JOIN "${t()}.journal_entry_lines" l ON l."entryId"=e."id" WHERE l."saleId"=:saleId`,
@@ -298,11 +300,12 @@ describe('Casos del brief §24 (8, 16, 17) — integración SQLite', () => {
     expect(await sell('H7-B', [{ key: 'IVA19', quantity: 2 }], 23800, {}, true)).toMatchObject({ success: true })
     const db = sandbox.db.connect()
     // Cabecera inconsistente a propósito: el reporte debe seguir al cobro confirmado.
-    await db.query(`UPDATE "${t()}.orders_statuses" SET "payId"=:cash WHERE "pCodeRef"='H7-B'`, { replacements: { cash: cashMethodId } })
+    const header = await (require('./support/seed-sale') as typeof import('./support/seed-sale')).salePartitionOf(t(), 'H7-B')
+    await db.query(`UPDATE "${header}" SET "payId"=:cash WHERE "pCodeRef"='H7-B'`, { replacements: { cash: cashMethodId } })
     const name = async (payId: string) => String((await db.query(`SELECT "name" FROM "${t()}.payment_methods" WHERE "payId"=:payId`,
       { replacements: { payId }, type: 'SELECT' as never }) as Array<{ name: string }>)[0].name)
     // La función compara createdAt como texto: en SQLite el rango usa el formato almacenado.
-    const { financialPeriodActivity } = require('../../sales_cancellations/application/reports/financial-period')
+    const { financialPeriodActivity } = require('../../sales_cancellations/infrastructure/reports/financial-period')
     const report = await financialPeriodActivity({ db, tenant: t(), storeId: STORE, startAt: '2026-12-05 05:00:00.000 +00:00', endAt: '2026-12-06 05:00:00.000 +00:00', timezone: 'America/Bogota' })
     const expected = [
       { paymentMethod: await name(cashMethodId), sales: 1, originalMinor: '1190000', refundedMinor: '0', netMinor: '1190000' },

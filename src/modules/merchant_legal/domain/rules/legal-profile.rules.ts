@@ -86,6 +86,14 @@ export const validateStoreLegalInput = (input: StoreLegalInput | null | undefine
     // ONB-14: la no responsabilidad de IVA es solo para personas naturales (art. 437 par. 3 ET).
     errors.push(LEGAL_ENTITY_VAT_ERROR)
   }
+  // Alta con responsabilidades declaradas: mismas reglas que el cambio posterior del perfil (C1/C2).
+  for (const [field, label] of [['vatResponsible', 'La responsabilidad de IVA'], ['incResponsible', 'La responsabilidad de impuesto al consumo']] as const) {
+    if (input[field] != null && typeof input[field] !== 'boolean') errors.push(`${label} no es válida`)
+  }
+  if (vatResponsibilityMismatch(input.taxRegime, input.vatResponsible)) errors.push(VAT_REGIME_MISMATCH_ERROR)
+  for (const message of fiscalResponsibilityErrors(input.personType, input)) {
+    if (!errors.includes(message)) errors.push(message)
+  }
 
   const primary = String(input.primaryActivity ?? '').trim()
   const secondary = (input.secondaryActivities ?? []).map(c => String(c).trim()).filter(Boolean)

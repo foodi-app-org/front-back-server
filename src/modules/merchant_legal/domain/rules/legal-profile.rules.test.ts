@@ -6,6 +6,30 @@ import {
   VAT_REGIME_MISMATCH_ERROR, vatResponsibilityMismatch
 } from './legal-profile.rules'
 
+describe('alta de comercio con responsabilidades declaradas', () => {
+  it('acepta SIMPLE no responsable de IVA y persona natural no responsable de INC', () => {
+    expect(validateStoreLegalInput(base({ taxRegime: 'REGIMEN_SIMPLE', vatResponsible: false, incResponsible: false }))).toEqual([])
+    expect(validateStoreLegalInput(base({ taxRegime: 'REGIMEN_SIMPLE' }))).toEqual([])
+  })
+
+  it('rechaza la combinación incoherente con el régimen', () => {
+    expect(validateStoreLegalInput(base({ taxRegime: 'RESPONSABLE_IVA', vatResponsible: false }))).toContain(VAT_REGIME_MISMATCH_ERROR)
+    expect(validateStoreLegalInput(base({ taxRegime: 'NO_RESPONSABLE_IVA', vatResponsible: true }))).toContain(VAT_REGIME_MISMATCH_ERROR)
+  })
+
+  it('persona jurídica: no puede declararse no responsable de INC; sí no responsable de IVA dentro del SIMPLE', () => {
+    const juridica = { personType: 'JURIDICA', documentType: 'NIT', documentNumber: '900123456', legalRepresentative: 'Ana Ruiz', legalRepresentativeDocument: '1020304050' } as const
+    expect(validateStoreLegalInput(base({ ...juridica, taxRegime: 'RESPONSABLE_IVA', incResponsible: false }))).toEqual([LEGAL_ENTITY_INC_ERROR])
+    expect(validateStoreLegalInput(base({ ...juridica, taxRegime: 'REGIMEN_SIMPLE', vatResponsible: false, incResponsible: true }))).toEqual([])
+    // El mensaje de IVA no se duplica aunque dos reglas lo detecten.
+    expect(validateStoreLegalInput(base({ ...juridica, taxRegime: 'NO_RESPONSABLE_IVA' })).filter(e => e === LEGAL_ENTITY_VAT_ERROR)).toHaveLength(1)
+  })
+
+  it('rechaza valores que no son booleanos', () => {
+    expect(validateStoreLegalInput(base({ vatResponsible: 'si' as never }))).toContain('La responsabilidad de IVA no es válida')
+  })
+})
+
 describe('C1: coherencia entre régimen y responsabilidad de IVA', () => {
   const now = new Date('2026-12-05T15:00:00Z')
   const input = (over: Record<string, unknown>) => ({ taxRegime: 'REGIMEN_SIMPLE', isFranchise: false, reason: 'Cambio', ...over }) as never

@@ -1,3 +1,4 @@
+import { saleViewsForTenant } from '../../status_order/infrastructure/persistence/sale-history.views'
 import type { Sequelize } from 'sequelize'
 
 import { assertSafeSchema } from '@shared/infrastructure/db/sequelize/migrations/unique-index'
@@ -59,14 +60,14 @@ export async function diagnoseRefundSale (db: Sequelize, input: { schema: string
   const table = (name: string): string => postgres ? `"${schema}"."${name}"` : `"${schema}.${name}"`
   return await withReadOnly(db, async select => {
     const [sale] = await select<{ shoppingCartRefCode: string, totalProductsPrice: unknown }>(
-      `SELECT "shoppingCartRefCode","totalProductsPrice" FROM ${table('orders_statuses')} WHERE "idStore"=:idStore AND "pCodeRef"=:reference LIMIT 1`, { idStore, reference })
+      `SELECT "shoppingCartRefCode","totalProductsPrice" FROM ${(await saleViewsForTenant(schema)).orders} WHERE "idStore"=:idStore AND "pCodeRef"=:reference LIMIT 1`, { idStore, reference })
     if (!sale) return { reference, headerGrossMinor: '0', linesGrossRefundMinor: '0', differenceMinor: '0', status: 'NOT_FOUND', causes: ['La venta no existe para este comercio.'], lines: [] }
     const carts = await select<{ shoppingCartId: string, pId: string, priceProduct: unknown, cantProducts: unknown, free: unknown, pCodeRef: string | null, idStore: string | null, optionalProductId: string | null }>(
       `SELECT c."shoppingCartId", c."pId", c."priceProduct", c."cantProducts", c."free", p."pCodeRef", p."idStore", p."optionalProductId"
-       FROM ${table('shopping_carts')} c LEFT JOIN ${table('product_models_sold')} p ON p."pId"=c."pId"
+       FROM ${(await saleViewsForTenant(schema)).carts} c LEFT JOIN ${(await saleViewsForTenant(schema)).sold} p ON p."pId"=c."pId"
        WHERE c."shoppingCartRefCode"=:cartRef ORDER BY c."shoppingCartId"`, { cartRef: sale.shoppingCartRefCode })
     const extras = await select<{ pId: string, extraPrice: unknown, quantity: unknown, pCodeRef: string | null, idStore: string | null }>(
-      `SELECT "pId","extraPrice","quantity","pCodeRef","idStore" FROM ${table('products_extras_sold')} WHERE "pId" IN (:ids)`,
+      `SELECT "pId","extraPrice","quantity","pCodeRef","idStore" FROM ${(await saleViewsForTenant(schema)).extrasSold} WHERE "pId" IN (:ids)`,
       { ids: carts.length ? carts.map(c => c.pId) : [''] })
     const catalogIds = [...new Set(carts.map(c => c.optionalProductId).filter((v): v is string => !!v))]
     const catalog = catalogIds.length

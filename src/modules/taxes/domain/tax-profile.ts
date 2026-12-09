@@ -33,12 +33,23 @@ export interface TaxProfile {
    */
   incResponsible?: boolean
   /**
+   * Valor DECLARADO en el perfil legal (null = sin declarar). `incResponsible` es el efectivo, ya derivado;
+   * la simulación de cambios (`profileAfterChange`) reutiliza este para derivar igual que el cobro.
+   */
+  incResponsibleDeclared?: boolean | null
+  /**
    * C1: responsable de IVA efectivo. Declarado en el perfil legal o, sin declarar, derivado del régimen
    * (solo NO_RESPONSABLE_IVA → false). Un contribuyente del SIMPLE que solo desarrolla actividades del
    * numeral 1 del art. 908 ET no es responsable (art. 437 par. 4): lo declara con false.
    * Ausente = derivado del régimen (compatibilidad con perfiles armados sin él).
    */
   vatResponsible?: boolean
+  /**
+   * C3: productor de bienes exentos (art. 477 ET). Solo el productor es responsable con derecho a devolución;
+   * el comercializador no lo es por esas ventas (art. 439). false = minorista: un producto `IVA_EXENTO` se vende
+   * como `IVA_EXCLUIDO`. null/ausente = sin declarar: se conserva el comportamiento previo (se permite exento).
+   */
+  exemptProducer?: boolean | null
   /** Categoría que hereda el producto sin `taxCode`; null = sin impuesto. */
   defaultTaxCode: TaxCode | null
   pricesIncludeTax: boolean | null
@@ -105,7 +116,8 @@ export const buildTaxProfile = (
   primaryActivity: PrimaryEconomicActivity | null = null,
   isFranchise: unknown = false,
   incResponsible: unknown = null,
-  vatResponsible: unknown = null
+  vatResponsible: unknown = null,
+  exemptProducer: unknown = null
 ): TaxProfile => {
   const { activity, source } = effectiveTaxActivity(settings.taxActivity, primaryActivity?.code)
   const safeRegime = isRegime(regime) ? regime : null
@@ -122,7 +134,9 @@ export const buildTaxProfile = (
     regime: safeRegime,
     isFranchise: franchise,
     incResponsible: incResp,
+    incResponsibleDeclared: asBool(incResponsible),
     vatResponsible: vatResp,
+    exemptProducer: asBool(exemptProducer),
     defaultTaxCode: isTaxCode(settings.taxDefaultCode) ? settings.taxDefaultCode : defaultTaxCodeFor(activity, safeRegime, franchise, incResp, vatResp),
     pricesIncludeTax: asBool(settings.pricesIncludeTax),
     deliveryTaxable: asBool(settings.deliveryTaxable) ?? true

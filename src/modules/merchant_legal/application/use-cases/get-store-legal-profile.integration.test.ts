@@ -37,7 +37,7 @@ describe('storeLegalProfile: vista del perfil fiscal', () => {
     expect(await get.execute('store-view-inexistente')).toBeNull()
     expect(await get.execute('store-view-empty')).toMatchObject({
       personType: 'NATURAL', businessName: 'Negocio store-view-empty',
-      current: { taxRegime: 'RESPONSABLE_IVA', isFranchise: false, tradeName: null, incResponsible: null, vatResponsible: null },
+      current: { taxRegime: 'RESPONSABLE_IVA', isFranchise: false, tradeName: null, incResponsible: null, vatResponsible: null, exemptProducer: null },
       versions: []
     })
   })
@@ -72,6 +72,15 @@ describe('storeLegalProfile: vista del perfil fiscal', () => {
     const view = await get.execute(STORE)
     expect(view.current.taxRegime).toBe('RESPONSABLE_IVA')
     expect(view.versions.map((v: { status: string }) => v.status)).toEqual(['REPLACED'])
+  })
+
+  it('C3: declarar no productor de bienes exentos queda en el perfil vigente y en la resolución', async () => {
+    const STORE = 'store-view-exempt'
+    const { get, update } = await setup(STORE, new Date())
+    await update.execute(STORE, 'owner-view', { taxRegime: 'RESPONSABLE_IVA', isFranchise: false, exemptProducer: false, reason: 'Minorista' })
+    expect((await get.execute(STORE)).current.exemptProducer).toBe(false)
+    const { loadTaxProfile } = require('../../../taxes/infrastructure/load-tax-profile')
+    expect((await loadTaxProfile(STORE)).exemptProducer).toBe(false)
   })
 
   it('no mezcla versiones de otra tienda', async () => {

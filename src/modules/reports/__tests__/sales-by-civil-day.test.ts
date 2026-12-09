@@ -1,4 +1,4 @@
-import { groupSalesByCivilDay } from '../application/data/report-data.helpers'
+import { groupSalesByCivilDay } from '../infrastructure/data/report-data.helpers'
 
 describe('groupSalesByCivilDay (R3.01, RPT-5/RPT-6)', () => {
   it('a 23:30 Bogotá sale on 31-dec stays on 2026-12-31, not on 2027-01-01 (UTC)', () => {

@@ -30,7 +30,10 @@ const PAYMENT_LINKED = ['SALE_CASH', 'REFUND_CASH']
 const ORDER_STATE_REJECTED = 5
 
 export async function reconcile (q: Query, tenant: string, store: string): Promise<ReconcileReport> {
-  const T = (name: string) => `"${tenant}.${name}"`
+  // ADR-P10: sales are read through the light-history projections, under the former names.
+  const views = await (require('../../../status_order/infrastructure/persistence/sale-history.views') as typeof import('../../../status_order/infrastructure/persistence/sale-history.views')).saleViewsForTenant(tenant)
+  const projected: Record<string, string> = { orders_statuses: views.orders, sale_tax_lines: views.taxLines, shopping_carts: views.carts, product_models_sold: views.sold }
+  const T = (name: string) => projected[name] ?? `"${tenant}.${name}"`
   const ids = async (sql: string): Promise<string[]> => (await q(sql, { store })).map(row => String(row.id)).sort()
   const collectionAccounts = `(SELECT m."accountId" FROM ${T('accounting_mappings')} m WHERE m."idStore"=:store AND m."concept" LIKE 'COLLECTION_%')`
 

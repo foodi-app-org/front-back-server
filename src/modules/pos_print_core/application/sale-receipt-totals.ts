@@ -2,7 +2,7 @@
  * TAX-2.6: totales del ticket/WhatsApp con el mismo cálculo verificado que getOneSalesStore
  * (withPersistedLineTax → computePersistedSaleTotals → mapSaleFinancials). Sin modo legacy.
  */
-import { computePersistedSaleTotals } from 'exact-cart-totals'
+import { computePersistedSaleTotals, type DeliveryFinancialTerms } from 'exact-cart-totals'
 import { withPersistedLineTax } from '@modules/taxes/domain/sale-tax-snapshot'
 import { mapSaleFinancials } from '@modules/status_order/interfaces/graphql/mappers/sale-financials.mapper'
 import { buildReceiptTotals, type ReceiptTaxRow, type ReceiptTotals } from '../domain/services/receipt-totals'
@@ -21,6 +21,9 @@ export interface ReceiptSaleHeader {
   taxEngineVersion?: number | null
   taxIncludedTotal?: unknown
   taxAddedTotal?: unknown
+  /** Persisted delivery snapshot; without it the sale settles as legacy and no external delivery is printed. */
+  deliveryTerms?: DeliveryFinancialTerms | null
+  deliverySnapshotIssue?: string
 }
 
 export function computeSaleReceiptTotals (
@@ -32,7 +35,8 @@ export function computeSaleReceiptTotals (
   const base = {
     totalProductsPrice: header.totalProductsPrice, discountType: header.discountType, discountValue: header.discountValue,
     discountAmount: header.discountAmount, netTotal: header.netTotal, discount: header.discount,
-    valueDelivery: header.valueDelivery, tip: header.tip
+    valueDelivery: header.valueDelivery, tip: header.tip,
+    deliveryTerms: header.deliveryTerms ?? null, deliverySnapshotIssue: header.deliverySnapshotIssue
   }
   const financials = computePersistedSaleTotals(
     persistedTax.lines as unknown as Parameters<typeof computePersistedSaleTotals>[0],

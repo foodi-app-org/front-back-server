@@ -65,5 +65,12 @@ describe('D8: zona del comercio en el dashboard', () => {
     expect(bogota.timezone).toBe('America/Bogota')
     expect(bogota.startAt).toBe('2026-12-31T05:00:00.000Z')
   })
-})
 
+  it('granularidad: acepta las admitidas, ignora auto y rechaza valores desconocidos', () => {
+    expect(normalizeDashboardFilter({ granularity: 'month' }).granularity).toBe('month')
+    expect(normalizeDashboardFilter({ granularity: ' Week ' }).granularity).toBe('week')
+    expect(normalizeDashboardFilter({ granularity: 'auto' }).granularity).toBeUndefined()
+    expect(normalizeDashboardFilter({}).granularity).toBeUndefined()
+    expect(() => normalizeDashboardFilter({ granularity: 'minute' })).toThrow(DashboardFilterError)
+  })
+})

@@ -1,4 +1,4 @@
-import { StateProductSubOptionalExtra } from '../../domain/entities/product-sub-optional-extra.entity'
+import { findDuplicateOption, StateProductSubOptionalExtra } from '../../domain/entities/product-sub-optional-extra.entity'
 import { IProductSubOptionalExtraRepo } from '../../domain/repositories/product-optional-extra.repository'
 
 
@@ -39,6 +39,14 @@ export class DeleteExtFoodSubsOptionalUseCase {
             const nextState = input.state === active
                 ? StateProductSubOptionalExtra.INACTIVE
                 : active
+
+            // Restaurar no puede dejar dos opciones iguales activas en el mismo grupo.
+            if (nextState === active) {
+                const siblings = await this.repo.getAllByExtraCode(String(existing.exCodeOptionExtra ?? '')) ?? []
+                if (findDuplicateOption(siblings, String(existing.OptionalSubProName ?? ''), String(existing.opSubExPid))) {
+                    return { success: false, message: `«${existing.OptionalSubProName}» ya está activa en este grupo; no se puede restaurar otra igual.`, data: null }
+                }
+            }
 
             const updated = await this.repo.updateByOpSubExPid(String(existing.opSubExPid), {
                 updatedAt: new Date(),

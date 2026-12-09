@@ -80,6 +80,14 @@ describe('Reglas de devolución y cancelación — integración SQLite', () => {
       const rows = await restocks(refund.id)
       expect(rows).toHaveLength(1)
       expect(Number(rows[0].delta)).toBe(1)
+      // N1: la devolución expone el reparto fiscal de cada línea; esta venta no tiene desglose fiscal → null, nunca 0.
+      const stored = (await lazy().refunds.list('R-1')).find((row: any) => row.id === refund.id)
+      expect(stored.items).toHaveLength(1)
+      expect(stored.items[0]).toMatchObject({ amountMinor: String(PRICE * 100), taxCode: null, taxRate: null, taxBaseMinor: null, taxAmountMinor: null })
+      // 2.4: el reintegro apunta a la devolución y la salida por venta a la referencia de la venta.
+      expect(rows[0]).toMatchObject({ sourceDocType: 'REFUND', sourceDocId: refund.id })
+      const sale = await sandbox.db.models.StockHistory.schema(sandbox.db.tenant).findAll({ where: { type: 'DECREMENT', sourceDocId: 'R-1' }, raw: true })
+      expect(sale.map((row: any) => [row.pId, Number(row.delta), row.sourceDocType])).toEqual([[productId, -3, 'SALE']])
     })
 
     it.each(['DAMAGED', 'NO_STOCK'])('%s devuelve el dinero pero no reintegra stock ni escribe RESTOCK', async (disposition) => {
@@ -160,9 +168,8 @@ describe('Reglas de devolución y cancelación — integración SQLite', () => {
       const types = await sandbox.db.connect().query(
         `SELECT "idStatus","state","name" FROM "${sandbox.db.tenant}.order_status_types" ORDER BY "state"`, { type: 'SELECT' }) as any[]
       const pending = types.find(t => Number(t.state) === 1)
-      await sandbox.db.models.StatusOrder.schema(sandbox.db.tenant).create({
-        idStatus: pending.idStatus, idStore: STORE, pSState: '1', shoppingCartRefCode: 'CART-U-1', pCodeRef: 'U-1', totalProductsPrice: 0, id: cashier.id
-      })
+      await (require('../../status_order/__tests__/support/seed-sale') as typeof import('../../status_order/__tests__/support/seed-sale'))
+        .seedSale(STORE, { idStatus: pending.idStatus, cartRef: 'CART-U-1', pCodeRef: 'U-1', totalProductsPrice: 0, clientId: cashier.id })
       const cash0 = await balance()
       const input = { saleReference: 'U-1', reason: 'Cliente no llegó', idempotencyKey: 'u1' }
       const view = await lazy().cancellations.cancelUnpaidOrder(input)
@@ -171,7 +178,7 @@ describe('Reglas de devolución y cancelación — integración SQLite', () => {
       expect(replay.operationId).toBe(view.operationId)
       await expect(lazy().cancellations.cancelUnpaidOrder({ ...input, reason: 'Otro' }))
         .rejects.toMatchObject({ code: 'CANCELLATION_IDEMPOTENCY_CONFLICT' })
-      const order = await sandbox.db.models.StatusOrder.schema(sandbox.db.tenant).findOne({ where: { pCodeRef: 'U-1' }, raw: true })
+      const [order] = await (require('../../status_order/__tests__/support/seed-sale') as typeof import('../../status_order/__tests__/support/seed-sale')).saleIndexRows(STORE, '"pCodeRef" = :ref', { ref: 'U-1' }) as any[]
       expect(types.find(t => t.idStatus === order.idStatus).name).toBe('RECHAZADA')
       expect(await balance()).toBe(cash0)
     })

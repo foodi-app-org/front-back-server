@@ -25,6 +25,7 @@ export class UpdateStoreLegalProfileUseCase {
       isFranchise: input.isFranchise,
       incResponsible: typeof input.incResponsible === 'boolean' ? input.incResponsible : null,
       vatResponsible: typeof input.vatResponsible === 'boolean' ? input.vatResponsible : null,
+      exemptProducer: typeof input.exemptProducer === 'boolean' ? input.exemptProducer : null,
       tradeName: input.tradeName?.trim() || null
     }, { effectiveFrom, actorId, reason: input.reason.trim() }, now)
   }

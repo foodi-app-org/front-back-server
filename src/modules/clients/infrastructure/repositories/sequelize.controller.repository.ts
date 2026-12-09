@@ -1,3 +1,6 @@
+import { removeTenantPrefix } from '@shared/utils/tenant.utils'
+import { sequelizeSqlPort } from '@shared/infrastructure/persistence/partitioning'
+import { partitionRouter } from '@modules/partitioning/main/partition-catalog'
 import { Op, fn, col, type WhereOptions, type Order } from 'sequelize'
 
 import { models } from '../../../../shared/infrastructure/db/sequelize/orm/models'
@@ -179,7 +182,13 @@ export class SequelizeClientsRepository implements ClientsRepository {
 
   async countSalesReferencing(cliId: string): Promise<number> {
     try {
-      return await models.StatusOrder.schema(this.tenant).count({ where: { id: cliId } })
+      const sql = sequelizeSqlPort(removeTenantPrefix(this.tenant))
+      let total = 0
+      for (const sale of await partitionRouter.forRange(sql, 'sale', null, null)) {
+        const [row] = await sql.query<{ n: number | string }>(`SELECT COUNT(*) AS "n" FROM ${sale} WHERE "clientId" = :cliId`, { cliId })
+        total += Number(row?.n ?? 0)
+      }
+      return total
     } catch (e) {
       throw toError(e)
     }

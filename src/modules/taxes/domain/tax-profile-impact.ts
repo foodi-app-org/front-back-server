@@ -17,7 +17,7 @@ export interface TaxProfileImpact { total: number, changed: number, before: TaxC
 /** Perfil "después": mismas llaves de StoreSettings con el cambio encima (las ausentes no cambian). */
 export const profileAfterChange = (settings: Record<string, unknown>, change: TaxProfileChange, current: TaxProfile): TaxProfile =>
   buildTaxProfile({ ...settings, ...Object.fromEntries(Object.entries(change).filter(([, v]) => v !== undefined)) },
-    current.regime, current.primaryActivity, current.isFranchise, null, current.vatResponsible ?? null)
+    current.regime, current.primaryActivity, current.isFranchise, current.incResponsibleDeclared ?? null, current.vatResponsible ?? null, current.exemptProducer ?? null)
 
 /** Código efectivo de la línea, igual que el cobro: sin código con impuestos activos → NO_GRAVADO. */
 const effectiveCode = (product: ProductTaxInput, category: CategoryTaxInput | null, store: TaxProfile, at: Date): string => {

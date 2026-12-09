@@ -17,6 +17,8 @@ const T1 = '44444444-4444-4444-8444-444444444444'
 const T2 = '55555555-5555-4555-8555-555555555555'
 
 describe('Venta real cobrando una cuenta de mesa — integración SQLite', () => {
+  // ADR-P10: sales are read through the light-history projections (same column names as before).
+  const v = () => (require('../../status_order/infrastructure/persistence/sale-history.views') as typeof import('../../status_order/infrastructure/persistence/sale-history.views')).saleViewsForTenant(sandbox.db.tenant)
   let TableSessionService: typeof import('../application/table-sessions.service').TableSessionService
   let SequelizeTableSessionRepository: typeof import('../infrastructure/repositories/sequelize-table-session.repository').SequelizeTableSessionRepository
   let SequelizeSessionCatalog: typeof import('../infrastructure/catalog/sequelize-session-catalog').SequelizeSessionCatalog
@@ -134,7 +136,7 @@ describe('Venta real cobrando una cuenta de mesa — integración SQLite', () =>
     const { findAttendantIdentity } = await import('../../payments/interfaces/graphql/resolvers/payment-actor.resolver')
     expect(await findAttendantIdentity(STORE, 'owner-attendant', { ...context })).toMatchObject({ role: 'SUPERADMIN', profile: null })
     const [saleRow] = await sql<{ tableId: string; tableNameSnapshot: string; tableSessionId: string }>(
-      `SELECT "tableId","tableNameSnapshot","tableSessionId" FROM ${table('orders_statuses')} WHERE "pCodeRef"=:ref`, { ref: charged.pCodeRef })
+      `SELECT "tableId","tableNameSnapshot","tableSessionId" FROM ${(await v()).orders} WHERE "pCodeRef"=:ref`, { ref: charged.pCodeRef })
     expect(saleRow).toMatchObject({ tableId: T1, tableNameSnapshot: 'Mesa 1', tableSessionId: tab1.sessionId })
     expect(charged.tableEvents).toEqual([expect.objectContaining({ tableId: T1, sessionId: tab1.sessionId, sessionEvents: expect.arrayContaining([expect.objectContaining({ type: 'TABLE_SESSION_CLOSED' })]) })])
 
@@ -162,8 +164,24 @@ describe('Venta real cobrando una cuenta de mesa — integración SQLite', () =>
     await models.Product.schema(sandbox.db.tenant).create({ pId: 'foreign', idStore: 'otro-comercio', pName: 'Importado', pCode: 'F1', pState: 1, sTateLogistic: 1, ProPrice: 1000, stock: 5, manageStock: true } as never)
     const sold = await sell([line('foreign', 1)], 1000)
     expect(sold.result).toMatchObject({ success: true })
-    const rows = await sql<{ idStore: string; pCodeRef: string }>(`SELECT "idStore","pCodeRef" FROM ${table('product_models_sold')} WHERE "pCodeRef"=:ref`, { ref: sold.pCodeRef })
+    const rows = await sql<{ idStore: string; pCodeRef: string }>(`SELECT "idStore","pCodeRef" FROM ${(await v()).sold} WHERE "pCodeRef"=:ref`, { ref: sold.pCodeRef })
     expect(rows).toEqual([{ idStore: STORE, pCodeRef: sold.pCodeRef }])
+  })
+
+  it('2.4: la salida de inventario de producto y complemento apunta a la venta; el kardex anterior queda sin origen', async () => {
+    const { models } = await import('@shared/infrastructure/db/sequelize/orm/models')
+    await models.Product.schema(sandbox.db.tenant).create({ pId: 'kardex', idStore: STORE, pName: 'Kardex', pCode: 'K1', pState: 1, sTateLogistic: 1, ProPrice: 1000, stock: 5, manageStock: true } as never)
+    await models.ProductExtra.schema(sandbox.db.tenant).create({ exPid: 'kardex-extra', pId: 'kardex', idStore: STORE, extraName: 'Queso', extraPrice: 100, exState: 1, stock: 5, manageStock: true } as never)
+    const untouched = await sql<{ n: number }>(`SELECT COUNT(*) AS "n" FROM ${table('stock_history')} WHERE "sourceDocType" IS NOT NULL AND "sourceDocType" <> 'SALE'`)
+    const sold = await sell([line('kardex', 2, [{ exPid: 'kardex-extra', quantity: 1 }])], 2100)
+    expect(sold.result).toMatchObject({ success: true })
+    const rows = await sql<{ pId: string; delta: number; type: string; sourceDocType: string; sourceDocId: string }>(
+      `SELECT "pId","delta","type","sourceDocType","sourceDocId" FROM ${table('stock_history')} WHERE "pId" IN ('kardex','kardex-extra') ORDER BY "pId"`)
+    expect(rows.map(row => ({ ...row, delta: Number(row.delta) }))).toEqual([
+      { pId: 'kardex', delta: -2, type: 'DECREMENT', sourceDocType: 'SALE', sourceDocId: sold.pCodeRef },
+      { pId: 'kardex-extra', delta: -1, type: 'DECREMENT', sourceDocType: 'SALE', sourceDocId: sold.pCodeRef }
+    ])
+    expect(await sql(`SELECT COUNT(*) AS "n" FROM ${table('stock_history')} WHERE "sourceDocType" IS NOT NULL AND "sourceDocType" <> 'SALE'`)).toEqual(untouched)
   })
 
   it('unificar mesas: una sola venta para el grupo, con todas sus mesas en el ticket, y el grupo queda libre', async () => {
@@ -189,7 +207,7 @@ describe('Venta real cobrando una cuenta de mesa — integración SQLite', () =>
     expect(await stock('product_models', 'pId', 'combo')).toBe(0)
     expect(await reserved('combo')).toBe(0)
     const [saleRow] = await sql<{ tableId: string; tableNameSnapshot: string }>(
-      `SELECT "tableId","tableNameSnapshot" FROM ${table('orders_statuses')} WHERE "pCodeRef"=:ref`, { ref: charged.pCodeRef })
+      `SELECT "tableId","tableNameSnapshot" FROM ${(await v()).orders} WHERE "pCodeRef"=:ref`, { ref: charged.pCodeRef })
     expect(saleRow).toEqual({ tableId: T1, tableNameSnapshot: 'Mesa 1 + Mesa 2' })
     const floor = await service().floor()
     expect([T1, T2].map(id => floor.find(entry => entry.table.tableId === id)?.status)).toEqual(['AVAILABLE', 'AVAILABLE'])

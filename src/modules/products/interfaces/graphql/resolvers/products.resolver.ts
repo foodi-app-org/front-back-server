@@ -6,7 +6,7 @@ import { loadLowStockThreshold } from '../../../infrastructure/low-stock-thresho
 import { GraphQLContext } from '../../../../../shared/types/context'
 import { CategoryProductRepositoryServicesTenantFactory } from '../../../../category_products/main/factories/category_products-services.factory'
 import { TagsServicesTenantFactory } from '../../../../tags/main/factories/store-services.factory'
-import { productSchema } from '../../../infrastructure/validators'
+import { describeProductValidationError, productEditSchema, productSchema } from '../../../infrastructure/validators'
 import { ProductServicesTenantFactory } from '../../../main/factories/products-services.factory'
 import { CreateMultipleProducts, CreateStatusTypeOrderInput } from '../inputs'
 import { QueryProductFoodsAllArgs } from 'generated/graphql'
@@ -17,8 +17,54 @@ import { loadTaxProfile } from '@modules/taxes/infrastructure/load-tax-profile'
 import { GraphQLError } from 'graphql'
 import { diffProductTax } from '../../../domain/services/product-tax-audit'
 import { PRODUCT_TAX_FORBIDDEN_MESSAGE } from '../../../application/use-cases/edit-products.usecase'
+import { publishInventoryRemoval, scheduleInventoryFlush } from '@modules/stock/infrastructure/outbox/inventory-outbox.relay'
+import { InventoryLedger } from '@modules/stock/infrastructure/reservations/inventory-ledger'
+import { SequelizeCashRepository } from '@modules/cash_management/infrastructure/repositories/sequelize-cash.repository'
+import { LogDanger } from '@shared/utils/logger.utils'
+import { models } from '@shared/infrastructure/db/sequelize/orm/models'
+import { getTenantName } from '@shared/utils/tenant.utils'
 
 /** R2.08: FORBIDDEN de campo (HTTP 200), igual que authorize.ts. */
+/**
+ * Tiempo real: un producto que deja de estar activo (pState distinto de 1) se quita al
+ * instante del catálogo y de las ventas en curso de las demás sesiones.
+ * @param store - Tienda de la sesión.
+ * @param product - Producto tal como quedó guardado.
+ */
+export const notifyProductDisabled = (store: string, product: { pId?: unknown, pState?: unknown } | null | undefined): void => {
+  const pId = String(product?.pId ?? '').trim()
+  if (!store || !pId || product?.pState === undefined || product?.pState === null) return
+  if (Number(product.pState) === 1) return
+  publishInventoryRemoval(store, [{ unitType: 'PRODUCT', unitId: pId }])
+  // Sus extras activos también salen de la disponibilidad (un extra no se vende sin su producto).
+  void models.ProductExtra.schema(getTenantName(store)).findAll({ where: { pId, exState: 1 }, attributes: ['exPid'], raw: true })
+    .then(rows => publishInventoryRemoval(store, (rows as unknown as Array<{ exPid: string }>).map(row => ({ unitType: 'EXTRA' as const, unitId: String(row.exPid) }))))
+    .catch(() => undefined)
+}
+
+/**
+ * Tiempo real: un producto restaurado (pState 1) vuelve a ofrecerse al instante en los POS que recibieron el aviso
+ * de baja. Encola (outbox) la disponibilidad actual del producto y de sus extras activos y la publica tras el commit.
+ * Mejor esfuerzo: nunca rompe la mutación.
+ * @param store - Tienda de la sesión.
+ * @param pId - Producto restaurado.
+ */
+export const notifyProductRestored = async (store: string, pId: string): Promise<void> => {
+  const id = String(pId ?? '').trim()
+  if (!store || !id) return
+  try {
+    const rows = await models.ProductExtra.schema(getTenantName(store)).findAll({ where: { pId: id, exState: 1 }, attributes: ['exPid'], raw: true })
+    const units = [
+      { unitType: 'PRODUCT' as const, unitId: id },
+      ...(rows as unknown as Array<{ exPid: string }>).map(row => ({ unitType: 'EXTRA' as const, unitId: String(row.exPid) }))
+    ]
+    await new SequelizeCashRepository(store).transaction(tx => new InventoryLedger(tx, store).enqueue(units))
+    scheduleInventoryFlush(store)
+  } catch (error) {
+    LogDanger(`[products] availability notice after restore failed for store ${store}: ${error instanceof Error ? error.message : String(error)}`)
+  }
+}
+
 const forbidProductTax = (): never => {
   throw new GraphQLError(PRODUCT_TAX_FORBIDDEN_MESSAGE, { extensions: { code: 'FORBIDDEN' } })
 }
@@ -337,10 +383,15 @@ export const productResolvers = {
         // 4. Execute use case using the tenant-specific factory.
         const services = ProductServicesTenantFactory(store)
 
-        return await services.updateStatusProduct.execute({
+        const updated = await services.updateStatusProduct.execute({
           pId,
           pState
         })
+        if ((updated as { success?: boolean } | null)?.success === true) {
+          notifyProductDisabled(store, { pId, pState })
+          if (pState === 1) await notifyProductRestored(store, pId)
+        }
+        return updated
       } catch (err) {
         console.error('updateStatusProduct resolver:', err)
 
@@ -379,7 +430,17 @@ export const productResolvers = {
         }
       }
       const services = ProductServicesTenantFactory(context.restaurant ?? '')
-      return await services.create.execute(value, { actorId: context.User?.id ?? null, source: 'CREATE' })
+      // Con un pId existente esta mutación alterna el estado (así se elimina desde la edición).
+      // El estado se lee ANTES: la respuesta no es fiable (en SQLite la actualización no
+      // devuelve la fila nueva) y un producto ya deshabilitado puede no ser legible después.
+      const togglePId = String((args.input as { pId?: unknown } | undefined)?.pId ?? '').trim()
+      const before = togglePId ? await services.repository.findById(togglePId).catch(() => null) : null
+      const wasActive = before !== null && before !== undefined && Number((before as { pState?: unknown }).pState) === 1
+      const created = await services.create.execute(value, { actorId: context.User?.id ?? null, source: 'CREATE' })
+      if (created?.success === true && wasActive) {
+        notifyProductDisabled(context.restaurant ?? '', { pId: togglePId, pState: 0 })
+      }
+      return created
     },
     editProductFoods: async (
       _: GraphQLResolveInfo,
@@ -394,13 +455,31 @@ export const productResolvers = {
             message: 'El identificador del producto (pId) es requerido'
           }
         }
+        // La edición valida los mismos límites que la creación (sin aplicar valores por defecto).
+        // null/undefined = campo sin cambios (el caso de uso los descarta).
+        const provided = Object.fromEntries(Object.entries(rest).filter(([, value]) => value !== null && value !== undefined))
+        const { error: validationError, value: validated } = productEditSchema.validate(provided, { noDefaults: true, convert: true })
+        if (validationError) {
+          return { success: false, message: describeProductValidationError(validationError) }
+        }
+        // Se guarda lo validado (nombre recortado, montos a 2 decimales), no la entrada cruda.
+        // Los null/undefined enviados se conservan tal cual (null fiscal = heredar) y lo que el
+        // schema descarta (idStore, fechas) no llega al caso de uso.
+        const sanitized = validated as Record<string, unknown>
+        const changes = Object.fromEntries(
+          Object.entries(rest)
+            .filter(([key, value]) => value === null || value === undefined || key in sanitized)
+            .map(([key, value]) => [key, value === null || value === undefined ? value : sanitized[key]])
+        )
         await assertCanMoveProductCategory(context.restaurant ?? '', pId, (rest as { carProId?: unknown }).carProId, context)
         const services = ProductServicesTenantFactory(context.restaurant ?? '')
-        const result = await services.edit.execute({ pId, ...rest }, {
+        const result = await services.edit.execute({ pId, ...changes }, {
           actorId: context.User?.id ?? null,
           canEditTax: canManageStoreSettings(context)
         })
         if (result?.code === 'FORBIDDEN') forbidProductTax()
+        // El formulario reenvía pState: si la edición deja el producto no activo, se avisa.
+        if (result?.success === true) notifyProductDisabled(context.restaurant ?? '', { pId, pState: sanitized.pState })
         return {
           success: result?.success ?? false,
           message: result?.message ?? 'No se pudo actualizar el producto'
@@ -470,7 +549,14 @@ export const productResolvers = {
           continue
         }
         try {
+          // Igual que updateProductFoods: con un pId existente y activo la fila alterna el estado (1→0).
+          const togglePId = String((product as { pId?: unknown }).pId ?? '').trim()
+          const before = togglePId ? await services.repository.findById(togglePId).catch(() => null) : null
+          const wasActive = before !== null && before !== undefined && Number((before as { pState?: unknown }).pState) === 1
           const response = await services.create.execute(value, { actorId: context.User?.id ?? null, source: 'BULK' })
+          if (response?.success === true && wasActive) {
+            notifyProductDisabled(context.restaurant ?? '', { pId: togglePId, pState: 0 })
+          }
           results.push({
             success: Boolean(response?.success && response?.data),
             message: response?.message ?? '',

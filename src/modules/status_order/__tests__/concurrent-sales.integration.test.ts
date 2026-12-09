@@ -93,7 +93,7 @@ describe('Ventas concurrentes — integración SQLite', () => {
     expect(rejected).toMatchObject({ success: false, errors: [expect.objectContaining({ path: ['pendingSaleId'], type: 'pendingSale.CLOSED' })] })
     const winner = results[0].success ? 'PEND-1' : 'PEND-2'
     const loser = winner === 'PEND-1' ? 'PEND-2' : 'PEND-1'
-    expect(await sandbox.db.models.StatusOrder.schema(sandbox.db.tenant).count({ where: { pCodeRef: loser } })).toBe(0)
+    expect(await (require('./support/seed-sale') as typeof import('./support/seed-sale')).saleIndexRows(STORE, '"pCodeRef" = :loser', { loser })).toHaveLength(0)
     expect(await stock('A')).toBe(before.a - 1)
     expect(await balance()).toBe(before.cash + BigInt(10000 * 100))
     const [order] = await PendingSalesFactory(STORE).list({ statuses: ['COMPLETED'] })

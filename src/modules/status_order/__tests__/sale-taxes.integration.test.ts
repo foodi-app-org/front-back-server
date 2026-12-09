@@ -65,12 +65,14 @@ describe('Venta con impuestos (TAX-2.3) — integración SQLite', () => {
   })
   afterAll(() => sandbox.teardown())
 
-  const m = () => sandbox.db.models
   const t = () => sandbox.db.tenant
   const balance = async () => BigInt((await lazy().cash.operations.getSession(sessionId)).expectedBalanceMinor)
-  const header = async (ref: string) => (await m().StatusOrder.schema(t()).findOne({ where: { pCodeRef: ref }, raw: true })) as Record<string, unknown>
-  const soldRows = async (ref: string) => (await m().ProductSold.schema(t()).findAll({ where: { pCodeRef: ref }, raw: true, order: [['ProPrice', 'DESC']] })) as Array<Record<string, unknown>>
-  const taxLines = async (saleId: string) => (await m().SaleTaxLine.schema(t()).findAll({ where: { saleId }, raw: true, order: [['taxCode', 'ASC']] })) as Array<Record<string, unknown>>
+  // ADR-P10: sales are read through the light-history projections (same column names as before).
+  const v = () => (require('../infrastructure/persistence/sale-history.views') as typeof import('../infrastructure/persistence/sale-history.views')).saleViewsForTenant(t())
+  const rows = async (sql: string, replacements: Record<string, unknown>) => await sandbox.db.connect().query(sql, { type: 'SELECT' as never, replacements }) as Array<Record<string, unknown>>
+  const header = async (ref: string) => (await rows(`SELECT * FROM ${(await v()).orders} o WHERE "pCodeRef" = :ref`, { ref }))[0]
+  const soldRows = async (ref: string) => await rows(`SELECT * FROM ${(await v()).sold} p WHERE "pCodeRef" = :ref ORDER BY "ProPrice" DESC`, { ref })
+  const taxLines = async (saleId: string) => await rows(`SELECT * FROM ${(await v()).taxLines} x WHERE "saleId" = :saleId ORDER BY "taxCode"`, { saleId })
   const sell = (ref: string, lines: Array<{ key: Key; free?: boolean }>, total: number, extra: Record<string, unknown> = {}) =>
     lazy().orders.Mutation.registerSalesStore(null, {
       input: lines.map((l, i) => ({ pId: ids[l.key], shoppingCartRefCode: `CART-${ref}`, refCodePid: `REF-${ref}-${i}`,
@@ -177,7 +179,7 @@ describe('Venta con impuestos (TAX-2.3) — integración SQLite', () => {
     expect(await sell('RETRY-1', [{ key: 'IVA_INC' }], 11900)).toMatchObject({ success: true, message: 'Sale already registered' })
     const h = await header('RETRY-1')
     expect(await taxLines(String(h.stPId))).toHaveLength(1)
-    expect(await m().SaleTaxLine.schema(t()).count({ where: { pCodeRef: 'RETRY-1' } })).toBe(1)
+    expect(await rows(`SELECT 1 FROM ${(await v()).taxLines} x WHERE "pCodeRef" = 'RETRY-1'`, {})).toHaveLength(1)
     expect(await balance()).toBe(before)
   })
 
@@ -187,7 +189,7 @@ describe('Venta con impuestos (TAX-2.3) — integración SQLite', () => {
     expect(sale.financials).toMatchObject({ valid: true, issues: [], netTotal: 11900 })
     expect(sale.taxEngineVersion).toBeNull()
   })
-  it('caso 9 (R2.03): INC 108.000 + propina 10.000 → base 100.000, INC 8.000, recaudo 118.000; Cr 4135/2495/2380', async () => {
+  it('caso 9 (R2.03): INC 108.000 + propina 10.000 → base 100.000, INC 8.000, recaudo 118.000; Cr 4135/2495/28150501', async () => {
     withTaxes(true)
     const before = await balance()
     const pay = (ref: string, amount: string) => ({ paymentInput: { methodId: cashMethodId, amountApplied: amount, cashTendered: amount, expectedChange: '0.00', idempotencyKey: `pay-${ref}`, confirmed: true } })
@@ -214,7 +216,7 @@ describe('Venta con impuestos (TAX-2.3) — integración SQLite', () => {
        JOIN "${t()}.accounting_accounts" a ON a."id"=l."accountId" WHERE l."saleId"=:saleId ORDER BY l."lineNo"`,
       { replacements: { saleId: String(h.stPId) }, type: 'SELECT' as never }) as Array<{ code: string, d: unknown, c: unknown }>
     expect(Object.fromEntries(lines.map(r => [r.code, BigInt(String(r.d)) - BigInt(String(r.c))])))
-      .toEqual({ 1105: 11800000n, 4135: -10000000n, 2495: -800000n, 2380: -1000000n })
+      .toEqual({ 1105: 11800000n, 4135: -10000000n, 2495: -800000n, 28150501: -1000000n })
   })
 
   it('R2.04 (MON-8): propina con centavos 5.000,50 persiste exacta (sin truncar); tarjeta por 16.900,50', async () => {

@@ -41,6 +41,23 @@ describe('R10.03 taxProfileImpact (simulación con resolveLineTax)', () => {
     expect(impact).toMatchObject({ changed: 1, before: [{ code: 'IVA_19', count: 1 }], after: [{ code: 'INC_8', count: 1 }] })
   })
 
+  it('H10: restaurante que declaró no responder por INC conserva NO_GRAVADO al simular otro cambio', () => {
+    // Persona natural CIIU 56 con incResponsible=false declarado y sin taxDefaultCode: el cobro da NO_GRAVADO.
+    const base = { taxEnabled: true, taxActivity: 'RESTAURANT_INC', pricesIncludeTax: false }
+    const before = buildTaxProfile(base, 'NO_RESPONSABLE_IVA', null, false, false)
+    expect(before).toMatchObject({ incResponsible: false, incResponsibleDeclared: false, defaultTaxCode: 'NO_GRAVADO' })
+    const after = profileAfterChange(base, { pricesIncludeTax: true }, before)
+    expect(after).toMatchObject({ incResponsible: false, defaultTaxCode: 'NO_GRAVADO', pricesIncludeTax: true })
+    expect(simulateTaxProfileImpact({ products: [{ taxCode: null }, { taxCode: '' }], categories, before, after, at })).toEqual({
+      total: 2, changed: 0, before: [{ code: 'NO_GRAVADO', count: 2 }], after: [{ code: 'NO_GRAVADO', count: 2 }]
+    })
+    // Sin declarar (legacy) se sigue derivando de taxDefaultCode, como el cobro.
+    const legacy = buildTaxProfile(base, 'NO_RESPONSABLE_IVA')
+    expect(legacy.incResponsibleDeclared).toBeNull()
+    expect(profileAfterChange(base, { pricesIncludeTax: true }, legacy).defaultTaxCode).toBe('INC_8')
+    expect(profileAfterChange(base, { taxDefaultCode: 'NO_GRAVADO' }, legacy).incResponsible).toBe(false)
+  })
+
   it('política: requiere settings.read', () => {
     expect(QUERY_POLICIES.taxProfileImpact).toEqual(QUERY_POLICIES.getConfigurationEvents)
   })

@@ -121,24 +121,42 @@ export const watchParent = (
 export interface ShutdownSteps {
   /** Synchronous, must not throw (flags, subscriptions). */
   cleanup: () => void
-  /** Drains in-flight work (print jobs) and closes listeners; bounded by the caller. */
+  /** Drains in-flight work (print jobs) and closes listeners; bounded by `timeoutMs`. */
   stop: () => Promise<unknown>
   exit: () => void
+  /**
+   * Upper bound for `stop`: past it the process exits anyway. Without it, a drain that never ends
+   * (a long SQLite statement still running) left an orphan server holding the database: its open
+   * read pinned the WAL, which grew to 97 GB under the sales of another process (2026-12-08).
+   */
+  timeoutMs?: number
+  /** Told when the bound expires, before exiting. */
+  onTimeout?: () => void
 }
+
+export const SHUTDOWN_TIMEOUT_MS = 10_000
 
 /**
  * Single, idempotent shutdown for signals and the parent watcher. On Windows
  * `process.kill(pid, 'SIGTERM')` terminates without running handlers, so the
  * watcher must call this directly instead of signalling itself.
  */
-export const createShutdown = ({ cleanup, stop, exit }: ShutdownSteps): (() => void) => {
+export const createShutdown = ({ cleanup, stop, exit, timeoutMs = SHUTDOWN_TIMEOUT_MS, onTimeout }: ShutdownSteps): (() => void) => {
   let started = false
+  let exited = false
+  const leave = (): void => {
+    if (exited) return
+    exited = true
+    exit()
+  }
   return () => {
     if (started) return
     started = true
     cleanup()
+    const bound = setTimeout(() => { onTimeout?.(); leave() }, timeoutMs)
+    if (typeof bound.unref === 'function') bound.unref()
     void stop()
       .catch(() => undefined)
-      .finally(exit)
+      .finally(() => { clearTimeout(bound); leave() })
   }
 }

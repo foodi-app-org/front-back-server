@@ -1,4 +1,5 @@
 import { isSuperAdmin } from '../../../cash_management/application/use-cases/cash-operations'
+import { MAX_SALE_LINES } from '../../../status_order/domain/sale-limits'
 import { createHash, randomUUID } from 'node:crypto'
 import type { SaleRefundsRepository, RefundSaleSnapshot, RefundWork, RestockBlock, RestockUnit, SoldRefundLine, StoredRefund } from '../../domain/repositories/sale-refunds.repository'
 import type { RequestSaleRefundInput, ConfirmExternalSaleRefundInput, CancelSaleRefundInput, SaleRefund, SaleRefundItem, RefundLineRequest } from '../../domain/refund.entity'
@@ -63,7 +64,7 @@ function quantitiesIn(refunds: readonly StoredRefund[], status: StoredRefund['st
 }
 export type SaleRefundLineBlockReason = 'NO_REMAINING' | 'PENDING_REFUND'
 function validateSale(snapshot: RefundSaleSnapshot): void {
-  ensure(snapshot.lines.length > 0 && snapshot.lines.length <= 1000,
+  ensure(snapshot.lines.length > 0 && snapshot.lines.length <= MAX_SALE_LINES,
     'REFUND_SALE_INVALID', 'La venta no tiene detalles verificables')
   const gross = snapshot.lines.reduce((sum, l) => sum + l.grossMinor, 0n)
   // Los importes viajan en el error: sin ellos un descuadre no se puede diagnosticar desde la pantalla.
@@ -154,7 +155,7 @@ function resolveItems(input: RequestSaleRefundInput, snapshot: RefundSaleSnapsho
       return remain > 0 ? [{ shoppingCartId: line.lineId, quantity: remain, disposition: input.defaultDisposition ?? 'RESTOCK' }] : []
     })
   }
-  ensure(Array.isArray(input.items) && input.items.length > 0 && input.items.length <= 1000,
+  ensure(Array.isArray(input.items) && input.items.length > 0 && input.items.length <= MAX_SALE_LINES,
     'REFUND_LINES', 'Selecciona al menos un producto')
   return input.items.map(line => ({
     shoppingCartId: token(line.shoppingCartId, 'Línea'),
@@ -165,6 +166,20 @@ function resolveItems(input: RequestSaleRefundInput, snapshot: RefundSaleSnapsho
 
 type LineTaxSplit = { taxCode: string, rate: string, baseMinor: bigint, taxMinor: bigint }
 type PlannedLine = { lineId: string, quantity: number, amountMinor: bigint, disposition: RefundLineRequest['disposition'], tax: LineTaxSplit | null }
+/** Base e impuesto de lo devuelto agrupados por código y tarifa (presentación: IVA/INC por tarifa). Vacío sin snapshot fiscal. */
+export type RefundTaxPortion = { taxCode: string, rate: string, baseMinor: string, taxMinor: string }
+function taxPortions(splits: ReadonlyArray<LineTaxSplit | null>): RefundTaxPortion[] {
+  const groups = new Map<string, { taxCode: string, rate: string, baseMinor: bigint, taxMinor: bigint }>()
+  for (const split of splits) {
+    if (!split) continue
+    const key = `${split.taxCode}|${split.rate}`
+    const group = groups.get(key) ?? { taxCode: split.taxCode, rate: split.rate, baseMinor: 0n, taxMinor: 0n }
+    group.baseMinor += split.baseMinor
+    group.taxMinor += split.taxMinor
+    groups.set(key, group)
+  }
+  return [...groups.values()].map(g => ({ taxCode: g.taxCode, rate: g.rate, baseMinor: g.baseMinor.toString(), taxMinor: g.taxMinor.toString() }))
+}
 /**
  * Líneas e importe comercial de una devolución. Única fuente para request y quoteCash:
  * lo que se cotiza es exactamente lo que se registra.
@@ -278,6 +293,16 @@ export class ManageSaleRefundsUseCase {
         return left > 0 ? refundDelta(l.netMinor, l.soldQuantity, used.get(l.lineId) ?? 0, left) : 0n
       }
       const remainingRefundable = alloc.reduce((sum, l) => sum + remainingOf(l), 0n)
+      // Impuesto que contiene lo que aún se puede devolver: la misma regla de reparto que la solicitud («todo lo restante»).
+      const remainingTaxes = taxPortions(!taxVersioned(sale) ? [] : alloc.map(l => {
+        const sold = sale.lines.find(x => x.lineId === l.lineId)
+        const left = l.soldQuantity - (used.get(l.lineId) ?? 0)
+        if (!sold?.tax || left <= 0) return null
+        const value = remainingOf(l)
+        const taxMinor = l.netMinor === 0n && sold.grossMinor === 0n ? 0n
+          : refundTaxDelta(l.netMinor, sold.tax.taxMinor, l.soldQuantity, used.get(l.lineId) ?? 0, left, sold.tax.perUnit === true)
+        return { taxCode: sold.tax.taxCode, rate: sold.tax.rate, baseMinor: value - taxMinor, taxMinor }
+      }))
       // Solo informa: una línea no reintegrable se puede devolver con otro destino; el front deshabilita «A inventario».
       const entries = sale.lines.map(sold => ({ sold }))
       const blocks = await work.restockBlocks(entries.flatMap(restockUnits))
@@ -289,6 +314,7 @@ export class ManageSaleRefundsUseCase {
         merchandiseNetMinor: sale.netMinor.toString(),
         refundableMerchandiseMinor: refundableBase(sale).toString(),
         remainingRefundableMinor: remainingRefundable.toString(),
+        remainingTaxes,
         // D8: la misma regla que rechaza request con REFUND_PENDING_EXISTS; bloquea toda la venta, no solo líneas agotadas.
         pendingRefundId: blockingPendingRefund(refunds)?.id ?? null,
         lines: alloc.map(l => {
@@ -315,6 +341,20 @@ export class ManageSaleRefundsUseCase {
   }
 
   /**
+   * Cotiza sin escribir nada lo que devolvería la selección en cualquier medio (tarjeta, transferencia o efectivo):
+   * el importe comercial y su base/impuesto. Misma planificación que request; no mueve caja ni stock.
+   */
+  async quote(input: Pick<RequestSaleRefundInput, 'saleReference' | 'scope' | 'items' | 'defaultDisposition'>) {
+    return this.repository.read(async work => {
+      const sale = await work.loadSale(token(input.saleReference, 'Referencia de venta'))
+      validateSale(sale)
+      const existing = await work.listSaleRefunds(sale.id)
+      const plan = planRefund(input as RequestSaleRefundInput, sale, existing)
+      return { amountMinor: plan.total.toString(), taxes: taxPortions(plan.lines.map(line => line.tax)) }
+    })
+  }
+
+  /**
    * Cotiza sin escribir nada el efectivo exacto que se entregaría con esta devolución,
    * con la misma lógica que request. El cajero lo ve antes de confirmar la entrega.
    */
@@ -329,7 +369,7 @@ export class ManageSaleRefundsUseCase {
       const physicalOf = physicalCash(sale, existing, plan.total)
       const cash = physicalOf ? physicalOf(unit) : plan.total
       return { amountMinor: plan.total.toString(), cashMinor: cash.toString(), roundingMinor: (cash - plan.total).toString(),
-        representable: cash % unit === 0n }
+        representable: cash % unit === 0n, taxes: taxPortions(plan.lines.map(line => line.tax)) }
     })
   }
 

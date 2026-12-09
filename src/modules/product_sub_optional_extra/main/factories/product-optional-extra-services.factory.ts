@@ -4,6 +4,7 @@ import { UpdateProductSubOptionalUseCase } from '@modules/product_sub_optional_e
 import { MigrationFolder } from '../../../../shared/infrastructure/db/sequelize/migrations/umzug.config'
 import { getTenantName } from '../../../../shared/utils/tenant.utils'
 import { SequelizeProductOptionalExtraRepository } from '../../../product_optional_extra/infrastructure/repositories/sequelize.controller.repository'
+import { GetDeletedSubOptionalUseCase } from '../../application/use-cases/get-deleted-product-sub-optional-extra.usecase'
 import { DeleteExtFoodSubsOptionalUseCase } from '../../application/use-cases/delete-product-sub-optional-extra.usecase'
 import { CreateProductSubOptionalUseCase } from '../../application/use-cases/product-sub-optional-extra.usecase'
 import { SequelizeProductSubOptionalExtraRepository } from '../../infrastructure/repositories/sequelize.controller.repository'
@@ -41,6 +42,8 @@ export const ProductSubOptionalServicesTenantFactory = (tenant: string) => {
     delete: new DeleteExtFoodSubsOptionalUseCase(
       productSubOptionalRepository
     ),
+
+    getDeletedByProductId: new GetDeletedSubOptionalUseCase(productSubOptionalRepository),
 
     update: new UpdateProductSubOptionalUseCase(
       productSubOptionalRepository

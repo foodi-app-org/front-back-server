@@ -1,7 +1,9 @@
 import { QueryTypes } from 'sequelize'
 
 import connect from '../../../../shared/infrastructure/db/sequelize/sequelize.connect'
-import { models } from '../../../../shared/infrastructure/db/sequelize/orm/models'
+import { sequelizeSqlPort } from '../../../../shared/infrastructure/persistence/partitioning'
+import { removeTenantPrefix } from '../../../../shared/utils/tenant.utils'
+import { partitionRouter } from '../../../partitioning/main/partition-catalog'
 import {
   type GetOrderBoardHistoryQuery,
   type OrderBoardHistoryItem,
@@ -28,29 +30,20 @@ export class SequelizeOrderBoardHistoryRepository implements OrderBoardHistoryRe
 
     // Authorization scope: both the tenant schema and order.idStore must match.
     // A nonexistent order is NOT an empty history.
-    const sale = await models.StatusOrder.schema(this.tenantSchema).findOne({
-      where: { pCodeRef: query.pCodeRef, idStore: query.storeId },
-      attributes: ['stPId'],
-      raw: true
-    })
-    if (!sale?.stPId) {
+    const sql = sequelizeSqlPort(removeTenantPrefix(this.tenantSchema))
+    const [sale] = await sql.query<{ saleId: string, partitionKey: string, saleNo: number }>(
+      `SELECT "saleId","partitionKey","saleNo" FROM ${sql.table('sale_index')} WHERE "pCodeRef" = :ref`, { ref: query.pCodeRef })
+    if (!sale) {
       throw new OrderBoardHistoryError('NOT_FOUND', 'No se encontró esta orden en tu comercio.')
     }
-
-    const qi = db.getQueryInterface()
-    // @ts-ignore
-    const table = (name: string) => qi.queryGenerator.quoteTable({
-      schema: this.tenantSchema,
-      tableName: name
-    })
-
-    const history = table('order_board_status_history')
-    const statusTypes = table('order_status_types')
-    const users = table('users')
+    const history = await partitionRouter.forKey(sql, 'sale_board_history', sale.partitionKey)
+    const statusTypes = sql.table('order_status_types')
+    const users = sql.table('users')
     const replacements = {
       storeId: query.storeId,
-      stPId: sale.stPId,
+      stPId: sale.saleId,
       pCodeRef: query.pCodeRef,
+      saleNo: sale.saleNo,
       pageSize: query.pageSize,
       offset: (query.page - 1) * query.pageSize
     }
@@ -59,8 +52,8 @@ export class SequelizeOrderBoardHistoryRepository implements OrderBoardHistoryRe
     // LEFT JOIN keeps old audit rows even if a status or user was removed.
     const selectSql = `
       SELECT
-        h."id", h."idStore", h."stPId", h."pCodeRef",
-        h."fromStatusId", h."toStatusId", h."movedBy", h."createdAt",
+        CAST(h."moveNo" AS TEXT) AS "id", :storeId AS "idStore", :stPId AS "stPId", :pCodeRef AS "pCodeRef",
+        h."fromStatusId", h."toStatusId", h."movedBy", h."atMs",
         origin."name" AS "fromStatusName",
         destination."name" AS "toStatusName",
         origin."color" AS "fromStatusColor",
@@ -74,31 +67,23 @@ export class SequelizeOrderBoardHistoryRepository implements OrderBoardHistoryRe
       FROM ${history} h
       LEFT JOIN ${statusTypes} origin ON origin."idStatus" = h."fromStatusId"
       LEFT JOIN ${statusTypes} destination ON destination."idStatus" = h."toStatusId"
-      LEFT JOIN ${users} u ON u."id" = h."movedBy" AND u."idStore" = h."idStore"
-      WHERE h."idStore" = :storeId
-        AND h."stPId" = :stPId
-        AND h."pCodeRef" = :pCodeRef
-      ORDER BY h."createdAt" DESC, h."id" DESC
+      LEFT JOIN ${users} u ON u."id" = h."movedBy" AND u."idStore" = :storeId
+      WHERE h."saleNo" = :saleNo
+      ORDER BY h."atMs" DESC, h."moveNo" DESC
       LIMIT :pageSize OFFSET :offset
     `
-    const countSql = `
-      SELECT COUNT(*) AS "totalRecords"
-      FROM ${history} h
-      WHERE h."idStore" = :storeId
-        AND h."stPId" = :stPId
-        AND h."pCodeRef" = :pCodeRef
-    `
+    const countSql = `SELECT COUNT(*) AS "totalRecords" FROM ${history} h WHERE h."saleNo" = :saleNo`
 
     try {
       const [rows, counts] = await Promise.all([
-        db.query<HistoryRow>(selectSql, { type: QueryTypes.SELECT, replacements }),
+        db.query<HistoryRow & { atMs: number }>(selectSql, { type: QueryTypes.SELECT, replacements }),
         db.query<{ totalRecords: number | string }>(countSql, { type: QueryTypes.SELECT, replacements })
       ])
       const totalRecords = Number(counts[0]?.totalRecords ?? 0)
-      const items: OrderBoardHistoryItem[] = rows.map(row => ({
+      const items: OrderBoardHistoryItem[] = rows.map(({ atMs, ...row }) => ({
         ...row,
-        createdAt: normalizeDate(row.createdAt)
-      }))
+        createdAt: normalizeDate(new Date(Number(atMs)))
+      } as unknown as OrderBoardHistoryItem))
 
       return {
         pCodeRef: query.pCodeRef,

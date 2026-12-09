@@ -4,7 +4,9 @@ import { Transaction } from 'sequelize'
 
 import { models } from '../../../../shared/infrastructure/db/sequelize/orm/models'
 import { IProductRepository } from '../../../stock/domain/ports/IProductRepository'
-import { ProductStockRow } from '../../../stock/domain/types'
+import { ProductStockRow, type StockSourceDocument } from '../../../stock/domain/types'
+import { sequelizeStockHistoryProbe, stockHistorySourceRow } from '../../../stock/infrastructure/stock-history-source'
+import connect from '@shared/infrastructure/db/sequelize/sequelize.connect'
 
 /**
  * Stock repository adapter for product extras (complementos).
@@ -70,7 +72,7 @@ export class ExtraStockRepository implements IProductRepository {
   }
 
   createStockHistory = async (
-    payload: { pId: string; delta: number; type: 'RESERVE' | 'RELEASE' | 'DECREMENT' | 'RESTOCK' | 'ADJUST'; meta?: Record<string, unknown> },
+    payload: { pId: string; delta: number; type: 'RESERVE' | 'RELEASE' | 'DECREMENT' | 'RESTOCK' | 'ADJUST'; meta?: Record<string, unknown>; source?: StockSourceDocument | null },
     transaction?: Transaction
   ): Promise<void> => {
     const exPid = payload.pId
@@ -81,6 +83,10 @@ export class ExtraStockRepository implements IProductRepository {
       delta: payload.delta,
       type: payload.type,
       meta: JSON.stringify({ ...(payload.meta ?? {}), kind: 'EXTRA', exPid, parentPId }),
+      // 2.4: documento de origen (venta o devolución). Las columnas solo se nombran si hay documento y el
+      // `stock_history` del comercio las tiene (migración 20261201172100); si faltan, el movimiento se registra
+      // sin origen y la operación no falla (mismo criterio que el reintegro de la devolución).
+      ...await stockHistorySourceRow(sequelizeStockHistoryProbe(connect(), this.tenant, transaction), payload.source),
       createdAt: new Date(),
       updatedAt: new Date()
     }

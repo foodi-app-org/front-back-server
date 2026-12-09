@@ -1,3 +1,4 @@
+import { MAX_SALE_LINES } from '../../status_order/domain/sale-limits'
 /** Deterministic centavo allocation. All monetary values are BIGINT minor units (centésimas COP). */
 export type RefundableLine = { lineId: string; soldQuantity: number; grossMinor: bigint }
 export type AllocatedLine = RefundableLine & { netMinor: bigint }
@@ -19,7 +20,7 @@ export function qty(value: unknown, label = 'Cantidad'): number {
 
 /** Largest-remainder allocation: sum(line.netMinor) == merchandiseNet, with stable ID tie breaking. */
 export function allocateMerchandise(lines: readonly RefundableLine[], merchandiseNet: bigint): AllocatedLine[] {
-  ensure(lines.length > 0 && lines.length <= 1000, 'REFUND_LINES', 'La venta no tiene un detalle válido')
+  ensure(lines.length > 0 && lines.length <= MAX_SALE_LINES, 'REFUND_LINES', 'La venta no tiene un detalle válido')
   ensure(merchandiseNet >= 0n, 'REFUND_INVALID_TOTAL', 'Importe original inválido')
   const used = new Set<string>()
   const gross = lines.reduce((total, line) => {

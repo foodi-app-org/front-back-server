@@ -30,6 +30,12 @@ export interface TaxRateVersion {
   validFrom: string
   /** Fecha civil inclusiva YYYY-MM-DD; null = vigente sin fin. */
   validTo: string | null
+  /**
+   * C6: última fecha civil (inclusiva) para la que la autoridad certificó esta tarifa (p. ej. la de bolsas,
+   * que la DIAN reajusta cada año). Pasada esa fecha la tarifa se sigue aplicando (no se bloquea la venta),
+   * pero el catálogo debe actualizarse: `taxRateAlert` lo avisa. Ausente = tarifa sin reajuste periódico.
+   */
+  certifiedThrough?: string | null
 }
 
 export interface TaxCategory {
@@ -74,7 +80,10 @@ export const TAX_CATALOG: Readonly<Record<TaxCode, TaxCategory>> = {
   },
   INC_BOLSA: {
     code: 'INC_BOLSA', label: 'Impuesto a la bolsa plástica', family: 'INC', kind: 'PER_UNIT', dianCode: '22', deductible: false,
-    rates: [{ amountPerUnit: 73, validFrom: '2026-01-01', validTo: null }]
+    // Tarifa 2026: Circular DIAN 000005 del 16-12-2025. Se reajusta cada año con el IPC (art. 512-15 ET).
+    // Al publicarse la siguiente: cerrar esta versión con `validTo: '<año>-12-31'` y agregar la nueva con
+    // `validFrom: '<año+1>-01-01'` y su `certifiedThrough`.
+    rates: [{ amountPerUnit: 73, validFrom: '2026-01-01', validTo: null, certifiedThrough: '2026-12-31' }]
   }
 }
 
@@ -96,3 +105,55 @@ export const rateAt = (code: TaxCode, at: Date): TaxRateVersion | null => {
   const day = colombiaCivilDate(at)
   return category.rates.find(r => r.validFrom <= day && (r.validTo === null || day <= r.validTo)) ?? null
 }
+
+/**
+ * C6 (R4.10): estado de la tarifa de una categoría frente al calendario.
+ * - EXPIRED: no hay tarifa vigente (las ventas con este código se rechazan).
+ * - EXPIRING: la vigente termina dentro de la ventana y no hay otra cargada que la continúe.
+ * - STALE: la certificación de la vigente ya venció; se sigue cobrando la tarifa anterior.
+ * - RENEWAL_DUE: la certificación vence dentro de la ventana.
+ */
+export type TaxRateAlertKind = 'EXPIRED' | 'EXPIRING' | 'STALE' | 'RENEWAL_DUE'
+export interface TaxRateAlert {
+  code: TaxCode
+  kind: TaxRateAlertKind
+  /** Fecha civil YYYY-MM-DD del hecho (fin de vigencia o de certificación); null si nunca hubo tarifa. */
+  until: string | null
+}
+
+/** Días de anticipación con que se avisa una tarifa por vencer o por renovar. */
+export const TAX_RATE_ALERT_DAYS = 30
+
+const DAY_MS = 24 * 60 * 60 * 1000
+
+/** Día civil siguiente a una fecha YYYY-MM-DD. */
+const nextCivilDay = (date: string): string => new Date(Date.parse(`${date}T00:00:00Z`) + DAY_MS).toISOString().slice(0, 10)
+
+/** Pura: aviso de la categoría en `at`, o null si su tarifa no requiere atención. */
+export const taxRateAlert = (code: TaxCode, at: Date, days: number = TAX_RATE_ALERT_DAYS): TaxRateAlert | null => {
+  const category = TAX_CATALOG[code]
+  if (!category || Number.isNaN(at.getTime())) return null
+  const day = colombiaCivilDate(at)
+  const limit = colombiaCivilDate(new Date(at.getTime() + days * DAY_MS))
+  const current = rateAt(code, at)
+  if (!current) {
+    const ended = category.rates.map(rate => rate.validTo).filter((date): date is string => date != null && date < day).sort().pop() ?? null
+    return { code, kind: 'EXPIRED', until: ended }
+  }
+  // Solo continúa la tarifa la versión posterior que empieza a más tardar el día siguiente al fin de la vigente
+  // (o de su certificación, si no tiene fin): con un hueco entre ambas `rateAt` daría null y sí hay que avisar.
+  const coveredUntil = current.validTo ?? current.certifiedThrough ?? null
+  const hasSuccessor = coveredUntil != null &&
+    category.rates.some(rate => rate.validFrom > current.validFrom && rate.validFrom <= nextCivilDay(coveredUntil))
+  if (hasSuccessor) return null
+  if (current.validTo != null && current.validTo <= limit) return { code, kind: 'EXPIRING', until: current.validTo }
+  if (current.certifiedThrough != null) {
+    if (current.certifiedThrough < day) return { code, kind: 'STALE', until: current.certifiedThrough }
+    if (current.certifiedThrough <= limit) return { code, kind: 'RENEWAL_DUE', until: current.certifiedThrough }
+  }
+  return null
+}
+
+/** Avisos de todo el catálogo en `at`, en el orden de `TAX_CODES`. */
+export const taxRateAlerts = (at: Date, days: number = TAX_RATE_ALERT_DAYS): TaxRateAlert[] =>
+  TAX_CODES.map(code => taxRateAlert(code, at, days)).filter((alert): alert is TaxRateAlert => alert != null)

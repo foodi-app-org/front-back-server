@@ -49,7 +49,15 @@ const executeUpdateProductSubOptional = async (
 
 
 export const productSubOptionalExtraResolvers = {
-  Query: {},
+  Query: {
+    /** Opciones eliminadas de un producto con el grupo al que pertenecían (se restauran con DeleteExtFoodSubsOptional(state: 0)). */
+    ExtProductFoodsOptionalDeleted: async (_: GraphQLResolveInfo, args: { pId: string }, context: GraphQLContext) => {
+      const services = ProductSubOptionalServicesTenantFactory(context.restaurant ?? '')
+      const result = await services.getDeletedByProductId.execute(String(args?.pId ?? ''))
+
+      return result.data
+    }
+  },
 
   Mutation: {
     updateExtProductSubOptional: async (_: GraphQLResolveInfo, args: { input: CreateProductSubOptionalInput }, context: GraphQLContext) => {

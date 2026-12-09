@@ -118,6 +118,9 @@ export function describeSaleCharges(snapshot: SaleCancellationSnapshot): SaleCan
     merchandiseMinor: out(merchandise),
     tipMinor: out(tip),
     deliveryMinor: out(delivery),
+    deliveryMode: snapshot.delivery?.mode ?? null,
+    externalDeliveryMinor: snapshot.delivery ? snapshot.delivery.externalChargeMinor : null,
+    thirdPartyDeliveryMinor: snapshot.delivery ? snapshot.delivery.thirdPartyPayableMinor : null,
     unexplainedMinor: out(unexplained)
   }
 }

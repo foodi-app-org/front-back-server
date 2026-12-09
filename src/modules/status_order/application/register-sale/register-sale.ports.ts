@@ -195,8 +195,9 @@ export interface RegisterSaleDeps {
     recordSaleTaxLines(input: { saleId: string; pCodeRef: string; idStore: string; rows: ReadonlyArray<TaxSummaryRow & { eaId?: string | null }> }, tx: Tx): Promise<void>
   }
   stock: {
-    decrementProduct(pId: string, quantity: number, tx: Tx): Promise<void>
-    decrementExtra(exPid: string, quantity: number, tx: Tx): Promise<void>
+    /** `source`: documento de origen para el kardex (2.4): la referencia de la venta. */
+    decrementProduct(pId: string, quantity: number, tx: Tx, source?: { type: string; id: string }): Promise<void>
+    decrementExtra(exPid: string, quantity: number, tx: Tx, source?: { type: string; id: string }): Promise<void>
   }
   cart: {
     createLine(line: Record<string, unknown>, tx: Tx): Promise<ServiceResult<{ pId?: string; shoppingCartId?: string | number }>>

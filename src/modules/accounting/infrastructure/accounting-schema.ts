@@ -15,7 +15,6 @@ const q = (name: string) => `"${name}"`
  */
 export function accountingDDL (d: Dialect, schema: string, t: (name: string) => string): string[] {
   const date = d === 'postgres' ? 'TIMESTAMPTZ' : 'TEXT'
-  const idx = (name: string) => q(d === 'sqlite' ? `${schema}.${name}` : name)
   const amount = (name: string) =>
     `${q(name)} BIGINT NOT NULL CHECK (${d === 'sqlite' ? `typeof(${q(name)})='integer' AND ` : ''}${q(name)} BETWEEN 0 AND ${MAX})`
   const accounts = t('accounting_accounts')
@@ -68,10 +67,26 @@ export function accountingDDL (d: Dialect, schema: string, t: (name: string) => 
       "previousAccountId" VARCHAR(36) REFERENCES ${accounts}("id") ON DELETE RESTRICT,
       "nextAccountId" VARCHAR(36) NOT NULL REFERENCES ${accounts}("id") ON DELETE RESTRICT,
       "actorId" VARCHAR(100) NOT NULL, "reason" VARCHAR(500) NOT NULL, "createdAt" ${date} NOT NULL)`,
+    ...accountingLookupIndexes(d, schema, t),
+    ...immutability(d, schema, entries, lines)
+  ]
+}
+
+/**
+ * Lookup indexes of the journal (idempotent). Also applied to existing tenants by
+ * `maintenance:read-rollups`: the DDL above only runs when the tables are created.
+ */
+export function accountingLookupIndexes (d: Dialect, schema: string, t: (name: string) => string): string[] {
+  const idx = (name: string) => q(d === 'sqlite' ? `${schema}.${name}` : name)
+  const entries = t('journal_entries')
+  const lines = t('journal_entry_lines')
+  return [
     `CREATE INDEX IF NOT EXISTS ${idx('journal_entries_date')} ON ${entries}("idStore","accountingDate","number")`,
     `CREATE INDEX IF NOT EXISTS ${idx('journal_lines_account')} ON ${lines}("accountId","entryId")`,
     `CREATE INDEX IF NOT EXISTS ${idx('journal_lines_session')} ON ${lines}("sessionId")`,
-    ...immutability(d, schema, entries, lines)
+    // Journal of one sale (saleReference) and of one source document (sourceId without its type).
+    `CREATE INDEX IF NOT EXISTS ${idx('journal_lines_sale')} ON ${lines}("saleId")`,
+    `CREATE INDEX IF NOT EXISTS ${idx('journal_entries_source')} ON ${entries}("idStore","sourceId")`
   ]
 }
 

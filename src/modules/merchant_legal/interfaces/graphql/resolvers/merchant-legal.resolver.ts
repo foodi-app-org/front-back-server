@@ -36,7 +36,8 @@ export const merchantLegalResolvers = {
     taxRegime: (view: StoreLegalProfileView) => view.current.taxRegime,
     isFranchise: (view: StoreLegalProfileView) => view.current.isFranchise === true,
     incResponsible: (view: StoreLegalProfileView) => typeof view.current.incResponsible === 'boolean' ? view.current.incResponsible : null,
-    vatResponsible: (view: StoreLegalProfileView) => typeof view.current.vatResponsible === 'boolean' ? view.current.vatResponsible : null
+    vatResponsible: (view: StoreLegalProfileView) => typeof view.current.vatResponsible === 'boolean' ? view.current.vatResponsible : null,
+    exemptProducer: (view: StoreLegalProfileView) => typeof view.current.exemptProducer === 'boolean' ? view.current.exemptProducer : null
   },
   Mutation: {
     /** R4.02: política OWNER en operation-policies; la tienda sale del contexto, nunca del cliente. */
@@ -65,6 +66,7 @@ export const merchantLegalResolvers = {
     tradeName: (version: StoreTaxProfileVersion) => version.snapshot.tradeName ?? null,
     incResponsible: (version: StoreTaxProfileVersion) => typeof version.snapshot.incResponsible === 'boolean' ? version.snapshot.incResponsible : null,
     vatResponsible: (version: StoreTaxProfileVersion) => typeof version.snapshot.vatResponsible === 'boolean' ? version.snapshot.vatResponsible : null,
+    exemptProducer: (version: StoreTaxProfileVersion) => typeof version.snapshot.exemptProducer === 'boolean' ? version.snapshot.exemptProducer : null,
     previousTaxRegime: (version: StoreTaxProfileVersion) => version.previousSnapshot?.taxRegime ?? null,
     status: (version: Partial<StoreTaxProfileVersionView>) => version.status ?? null,
     createdAt: (version: StoreTaxProfileVersion) => version.createdAt ? toDate(version.createdAt) : null

@@ -8,6 +8,8 @@ import os from 'os'
 import path from 'path'
 import { Options, Sequelize } from 'sequelize'
 
+import { reuseSqliteTransactionConnections } from './sqlite-connection-reuse'
+
 dotenv.config({
   path: path.join(__dirname, '../../../../../.env')
 })
@@ -40,6 +42,10 @@ function getWritablePath(): string {
 
 const userDataPath: string = getWritablePath()
 const sqliteDatabasePath: string = path.join(userDataPath, 'database.sqlite')
+
+/** Where the SQLite file and its automatic backups live (null on other dialects). */
+export const sqliteFiles = (): { database: string, backups: string } | null =>
+  useSQLITE ? { database: sqliteDatabasePath, backups: path.join(userDataPath, 'backups') } : null
 
 /**
  * Sequelize connection configuration
@@ -86,13 +92,37 @@ const connectConfig: Options = useSQLITE
 const SQLITE_BUSY_TIMEOUT_MS: number = Number(process.env.SQLITE_BUSY_TIMEOUT_MS) || 250
 
 /**
- * WAL lets readers work while one writer commits; NORMAL sync is durable
- * under WAL except on power loss of the last transaction.
+ * Durability of a committed transaction. In WAL mode NORMAL never corrupts the database, but
+ * "transactions are no longer durable and might rollback following a power failure or hard reset"
+ * (sqlite.org/wal.html): a sale already confirmed to the cashier could vanish. FULL syncs the WAL
+ * on every commit. It is SQLite's own default; NORMAL remains available only as an explicit,
+ * measured choice (SQLITE_SYNCHRONOUS=NORMAL).
  */
+export const sqliteSynchronous = (raw: string | undefined = process.env.SQLITE_SYNCHRONOUS): 'FULL' | 'NORMAL' | 'EXTRA' => {
+  const value = String(raw ?? '').trim().toUpperCase()
+
+  return value === 'NORMAL' || value === 'EXTRA' ? value : 'FULL'
+}
+
+/**
+ * WAL lets readers work while one writer commits. The setting is per connection and cannot change
+ * inside a transaction, so it is applied when each connection is first handed out.
+ */
+/**
+ * Pages of WAL after which a COMMIT also checkpoints (SQLite's default is 1000). The background
+ * PASSIVE checkpoint (sqlite-maintenance.ts) does that work between sales; this larger threshold is
+ * the safety net for when it cannot keep up. Measured at a register's pace: p95 of a sale 177 → 113 ms.
+ * Per connection, like journal_size_limit, which caps the WAL file left on disk after a checkpoint.
+ */
+const SQLITE_WAL_AUTOCHECKPOINT_PAGES: number = Number(process.env.SQLITE_WAL_AUTOCHECKPOINT_PAGES) || 4000
+const SQLITE_JOURNAL_SIZE_LIMIT_BYTES: number = Number(process.env.SQLITE_JOURNAL_SIZE_LIMIT_BYTES) || 64 * 1024 * 1024
+
 const SQLITE_PRAGMAS: string = [
   `PRAGMA busy_timeout = ${SQLITE_BUSY_TIMEOUT_MS};`,
   'PRAGMA journal_mode = WAL;',
-  'PRAGMA synchronous = NORMAL;'
+  `PRAGMA synchronous = ${sqliteSynchronous()};`,
+  `PRAGMA wal_autocheckpoint = ${Math.trunc(SQLITE_WAL_AUTOCHECKPOINT_PAGES)};`,
+  `PRAGMA journal_size_limit = ${Math.trunc(SQLITE_JOURNAL_SIZE_LIMIT_BYTES)};`
 ].join(' ')
 
 /**
@@ -158,6 +188,8 @@ export function connect(): Sequelize {
       console.info('🔗 Using SQLite database')
       console.info(`📁 DB Path: ${sqliteDatabasePath}`)
       sequelize = new Sequelize(connectConfig)
+      // First, so the pragma wrapper below still sees each physical connection once.
+      reuseSqliteTransactionConnections(sequelize, { onLeak: message => console.warn(message) })
       applySqlitePragmas(sequelize)
       serializeSqliteTransactions(sequelize)
     } else {

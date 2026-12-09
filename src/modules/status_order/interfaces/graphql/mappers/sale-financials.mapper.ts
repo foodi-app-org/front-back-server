@@ -67,7 +67,14 @@ export function mapSaleFinancials(financials: FinancialResult, header: Header) {
   // These are informational; they must not be added to the receipt twice.
   const settlement = financials.settlement
   if (settlement?.classification === 'CLASSIFIED') {
-    if (minor(settlement.externalCharge!) > 0n) summary.push(summaryRow('externalDeliveryPayment', 'Domicilio a pagar al proveedor', numeric(settlement.externalCharge), 'INFO'))
+    if (minor(settlement.externalCharge!) > 0n) {
+      // THIRD_PARTY_DIRECT: the customer pays the provider directly. It is not collected by the POS, so it never
+      // enters payableTotal; customerTotal (settlement) is what the customer pays in all.
+      summary.push(summaryRow('externalDeliveryPayment', 'Domicilio externo', numeric(settlement.externalCharge), 'INFO'))
+      if (settlement.customerTotal != null) summary.push(summaryRow('customerTotal', 'Costo total para el cliente', numeric(settlement.customerTotal), 'INFO'))
+    }
+    // Internal only (order detail): what the merchant pays the courier. Never printed on the customer's receipt.
+    if (settlement.merchantCost != null && minor(settlement.merchantCost) > 0n) summary.push(summaryRow('merchantDeliveryCost', 'Costo del domicilio a cargo del comercio', numeric(settlement.merchantCost), 'INFO'))
     if (minor(settlement.thirdPartyPayable!) > 0n) summary.push(summaryRow('thirdPartyPayable', 'Importe de terceros (incluido en cobro)', numeric(settlement.thirdPartyPayable), 'INFO'))
   }
   if (tip > 0) summary.push(summaryRow('tip', 'Propina', tip, 'ADD'))

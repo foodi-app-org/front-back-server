@@ -31,6 +31,12 @@ export type SalesIndicatorsInput = {
   periodRefunds: readonly PeriodRefund[]
   /** Confirmed money movements in P (sale_payments). */
   movements: readonly MoneyMovement[]
+  /**
+   * Sales of P without any refund, as totals instead of one fact each (high-volume periods). Their
+   * settlement is fixed: concluded → PAID (effective, net = original, no issues); rejected →
+   * CANCELLED. `cohort` must then hold only the sales that do have refunds.
+   */
+  withoutRefunds?: { concludedCount: number; concludedMinor: bigint; rejectedCount: number }
   /** ISO, exclusive. */
   cutoff: string
 }
@@ -104,6 +110,14 @@ export function computeSalesIndicators (input: SalesIndicatorsInput): SalesIndic
       out.effectiveSalesCount++
       out.effectiveNetAmountMinor += settlement.netMinor
     }
+  }
+  if (input.withoutRefunds) {
+    const plain = input.withoutRefunds
+    out.cancelledSalesCount += plain.rejectedCount
+    out.grossSalesCount += plain.concludedCount
+    out.grossSalesAmountMinor += plain.concludedMinor
+    out.effectiveSalesCount += plain.concludedCount
+    out.effectiveNetAmountMinor += plain.concludedMinor
   }
   for (const refund of input.periodRefunds) {
     out.refundAmountMinor += refund.amountMinor

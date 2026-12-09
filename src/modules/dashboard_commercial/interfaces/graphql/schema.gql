@@ -23,6 +23,8 @@ input DashboardFilterInput {
   sortBy: String
   "ASC | DESC"
   sortDirection: String
+  "auto | hour | day | week | month. Solo tendencia; se ignora si excede el rango admitido."
+  granularity: String
 }
 
 type DashboardKpiMetric {
@@ -63,20 +65,68 @@ type DashboardSummary {
   range: DashboardRange!
 }
 
+"""
+Punto de la tendencia. Las cifras de venta (grossRevenue, discounts, tips,
+delivery, orders, unitsSold) pertenecen al intervalo en que se creó la venta;
+las devoluciones, al intervalo en que se CONFIRMARON. revenue y taxes son el
+flujo del intervalo y pueden ser negativos.
+"""
 type DashboardTrendPoint {
   bucket: String!
+  "Ventas netas: grossRevenue − refunds."
   revenue: Float!
+  "Ventas concluidas creadas en el intervalo."
   orders: Int!
+  "Ventas concluidas después de descuento y antes de devoluciones."
+  grossRevenue: Float!
+  "Devoluciones completadas confirmadas en el intervalo (magnitud positiva)."
+  refunds: Float!
+  refundCount: Int!
+  discounts: Float!
+  "Impuesto recaudado sobre mercancía menos el impuesto devuelto en el intervalo."
+  taxes: Float!
+  "Propinas recaudadas (pasivo con el personal, no ingreso)."
+  tips: Float!
+  "Domicilios cobrados (no forman parte de la mercancía)."
+  delivery: Float!
+  unitsSold: Int!
+  "grossRevenue / orders del intervalo."
+  averageTicket: Float!
+  "closed | open | future"
+  status: String!
 }
 
 type DashboardSalesTrend {
-  "hour | day | week"
+  "hour | day | week | month"
   granularity: String!
   points: [DashboardTrendPoint!]!
+  "Periodo anterior de igual duración, tal como cerró, alineado por índice con points."
+  previousPoints: [DashboardTrendPoint!]!
+  range: DashboardRange!
+  previousRange: DashboardRange!
+  "true mientras el periodo no ha terminado."
+  isPartial: Boolean!
+  asOf: String!
   totalRevenue: Float!
   totalGrossRevenue: Float!
   totalRefunds: Float!
+  "Ventas efectivas (concluidas y no devueltas por completo)."
   totalOrders: Int!
+  "Ventas concluidas creadas en el periodo (= suma de points.orders)."
+  totalGrossOrders: Int!
+  "Neto de las ventas efectivas dividido por su cantidad."
+  averageTicket: Float!
+  totalDiscounts: Float!
+  totalTaxes: Float!
+  totalTips: Float!
+  totalDelivery: Float!
+  totalUnitsSold: Int!
+  totalRefundCount: Int!
+  "Devoluciones solicitadas sin confirmar: no reducen el neto."
+  pendingRefunds: Float!
+  cancelledOrders: Int!
+  partiallyRefundedOrders: Int!
+  fullyRefundedOrders: Int!
 }
 
 type DashboardCategorySlice {
@@ -124,7 +174,26 @@ type DashboardRecentOrdersPage {
   pageSize: Int!
 }
 
+type ProductSalesMonth {
+  month: Int!
+  unitsSold: Int!
+  grossRevenue: Float!
+  discountedRevenue: Float!
+  soldRevenue: Float!
+  refundedUnits: Int!
+}
+
+"Ventas de un producto del catálogo, mes a mes, de un año calendario del negocio."
+type ProductSalesByMonth {
+  productId: ID!
+  year: Int!
+  timezone: String!
+  isPartial: Boolean!
+  months: [ProductSalesMonth!]!
+}
+
 type Query {
+  getProductSalesByMonth(productId: ID!, year: Int, timezone: String): ProductSalesByMonth!
   getDashboardSummary(filter: DashboardFilterInput): DashboardSummary!
   getDashboardSalesTrend(filter: DashboardFilterInput): DashboardSalesTrend!
   getDashboardSalesByCategory(filter: DashboardFilterInput): DashboardSalesByCategory!

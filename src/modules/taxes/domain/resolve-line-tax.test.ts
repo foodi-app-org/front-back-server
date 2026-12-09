@@ -239,3 +239,32 @@ describe('C6: el impuesto de bolsas solo lo recauda el responsable de IVA (art. 
     expect(resolveLineTax({ product: { taxCode: 'INC_8' }, store: store({ regime: 'NO_RESPONSABLE_IVA' as never }), at })?.code).toBe('INC_8')
   })
 })
+
+describe('C3: bienes exentos solo para productores (arts. 439 y 477 ET)', () => {
+  const retail = { code: '4711', name: 'Tienda' }
+  const profile = (exemptProducer: boolean | null) => buildTaxProfile({ taxEnabled: true }, 'RESPONSABLE_IVA', retail, false, null, null, exemptProducer)
+
+  it('sin declarar o productor: IVA_EXENTO se conserva', () => {
+    expect(profile(null).exemptProducer).toBeNull()
+    expect(resolveLineTax({ product: { taxCode: 'IVA_EXENTO' }, store: profile(null), at })?.code).toBe('IVA_EXENTO')
+    expect(resolveLineTax({ product: { taxCode: 'IVA_EXENTO' }, store: profile(true), at })?.code).toBe('IVA_EXENTO')
+    expect(resolveLineTax({ product: { taxCode: 'IVA_EXENTO' }, store: store(), at })?.code).toBe('IVA_EXENTO')
+  })
+
+  it('declarado no productor: IVA_EXENTO se vende como IVA_EXCLUIDO (tasa 0, no descontable)', () => {
+    expect(resolveLineTax({ product: { taxCode: 'IVA_EXENTO' }, store: profile(false), at }))
+      .toEqual({ code: 'IVA_EXCLUIDO', kind: 'PERCENT', rate: 0, included: true, deductible: false, source: 'PRODUCT' })
+  })
+
+  it('no productor: el resto de códigos no cambia; el default exento de la tienda también se convierte', () => {
+    expect(resolveLineTax({ product: { taxCode: 'IVA_19' }, store: profile(false), at })?.code).toBe('IVA_19')
+    expect(resolveLineTax({ product: { taxCode: 'IVA_EXCLUIDO' }, store: profile(false), at })?.code).toBe('IVA_EXCLUIDO')
+    const exemptDefault = buildTaxProfile({ taxEnabled: true, taxDefaultCode: 'IVA_EXENTO' }, 'RESPONSABLE_IVA', retail, false, null, null, false)
+    expect(resolveLineTax({ product: { taxCode: null }, store: exemptDefault, at })).toMatchObject({ code: 'IVA_EXCLUIDO', source: 'STORE' })
+  })
+
+  it('no responsable de IVA: sigue pasando a NO_GRAVADO, sea o no productor', () => {
+    const notResponsible = buildTaxProfile({ taxEnabled: true }, 'NO_RESPONSABLE_IVA', retail, false, null, null, false)
+    expect(resolveLineTax({ product: { taxCode: 'IVA_EXENTO' }, store: notResponsible, at })?.code).toBe('NO_GRAVADO')
+  })
+})

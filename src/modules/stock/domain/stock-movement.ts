@@ -53,3 +53,52 @@ export const describeStockMovement = (row: { id: unknown; type: unknown; delta: 
 
   return { ...base, kind: 'OTHER', label: type || 'Movimiento', reason }
 }
+
+export interface StockMovementsMonth {
+  month: number
+  /** Unidades que entraron (reposición/entrada). */
+  entries: number
+  /** Unidades vendidas (valor positivo). */
+  sales: number
+  /** Unidades devueltas al inventario por reembolsos. */
+  refunds: number
+  /** Efecto neto de los ajustes (con signo). */
+  adjustments: number
+  /** Efecto neto del mes sobre las existencias (suma de todos los movimientos). */
+  net: number
+}
+
+const monthIn = (value: string, year: number, timezone: string): number | null => {
+  const iso = value.includes('T') ? value : value.replace(' ', 'T').replace(/ ?([+-]\d\d):?(\d\d)$/, '$1:$2')
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) return null
+  const parts = new Intl.DateTimeFormat('en-US', { timeZone: timezone, year: 'numeric', month: 'numeric' }).formatToParts(date)
+  const y = Number(parts.find(part => part.type === 'year')?.value)
+  const m = Number(parts.find(part => part.type === 'month')?.value)
+
+  return y === year ? m : null
+}
+
+/**
+ * Movimientos del kardex agregados por mes (zona del negocio) de un año. Pura. Las ventas y entradas se dan
+ * en valor absoluto por tipo; los ajustes y el neto conservan el signo, así `net` cuadra con el cambio de stock.
+ * @param movements - Movimientos ya interpretados.
+ * @param year - Año calendario.
+ * @param timezone - Zona IANA del negocio.
+ * @returns Doce meses.
+ */
+export const aggregateMovementsByMonth = (movements: readonly StockMovementView[], year: number, timezone: string): StockMovementsMonth[] => {
+  const months: StockMovementsMonth[] = Array.from({ length: 12 }, (_, index) => ({ month: index + 1, entries: 0, sales: 0, refunds: 0, adjustments: 0, net: 0 }))
+  for (const movement of movements) {
+    const month = monthIn(movement.createdAt, year, timezone)
+    if (month === null) continue
+    const bucket = months[month - 1]
+    bucket.net += movement.delta
+    if (movement.kind === 'ENTRY') bucket.entries += Math.abs(movement.delta)
+    else if (movement.kind === 'SALE') bucket.sales += Math.abs(movement.delta)
+    else if (movement.kind === 'REFUND') bucket.refunds += Math.abs(movement.delta)
+    else bucket.adjustments += movement.delta
+  }
+
+  return months
+}

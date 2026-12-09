@@ -364,7 +364,7 @@ export class ReceiptPrinter {
   printTotals = (sale: any = {}): void => {
     const {
       subtotal = 0, totalVat = 0, taxAddedRows = null, globalDiscountPercent = 0, globalDiscountValue = 0,
-      grandTotalAfterGlobalDiscount = 0, delivery = 0, tip = 0, taxLines = [], pricesIncludeTax = false, merchandiseNet = null,
+      grandTotalAfterGlobalDiscount = 0, delivery = 0, tip = 0, externalDelivery = 0, customerTotal = null, deliveryCourtesy = false, taxLines = [], pricesIncludeTax = false, merchandiseNet = null,
       totalDiscounts = 0, payments = [], change = null, lines = []
     } = sale ?? {};
     const details: Array<ReceiptLineDetail | undefined> = Array.isArray(lines) ? lines : [];
@@ -387,6 +387,7 @@ export class ReceiptPrinter {
       this.row('Impuestos', this.formatMoney(totalVat));
     }
     if (num(delivery) > 0) this.row('Domicilio', this.formatMoney(delivery));
+    else if (deliveryCourtesy) this.row('Domicilio', 'Cortesía del comercio');
     if (num(tip) > 0) this.row('Propina', this.formatMoney(tip));
 
     this.printLine(this.rule('='));
@@ -395,6 +396,7 @@ export class ReceiptPrinter {
     this.row('TOTAL', this.formatMoney(grandTotalAfterGlobalDiscount));
     this.printer.selectPrintMode();
     this.printer.setEmphasis(false);
+    this.printExternalDelivery(num(externalDelivery), customerTotal);
 
     this.printPayments(Array.isArray(payments) ? payments : [], change);
 
@@ -411,6 +413,18 @@ export class ReceiptPrinter {
     }
     this.printTaxSummary(taxLines, pricesIncludeTax);
   };
+
+  /**
+   * Delivery the customer pays directly to the provider: informative only. It is not part of the
+   * TOTAL (the amount the cashier collects) and generates no entry for the merchant.
+   */
+  private printExternalDelivery (external: number, customerTotal: unknown): void {
+    if (!(external > 0)) return;
+    this.printLine(this.rule());
+    this.row('Domicilio externo', this.formatMoney(external));
+    this.printWrapped('El cliente paga este importe directamente al proveedor. No se incluye en el cobro del comercio.');
+    if (customerTotal !== null && customerTotal !== undefined) this.row('Costo total para el cliente', this.formatMoney(num(customerTotal)));
+  }
 
   /** Confirmed collections from sale_payments; legacy sales only have the header change. */
   printPayments(payments: ReceiptPayment[], change: unknown = null) {

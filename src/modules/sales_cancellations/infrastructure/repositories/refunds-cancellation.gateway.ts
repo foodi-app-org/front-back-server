@@ -23,6 +23,9 @@ export class RefundsCancellationGateway implements CancellationRefundGateway {
   async accounting(reference: string): Promise<CancellationAccount> {
     return (await new GetRefundAccounting(this.repo).execute(reference)) as CancellationAccount
   }
+  async remainingTaxes(reference: string): Promise<NonNullable<CancellationAccount['confirmedTaxes']>> {
+    return (await this.refunds.preview(reference)).remainingTaxes
+  }
   async request(input: Parameters<CancellationRefundGateway['request']>[0]): Promise<CancellationRefund> {
     return (await this.refunds.request(input)) as CancellationRefund
   }

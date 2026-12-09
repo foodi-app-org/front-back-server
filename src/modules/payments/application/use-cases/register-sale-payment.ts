@@ -8,6 +8,7 @@ import {asMinor,cashPayment,decimalMinor,id,nonnegative,requireRule,ZERO,text} f
 import type {CashSession} from '../../../cash_management/domain/entities/cash.entity'
 import type {TransactionPort} from '../../../cash_management/domain/repositories/cash.repository'
 import {PAYMENT_KINDS,type SalePayment,type SalePaymentInput,type PaymentKind} from '../../domain/entities/sale-payment.entity'
+import { salesOf } from '../../../status_order/domain/ports/sale-records.port'
 export type PreparedPayment={session:CashSession;input:SalePaymentInput;method:{payId:string;name:string;financialKind:PaymentKind};actor:Actor;hash:string;/** PAY-5: referencia de autorización del datáfono o de la transferencia (opcional: vacía se guarda null). */reference?:string|null}
 export async function assertSaleReplay(tx:TransactionPort,actor:Actor,saleId:string,request:unknown,input?:SalePaymentInput|null){
  requireRule(input,'PAYMENT_EVIDENCE_REQUIRED','La venta anterior no se puede confirmar sin evidencia de pago');const p=await find<SalePayment>(tx,'sale_payments',actor.storeId,'idempotencyKey',id(input.idempotencyKey));requireRule(p&&p.saleId===saleId&&p.status==='CONFIRMED','IDEMPOTENCY_CONFLICT','La referencia ya existe con otro pago');eqRequest(p,fingerprint({request,actor:actor.id}));return normalize(p)
@@ -57,11 +58,8 @@ async function insertPayment(tx:TransactionPort,prepared:PreparedPayment,saleId:
  return p
 }
 export async function listPaymentEvidence(tx: TransactionPort, store: string, reference: string) {
-  const sale = (await tx.query<{ stPId: string }>(
-    `SELECT "stPId" FROM ${tx.table('orders_statuses')} WHERE "pCodeRef"=:reference AND "idStore"=:store`,
-    { reference, store }
-  ))[0]
-  if (!sale) return []
+  const saleId = await salesOf(tx).saleIdByReference(tx, store, reference)
+  if (!saleId) return []
   const payments = await tx.query<SalePayment & {
     registerId: string | null
     registerName: string | null
@@ -72,7 +70,7 @@ export async function listPaymentEvidence(tx: TransactionPort, store: string, re
      LEFT JOIN ${tx.table('cash_sessions')} s ON s."id"=p."sessionId" AND s."idStore"=p."idStore"
      LEFT JOIN ${tx.table('cash_registers')} r ON r."id"=s."registerId" AND r."idStore"=p."idStore"
      WHERE p."saleId"=:sale AND p."idStore"=:store ORDER BY p."createdAt", p."id" LIMIT 101`,
-    { sale: sale.stPId, store }
+    { sale: saleId, store }
   )
   return payments.map(normalize)
 }

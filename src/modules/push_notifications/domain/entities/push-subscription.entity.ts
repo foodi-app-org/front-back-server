@@ -34,8 +34,8 @@ export class PushSubscription {
     const p256dh = input?.keys?.p256dh
     const auth = input?.keys?.auth
 
-    if (typeof endpoint !== 'string') {
-      throw new Error('Invalid push subscription: endpoint must be an https URL.')
+    if (typeof endpoint !== 'string' || endpoint.length === 0) {
+      throw new Error('Invalid push subscription: missing endpoint (empty or unparsed request body).')
     }
     if (typeof p256dh !== 'string' || p256dh.length === 0) {
       throw new Error('Invalid push subscription: missing keys.p256dh.')

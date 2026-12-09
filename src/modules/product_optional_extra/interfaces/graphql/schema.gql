@@ -2,6 +2,8 @@
 type ExtProductFood {
 	pId: ID!
 	exPid: ID
+	"Id del complemento original del catálogo cuando esta fila es la copia vendida."
+	catalogExtraId: ID
 	exState: Int
 	extraName: String
 	"Nombre del archivo de imagen del complemento (servido por /api/images)"
@@ -11,7 +13,7 @@ type ExtProductFood {
 	stock: Int
 	previousStock: Int
 	quantity: Int
-	newExtraPrice: Int
+	newExtraPrice: Float
 	state: Int
 	createdAt: DateTime
 	updatedAt: DateTime
@@ -21,6 +23,8 @@ type ExtProductFood {
 type ExtProductFoodOptional {
 	pId: ID!
 	opExPid: ID
+	"Id del opcional original del catálogo cuando esta fila es la copia vendida."
+	catalogOptionalId: ID
 	OptionalProName: String
 	state: Int
 	code: String
@@ -32,6 +36,18 @@ type ExtProductFoodOptional {
 	ExtProductFoodsSubOptionalAll: [ExtProductFoodSubOptional]
 }
 
+"Opción eliminada (borrado lógico) con su grupo."
+type DeletedProductOption {
+	opSubExPid: ID!
+	OptionalSubProName: String!
+	exCode: String
+	groupId: ID
+	groupName: String
+	"1 activo, 0 eliminado; null si el grupo ya no existe"
+	groupState: Int
+	updatedAt: String
+}
+
 # type SUB_OPTIONAL PRODUCT
 type ExtProductFoodSubOptional {
 	check: Boolean
@@ -39,6 +55,8 @@ type ExtProductFoodSubOptional {
 	opExPid: ID
 	idStore: ID
 	opSubExPid: ID # main
+	"Id de la sub-opción original del catálogo cuando esta fila es la copia vendida."
+	catalogSubOptionalId: ID
 	OptionalSubProName: String
 	exCodeOptionExtra: String # Relación con ExtProductFoodOptional
 	exCode: String # Relación con ExtProductFoodOptional
@@ -118,6 +136,10 @@ type Query {
 	"Consulta todos los ExtProductFood"
 	ExtProductFoodsOne(pId: ID, cId: ID, dId: ID, ctId: ID ): ExtProductFood
 	ExtProductFoodsAll(pId: ID, cId: ID, dId: ID, ctId: ID, search: String, min: Int, max: Int  ): [ExtProductFood]
+	"Complementos eliminados (borrado lógico) de un producto; se restauran con deleteExtraProduct(id, state: 0)"
+	ExtProductFoodsDeleted(pId: ID!): [ExtProductFood]
+	"Opciones (sub-opciones) eliminadas de un producto con el grupo al que pertenecían; se restauran con DeleteExtFoodSubsOptional(state: 0)"
+	ExtProductFoodsOptionalDeleted(pId: ID!): [DeletedProductOption]
 	"Complementos de la tienda manejados por inventario y con existencias (manageStock = true, stock > 0)"
 	ExtProductFoodsInStock: [ExtProductFood]
 	ExtProductFoodsLogis(pId: ID, cId: ID, dId: ID, ctId: ID, search: String, min: Int, max: Int  ): [ExtProductFood]

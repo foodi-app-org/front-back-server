@@ -1,5 +1,6 @@
 import { models } from '@shared/infrastructure/db'
 import { MigrationFolder } from '@shared/infrastructure/db/sequelize/migrations/umzug.config'
+import { removeTenantPrefix } from '@shared/utils/tenant.utils'
 import { Op } from 'sequelize'
 
 import {
@@ -74,6 +75,16 @@ const toIso = (value: Date | string | null): string | null => {
  * ensures the `report_jobs` table exists for stores provisioned before this
  * module shipped.
  */
+/** The store behind this tenant was deleted: there is nothing to report on and nothing is created. */
+export class ReportStoreNotFoundError extends Error {
+  readonly code = 'REPORT_STORE_NOT_FOUND'
+
+  constructor(tenant: string) {
+    super(`El comercio de ${tenant} ya no existe`)
+    this.name = 'ReportStoreNotFoundError'
+  }
+}
+
 export class SequelizeReportJobRepository {
   private readonly tenant: string
   private ensured = false
@@ -95,6 +106,9 @@ export class SequelizeReportJobRepository {
     try {
       await qi.describeTable({ tableName: REPORT_JOB_MODEL, schema: this.tenant })
     } catch {
+      // A deleted store has no tenant tables left: recreating this one would leave an orphan
+      // `tenant_<id>.report_jobs` behind (a stale session or a queued job can still reach here).
+      if (!(await this.storeExists())) throw new ReportStoreNotFoundError(this.tenant)
       try {
         await qi.createTable({ tableName: REPORT_JOB_MODEL, schema: this.tenant }, columnsReportJob)
       } catch {
@@ -102,6 +116,15 @@ export class SequelizeReportJobRepository {
       }
     }
     this.ensured = true
+  }
+
+  /** The public schema always exists; a tenant exists only while its store row does. */
+  private async storeExists(): Promise<boolean> {
+    if (this.tenant === MigrationFolder.Public) return true
+    const idStore = removeTenantPrefix(this.tenant)
+    const row = await models.Store.schema(MigrationFolder.Public).findOne({ where: { idStore }, attributes: ['idStore'], raw: true })
+
+    return row !== null
   }
 
   private toDomain(row: SequelizeReportRow): ReportJob {

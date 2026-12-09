@@ -81,7 +81,11 @@ export interface SalePaymentRead {
   settlementAmountMinor: string
   originalCashVerified: boolean
 }
+/** Snapshot financiero del domicilio de la venta (sale_deliveries); solo presentación. */
+export interface SaleDeliveryRead { mode: string; externalChargeMinor: string; thirdPartyPayableMinor: string; merchantCostMinor: string | null }
 export interface SaleCancellationSnapshot {
+  /** null: venta sin snapshot de domicilio (anterior a las modalidades). */
+  delivery?: SaleDeliveryRead | null
   saleId: string
   saleReference: string
   historicalState: number
@@ -106,7 +110,11 @@ export interface CancellationRefund {
   confirmedAt: string | null
   items: Array<{ shoppingCartId: string; quantity: number; disposition: CancellationDisposition }>
 }
+/** Base e impuesto por código y tarifa (presentación; vacío en ventas sin snapshot fiscal). */
+export interface CancellationTaxPortion { taxCode: string; rate: string; baseMinor: string; taxMinor: string }
 export interface CancellationAccount {
+  /** Base e impuesto de lo ya devuelto (confirmado), por tarifa. */
+  confirmedTaxes?: CancellationTaxPortion[]
   commercialStatus: string
   originalMerchandiseMinor: string
   confirmedRefundMinor: string
@@ -177,6 +185,12 @@ export interface SaleCancellationCharges {
   merchandiseMinor: string | null
   tipMinor: string | null
   deliveryMinor: string | null
+  /** Modalidad de domicilio de la venta; null sin snapshot. */
+  deliveryMode?: string | null
+  /** Domicilio que el cliente pagó directo al proveedor: nunca entró al cobro ni lo devuelve el comercio. */
+  externalDeliveryMinor?: string | null
+  /** Parte del domicilio cobrado que pertenece a un proveedor (recaudo para terceros). */
+  thirdPartyDeliveryMinor?: string | null
   /** applied - mercancía - propina - domicilio: cargo sin explicar (≠ 0 es una diferencia financiera). */
   unexplainedMinor: string | null
 }
@@ -193,6 +207,10 @@ export interface CancellationBlocker {
   amountMinor: string | null
 }
 export interface SaleCancellationView {
+  /** Impuesto contenido en lo que aún se puede devolver, por tarifa. */
+  remainingTaxes?: CancellationTaxPortion[]
+  /** Impuesto de las devoluciones ya confirmadas, por tarifa. */
+  confirmedTaxes?: CancellationTaxPortion[]
   saleId: string
   saleReference: string
   historicalState: number

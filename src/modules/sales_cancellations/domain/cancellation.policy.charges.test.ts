@@ -7,7 +7,7 @@ import type { SaleCancellationSnapshot } from './cancellation.types'
 /**
  * Regresión T-60981564 (tenant ba8108df…): datos leídos en solo lectura de la base local el 2026-12-04.
  * Mercancía 36.035,56 + propina 5.000 = 41.035,56 aplicado; efectivo recibido 41.000 (DOWN, unidad 50);
- * asiento: Dr 1105 41.000 · Dr 5395 35,56 · Cr 4135 36.035,56 · Cr 2380 5.000.
+ * asiento: Dr 1105 41.000 · Dr 5395 35,56 · Cr 4135 36.035,56 · Cr 28150501 5.000.
  */
 const T60981564: SaleCancellationSnapshot = {
   saleId: '18db2c80-5949-48e9-86f7-a8fe53a752a9',
@@ -33,8 +33,16 @@ describe('describeSaleCharges: el desglose no depende de la elegibilidad', () =>
     expect(describeSaleCharges(T60981564)).toEqual({
       paymentKind: 'CASH', confirmedCollections: 1, pendingCollections: 0,
       appliedMinor: '4103556', settledMinor: '4100000', roundingMinor: '-3556',
-      merchandiseMinor: '3603556', tipMinor: '500000', deliveryMinor: '0', unexplainedMinor: '0'
+      merchandiseMinor: '3603556', tipMinor: '500000', deliveryMinor: '0', unexplainedMinor: '0',
+      deliveryMode: null, externalDeliveryMinor: null, thirdPartyDeliveryMinor: null
     })
+  })
+
+  it('domicilio externo (pago directo): no entra al cobro, solo se informa; recaudo para un proveedor se distingue del propio', () => {
+    const direct = describeSaleCharges(sale({ delivery: { mode: 'THIRD_PARTY_DIRECT', externalChargeMinor: '500000', thirdPartyPayableMinor: '0', merchantCostMinor: null } }))
+    expect(direct).toMatchObject({ deliveryMode: 'THIRD_PARTY_DIRECT', externalDeliveryMinor: '500000', thirdPartyDeliveryMinor: '0', deliveryMinor: '0', unexplainedMinor: '0' })
+    const collected = describeSaleCharges(sale({ delivery: { mode: 'THIRD_PARTY_COLLECTED', externalChargeMinor: '0', thirdPartyPayableMinor: '500000', merchantCostMinor: null } }))
+    expect(collected).toMatchObject({ deliveryMode: 'THIRD_PARTY_COLLECTED', externalDeliveryMinor: '0', thirdPartyDeliveryMinor: '500000' })
   })
 
   it('con varios cobros no inventa medio ni importes del cobro', () => {

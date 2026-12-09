@@ -80,7 +80,7 @@ describe('Recuperación de cancelaciones atascadas — integración SQLite', () 
   const prepare = async (ref: string, key: string) => {
     const { operations, requestFingerprint } = lazy()
     const input = { saleReference: ref, reason: 'Pedido equivocado', idempotencyKey: key, disposition: 'RESTOCK', cashSessionId: sessionId }
-    const saleId = (await sandbox.db.models.StatusOrder.schema(sandbox.db.tenant).findOne({ where: { pCodeRef: ref } })).get('stPId')
+    const saleId = (await (require('../../status_order/__tests__/support/seed-sale') as typeof import('../../status_order/__tests__/support/seed-sale')).saleIndexRows(STORE, '"pCodeRef" = :ref', { ref }))[0].saleId
 
     return {
       input,

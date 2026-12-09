@@ -1,4 +1,4 @@
-import { UpdateProductOptionalAndSubOptionalInput } from "../../../product_optional_extra/application/use-cases/bulk-insert-product-optional-and-sub-optional-extra.usecase"
+import type { UpdateProductOptionalAndSubOptionalInput } from '../../../product_optional_extra/domain/types/sold-optional.input'
 
 export enum StateShoppingCart {
   ACTIVE = 1,

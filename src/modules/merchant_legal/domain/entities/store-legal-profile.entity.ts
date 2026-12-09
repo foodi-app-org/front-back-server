@@ -31,6 +31,10 @@ export interface StoreLegalInput {
   legalRepresentative?: string | null
   legalRepresentativeDocument?: string | null
   taxRegime: TaxRegime
+  /** C1: responsable de IVA declarado en el alta (solo tiene sentido en REGIMEN_SIMPLE); omitido = se deriva del régimen. */
+  vatResponsible?: boolean | null
+  /** D-11: responsable de INC declarado en el alta; omitido = sin declarar. */
+  incResponsible?: boolean | null
   /** Código CIIU de la actividad principal. */
   primaryActivity: string
   /** Códigos CIIU de actividades secundarias (máx. 3). */
@@ -60,6 +64,8 @@ export interface StoreLegalProfile {
   incResponsible?: boolean | null
   /** C1: responsable de IVA. null = sin declarar: se deriva del régimen (solo NO_RESPONSABLE_IVA → no). */
   vatResponsible?: boolean | null
+  /** C3: productor de bienes exentos (art. 477 ET). null = sin declarar: se conserva el comportamiento previo. */
+  exemptProducer?: boolean | null
   /** R4.13 (ONB-4): nombre comercial, distinto de la razón social (`businessName`). */
   tradeName?: string | null
   termsVersion: string
@@ -87,6 +93,8 @@ export interface StoreFiscalSnapshot {
   incResponsible?: boolean | null
   /** C1: responsable de IVA; ausente/null en versiones anteriores = sin declarar. */
   vatResponsible?: boolean | null
+  /** C3: productor de bienes exentos; ausente/null en versiones anteriores = sin declarar. */
+  exemptProducer?: boolean | null
 }
 
 /** Cambio del perfil fiscal pedido por el propietario. `effectiveFrom` ausente = inmediato. */
@@ -98,6 +106,8 @@ export interface StoreLegalProfileUpdateInput {
   incResponsible?: boolean | null
   /** C1: responsable de IVA; omitido = sin declarar (null). Con REGIMEN_SIMPLE distingue al no responsable (art. 437 par. 4 ET). */
   vatResponsible?: boolean | null
+  /** C3: productor de bienes exentos; omitido = sin declarar (null). false = minorista: lo exento se vende como excluido. */
+  exemptProducer?: boolean | null
   /** ISO 8601; futuro = cambio programado. No se acepta retroactivo. */
   effectiveFrom?: string | null
   reason: string

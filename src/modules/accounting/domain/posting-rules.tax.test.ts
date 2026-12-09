@@ -2,6 +2,14 @@
 import type { SaleSettlement } from 'exact-cart-totals'
 import { fingerprint } from '../application/ledger'
 import { loadRefundTaxFacts, loadSaleTaxFacts } from '../application/record-operations'
+import type { SaleRecordsReader } from '../../status_order/domain/ports/sale-records.port'
+
+/** Fake sale reader: each method consumes the next queued query result, in the order the engine asks. */
+const sqlSaleRecords = {
+  taxHeader: async (tx: { query: (sql: string) => Promise<unknown[]> }) => (await tx.query('taxHeader'))[0] ?? null,
+  taxBreakdown: async (tx: { query: (sql: string) => Promise<unknown[]> }) => tx.query('taxBreakdown'),
+  courtesyPerUnitTaxes: async (tx: { query: (sql: string) => Promise<unknown[]> }) => tx.query('courtesyPerUnitTaxes')
+} as unknown as SaleRecordsReader
 import { CONCEPTS, DEFAULT_ACCOUNTS, DEFAULT_MAPPINGS } from './chart'
 import { credit, debit, normalizeDraft, type EntryDraft } from './journal'
 import { refundEntry, saleCollectionEntry, type PaymentFacts, type TaxFacts } from './posting-rules'
@@ -171,7 +179,7 @@ describe('refundEntry con impuestos (TAX-2.5)', () => {
 describe('lectura determinista del snapshot fiscal persistido', () => {
   const fakeTx = (results: unknown[][]) => {
     const query = jest.fn(async () => results.shift() ?? [])
-    return { tx: { query, table: (t: string) => `"t"."${t}"` } as never, query }
+    return { tx: { query, table: (t: string) => `"t"."${t}"`, sales: sqlSaleRecords } as never, query }
   }
 
   it('venta sin versión: no consulta sale_tax_lines', async () => {
@@ -183,7 +191,7 @@ describe('lectura determinista del snapshot fiscal persistido', () => {
   it('venta con versión: desglose ordenado y decimales exactos', async () => {
     const { tx, query } = fakeTx([[{ taxEngineVersion: 1 }], [{ taxCode: 'INC_8', tax: '720.00' }, { taxCode: 'IVA_19', tax: 1900 }]])
     expect(await loadSaleTaxFacts(tx, 'store', 'sale-1')).toEqual(v1(['INC_8', 72000n], ['IVA_19', 190000n]))
-    expect(String((query.mock.calls[1] as unknown[])[0])).toMatch(/ORDER BY "taxCode","taxKind","rate"/)
+    expect(String((query.mock.calls[1] as unknown[])[0])).toBe('taxBreakdown') // the order (code, kind, rate) is the adapter's contract: sale-records.sql.ts
   })
 
   it('devolución con versión: impuesto de sus líneas; líneas sin impuesto se omiten', async () => {
@@ -222,7 +230,7 @@ describe('H5: domicilio propio gravado', () => {
       .mockResolvedValueOnce([{ taxEngineVersion: 1, taxDeliveryTotal: '370.37', taxDeliveryCode: 'INC_8' }])
       .mockResolvedValueOnce([{ taxCode: 'INC_8', tax: '1170.37' }])
       .mockResolvedValueOnce([])
-    const tx = { query, exec: jest.fn(), table: (n: string) => n } as never
+    const tx = { query, exec: jest.fn(), table: (n: string) => n, sales: sqlSaleRecords } as never
     expect(await loadSaleTaxFacts(tx, 'store', 'sale-1')).toEqual({ ...v1(['INC_8', 117037n]), delivery: { taxCode: 'INC_8', taxMinor: 37037n } })
   })
 })
@@ -262,8 +270,8 @@ describe('D-14 (RT-03-02): INC de la bolsa en cortesía a cargo del comercio', (
       .mockResolvedValueOnce([{ taxEngineVersion: 1, taxDeliveryTotal: null, taxDeliveryCode: null }])
       .mockResolvedValueOnce([{ taxCode: 'INC_BOLSA', tax: '146.00' }])
       .mockResolvedValueOnce([{ taxCode: 'INC_BOLSA', taxAmount: '146.00' }])
-    const tx = { query, exec: jest.fn(), table: (n: string) => n } as never
+    const tx = { query, exec: jest.fn(), table: (n: string) => n, sales: sqlSaleRecords } as never
     expect(await loadSaleTaxFacts(tx, 'store', 'sale-1')).toEqual({ ...v1(['INC_BOLSA', 14600n]), courtesy: [{ taxCode: 'INC_BOLSA', taxMinor: 14600n }] })
-    expect(String(query.mock.calls[2][0])).toMatch(/c\."free"=true AND p\."taxKind"='PER_UNIT'/)
+    expect(String(query.mock.calls[2][0])).toBe('courtesyPerUnitTaxes') // filter (free, PER_UNIT, non-zero) lives in sale-records.sql.ts
   })
 })

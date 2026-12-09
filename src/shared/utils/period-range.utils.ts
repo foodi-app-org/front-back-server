@@ -12,7 +12,10 @@ export type PeriodPreset = 'day' | '15-days' | 'month' | 'custom'
 /**
  * Granularity used to bucket time-series data.
  */
-export type TrendGranularity = 'hour' | 'day' | 'week'
+export type TrendGranularity = 'hour' | 'day' | 'week' | 'month'
+
+/** Lifecycle of a bucket against the current instant. */
+export type BucketStatus = 'closed' | 'open' | 'future'
 
 /**
  * A half-open UTC interval `[startAt, endAt)`.
@@ -31,6 +34,14 @@ export interface UtcRange {
 export const DEFAULT_TIMEZONE = 'America/Bogota'
 
 const MS_PER_DAY = 24 * 60 * 60 * 1000
+
+/** Longest range (in days) each explicit granularity may cover. */
+const MAX_DAYS_PER_GRANULARITY: Record<TrendGranularity, number> = {
+  hour: 7,
+  day: 366,
+  week: 366 * 3,
+  month: 366 * 10
+}
 
 /**
  * Validates that a timezone identifier is a usable IANA zone.
@@ -166,18 +177,37 @@ export const getPeriodRange = (params: {
 /**
  * Computes the immediately preceding equivalent range for comparison KPIs.
  *
- * The previous period has the same duration and ends exactly where the current
- * period starts, producing a contiguous, non-overlapping comparison window.
+ * - A range made of whole calendar months in the business timezone (a month,
+ *   a quarter, a year) is compared with the same number of calendar months
+ *   right before it: December against November, 2026 against 2025.
+ * - Any other range is compared with the window of equal duration that ends
+ *   exactly where it starts.
+ *
+ * Either way the result is contiguous and never overlaps the current range.
  *
  * @param range - The current half-open UTC range.
- * @returns The previous half-open UTC range of equal duration.
+ * @param timezone - Business timezone. Without it only the equal-duration rule applies.
+ * @returns The previous half-open UTC range.
  */
-export const getPreviousPeriodRange = (range: UtcRange): UtcRange => {
+export const getPreviousPeriodRange = (range: UtcRange, timezone?: string): UtcRange => {
   const start = DateTime.fromISO(range.startAt, { zone: 'utc' })
   const end = DateTime.fromISO(range.endAt, { zone: 'utc' })
 
   if (!start.isValid || !end.isValid) {
     throw new PeriodRangeError('Invalid range passed to getPreviousPeriodRange')
+  }
+
+  if (timezone && isValidTimezone(timezone)) {
+    const localStart = start.setZone(timezone)
+    const localEnd = end.setZone(timezone)
+    const wholeMonths = localStart.equals(localStart.startOf('month')) && localEnd.equals(localEnd.startOf('month'))
+    const months = Math.round(localEnd.diff(localStart, 'months').months)
+    if (wholeMonths && months >= 1) {
+      return {
+        startAt: localStart.minus({ months }).toUTC().toISO() as string,
+        endAt: start.toUTC().toISO() as string
+      }
+    }
   }
 
   const durationMs = end.toMillis() - start.toMillis()
@@ -193,16 +223,57 @@ export const getPreviousPeriodRange = (range: UtcRange): UtcRange => {
  * Chooses a sensible trend granularity for a range duration.
  *
  * @param range - Half-open UTC range.
- * @returns `hour` for single-day ranges, `day` for up to ~45 days, else `week`.
+ * @param requested - Optional explicit granularity (ignored when it would exceed its range cap).
+ * @returns `hour` for single-day ranges, `day` up to ~45 days, `week` up to ~180 days, else `month`.
  */
-export const resolveGranularity = (range: UtcRange): TrendGranularity => {
+export const resolveGranularity = (
+  range: UtcRange,
+  requested?: TrendGranularity | null
+): TrendGranularity => {
   const start = DateTime.fromISO(range.startAt, { zone: 'utc' })
   const end = DateTime.fromISO(range.endAt, { zone: 'utc' })
   const days = Math.round((end.toMillis() - start.toMillis()) / MS_PER_DAY)
 
+  // An explicit granularity is honoured only while the series stays bounded;
+  // otherwise the automatic rule applies (never a silently truncated series).
+  if (requested && days <= MAX_DAYS_PER_GRANULARITY[requested]) return requested
+
   if (days <= 1) return 'hour'
   if (days <= 45) return 'day'
-  return 'week'
+  if (days <= 180) return 'week'
+  return 'month'
+}
+
+const BUCKET_FORMAT: Record<TrendGranularity, string> = {
+  hour: "yyyy-MM-dd'T'HH:00",
+  day: 'yyyy-MM-dd',
+  week: 'yyyy-MM-dd',
+  month: 'yyyy-MM'
+}
+
+/**
+ * Classifies a bucket against `now`: `future` when it has not started,
+ * `open` while `now` falls inside it, `closed` once it has ended. A future
+ * bucket has no confirmed figure: it must not be read as "zero sales".
+ *
+ * @param bucket - Bucket key as produced by {@link getBucketKey}.
+ * @param granularity - Bucketing unit of the key.
+ * @param timezone - IANA business timezone.
+ * @param now - Reference instant (defaults to the current time).
+ * @returns The bucket status, or `closed` when the key cannot be parsed.
+ */
+export const getBucketStatus = (
+  bucket: string,
+  granularity: TrendGranularity,
+  timezone: string,
+  now: Date = new Date()
+): BucketStatus => {
+  const start = DateTime.fromFormat(bucket, BUCKET_FORMAT[granularity], { zone: timezone })
+  if (!start.isValid) return 'closed'
+  const end = start.plus({ [`${granularity}s`]: 1 })
+  const nowMs = now.getTime()
+  if (nowMs < start.toMillis()) return 'future'
+  return nowMs < end.toMillis() ? 'open' : 'closed'
 }
 
 /**
@@ -261,6 +332,8 @@ export const getBucketKey = (
       return dt.startOf('hour').toFormat("yyyy-MM-dd'T'HH:00")
     case 'week':
       return dt.startOf('week').toFormat('yyyy-MM-dd')
+    case 'month':
+      return dt.startOf('month').toFormat('yyyy-MM')
     case 'day':
     default:
       return dt.startOf('day').toFormat('yyyy-MM-dd')
@@ -288,7 +361,7 @@ export const enumerateBuckets = (
   const end = DateTime.fromISO(range.endAt, { zone: 'utc' }).setZone(timezone)
   if (!start.isValid || !end.isValid) return []
 
-  const unit = granularity === 'hour' ? 'hour' : granularity === 'week' ? 'week' : 'day'
+  const unit: TrendGranularity = granularity
   const keys: string[] = []
   // Cap the number of buckets to avoid pathological ranges producing huge
   // arrays (e.g. an accidental multi-year hourly request).
@@ -297,17 +370,7 @@ export const enumerateBuckets = (
   let cursor = start.startOf(unit)
   const limit = end // exclusive upper bound
   while (cursor < limit && keys.length < MAX_BUCKETS) {
-    switch (granularity) {
-      case 'hour':
-        keys.push(cursor.toFormat("yyyy-MM-dd'T'HH:00"))
-        break
-      case 'week':
-        keys.push(cursor.toFormat('yyyy-MM-dd'))
-        break
-      case 'day':
-      default:
-        keys.push(cursor.toFormat('yyyy-MM-dd'))
-    }
+    keys.push(cursor.toFormat(BUCKET_FORMAT[unit]))
     cursor = cursor.plus({ [`${unit}s`]: 1 })
   }
 

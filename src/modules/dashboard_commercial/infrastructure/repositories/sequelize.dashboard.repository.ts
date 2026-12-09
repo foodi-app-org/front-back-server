@@ -1,27 +1,31 @@
+import {
+  saleViewsForTenant, salesTotalsInRange, SALE_SLOT_MS, perPartitionSql, salePartitionKeys, saleTimestampSql,
+  type SalePartitionTables
+} from '../../../status_order/infrastructure/persistence/sale-history.views'
 
 import { QueryTypes } from 'sequelize'
 
 import { CATEGORY_PRODUCT_MODEL } from '../../../category_products/infrastructure/db/sequelize/models/sequelize-model'
 import { CLIENTS_TABLE } from '../../../clients/infrastructure/db/sequelize/models/sequelize-table.model'
 import { PRODUCT_MODEL } from '../../../products/infrastructure/db/sequelize/models/sequelize-product.model'
-import { PRODUCT_MODEL_SOLD } from '../../../products/infrastructure/db/sequelize/models/sequelize-product-sold.model'
-import { EXTRA_PRODUCT_MODEL_SOLD } from '../../../product_extra/infrastructure/db/sequelize/models/sequelize-product-extra.model/sequelize-product-extra-sold.model'
-import { SHOPPING_CART_MODEL } from '../../../shopping/infrastructure/db/sequelize/models/sequelize-shopping-cart.model'
-import { STATUS_ORDER_MODEL } from '../../../status_order/infrastructure/db/sequelize/models/sequelize-status_orders.model'
 import { ORDER_STATUS_TYPE_MODEL } from '../../../status_order_types/infrastructure/db/sequelize/models/sequelize-status_orders_types.model'
 import { MigrationFolder } from '../../../../shared/infrastructure/db/sequelize/migrations/umzug.config'
 import { removeTenantPrefix } from '../../../../shared/utils/tenant.utils'
 import { GetSalesIndicatorsUseCase } from '../../../sales/application/use-cases/get-sales-indicators.usecase'
 import type { SalesIndicators } from '../../../sales/domain/sales-indicators'
-import { ORIGINAL_MINOR_SQL, SequelizeSalesFactsRepository } from '../../../sales/infrastructure/repositories/sequelize-sales-facts.repository'
+import { SequelizeSalesFactsRepository } from '../../../sales/infrastructure/repositories/sequelize-sales-facts.repository'
+import { rollupCategories, rollupProductBuckets, rollupSlots, rollupStatusCounts } from '../../../sales/infrastructure/persistence/sale-rollup'
+import { zonedMonthStartsMs } from '../../../../shared/domain/zoned-calendar'
 import { models } from '../../../../shared/infrastructure/db/sequelize/orm/models'
 import {
   enumerateBuckets,
   getBucketKey,
+  getBucketStatus,
   getPreviousPeriodRange,
   resolveGranularity,
   toStoredUtcFormat
 } from '../../../../shared/utils/period-range.utils'
+import { divideHalfUp } from '../../../sales/domain/sales-indicators'
 import { buildKpiMetric, revenueExcludingTaxMinor, roundMoney, toMinor } from '../../application/kpi.math'
 import { RECENT_ORDERS_SORT_ALLOWLIST } from '../../application/filters.validator'
 import {
@@ -29,6 +33,7 @@ import {
   DashboardFilter,
   DashboardSummary,
   IDashboardCommercialRepository,
+  ProductSalesByMonth,
   RecentOrdersPage,
   RecentOrderRow,
   SalesByCategory,
@@ -56,17 +61,55 @@ const UNCATEGORIZED = 'Sin categoría'
 const REFUND_STATUS_COMPLETED = 'COMPLETED'
 
 /**
- * A revenue event. Sales carry their net total on the sale date; refunds
- * carry a NEGATIVE amount on the date they were confirmed (accounting rule:
- * a refund reduces the period in which it happens, never rewrites the past).
+ * A concluded sale, dated on its creation. Every amount is an exact integer in
+ * minor units (centavos), rounded once in SQL from the decimal columns.
  */
-type OrderRow = {
+type SaleEvent = {
   createdAt: string | Date
-  total: number | string | null
-  kind?: 'sale' | 'refund'
+  /** Sales aggregated in this event (a 15-minute slot); amounts are their sums. */
+  count: number
+  /** Recognized merchandise after discount (ORIGINAL_MINOR_SQL). */
+  originalMinor: bigint
+  discountMinor: bigint
+  /** Merchandise tax: included + added (same expression as taxCollectedMinor). */
+  taxMinor: bigint
+  tipMinor: bigint
+  deliveryMinor: bigint
+  units: number
 }
 
-const isRefund = (row: OrderRow): boolean => row.kind === 'refund'
+/**
+ * A completed refund, dated on its confirmation (accounting rule: a refund
+ * reduces the period in which it happens, never rewrites the past).
+ */
+type RefundEvent = {
+  confirmedAt: string | Date
+  amountMinor: bigint
+  taxMinor: bigint
+}
+
+type RevenueEvents = { sales: SaleEvent[]; refunds: RefundEvent[] }
+
+/** Exact bucket accumulator; converted to major units once, on output. */
+type BucketMinor = {
+  gross: bigint
+  refunds: bigint
+  discounts: bigint
+  tax: bigint
+  tips: bigint
+  delivery: bigint
+  orders: number
+  units: number
+  refundCount: number
+}
+
+const emptyBucket = (): BucketMinor => ({
+  gross: 0n, refunds: 0n, discounts: 0n, tax: 0n, tips: 0n, delivery: 0n, orders: 0, units: 0, refundCount: 0
+})
+
+/** Integer minor units from a SQL integer (number, string or null); null → 0. */
+const sqlMinor = (value: number | string | null | undefined): bigint =>
+  value === null || value === undefined || value === '' ? 0n : BigInt(String(value).split('.')[0])
 
 /**
  * Normalizes a DB `createdAt` value into an ISO-8601 UTC string.
@@ -127,58 +170,132 @@ implements IDashboardCommercialRepository {
     return `"${this.tenant}.${name}"`
   }
 
+  /** Query port over this tenant's tables, for the partition helpers of the sale history. */
+  private port () {
+    const sequelize = this.getSequelize()
+    return {
+      query: async (sql: string, params?: Record<string, unknown>) =>
+        await sequelize.query(sql, { type: QueryTypes.SELECT, replacements: params ?? {} }) as never[],
+      table: (name: string) => this.table(name)
+    }
+  }
+
+  private async concludedStatusIds (): Promise<string[]> {
+    return (await this.port().query(
+      `SELECT "idStatus" FROM ${this.table(ORDER_STATUS_TYPE_MODEL)} WHERE "state" = :concluded`,
+      { concluded: ORDER_STATE_CONCLUDED }
+    ) as Array<{ idStatus: string }>).map(row => row.idStatus)
+  }
+
   /**
-   * Loads completed orders (one row per order) within a half-open range.
+   * Concluded sales created in [startAt, endAt): bounds in epoch ms, concluded status ids and the
+   * partitions that hold the range (none when no status is concluded).
+   */
+  private async periodScope (startAt: string, endAt: string) {
+    const fromMs = Date.parse(startAt)
+    const toMs = Date.parse(endAt)
+    const concludedIds = await this.concludedStatusIds()
+    const keys = concludedIds.length ? await salePartitionKeys(this.port(), { fromMs, toMs }) : []
+
+    return { fromMs, toMs, concludedIds, keys }
+  }
+
+  /**
+   * Concluded sales of the period inside one partition (`orderId` = header key), read from
+   * sale_index through its status + period index. Params: :concludedIds, :fromMs, :toMs.
+   */
+  private static ordersInRangeSql (p: SalePartitionTables): string {
+    return `
+        SELECT s."saleNo" AS "orderId",
+          -- Neto de MERCANCÍA: netTotal incluye el impuesto excluido (taxAddedTotal, TAX-2.3), que no es
+          -- venta de producto. NULL se conserva (venta legacy → reconstrucción por discountAmount).
+          s."netTotal" - COALESCE(s."taxAddedTotal", 0) AS "netTotal",
+          COALESCE(s."discountAmount", 0) AS "discountAmount"
+        FROM ${p.index} i
+        INNER JOIN ${p.sale} s ON s."saleNo" = i."saleNo"
+        WHERE i."idStatus" IN (:concludedIds) AND i."partitionKey" = '${p.key}'
+          AND i."createdAtMs" >= :fromMs AND i."createdAtMs" < :toMs`
+  }
+
+  /** Share of the order's merchandise net in its gross components (same rule as before partitions). */
+  private static readonly NET_RATIO_SQL = `
+          CASE
+            WHEN COALESCE(ot."grossTotal", 0) <= 0 THEN 1
+            -- Prefer persisted netTotal.
+            WHEN o."netTotal" IS NOT NULL THEN
+              CASE
+                WHEN o."netTotal" <= 0 THEN 0
+                WHEN o."netTotal" >= ot."grossTotal" THEN 1
+                ELSE (1.0 * o."netTotal") / ot."grossTotal"
+              END
+            -- Legacy fallback using discountAmount.
+            ELSE
+              CASE
+                WHEN COALESCE(o."discountAmount", 0) <= 0 THEN 1
+                WHEN o."discountAmount" >= ot."grossTotal" THEN 0
+                ELSE (1.0 * (ot."grossTotal" - o."discountAmount")) / ot."grossTotal"
+              END
+          END`
+
+  /**
+   * Loads concluded sales (one row per order) created within a half-open range.
    *
-   * Revenue uses:
-   * 1. netTotal when available.
-   * 2. Gross total minus discountAmount for legacy orders.
-   *
-   * The gross fallback includes both products and sold extras.
+   * Merchandise uses ORIGINAL_MINOR_SQL, the same recognized amount as the
+   * sales-indicators engine, so the trend points add up to the KPIs. Tip and
+   * delivery are separate charges: they are never part of the merchandise.
    */
   private async loadOrdersInRange(
     startAt: string,
     endAt: string
-  ): Promise<OrderRow[]> {
-    const sequelize = this.getSequelize()
+  ): Promise<SaleEvent[]> {
+    // Stored totals per 15-minute slot (sale-rollup.ts: dirty slots and partial edges are computed
+    // live, so the figures are exact); the trend maps slots to its buckets. Re-reading every sale
+    // and its lines took 5.5 s cold for a year of 416 k sales.
+    const rows = await rollupSlots(this.port(), {
+      fromMs: Date.parse(startAt),
+      toMs: Date.parse(endAt),
+      statusIds: await this.concludedStatusIds()
+    })
 
-    // Same recognized amount as the sales-indicators engine (ORIGINAL_MINOR_SQL),
-    // so the trend points add up to the KPIs. Portable SQL (no scalar MAX).
-    return sequelize.query<OrderRow>(
-      `
-      SELECT o."createdAt" AS "createdAt", (${ORIGINAL_MINOR_SQL}) / 100.0 AS "total"
-      FROM ${this.table(STATUS_ORDER_MODEL)} o
-      INNER JOIN ${this.table(ORDER_STATUS_TYPE_MODEL)} t
-        ON o."idStatus" = t."idStatus"
-      WHERE t."state" = :concluded
-        AND o."createdAt" >= :startAt
-        AND o."createdAt" < :endAt;
-      `,
-      {
-        type: QueryTypes.SELECT,
-        replacements: {
-          concluded: ORDER_STATE_CONCLUDED,
-          startAt: toStoredUtcFormat(startAt),
-          endAt: toStoredUtcFormat(endAt)
-        }
-      }
-    )
+    return rows.map(row => ({
+      createdAt: new Date(row.slot * SALE_SLOT_MS),
+      count: row.sales,
+      originalMinor: row.originalMinor,
+      // A stored negative discount is invalid data, never a surcharge (clamped per sale).
+      discountMinor: row.discountMinor,
+      taxMinor: row.taxMinor,
+      tipMinor: row.tipMinor,
+      deliveryMinor: row.deliveryMinor,
+      units: row.units
+    }))
   }
 
   /**
    * Completed refunds of CONCLUDED sales, confirmed within a half-open range.
    * Accounting only applies to concluded sales; the other order states are
-   * internal to the store and never carry money.
+   * internal to the store and never carry money. A pending or cancelled
+   * refund is not read here: it never reduces confirmed revenue.
    */
   private async loadRefundsInRange(
     startAt: string,
     endAt: string
-  ): Promise<OrderRow[]> {
-    const rows = await this.getSequelize().query<{ createdAt: string | Date, amountMinor: number | string }>(
+  ): Promise<RefundEvent[]> {
+    const rows = await this.getSequelize().query<{
+      confirmedAt: string | Date
+      amountMinor: number | string
+      taxMinor: number | string | null
+    }>(
       `
-      SELECT r."confirmedAt" AS "createdAt", r."amountMinor" AS "amountMinor"
+      SELECT
+        r."confirmedAt" AS "confirmedAt",
+        r."amountMinor" AS "amountMinor",
+        (
+          SELECT COALESCE(SUM(COALESCE(i."taxAmountMinor", 0)), 0)
+          FROM ${this.table('sale_refund_items')} i
+          WHERE i."refundId" = r."id"
+        ) AS "taxMinor"
       FROM ${this.table('sale_refunds')} r
-      INNER JOIN ${this.table(STATUS_ORDER_MODEL)} o
+      INNER JOIN ${(await saleViewsForTenant(this.tenant)).saleIndex} o
         ON o."stPId" = r."saleId"
       INNER JOIN ${this.table(ORDER_STATUS_TYPE_MODEL)} t
         ON o."idStatus" = t."idStatus"
@@ -201,24 +318,23 @@ implements IDashboardCommercialRepository {
       }
     )
 
-    // amountMinor is an exact integer in centavos; convert once, here.
     return rows.map(row => ({
-      createdAt: row.createdAt,
-      total: -Number(BigInt(String(row.amountMinor))) / 100,
-      kind: 'refund' as const
+      confirmedAt: row.confirmedAt,
+      amountMinor: sqlMinor(row.amountMinor),
+      taxMinor: sqlMinor(row.taxMinor)
     }))
   }
 
-  /** Sales and refunds of a period, as one stream of revenue events. */
+  /** Sales and refunds of a period: the two streams behind every trend figure. */
   private async loadRevenueEvents(
     startAt: string,
     endAt: string
-  ): Promise<OrderRow[]> {
+  ): Promise<RevenueEvents> {
     const [sales, refunds] = await Promise.all([
       this.loadOrdersInRange(startAt, endAt),
       this.loadRefundsInRange(startAt, endAt)
     ])
-    return [...sales, ...refunds]
+    return { sales, refunds }
   }
 
   /** Counts active catalog products as of now (no temporal dimension). */
@@ -286,10 +402,15 @@ implements IDashboardCommercialRepository {
     return Number(rows[0]?.total ?? 0)
   }
 
-  /** Buckets a flat order set into a trend series in the business timezone. */
+  /**
+   * Buckets sales (by creation) and refunds (by confirmation) into a trend
+   * series in the business timezone. Sums are exact integers in minor units;
+   * the conversion to major units happens once per figure, on output.
+   */
   private bucketTrend(
-    rows: OrderRow[],
-    filter: DashboardFilter
+    events: RevenueEvents,
+    filter: DashboardFilter,
+    now: Date = new Date()
   ): {
     points: TrendPoint[]
     granularity: SalesTrend['granularity']
@@ -299,53 +420,66 @@ implements IDashboardCommercialRepository {
       endAt: filter.endAt
     }
 
-    const granularity = resolveGranularity(range)
-    const map = new Map<string, TrendPoint>()
+    const granularity = resolveGranularity(range, filter.granularity)
+    const map = new Map<string, BucketMinor>()
 
-    // Pre-seed every bucket with zero.
-    for (const key of enumerateBuckets(
-      range,
-      granularity,
-      filter.timezone
-    )) {
-      map.set(key, {
-        bucket: key,
-        revenue: 0,
-        orders: 0
-      })
+    // Pre-seed every bucket so the series spans the whole period.
+    for (const key of enumerateBuckets(range, granularity, filter.timezone)) {
+      map.set(key, emptyBucket())
     }
 
-    // Each order contributes its NET revenue.
-    for (const row of rows) {
+    const bucketOf = (instant: string | Date): BucketMinor | null => {
       const key = getBucketKey(
-        row.createdAt,
+        typeof instant === 'string' ? normalizeToIso(instant) : instant,
         granularity,
         filter.timezone
       )
-
-      if (!key) continue
-
-      const existing = map.get(key) ?? {
-        bucket: key,
-        revenue: 0,
-        orders: 0
-      }
-
-      const value = Number(row.total ?? 0)
-
-      existing.revenue = roundMoney(
-        existing.revenue +
-        (Number.isFinite(value) ? value : 0)
-      )
-
-      if (!isRefund(row)) existing.orders += 1
-
-      map.set(key, existing)
+      if (!key) return null
+      const existing = map.get(key)
+      if (existing) return existing
+      const created = emptyBucket()
+      map.set(key, created)
+      return created
     }
 
-    const points = Array.from(map.values()).sort(
-      (a, b) => a.bucket.localeCompare(b.bucket)
-    )
+    for (const sale of events.sales) {
+      const bucket = bucketOf(sale.createdAt)
+      if (!bucket) continue
+      bucket.gross += sale.originalMinor
+      bucket.discounts += sale.discountMinor
+      bucket.tax += sale.taxMinor
+      bucket.tips += sale.tipMinor
+      bucket.delivery += sale.deliveryMinor
+      bucket.orders += sale.count
+      bucket.units += Number.isFinite(sale.units) ? sale.units : 0
+    }
+
+    for (const refund of events.refunds) {
+      const bucket = bucketOf(refund.confirmedAt)
+      if (!bucket) continue
+      bucket.refunds += refund.amountMinor
+      bucket.tax -= refund.taxMinor
+      bucket.refundCount += 1
+    }
+
+    const cop = SequelizeDashboardCommercialRepository.cop
+    const points = Array.from(map.entries())
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([bucket, sum]): TrendPoint => ({
+        bucket,
+        revenue: cop(sum.gross - sum.refunds),
+        orders: sum.orders,
+        grossRevenue: cop(sum.gross),
+        refunds: cop(sum.refunds),
+        refundCount: sum.refundCount,
+        discounts: cop(sum.discounts),
+        taxes: cop(sum.tax),
+        tips: cop(sum.tips),
+        delivery: cop(sum.delivery),
+        unitsSold: sum.units,
+        averageTicket: cop(divideHalfUp(sum.gross, BigInt(sum.orders))),
+        status: getBucketStatus(bucket, granularity, filter.timezone, now)
+      }))
 
     return {
       points,
@@ -376,28 +510,18 @@ implements IDashboardCommercialRepository {
   async taxCollectedMinor(startAt: string, endAt: string): Promise<bigint> {
     const sequelize = this.getSequelize()
     const [sales, refunds] = await Promise.all([
-      sequelize.query<{ taxMinor: number | string | null }>(
-        `
-        SELECT COALESCE(SUM(CAST(ROUND(100 * (
-          COALESCE(o."taxIncludedTotal", 0) + COALESCE(o."taxAddedTotal", 0)
-        )) AS BIGINT)), 0) AS "taxMinor"
-        FROM ${this.table(STATUS_ORDER_MODEL)} o
-        INNER JOIN ${this.table(ORDER_STATUS_TYPE_MODEL)} t ON o."idStatus" = t."idStatus"
-        WHERE t."state" = :concluded
-          AND o."createdAt" >= :startAt
-          AND o."createdAt" < :endAt;
-        `,
-        {
-          type: QueryTypes.SELECT,
-          replacements: { concluded: ORDER_STATE_CONCLUDED, startAt: toStoredUtcFormat(startAt), endAt: toStoredUtcFormat(endAt) }
-        }
-      ),
+      this.concludedStatusIds().then(async statusIds => await salesTotalsInRange(this.port(), {
+        fromMs: Date.parse(startAt),
+        toMs: Date.parse(endAt),
+        statusIds,
+        sums: `SUM(CAST(ROUND(100 * (COALESCE(o."taxIncludedTotal", 0) + COALESCE(o."taxAddedTotal", 0))) AS BIGINT)) AS "taxMinor"`
+      })),
       sequelize.query<{ taxMinor: number | string | null }>(
         `
         SELECT COALESCE(SUM(COALESCE(i."taxAmountMinor", 0)), 0) AS "taxMinor"
         FROM ${this.table('sale_refund_items')} i
         INNER JOIN ${this.table('sale_refunds')} r ON r."id" = i."refundId"
-        INNER JOIN ${this.table(STATUS_ORDER_MODEL)} o ON o."stPId" = r."saleId"
+        INNER JOIN ${(await saleViewsForTenant(this.tenant)).saleIndex} o ON o."stPId" = r."saleId"
         INNER JOIN ${this.table(ORDER_STATUS_TYPE_MODEL)} t ON o."idStatus" = t."idStatus"
         WHERE r."status" = :completed
           AND t."state" = :concluded
@@ -415,7 +539,8 @@ implements IDashboardCommercialRepository {
         }
       )
     ])
-    return toMinor(sales[0]?.taxMinor) - toMinor(refunds[0]?.taxMinor)
+    const sold = sales.reduce((sum, row) => sum + toMinor(row.taxMinor as never), 0n)
+    return sold - toMinor(refunds[0]?.taxMinor)
   }
 
   async getSummary(
@@ -424,7 +549,7 @@ implements IDashboardCommercialRepository {
     const previous = getPreviousPeriodRange({
       startAt: filter.startAt,
       endAt: filter.endAt
-    })
+    }, filter.timezone)
 
     const [
       currentOrders,
@@ -525,26 +650,55 @@ implements IDashboardCommercialRepository {
   async getSalesTrend(
     filter: DashboardFilter
   ): Promise<SalesTrend> {
-    const orders = await this.loadRevenueEvents(
-      filter.startAt,
-      filter.endAt
+    const now = new Date()
+    const previous = getPreviousPeriodRange({
+      startAt: filter.startAt,
+      endAt: filter.endAt
+    }, filter.timezone)
+
+    const [events, previousEvents, totals] = await Promise.all([
+      this.loadRevenueEvents(filter.startAt, filter.endAt),
+      this.loadRevenueEvents(previous.startAt, previous.endAt),
+      this.indicators(filter.startAt, filter.endAt)
+    ])
+
+    const { points, granularity } = this.bucketTrend(events, filter, now)
+    // Same granularity as the current series so both align by index.
+    const { points: previousPoints } = this.bucketTrend(
+      previousEvents,
+      { ...filter, startAt: previous.startAt, endAt: previous.endAt, granularity },
+      now
     )
 
-    const {
-      points,
-      granularity
-    } = this.bucketTrend(orders, filter)
-
-    const totals = await this.indicators(filter.startAt, filter.endAt)
     const cop = SequelizeDashboardCommercialRepository.cop
+    const sum = (pick: (event: SaleEvent) => bigint): bigint =>
+      events.sales.reduce((total, sale) => total + pick(sale), 0n)
+    const refundedTax = events.refunds.reduce((total, refund) => total + refund.taxMinor, 0n)
 
     return {
       granularity,
       points,
+      previousPoints,
+      range: { startAt: filter.startAt, endAt: filter.endAt, timezone: filter.timezone },
+      previousRange: { startAt: previous.startAt, endAt: previous.endAt, timezone: filter.timezone },
+      isPartial: now.getTime() < Date.parse(filter.endAt),
+      asOf: now.toISOString(),
       totalRevenue: cop(totals.netSalesAmountMinor),
       totalGrossRevenue: cop(totals.grossSalesAmountMinor),
       totalRefunds: cop(totals.refundAmountMinor),
-      totalOrders: totals.effectiveSalesCount
+      totalOrders: totals.effectiveSalesCount,
+      totalGrossOrders: totals.grossSalesCount,
+      averageTicket: cop(totals.averageTicketMinor),
+      totalDiscounts: cop(sum(sale => sale.discountMinor)),
+      totalTaxes: cop(sum(sale => sale.taxMinor) - refundedTax),
+      totalTips: cop(sum(sale => sale.tipMinor)),
+      totalDelivery: cop(sum(sale => sale.deliveryMinor)),
+      totalUnitsSold: events.sales.reduce((total, sale) => total + sale.units, 0),
+      totalRefundCount: totals.refundCount,
+      pendingRefunds: cop(totals.pendingRefundAmountMinor),
+      cancelledOrders: totals.cancelledSalesCount,
+      partiallyRefundedOrders: totals.partiallyRefundedSalesCount,
+      fullyRefundedOrders: totals.fullyRefundedSalesCount
     }
   }
 
@@ -564,27 +718,36 @@ implements IDashboardCommercialRepository {
    * The item amount is already net of discount (allocated by the refund
    * engine), so it is subtracted as is. Only refunds of concluded sales.
    */
-  private refundedLinesSql (): string {
-    return `
+  /**
+   * Completed refunds confirmed in the period, one negative row per refunded line, partition by
+   * partition (only those holding a refunded sale). Params: :concluded, :refundStart, :refundEnd.
+   */
+  private async refundedLinesSql (filter: DashboardFilter): Promise<string> {
+    const { refundStart, refundEnd } = SequelizeDashboardCommercialRepository.refundBounds(filter)
+    const port = this.port()
+    const keys = await salePartitionKeys(port, { refundsFrom: refundStart, refundsTo: refundEnd })
+
+    return await perPartitionSql(port, keys, p => `
       SELECT
-        sc."pId" AS "idProduct",
-        COALESCE(ps."pName", p."pName", 'Producto') AS "productName",
-        COALESCE(ps."ProImage", p."ProImage") AS "image",
-        COALESCE(ps."carProId", p."carProId") AS "catId",
+        l."lineId" AS "idProduct",
+        COALESCE(l."name", pr."pName", 'Producto') AS "productName",
+        pr."ProImage" AS "image",
+        COALESCE(l."categoryId", pr."carProId") AS "catId",
         COALESCE(catSold."pName", catCat."pName") AS "categoryName",
         -COALESCE(i."quantity", 0) AS "units",
         -(COALESCE(i."amountMinor", 0) / 100.0) AS "revenue"
       FROM ${this.table('sale_refunds')} r
       INNER JOIN ${this.table('sale_refund_items')} i ON i."refundId" = r."id"
-      INNER JOIN ${this.table(STATUS_ORDER_MODEL)} ro ON ro."stPId" = r."saleId"
+      INNER JOIN ${p.index} ro ON ro."saleId" = r."saleId" AND ro."partitionKey" = '${p.key}'
       INNER JOIN ${this.table(ORDER_STATUS_TYPE_MODEL)} rt ON rt."idStatus" = ro."idStatus"
-      INNER JOIN ${this.table(SHOPPING_CART_MODEL)} sc ON sc."shoppingCartId" = i."shoppingCartId"
-      LEFT JOIN ${this.table(PRODUCT_MODEL_SOLD)} ps ON ps."pId" = sc."pId"
-      LEFT JOIN ${this.table(PRODUCT_MODEL)} p ON p."pId" = sc."pId"
-      LEFT JOIN ${this.table(CATEGORY_PRODUCT_MODEL)} catSold ON catSold."carProId" = ps."carProId"
-      LEFT JOIN ${this.table(CATEGORY_PRODUCT_MODEL)} catCat ON catCat."carProId" = p."carProId"
+      INNER JOIN ${p.line} l ON l."lineId" = i."shoppingCartId"
+      LEFT JOIN ${this.table(PRODUCT_MODEL)} pr ON pr."pId" = l."lineId"
+      LEFT JOIN ${this.table(CATEGORY_PRODUCT_MODEL)} catSold ON catSold."carProId" = l."categoryId"
+      LEFT JOIN ${this.table(CATEGORY_PRODUCT_MODEL)} catCat ON catCat."carProId" = pr."carProId"
       WHERE r."status" = 'COMPLETED' AND rt."state" = :concluded
-        AND r."confirmedAt" >= :refundStart AND r."confirmedAt" < :refundEnd`
+        AND r."confirmedAt" >= :refundStart AND r."confirmedAt" < :refundEnd`,
+    `SELECT NULL AS "idProduct", NULL AS "productName", NULL AS "image", NULL AS "catId", NULL AS "categoryName",
+        0 AS "units", 0 AS "revenue" WHERE 1 = 0`)
   }
 
   /** sale_refunds.confirmedAt is ISO-8601 text in SQLite: bind the bounds in that format. */
@@ -597,178 +760,51 @@ implements IDashboardCommercialRepository {
   ): Promise<SalesByCategory> {
     const sequelize = this.getSequelize()
 
-    const rows = await sequelize.query<{
-      categoryId: string | null
-      categoryName: string | null
-      revenue: number | string | null
-      units: number | string | null
-    }>(
-      `
-      WITH orders_in_range AS (
-        SELECT
-          o."stPId" AS "orderId",
-          o."shoppingCartRefCode" AS "shoppingCartRefCode",
-          o."pCodeRef" AS "pCodeRef",
-          -- Neto de MERCANCÍA: netTotal incluye el impuesto excluido (taxAddedTotal, TAX-2.3), que no es
-          -- venta de producto. Así Σ por producto/categoría = mercancía sin impuesto excluido. NULL se conserva
-          -- (venta legacy → reconstrucción por discountAmount). El KPI de ingresos sigue siendo lo cobrado.
-          o."netTotal" - COALESCE(o."taxAddedTotal", 0) AS "netTotal",
-          COALESCE(o."discountAmount", 0) AS "discountAmount"
-        FROM ${this.table(STATUS_ORDER_MODEL)} o
-        INNER JOIN ${this.table(ORDER_STATUS_TYPE_MODEL)} t
-          ON o."idStatus" = t."idStatus"
-        WHERE t."state" = :concluded
-          AND o."createdAt" >= :startAt
-          AND o."createdAt" < :endAt
-      ),
-
-      -- Base product and extra revenue by category.
-      category_components AS (
-        SELECT
-          o."orderId",
-          COALESCE(
-            catSold."carProId",
-            catCat."carProId"
-          ) AS "categoryId",
-          COALESCE(
-            catSold."pName",
-            catCat."pName"
-          ) AS "categoryName",
-          (
-            COALESCE(sc."priceProduct", 0) *
-            COALESCE(sc."cantProducts", 1)
-          ) AS "grossRevenue",
-          COALESCE(sc."cantProducts", 1) AS "units"
-        FROM orders_in_range o
-        INNER JOIN ${this.table(SHOPPING_CART_MODEL)} sc
-          ON sc."shoppingCartRefCode" = o."shoppingCartRefCode"
-        LEFT JOIN ${this.table(PRODUCT_MODEL_SOLD)} ps
-          ON ps."pId" = sc."pId"
-        LEFT JOIN ${this.table(PRODUCT_MODEL)} p
-          ON p."pId" = sc."pId"
-        LEFT JOIN ${this.table(CATEGORY_PRODUCT_MODEL)} catSold
-          ON catSold."carProId" = ps."carProId"
-        LEFT JOIN ${this.table(CATEGORY_PRODUCT_MODEL)} catCat
-          ON catCat."carProId" = p."carProId"
-
-        UNION ALL
-
-        SELECT
-          o."orderId",
-          cat."carProId" AS "categoryId",
-          cat."pName" AS "categoryName",
-          (
-            COALESCE(es."extraPrice", 0) *
-            COALESCE(es."quantity", 1)
-          ) AS "grossRevenue",
-          0 AS "units"
-        FROM orders_in_range o
-        INNER JOIN ${this.table(EXTRA_PRODUCT_MODEL_SOLD)} es
-          ON es."pCodeRef" = o."pCodeRef"
-        LEFT JOIN ${this.table(PRODUCT_MODEL_SOLD)} ps
-          ON ps."pId" = es."pId"
-        LEFT JOIN ${this.table(CATEGORY_PRODUCT_MODEL)} cat
-          ON cat."carProId" = ps."carProId"
-      ),
-
-      -- Gross revenue by order and category.
-      category_by_order AS (
-        SELECT
-          "orderId",
-          "categoryId",
-          "categoryName",
-          SUM("grossRevenue") AS "grossRevenue",
-          SUM("units") AS "units"
-        FROM category_components
-        GROUP BY
-          "orderId",
-          "categoryId",
-          "categoryName"
-      ),
-
-      -- Actual gross total reconstructed from all components.
-      order_component_totals AS (
-        SELECT
-          "orderId",
-          SUM("grossRevenue") AS "grossTotal"
-        FROM category_by_order
-        GROUP BY "orderId"
-      ),
-
-      -- Calculate each category's participation in the NET total.
-      adjusted_categories AS (
-        SELECT
-          c."categoryId",
-          c."categoryName",
-          c."units",
-
-          c."grossRevenue" *
-          CASE
-            WHEN COALESCE(ot."grossTotal", 0) <= 0 THEN 1
-
-            -- Prefer persisted netTotal.
-            WHEN o."netTotal" IS NOT NULL THEN
-              CASE
-                WHEN o."netTotal" <= 0 THEN 0
-                WHEN o."netTotal" >= ot."grossTotal" THEN 1
-                ELSE
-                  (1.0 * o."netTotal") / ot."grossTotal"
-              END
-
-            -- Legacy fallback using discountAmount.
-            ELSE
-              CASE
-                WHEN COALESCE(o."discountAmount", 0) <= 0 THEN 1
-                WHEN o."discountAmount" >= ot."grossTotal" THEN 0
-                ELSE
-                  (
-                    1.0 * (
-                      ot."grossTotal" - o."discountAmount"
-                    )
-                  ) / ot."grossTotal"
-              END
-          END AS "netRevenue"
-
-        FROM category_by_order c
-        INNER JOIN orders_in_range o
-          ON o."orderId" = c."orderId"
-        INNER JOIN order_component_totals ot
-          ON ot."orderId" = c."orderId"
-      )
-
-      ,
-      refunded_lines AS (${this.refundedLinesSql()}),
-      net_categories AS (
-        SELECT "categoryId", "categoryName", "netRevenue", "units" FROM adjusted_categories
-        UNION ALL
-        SELECT "catId" AS "categoryId", "categoryName", "revenue" AS "netRevenue", "units" FROM refunded_lines
-      )
-      SELECT
-        "categoryId",
-        "categoryName",
-        COALESCE(SUM("netRevenue"), 0) AS "revenue",
-        COALESCE(SUM("units"), 0) AS "units"
-      FROM net_categories
-      GROUP BY
-        "categoryId",
-        "categoryName";
-      `,
-      {
+    // Sold merchandise per category from the sale rollup, in cents: each sale's net is split among
+    // its categories by largest remainder, so the categories add up exactly to the sales' net.
+    const [sold, refunded] = await Promise.all([
+      this.concludedStatusIds().then(async statusIds => await rollupCategories(this.port(), {
+        fromMs: Date.parse(filter.startAt), toMs: Date.parse(filter.endAt), statusIds
+      })),
+      this.refundedLinesSql(filter).then(async sql => await sequelize.query<{
+        catId: string | null
+        categoryName: string | null
+        units: number | string | null
+        revenue: number | string | null
+      }>(sql, {
         type: QueryTypes.SELECT,
-        replacements: {
-          concluded: ORDER_STATE_CONCLUDED,
-          startAt: toStoredUtcFormat(filter.startAt),
-          endAt: toStoredUtcFormat(filter.endAt),
-          ...SequelizeDashboardCommercialRepository.refundBounds(filter)
-        }
-      }
-    )
+        replacements: { concluded: ORDER_STATE_CONCLUDED, ...SequelizeDashboardCommercialRepository.refundBounds(filter) }
+      }))
+    ])
 
-    const slicesRaw = rows.map((row) => ({
-      categoryId: row.categoryId ?? null,
+    // Sold lines keep the category id they were sold with; it is resolved against the catalog now
+    // (a deleted category falls into "Sin categoría", as before).
+    const ids = sold.map(row => row.categoryId).filter(id => id !== '')
+    const names = new Map((ids.length
+      ? await sequelize.query<{ carProId: string, pName: string | null }>(
+        `SELECT "carProId", "pName" FROM ${this.table(CATEGORY_PRODUCT_MODEL)} WHERE "carProId" IN (:ids)`,
+        { type: QueryTypes.SELECT, replacements: { ids } })
+      : []).map(row => [row.carProId, row.pName]))
+
+    const byCategory = new Map<string, { categoryId: string | null, categoryName: string | null, cents: bigint, units: number }>()
+    const add = (categoryId: string | null, categoryName: string | null, cents: bigint, units: number): void => {
+      const key = categoryId ?? ''
+      const acc = byCategory.get(key)
+      if (acc) { acc.cents += cents; acc.units += units; acc.categoryName ??= categoryName; return }
+      byCategory.set(key, { categoryId, categoryName, cents, units })
+    }
+    for (const row of sold) {
+      const known = row.categoryId !== '' && names.has(row.categoryId)
+      add(known ? row.categoryId : null, known ? names.get(row.categoryId) ?? null : null, row.netMinor, row.units)
+    }
+    // Refund amounts are integer cents (amountMinor / 100 in SQL): back to cents without loss.
+    for (const row of refunded) add(row.categoryName === null ? null : row.catId, row.categoryName, BigInt(Math.round(Number(row.revenue ?? 0) * 100)), Number(row.units ?? 0))
+
+    const slicesRaw = [...byCategory.values()].map((row) => ({
+      categoryId: row.categoryId,
       categoryName: row.categoryName ?? UNCATEGORIZED,
-      revenue: roundMoney(Number(row.revenue ?? 0)),
-      units: Number(row.units ?? 0)
+      revenue: SequelizeDashboardCommercialRepository.cop(row.cents),
+      units: row.units
     }))
 
     const totalRevenue = roundMoney(
@@ -807,6 +843,88 @@ implements IDashboardCommercialRepository {
    * discount, so filtering a category does not redistribute the discount
    * incorrectly among only the visible products.
    */
+  /**
+   * Ventas mensuales de un producto del catálogo, ANTES de devoluciones. La línea vendida es una copia
+   * (`products_sold`) cuyo `optionalProductId` apunta al original; las ventas antiguas sin copia usan el id directo.
+   * Suma el producto y sus complementos de ventas concluidas por mes de creación en la zona del negocio:
+   * - a valor de venta: el descuento de la venta se reparte entre sus líneas (misma regla que "Top productos"),
+   *   el IVA excluido no cuenta y las cortesías (`free`) valen 0, igual que en el total de la venta;
+   * - las devoluciones se informan en UNIDADES (mes de confirmación). No se restan en dinero a propósito:
+   *   `sale_refund_items.amountMinor` incluye el IVA excluido y el valor de venta no, así que restarlos mezclaría bases.
+   */
+  /**
+   * Monthly sales of one product in the business zone. Sold units and money come from the product
+   * rollup (sale-rollup.ts: one primary-key range of the product, dirty slots computed live), so
+   * the cost does not grow with the number of sales or with the lines of a sale. Same rule as
+   * "Top productos": each line or extra keeps round(gross × merchandise net / order gross), the
+   * ratio clamped to [0, 1]. Refunded units are read live by confirmation date (few rows).
+   */
+  async getProductSalesByMonth(productId: string, year: number, timezone: string): Promise<ProductSalesByMonth> {
+    const starts = zonedMonthStartsMs(year, timezone)
+    // A slot belongs to the month of its start (every real zone starts months on slot boundaries).
+    const thresholds = starts.map(ms => Math.ceil(ms / SALE_SLOT_MS))
+    const bucketOfSlot = (slot: number): number | null => {
+      if (slot < thresholds[0] || slot >= thresholds[12]) return null
+      let month = 1
+      while (slot >= thresholds[month]) month++
+      return month
+    }
+    const bucket = (slot: string): string =>
+      `CASE ${thresholds.slice(1, 12).map((t, i) => `WHEN ${slot} < ${t} THEN ${i + 1}`).join(' ')} ELSE 12 END`
+    const port = this.port()
+    const concludedIds = await this.concludedStatusIds()
+    const sold = await rollupProductBuckets(port, {
+      fromMs: thresholds[0] * SALE_SLOT_MS, toMs: thresholds[12] * SALE_SLOT_MS, statusIds: concludedIds, productId, bucket, bucketOfSlot
+    })
+
+    const refundStart = new Date(starts[0]).toISOString()
+    const refundEnd = new Date(starts[12]).toISOString()
+    const refundKeys = await salePartitionKeys(port, { refundsFrom: refundStart, refundsTo: refundEnd })
+    const refundsSql = await perPartitionSql(port, refundKeys, p => `
+        SELECT r."confirmedAt" AS "confirmedAt", COALESCE(ri."quantity", 0) AS "units"
+        FROM ${this.table('sale_refunds')} r
+        INNER JOIN ${this.table('sale_refund_items')} ri ON ri."refundId" = r."id"
+        INNER JOIN ${p.index} ro ON ro."saleId" = r."saleId" AND ro."partitionKey" = '${p.key}'
+        INNER JOIN ${this.table(ORDER_STATUS_TYPE_MODEL)} rt ON rt."idStatus" = ro."idStatus"
+        INNER JOIN ${p.line} l ON l."lineId" = ri."shoppingCartId"
+        WHERE r."status" = :completed AND rt."state" = :concluded
+          AND r."confirmedAt" >= :refundStart AND r."confirmedAt" < :refundEnd
+          AND l."productId" = :productId`, 'SELECT NULL AS "confirmedAt", NULL AS "units" WHERE 1 = 0')
+    const refunds = await this.getSequelize().query<{ confirmedAt: unknown, units: number | string | null }>(refundsSql, {
+      type: QueryTypes.SELECT,
+      replacements: { productId, completed: REFUND_STATUS_COMPLETED, concluded: ORDER_STATE_CONCLUDED, refundStart, refundEnd }
+    })
+    const refundedUnits = Array.from({ length: 12 }, () => 0)
+    for (const refund of refunds) {
+      const value = refund.confirmedAt
+      const date = new Date(typeof value === 'string' && !value.includes('T') ? value.replace(' ', 'T').replace(/ ?([+-]\d\d):?(\d\d)$/, '$1:$2') : value as string | number | Date)
+      const ms = date.getTime()
+      if (Number.isNaN(ms) || ms < starts[0] || ms >= starts[12]) continue
+      let month = 1
+      while (ms >= starts[month]) month++
+      refundedUnits[month - 1] += Number(refund.units ?? 0)
+    }
+    const money = (value: bigint): number => Number(value) / 100
+
+    return {
+      productId,
+      year,
+      timezone,
+      isPartial: Date.now() < starts[12],
+      months: Array.from({ length: 12 }, (_, index) => {
+        const totals = sold.get(index + 1) ?? { units: 0, grossMinor: 0n, netMinor: 0n }
+        return {
+          month: index + 1,
+          unitsSold: totals.units,
+          grossRevenue: money(totals.grossMinor),
+          discountedRevenue: money(totals.grossMinor - totals.netMinor),
+          soldRevenue: money(totals.netMinor),
+          refundedUnits: refundedUnits[index]
+        }
+      })
+    }
+  }
+
   async getTopProducts(
     filter: DashboardFilter
   ): Promise<TopProductSale[]> {
@@ -821,6 +939,61 @@ implements IDashboardCommercialRepository {
         ? 'revenue'
         : 'unitsSold'
 
+    const scope = await this.periodScope(filter.startAt, filter.endAt)
+    // Per partition: product and extra revenue grouped by parent product, each receiving its
+    // proportional share of the order discount (an order and its lines share a partition).
+    const sold = await perPartitionSql(this.port(), scope.keys, p => `
+      WITH orders_in_range AS (${SequelizeDashboardCommercialRepository.ordersInRangeSql(p)}),
+      product_components AS (
+        SELECT
+          o."orderId",
+          l."lineId" AS "idProduct",
+          COALESCE(l."name", pr."pName", 'Producto') AS "productName",
+          pr."ProImage" AS "image",
+          COALESCE(l."quantity", 1) AS "units",
+          COALESCE(l."unitPrice", 0) * COALESCE(l."quantity", 1) AS "grossRevenue",
+          COALESCE(l."categoryId", pr."carProId") AS "catId"
+        FROM orders_in_range o
+        INNER JOIN ${p.line} l ON l."saleNo" = o."orderId"
+        LEFT JOIN ${this.table(PRODUCT_MODEL)} pr ON pr."pId" = l."lineId"
+        UNION ALL
+        SELECT
+          o."orderId",
+          l."lineId" AS "idProduct",
+          COALESCE(l."name", 'Producto') AS "productName",
+          NULL AS "image",
+          0 AS "units",
+          COALESCE(e."unitPrice", 0) * COALESCE(e."quantity", 1) AS "grossRevenue",
+          l."categoryId" AS "catId"
+        FROM orders_in_range o
+        INNER JOIN ${p.line} l ON l."saleNo" = o."orderId"
+        INNER JOIN ${p.extra} e ON e."lineNo" = l."lineNo"
+      ),
+      -- Components of the same parent product inside each order.
+      product_by_order AS (
+        SELECT "orderId", MIN("idProduct") AS "idProduct", "productName", MAX("image") AS "image", "catId",
+          SUM("units") AS "units", SUM("grossRevenue") AS "grossRevenue"
+        FROM product_components
+        GROUP BY "orderId", "productName", "catId"
+      ),
+      -- Gross order total from ALL products, extras included.
+      order_component_totals AS (
+        SELECT "orderId", SUM("grossRevenue") AS "grossTotal" FROM product_by_order GROUP BY "orderId"
+      )
+      SELECT
+        MIN(pb."idProduct") AS "idProduct",
+        pb."productName",
+        MAX(pb."image") AS "image",
+        pb."catId",
+        COALESCE(SUM(pb."units"), 0) AS "unitsSold",
+        COALESCE(SUM(pb."grossRevenue" * ${SequelizeDashboardCommercialRepository.NET_RATIO_SQL}), 0) AS "revenue"
+      FROM product_by_order pb
+      INNER JOIN orders_in_range o ON o."orderId" = pb."orderId"
+      INNER JOIN order_component_totals ot ON ot."orderId" = pb."orderId"
+      GROUP BY pb."productName", pb."catId"
+      HAVING SUM(pb."grossRevenue") > 0 OR SUM(pb."units") > 0`,
+    'SELECT NULL AS "idProduct", NULL AS "productName", NULL AS "image", NULL AS "catId", 0 AS "unitsSold", 0 AS "revenue" WHERE 1 = 0')
+
     const rows = await sequelize.query<{
       idProduct: string | null
       productName: string | null
@@ -829,165 +1002,8 @@ implements IDashboardCommercialRepository {
       revenue: number | string | null
     }>(
       `
-      WITH orders_in_range AS (
-        SELECT
-          o."stPId" AS "orderId",
-          o."shoppingCartRefCode" AS "shoppingCartRefCode",
-          o."pCodeRef" AS "pCodeRef",
-          -- Neto de MERCANCÍA: netTotal incluye el impuesto excluido (taxAddedTotal, TAX-2.3), que no es
-          -- venta de producto. Así Σ por producto/categoría = mercancía sin impuesto excluido. NULL se conserva
-          -- (venta legacy → reconstrucción por discountAmount). El KPI de ingresos sigue siendo lo cobrado.
-          o."netTotal" - COALESCE(o."taxAddedTotal", 0) AS "netTotal",
-          COALESCE(o."discountAmount", 0) AS "discountAmount"
-        FROM ${this.table(STATUS_ORDER_MODEL)} o
-        INNER JOIN ${this.table(ORDER_STATUS_TYPE_MODEL)} t
-          ON o."idStatus" = t."idStatus"
-        WHERE t."state" = :concluded
-          AND o."createdAt" >= :startAt
-          AND o."createdAt" < :endAt
-      ),
-
-      -- Base product revenue and extra revenue.
-      product_components AS (
-        SELECT
-          o."orderId",
-          sc."pId" AS "idProduct",
-          COALESCE(
-            ps."pName",
-            p."pName",
-            'Producto'
-          ) AS "productName",
-          COALESCE(
-            ps."ProImage",
-            p."ProImage"
-          ) AS "image",
-          COALESCE(sc."cantProducts", 1) AS "units",
-          (
-            COALESCE(sc."priceProduct", 0) *
-            COALESCE(sc."cantProducts", 1)
-          ) AS "grossRevenue",
-          COALESCE(
-            ps."carProId",
-            p."carProId"
-          ) AS "catId"
-        FROM orders_in_range o
-        INNER JOIN ${this.table(SHOPPING_CART_MODEL)} sc
-          ON sc."shoppingCartRefCode" = o."shoppingCartRefCode"
-        LEFT JOIN ${this.table(PRODUCT_MODEL_SOLD)} ps
-          ON ps."pId" = sc."pId"
-        LEFT JOIN ${this.table(PRODUCT_MODEL)} p
-          ON p."pId" = sc."pId"
-
-        UNION ALL
-
-        SELECT
-          o."orderId",
-          es."pId" AS "idProduct",
-          COALESCE(
-            ps."pName",
-            'Producto'
-          ) AS "productName",
-          ps."ProImage" AS "image",
-          0 AS "units",
-          (
-            COALESCE(es."extraPrice", 0) *
-            COALESCE(es."quantity", 1)
-          ) AS "grossRevenue",
-          ps."carProId" AS "catId"
-        FROM orders_in_range o
-        INNER JOIN ${this.table(EXTRA_PRODUCT_MODEL_SOLD)} es
-          ON es."pCodeRef" = o."pCodeRef"
-        LEFT JOIN ${this.table(PRODUCT_MODEL_SOLD)} ps
-          ON ps."pId" = es."pId"
-      ),
-
-      -- Group all components belonging to the same parent product
-      -- inside each order.
-      product_by_order AS (
-        SELECT
-          "orderId",
-          MIN("idProduct") AS "idProduct",
-          "productName",
-          MAX("image") AS "image",
-          "catId",
-          SUM("units") AS "units",
-          SUM("grossRevenue") AS "grossRevenue"
-        FROM product_components
-        GROUP BY
-          "orderId",
-          "productName",
-          "catId"
-      ),
-
-      -- Gross order total from ALL products, extras included.
-      order_component_totals AS (
-        SELECT
-          "orderId",
-          SUM("grossRevenue") AS "grossTotal"
-        FROM product_by_order
-        GROUP BY "orderId"
-      ),
-
-      -- Apply the discount proportionally before ranking products.
-      sold_products AS (
-        SELECT
-          MIN(pb."idProduct") AS "idProduct",
-          pb."productName",
-          MAX(pb."image") AS "image",
-          pb."catId",
-
-          COALESCE(
-            SUM(pb."units"),
-            0
-          ) AS "unitsSold",
-
-          COALESCE(
-            SUM(
-              pb."grossRevenue" *
-              CASE
-                WHEN COALESCE(ot."grossTotal", 0) <= 0 THEN 1
-
-                -- New orders: netTotal is authoritative.
-                WHEN o."netTotal" IS NOT NULL THEN
-                  CASE
-                    WHEN o."netTotal" <= 0 THEN 0
-                    WHEN o."netTotal" >= ot."grossTotal" THEN 1
-                    ELSE
-                      (1.0 * o."netTotal") / ot."grossTotal"
-                  END
-
-                -- Legacy orders: use discountAmount.
-                ELSE
-                  CASE
-                    WHEN COALESCE(o."discountAmount", 0) <= 0 THEN 1
-                    WHEN o."discountAmount" >= ot."grossTotal" THEN 0
-                    ELSE
-                      (
-                        1.0 * (
-                          ot."grossTotal" - o."discountAmount"
-                        )
-                      ) / ot."grossTotal"
-                  END
-              END
-            ),
-            0
-          ) AS "revenue"
-
-        FROM product_by_order pb
-        INNER JOIN orders_in_range o
-          ON o."orderId" = pb."orderId"
-        INNER JOIN order_component_totals ot
-          ON ot."orderId" = pb."orderId"
-
-        GROUP BY
-          pb."productName",
-          pb."catId"
-
-        HAVING
-          SUM(pb."grossRevenue") > 0
-          OR SUM(pb."units") > 0
-      ),
-      refunded_lines AS (${this.refundedLinesSql()}),
+      WITH sold_products AS (${sold}),
+      refunded_lines AS (${await this.refundedLinesSql(filter)}),
       -- Net per product: units and revenue of the period minus lines refunded in the period.
       ranked_products AS (
         SELECT
@@ -1021,8 +1037,9 @@ implements IDashboardCommercialRepository {
         type: QueryTypes.SELECT,
         replacements: {
           concluded: ORDER_STATE_CONCLUDED,
-          startAt: toStoredUtcFormat(filter.startAt),
-          endAt: toStoredUtcFormat(filter.endAt),
+          concludedIds: scope.concludedIds,
+          fromMs: scope.fromMs,
+          toMs: scope.toMs,
           categoryIds: filter.categoryIds ?? [],
           ...SequelizeDashboardCommercialRepository.refundBounds(filter),
           limit: Math.min(
@@ -1055,7 +1072,6 @@ implements IDashboardCommercialRepository {
   async getRecentOrders(
     filter: DashboardFilter
   ): Promise<RecentOrdersPage> {
-    const sequelize = this.getSequelize()
 
     const page = filter.page ?? 1
     const pageSize = filter.pageSize ?? 10
@@ -1076,169 +1092,123 @@ implements IDashboardCommercialRepository {
       : null
 
     const searchClause = search
-      ? 'AND LOWER(o."pCodeRef") LIKE :search'
+      ? 'AND LOWER(i."pCodeRef") LIKE :search'
       : ''
 
-    // Count only completed orders, using the same filters as the data query.
-    const countRows = await sequelize.query<{
-      total: number | string | null
-    }>(
-      `
-      SELECT COUNT(*) AS "total"
-      FROM ${this.table(STATUS_ORDER_MODEL)} o
-      INNER JOIN ${this.table(ORDER_STATUS_TYPE_MODEL)} t
-        ON o."idStatus" = t."idStatus"
-      WHERE t."state" = :concluded
-        AND o."createdAt" >= :startAt
-        AND o."createdAt" < :endAt
-        ${searchClause};
-      `,
-      {
-        type: QueryTypes.SELECT,
-        replacements: {
-          concluded: ORDER_STATE_CONCLUDED,
-          startAt: toStoredUtcFormat(filter.startAt),
-          endAt: toStoredUtcFormat(filter.endAt),
-          ...(search ? { search } : {})
-        }
-      }
-    )
+    const scope = await this.periodScope(filter.startAt, filter.endAt)
+    const port = this.port()
+    const params = {
+      concludedIds: scope.concludedIds,
+      fromMs: scope.fromMs,
+      toMs: scope.toMs,
+      ...(search ? { search } : {})
+    }
+    // Count and page come from sale_index (status + period index); only the page's sales are read
+    // from their partitions. Through the projection every sale of the period computed its gross
+    // with correlated subqueries before sorting (5 s for a year of 400 k sales).
+    // Without a search the total comes from the per-status rollup (counts of sale_index by idStatus);
+    // counting every concluded sale of a long range on sale_index took ~1 s at 416k sales.
+    const rolled = !search && scope.concludedIds.length ? await rollupStatusCounts(port, { fromMs: scope.fromMs, toMs: scope.toMs }) : null
+    const total = rolled
+      ? scope.concludedIds.reduce((sum, id) => sum + (rolled.get(id) ?? 0), 0)
+      : scope.concludedIds.length
+        ? Number((await port.query(
+          `SELECT COUNT(*) AS "total" FROM ${this.table('sale_index')} i
+            WHERE i."idStatus" IN (:concludedIds) AND i."createdAtMs" >= :fromMs AND i."createdAtMs" < :toMs ${searchClause}`,
+          params
+        ) as Array<{ total: number | string | null }>)[0]?.total ?? 0)
+        : 0
 
-    const total = Number(countRows[0]?.total ?? 0)
+    const byTotal = sortColumn !== 'createdAt'
+    // By date: one arm per quarter and concluded status that walks the (idStatus, partitionKey, createdAtMs,
+    // saleNo) index backwards or forwards and stops after offset + pageSize rows. Several statuses in one
+    // IN, or a tie-break outside the index, made SQLite sort every sale of the range. Ties at the same
+    // millisecond follow saleNo (insertion order) inside a quarter, then the quarter.
+    const statusParams = Object.fromEntries(scope.concludedIds.map((id, n) => [`status${n}`, id]))
+    const take = offset + pageSize
+    const candidates = await perPartitionSql(port, scope.keys, p => byTotal
+      ? `
+      SELECT i."saleId" AS "saleId", i."saleNo" AS "saleNo", '${p.key}' AS "partitionKey", s."${sortColumn}" AS "sortValue"
+      FROM ${p.index} i
+      INNER JOIN ${p.sale} s ON s."saleNo" = i."saleNo"
+      WHERE i."idStatus" IN (:concludedIds) AND i."partitionKey" = '${p.key}'
+        AND i."createdAtMs" >= :fromMs AND i."createdAtMs" < :toMs ${searchClause}
+      ORDER BY "sortValue" ${direction}, i."saleId" ${direction}
+      LIMIT ${take}`
+      : scope.concludedIds.map((_, n) => `SELECT "saleId", "saleNo", "partitionKey", "sortValue" FROM (
+        SELECT i."saleId" AS "saleId", i."saleNo" AS "saleNo", '${p.key}' AS "partitionKey", i."createdAtMs" AS "sortValue"
+        FROM ${p.index} i
+        WHERE i."idStatus" = :status${n} AND i."partitionKey" = '${p.key}'
+          AND i."createdAtMs" >= :fromMs AND i."createdAtMs" < :toMs ${searchClause}
+        ORDER BY i."createdAtMs" ${direction}, i."saleNo" ${direction}
+        LIMIT ${take}) a${n}`).join(' UNION ALL '),
+    'SELECT NULL AS "saleId", NULL AS "saleNo", NULL AS "partitionKey", NULL AS "sortValue" WHERE 1 = 0')
+    const tieBreak = byTotal ? `"saleId" ${direction}` : `"partitionKey" ${direction}, "saleNo" ${direction}`
+    const pageRows = scope.keys.length && scope.concludedIds.length
+      ? await port.query(
+        `SELECT "saleId", "saleNo", "partitionKey" FROM (${candidates}) c ORDER BY "sortValue" ${direction}, ${tieBreak} LIMIT :limit OFFSET :offset`,
+        { ...params, ...statusParams, limit: pageSize, offset }
+      ) as Array<{ saleId: string, saleNo: number | string, partitionKey: string }>
+      : []
 
-    const rows = await sequelize.query<{
-      orderId: string
-      code: string
-      createdAt: string | Date
-      statusState: number | string | null
-      total: number | string | null
-      discountType: string | null
-      discountAmount: number | string | null
-      netTotal: number | string | null
-      productName: string | null
-      itemCount: number | string | null
-    }>(
-      `
-      WITH recent_orders AS (
-        SELECT
-          o.*,
-          t."state" AS "statusState",
-
-          -- Gross sale value, including products and extras.
-          COALESCE(
-            NULLIF(o."totalProductsPrice", 0),
-
-            COALESCE((
-              SELECT SUM(
-                COALESCE(scT."priceProduct", 0) *
-                COALESCE(scT."cantProducts", 1)
-              )
-              FROM ${this.table(SHOPPING_CART_MODEL)} scT
-              WHERE scT."shoppingCartRefCode" = o."shoppingCartRefCode"
-            ), 0)
-
-            +
-
-            COALESCE((
-              SELECT SUM(
-                COALESCE(esT."extraPrice", 0) *
-                COALESCE(esT."quantity", 1)
-              )
-              FROM ${this.table(EXTRA_PRODUCT_MODEL_SOLD)} esT
-              WHERE esT."pCodeRef" = o."pCodeRef"
-            ), 0),
-
-            0
-          ) AS "grossTotal"
-
-        FROM ${this.table(STATUS_ORDER_MODEL)} o
-        INNER JOIN ${this.table(ORDER_STATUS_TYPE_MODEL)} t
-          ON o."idStatus" = t."idStatus"
-        WHERE t."state" = :concluded
-          AND o."createdAt" >= :startAt
-          AND o."createdAt" < :endAt
-          ${searchClause}
-      )
-
+    const saleNos = new Map<string, number[]>()
+    for (const row of pageRows) {
+      const list = saleNos.get(row.partitionKey) ?? []
+      list.push(Number(row.saleNo))
+      saleNos.set(row.partitionKey, list)
+    }
+    const details = await perPartitionSql(port, [...saleNos.keys()], p => `
       SELECT
-        o."stPId" AS "orderId",
-        o."pCodeRef" AS "code",
-        o."createdAt" AS "createdAt",
-        o."statusState" AS "statusState",
-
-        -- Gross value before the discount.
-        o."grossTotal" AS "total",
-
-        o."discountType" AS "discountType",
-
+        s."saleId" AS "orderId",
+        s."pCodeRef" AS "code",
+        ${saleTimestampSql('s."createdAtMs"')} AS "createdAt",
+        ${ORDER_STATE_CONCLUDED} AS "statusState",
+        -- Gross sale value, including products and extras.
         COALESCE(
-          o."discountAmount",
+          NULLIF(s."totalProductsPrice", 0),
+          COALESCE((SELECT SUM(COALESCE(lT."unitPrice", 0) * COALESCE(lT."quantity", 1))
+            FROM ${p.line} lT WHERE lT."saleNo" = s."saleNo"), 0)
+          + COALESCE((SELECT SUM(COALESCE(eT."unitPrice", 0) * COALESCE(eT."quantity", 1))
+            FROM ${p.extra} eT INNER JOIN ${p.line} lE ON lE."lineNo" = eT."lineNo" WHERE lE."saleNo" = s."saleNo"), 0),
           0
-        ) AS "discountAmount",
-
-        -- Prefer persisted netTotal.
-        -- Legacy fallback: grossTotal minus discountAmount.
-        CASE
-          WHEN o."netTotal" IS NOT NULL THEN
-            CASE
-              WHEN o."netTotal" < 0 THEN 0
-              ELSE o."netTotal"
-            END
-
-          ELSE
-            CASE
-              WHEN (
-                o."grossTotal" - MAX(
-                  COALESCE(o."discountAmount", 0),
-                  0
-                )
-              ) > 0
-                THEN o."grossTotal" - MAX(
-                  COALESCE(o."discountAmount", 0),
-                  0
-                )
+        ) AS "grossTotal",
+        s."discountType" AS "discountType",
+        s."discountAmount" AS "discountAmount",
+        s."netTotal" AS "storedNet",
+        (SELECT COALESCE(l2."name", p2."pName") FROM ${p.line} l2
+          LEFT JOIN ${this.table(PRODUCT_MODEL)} p2 ON p2."pId" = l2."lineId"
+          WHERE l2."saleNo" = s."saleNo" ORDER BY l2."lineNo" LIMIT 1) AS "productName",
+        (SELECT COUNT(*) FROM ${p.line} l3 WHERE l3."saleNo" = s."saleNo") AS "itemCount"
+      FROM ${p.sale} s
+      WHERE s."saleNo" IN (${(saleNos.get(p.key) ?? []).filter(Number.isSafeInteger).join(', ') || 'NULL'})`, '')
+    const detailRows = details
+      ? await port.query(`
+        SELECT d."orderId", d."code", d."createdAt", d."statusState", d."discountType", d."productName", d."itemCount",
+          d."grossTotal" AS "total", COALESCE(d."discountAmount", 0) AS "discountAmount",
+          -- Prefer persisted netTotal. Legacy fallback: grossTotal minus discountAmount.
+          CASE
+            WHEN d."storedNet" IS NOT NULL THEN CASE WHEN d."storedNet" < 0 THEN 0 ELSE d."storedNet" END
+            ELSE CASE
+              WHEN (d."grossTotal" - MAX(COALESCE(d."discountAmount", 0), 0)) > 0
+                THEN d."grossTotal" - MAX(COALESCE(d."discountAmount", 0), 0)
               ELSE 0
             END
-        END AS "netTotal",
-
-        (
-          SELECT COALESCE(
-            ps2."pName",
-            p2."pName"
-          )
-          FROM ${this.table(SHOPPING_CART_MODEL)} sc2
-          LEFT JOIN ${this.table(PRODUCT_MODEL_SOLD)} ps2
-            ON ps2."pId" = sc2."pId"
-          LEFT JOIN ${this.table(PRODUCT_MODEL)} p2
-            ON p2."pId" = sc2."pId"
-          WHERE sc2."shoppingCartRefCode" = o."shoppingCartRefCode"
-          LIMIT 1
-        ) AS "productName",
-
-        (
-          SELECT COUNT(*)
-          FROM ${this.table(SHOPPING_CART_MODEL)} sc3
-          WHERE sc3."shoppingCartRefCode" = o."shoppingCartRefCode"
-        ) AS "itemCount"
-
-      FROM recent_orders o
-      ORDER BY
-        o."${sortColumn}" ${direction},
-        o."stPId" ${direction}
-      LIMIT :limit OFFSET :offset;
-      `,
-      {
-        type: QueryTypes.SELECT,
-        replacements: {
-          concluded: ORDER_STATE_CONCLUDED,
-          startAt: toStoredUtcFormat(filter.startAt),
-          endAt: toStoredUtcFormat(filter.endAt),
-          limit: pageSize,
-          offset,
-          ...(search ? { search } : {})
-        }
-      }
-    )
+          END AS "netTotal"
+        FROM (${details}) d`) as Array<{
+        orderId: string
+        code: string
+        createdAt: string | Date
+        statusState: number | string | null
+        total: number | string | null
+        discountType: string | null
+        discountAmount: number | string | null
+        netTotal: number | string | null
+        productName: string | null
+        itemCount: number | string | null
+      }>
+      : []
+    const detailById = new Map(detailRows.map(row => [row.orderId, row]))
+    const rows = pageRows.flatMap(row => detailById.get(row.saleId) ?? [])
 
     const mapped: RecentOrderRow[] = rows.map((row) => {
       const itemCount = Number(row.itemCount ?? 0)

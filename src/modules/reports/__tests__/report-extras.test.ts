@@ -15,7 +15,7 @@
 import xlsx from 'xlsx'
 
 import { REPORT_DEFINITIONS } from '../domain/catalog/report-catalog'
-import { combineSalesByProductRows } from '../application/data/report-data.helpers'
+import { combineSalesByProductRows } from '../infrastructure/data/report-data.helpers'
 import { CsvExportService } from '../infrastructure/export/csv-export.service'
 import { XlsxExportService } from '../infrastructure/export/xlsx-export.service'
 import { ReportTable } from '../domain/types'

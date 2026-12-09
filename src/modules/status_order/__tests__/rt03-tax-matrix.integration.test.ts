@@ -62,6 +62,8 @@ const PRODUCTS = {
 type Key = keyof typeof PRODUCTS
 
 describe('RT-03 matriz tributaria — camino real de venta (SQLite)', () => {
+  // ADR-P10: sales are read through the light-history projections (same column names as before).
+  const v = () => (require('../infrastructure/persistence/sale-history.views') as typeof import('../infrastructure/persistence/sale-history.views')).saleViewsForTenant(t())
   let sessionId: string
   let cashMethodId: string
   let cardMethodId: string
@@ -109,15 +111,15 @@ describe('RT-03 matriz tributaria — camino real de venta (SQLite)', () => {
       paymentInput: { methodId: cardMethodId, amountApplied: total.toFixed(2), idempotencyKey: `pay-${ref}`, confirmed: true, authorizationReference: `AUT-${ref}` },
       ...extra
     }, context)
-  const header = async (ref: string) => (await sandbox.db.models.StatusOrder.schema(t()).findOne({ where: { pCodeRef: ref }, raw: true })) as Record<string, unknown> | null
+  const header = async (ref: string) => ((await sandbox.db.connect().query(`SELECT * FROM ${(await v()).orders} o WHERE "pCodeRef" = :ref`, { type: 'SELECT' as never, replacements: { ref } }) as unknown[])[0] ?? null) as Record<string, unknown> | null
   /** sale_tax_lines como [código, base, impuesto] (pesos). */
   const lines = async (ref: string) => {
     const h = await header(ref)
     if (!h) return null
-    return (await db().query(`SELECT "taxCode","base","tax","family","dianCode" FROM "${t()}.sale_tax_lines" WHERE "saleId"=:id ORDER BY "taxCode","rate"`,
+    return (await db().query(`SELECT "taxCode","base","tax","family","dianCode" FROM ${(await v()).taxLines} WHERE "saleId"=:id ORDER BY "taxCode","rate"`,
       { replacements: { id: h.stPId }, type: 'SELECT' as never }) as Array<Record<string, unknown>>).map(r => [r.taxCode, Number(r.base), Number(r.tax)])
   }
-  const sold = async (ref: string) => (await db().query(`SELECT "taxCode","taxKind","taxRate","taxBase","taxAmount","taxFamily","taxDianCode","eaId","taxSource" FROM "${t()}.product_models_sold" WHERE "pCodeRef"=:ref ORDER BY "taxCode"`,
+  const sold = async (ref: string) => (await db().query(`SELECT "taxCode","taxKind","taxRate","taxBase","taxAmount","taxFamily","taxDianCode","eaId","taxSource" FROM ${(await v()).sold} WHERE "pCodeRef"=:ref ORDER BY "taxCode"`,
     { replacements: { ref }, type: 'SELECT' as never }) as Array<Record<string, unknown>>)
   const ok = async (ref: string, ls: Line[], total: number, extra: Record<string, unknown> = {}) => {
     const r = await sell(ref, ls, total, extra)
@@ -376,7 +378,7 @@ describe('RT-03 matriz tributaria — camino real de venta (SQLite)', () => {
     it('Σ report.netTax = Σ sale_tax_lines.tax (concluidas) − Σ devoluciones; byActivity cuadra con totals (N18)', async () => {
       const { queryTaxReport, queryTaxReportByActivity } = require('@modules/taxes/infrastructure/tax-report.query')
       const report = await queryTaxReport(db(), t(), STORE, '2026-12-01', '2026-12-01')
-      const [st] = await db().query(`SELECT CAST(ROUND(SUM("tax")*100) AS INTEGER) AS "c" FROM "${t()}.sale_tax_lines"`, { type: 'SELECT' as never }) as Array<{ c: number }>
+      const [st] = await db().query(`SELECT CAST(ROUND(SUM("tax")*100) AS INTEGER) AS "c" FROM ${(await v()).taxLines}`, { type: 'SELECT' as never }) as Array<{ c: number }>
       const [rf] = await db().query(`SELECT COALESCE(SUM("taxAmountMinor"),0) AS "c" FROM "${t()}.sale_refund_items" WHERE "taxCode" IS NOT NULL`, { type: 'SELECT' as never }) as Array<{ c: number }>
       expect(Math.round(report.totals.netTax * 100)).toBe(Number(st.c) - Number(rf.c))
       const bolsa = report.totals.byFamily.find((f: { family: string }) => f.family === 'BOLSA')
@@ -387,6 +389,30 @@ describe('RT-03 matriz tributaria — camino real de venta (SQLite)', () => {
       // N18: C13-MIX tiene IVA19 en dos líneas (super con eaId, vacía sin eaId): byActivity las separa desde product_models_sold.
       const iva = byActivity.filter((r: { concept: string, taxCode: string }) => r.concept === 'ACTIVITY' && r.taxCode === 'IVA_19')
       expect(iva.some((r: { eaId: string | null }) => r.eaId != null) && iva.some((r: { eaId: string | null }) => r.eaId == null)).toBe(true)
+    })
+    it('actividad y sin clasificar por trimestre cuadran con las proyecciones de todo el historial', async () => {
+      const q = require('@modules/taxes/infrastructure/tax-report.query')
+      const { saleViewsForTenant } = require('@modules/status_order/infrastructure/persistence/sale-history.views')
+      // Oracle: the previous SQL over the projections of every quarter, same range and rules.
+      const legacy = { ...q.TAX_REPORT_TABLES, views: await saleViewsForTenant(t()) }
+      const replacements = { idStore: STORE, concluded: q.TAX_REPORT_CONCLUDED_STATE, ...q.taxReportRange('2026-12-01', '2026-12-01') }
+      const norm = (rows: Array<Record<string, unknown>>) => rows.map(r => Object.fromEntries(Object.entries(r).map(([k, v]) => [k, typeof v === 'number' || (typeof v === 'string' && /^-?\d+(\.\d+)?$/.test(v)) ? Number(v) : v])))
+        .sort((x, y) => JSON.stringify(x).localeCompare(JSON.stringify(y)))
+      const expectedActivity = norm(await db().query(q.taxReportActivitySql(t(), legacy), { type: 'SELECT' as never, replacements }) as never)
+      const byActivity = await q.queryTaxReportByActivity(db(), t(), STORE, '2026-12-01', '2026-12-01', async (eaIds: string[]) => new Map(eaIds.map(id => [id, { code: id, name: id }])))
+      expect(expectedActivity.length).toBeGreaterThan(0)
+      const activityTax = expectedActivity.reduce((sum: number, r: Record<string, unknown>) => sum + Math.round(Number(r.tax) * 100), 0)
+      const reportedTax = byActivity.filter((r: { concept: string }) => r.concept === 'ACTIVITY').reduce((sum: number, r: { salesTax: number }) => sum + Math.round(r.salesTax * 100), 0)
+      expect(reportedTax).toBe(activityTax)
+      // Row by row: same groups, bases, taxes and sale counts.
+      const views = require('@modules/status_order/infrastructure/persistence/sale-history.views')
+      const port = { query: async (sql: string, params?: Record<string, unknown>) => await db().query(sql, { type: 'SELECT' as never, replacements: params ?? {} }), table: (name: string) => `"${t()}.${name}"` }
+      const fromMs = Date.parse('2026-12-01T05:00:00.000Z'), toMs = Date.parse('2026-12-02T05:00:00.000Z')
+      const parts = await views.salePartitionTables(port, await views.salePartitionKeys(port, { fromMs, toMs }))
+      expect(norm(await db().query(q.taxReportActivityPartitionedSql(t(), parts), { type: 'SELECT' as never, replacements: { ...replacements, fromMs, toMs } }) as never)).toEqual(expectedActivity)
+      const [expectedUnclassified] = await db().query(q.taxReportUnclassifiedSql(t(), legacy), { type: 'SELECT' as never, replacements }) as Array<{ base: unknown, lineCount: unknown, saleCount: unknown }>
+      const unclassified = await q.queryTaxReportUnclassified(db(), t(), STORE, '2026-12-01', '2026-12-01')
+      expect(unclassified).toEqual(require('@modules/taxes/domain/tax-report').buildUnclassifiedSummary(expectedUnclassified))
     })
     it('conciliación real 2408/2495 (loadTaxReport) del día: diario vs reporte por concepto', async () => {
       const { loadTaxReport } = require('@modules/taxes/infrastructure/tax-report.query')

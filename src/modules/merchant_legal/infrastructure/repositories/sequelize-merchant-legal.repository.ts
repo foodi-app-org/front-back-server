@@ -54,7 +54,8 @@ const parseFiscalSnapshot = (value: unknown): StoreFiscalSnapshot | null => {
 const sameFiscal = (row: StoreLegalProfile, snapshot: StoreFiscalSnapshot): boolean =>
   row.taxRegime === snapshot.taxRegime && (row.isFranchise === true) === (snapshot.isFranchise === true) &&
   (row.tradeName ?? null) === (snapshot.tradeName ?? null) && (row.incResponsible ?? null) === (snapshot.incResponsible ?? null) &&
-  (row.vatResponsible ?? null) === (snapshot.vatResponsible ?? null)
+  (row.vatResponsible ?? null) === (snapshot.vatResponsible ?? null) &&
+  (row.exemptProducer ?? null) === (snapshot.exemptProducer ?? null)
 
 export class SequelizeStoreLegalProfileRepository implements StoreLegalProfileRepository {
   constructor(private readonly tenant: string = MigrationFolder.Public) { }
@@ -123,7 +124,8 @@ export class SequelizeStoreLegalProfileRepository implements StoreLegalProfileRe
         isFranchise: current.isFranchise === true,
         tradeName: current.tradeName ?? null,
         incResponsible: current.incResponsible ?? null,
-        vatResponsible: current.vatResponsible ?? null
+        vatResponsible: current.vatResponsible ?? null,
+        exemptProducer: current.exemptProducer ?? null
       }
       const immediate = meta.effectiveFrom.getTime() <= now.getTime()
       if (!immediate && effectiveSnapshot && !sameFiscal(current, effectiveSnapshot)) {
@@ -166,7 +168,8 @@ export class SequelizeStoreLegalProfileRepository implements StoreLegalProfileRe
         isFranchise: (snapshot ? snapshot.isFranchise : profile.isFranchise) === true,
         tradeName: (snapshot ? snapshot.tradeName : profile.tradeName) ?? null,
         incResponsible: (snapshot ? snapshot.incResponsible : profile.incResponsible) ?? null,
-        vatResponsible: (snapshot ? snapshot.vatResponsible : profile.vatResponsible) ?? null
+        vatResponsible: (snapshot ? snapshot.vatResponsible : profile.vatResponsible) ?? null,
+        exemptProducer: (snapshot ? snapshot.exemptProducer : profile.exemptProducer) ?? null
       },
       versions: rows.map(item => {
         const version = item.get({ plain: true }) as StoreTaxProfileVersion

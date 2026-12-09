@@ -42,7 +42,7 @@ describe('loadTaxProfile — integración SQLite', () => {
       key('taxEnabled', true), key('taxActivity', 'RESTAURANT_INC'), key('pricesIncludeTax', true), key('deliveryTaxable', false)
     ])
     expect(await loadTaxProfile(STORE)).toEqual({
-      taxEnabled: true, activity: 'RESTAURANT_INC', activitySource: 'CONFIG', primaryActivity: null, regime: null, isFranchise: false, vatResponsible: true, incResponsible: true, defaultTaxCode: 'INC_8', pricesIncludeTax: true, deliveryTaxable: false
+      taxEnabled: true, activity: 'RESTAURANT_INC', activitySource: 'CONFIG', primaryActivity: null, regime: null, isFranchise: false, vatResponsible: true, exemptProducer: null, incResponsible: true, incResponsibleDeclared: null, defaultTaxCode: 'INC_8', pricesIncludeTax: true, deliveryTaxable: false
     })
 
     const at = new Date()

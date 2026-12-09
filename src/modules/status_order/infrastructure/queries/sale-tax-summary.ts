@@ -1,6 +1,6 @@
 import DataLoader from 'dataloader'
-import { models } from '@shared/infrastructure/db/sequelize/orm/models'
-import { getTenantName } from '@shared/utils/tenant.utils'
+import { partitionRouter } from '@modules/partitioning/main/partition-catalog'
+import { sequelizeSqlPort } from '@shared/infrastructure/persistence/partitioning'
 
 export interface SaleTaxLineView {
   taxCode: string
@@ -13,32 +13,37 @@ export interface SaleTaxLineView {
 
 /** TAX-2.3: persisted per-rate breakdown of a sale (never recomputed from the catalog). */
 export async function readSaleTaxSummary (idStore: string, saleId: string): Promise<SaleTaxLineView[]> {
-  const rows = await models.SaleTaxLine.schema(getTenantName(idStore)).findAll({
-    where: { saleId, idStore }, order: [['taxCode', 'ASC'], ['rate', 'ASC'], ['taxKind', 'ASC']], raw: true
-  }) as unknown as Array<Record<string, unknown>>
-  return rows.map(row => ({
-    taxCode: String(row.taxCode), taxKind: String(row.taxKind), rate: Number(row.rate),
-    base: Number(row.base), tax: Number(row.tax), lineCount: Number(row.lineCount)
-  }))
+  return (await readSaleTaxSummaries(idStore, [saleId])).get(saleId) ?? []
 }
 
 /**
- * TAX-2.7: StoreOrders.taxSummary en listados sin N+1. Un DataLoader por request y tienda
- * agrupa todas las ventas visibles en una sola consulta (saleId IN (...)), usando el índice (saleId).
+ * TAX-2.7: StoreOrders.taxSummary en listados sin N+1. Un DataLoader por request y tienda agrupa todas
+ * las ventas visibles: se localizan en sale_index y se lee una vez por partición (saleNo IN (...)).
  */
 const loadersByRequest = new WeakMap<object, Map<string, DataLoader<string, SaleTaxLineView[]>>>()
 
 export async function readSaleTaxSummaries (idStore: string, saleIds: readonly string[]): Promise<Map<string, SaleTaxLineView[]>> {
   const bySale = new Map<string, SaleTaxLineView[]>(saleIds.map(id => [id, []]))
   if (saleIds.length === 0) return bySale
-  const rows = await models.SaleTaxLine.schema(getTenantName(idStore)).findAll({
-    where: { saleId: [...new Set(saleIds)], idStore }, order: [['taxCode', 'ASC'], ['rate', 'ASC'], ['taxKind', 'ASC']], raw: true
-  }) as unknown as Array<Record<string, unknown>>
-  for (const row of rows) {
-    bySale.get(String(row.saleId))?.push({
-      taxCode: String(row.taxCode), taxKind: String(row.taxKind), rate: Number(row.rate),
-      base: Number(row.base), tax: Number(row.tax), lineCount: Number(row.lineCount)
-    })
+  const sql = sequelizeSqlPort(idStore)
+  const located = await sql.query<{ saleId: string, partitionKey: string, saleNo: number }>(
+    `SELECT "saleId","partitionKey","saleNo" FROM ${sql.table('sale_index')} WHERE "saleId" IN (:ids)`, { ids: [...new Set(saleIds)] })
+  const byPartition = new Map<string, Map<number, string>>()
+  for (const row of located) {
+    const group = byPartition.get(row.partitionKey) ?? new Map<number, string>()
+    group.set(Number(row.saleNo), row.saleId)
+    byPartition.set(row.partitionKey, group)
+  }
+  for (const [key, sales] of byPartition) {
+    const table = await partitionRouter.forKey(sql, 'sale_tax', key)
+    const rows = await sql.query<Record<string, unknown>>(`SELECT * FROM ${table} WHERE "saleNo" IN (:saleNos) ORDER BY "taxCode","rate","taxKind"`,
+      { saleNos: [...sales.keys()] })
+    for (const row of rows) {
+      bySale.get(sales.get(Number(row.saleNo)) as string)?.push({
+        taxCode: String(row.taxCode), taxKind: String(row.taxKind), rate: Number(row.rate),
+        base: Number(row.base), tax: Number(row.tax), lineCount: Number(row.lineCount)
+      })
+    }
   }
   return bySale
 }

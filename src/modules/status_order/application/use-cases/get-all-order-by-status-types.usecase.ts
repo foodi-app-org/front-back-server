@@ -9,6 +9,9 @@ interface ResponseOrderStatusType {
   data: StatusOrder[] | null
 }
 
+/** Largest page a client may ask for. */
+export const MAX_PAGE_SIZE = 1000
+
 export interface GetAllSalesStoreFilters {
   idStore?: string
   search?: string
@@ -18,6 +21,8 @@ export interface GetAllSalesStoreFilters {
   toDate?: string
   channel?: number
   tableId?: string
+  first?: number
+  after?: string
 }
 
 export class GetAllByStatusTypeUseCase {
@@ -29,6 +34,10 @@ export class GetAllByStatusTypeUseCase {
     filters: GetAllSalesStoreFilters = {}
   ): Promise<ResponseOrderStatusType> {
     try {
+      if (filters.first !== undefined && filters.first !== null && (!Number.isInteger(filters.first) || filters.first < 1 || filters.first > MAX_PAGE_SIZE)) {
+        throw new Error('INVALID_PAGE_SIZE')
+      }
+      if (filters.after && (filters.first === undefined || filters.first === null)) throw new Error('PAGE_SIZE_REQUIRED')
       const fromDate = filters.fromDate?.trim()
       const toDate = filters.toDate?.trim()
 
@@ -74,6 +83,8 @@ export class GetAllByStatusTypeUseCase {
 
       const orders = await this.statusOrderRepository.getAllByStatusType({
         ...filters,
+        // Never the whole range: a range of months holds hundreds of thousands of sales.
+        first: filters.first ?? MAX_PAGE_SIZE,
         search: filters.search?.trim() || undefined,
         fromDate: start,
         toDate: end

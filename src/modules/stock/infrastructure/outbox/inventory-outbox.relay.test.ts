@@ -48,3 +48,72 @@ describe('settleInventoryFlushes', () => {
     await expect(settleInventoryFlushes()).resolves.toBeUndefined()
   })
 })
+
+describe('publishInventoryRemoval', () => {
+  it('publica un evento REMOVED con las unidades eliminadas y disponibilidad en cero', async () => {
+    const { publishInventoryRemoval, INVENTORY_AVAILABILITY_EVENT } = await import('./inventory-outbox.relay')
+    const { eventBus } = await import('@shared/infrastructure/event-bus')
+    const publish = jest.spyOn(eventBus, 'publish').mockImplementation(() => undefined as never)
+    try {
+      publishInventoryRemoval('store-1', [{ unitType: 'EXTRA', unitId: 'ex-1' }])
+      expect(publish).toHaveBeenCalledTimes(1)
+      const event = publish.mock.calls[0][0] as { name: string, payload: Record<string, unknown> }
+      expect(event.name).toBe(INVENTORY_AVAILABILITY_EVENT)
+      expect(event.payload).toMatchObject({
+        storeId: 'store-1',
+        kind: 'REMOVED',
+        units: [{ unitType: 'EXTRA', unitId: 'ex-1', onHand: 0, reserved: 0, available: 0, shortage: 0, managed: false }]
+      })
+
+      publish.mockClear()
+      publishInventoryRemoval('', [{ unitType: 'EXTRA', unitId: 'ex-1' }])
+      publishInventoryRemoval('store-1', [])
+      expect(publish).not.toHaveBeenCalled()
+    } finally {
+      publish.mockRestore()
+    }
+  })
+
+  it('un fallo al notificar no se propaga (el borrado ya está confirmado)', async () => {
+    const { publishInventoryRemoval } = await import('./inventory-outbox.relay')
+    const { eventBus } = await import('@shared/infrastructure/event-bus')
+    const publish = jest.spyOn(eventBus, 'publish').mockImplementation(() => { throw new Error('bus caído') })
+    try {
+      expect(() => publishInventoryRemoval('store-1', [{ unitType: 'EXTRA', unitId: 'ex-1' }])).not.toThrow()
+    } finally {
+      publish.mockRestore()
+    }
+  })
+})
+
+describe('publishCatalogUpdated', () => {
+  it('publica un evento UPDATED sin unidades (un cliente antiguo no aplica nada)', async () => {
+    const { publishCatalogUpdated, INVENTORY_AVAILABILITY_EVENT } = await import('./inventory-outbox.relay')
+    const { eventBus } = await import('@shared/infrastructure/event-bus')
+    const publish = jest.spyOn(eventBus, 'publish').mockImplementation(() => undefined as never)
+    try {
+      publishCatalogUpdated('store-1')
+      expect(publish).toHaveBeenCalledTimes(1)
+      const event = publish.mock.calls[0][0] as { name: string, payload: Record<string, unknown> }
+      expect(event.name).toBe(INVENTORY_AVAILABILITY_EVENT)
+      expect(event.payload).toMatchObject({ storeId: 'store-1', kind: 'UPDATED', units: [] })
+
+      publish.mockClear()
+      publishCatalogUpdated('')
+      expect(publish).not.toHaveBeenCalled()
+    } finally {
+      publish.mockRestore()
+    }
+  })
+
+  it('un fallo al notificar no se propaga', async () => {
+    const { publishCatalogUpdated } = await import('./inventory-outbox.relay')
+    const { eventBus } = await import('@shared/infrastructure/event-bus')
+    const publish = jest.spyOn(eventBus, 'publish').mockImplementation(() => { throw new Error('bus caído') })
+    try {
+      expect(() => publishCatalogUpdated('store-1')).not.toThrow()
+    } finally {
+      publish.mockRestore()
+    }
+  })
+})

@@ -12,7 +12,8 @@ export const createIdentityBrokerStartRules = (options: {
     {
       name: 'identity-broker-start:device',
       limit: options.deviceLimit ?? (development ? 30 : 10),
-      windowMs: 15 * MINUTE,
+      // Short block (2 min): Google sign-in is a retry-friendly flow.
+      windowMs: 2 * MINUTE,
       key: bodyDeviceId
     },
     {

@@ -1,17 +1,19 @@
 import type { CashRepository, TransactionPort } from '@modules/cash_management/domain/repositories/cash.repository'
 import { SequelizeCashRepository } from '@modules/cash_management/infrastructure/repositories/sequelize-cash.repository'
-import { toStoredUtcFormat } from '@shared/utils/period-range.utils'
 
 import type { RefundFact, SaleFacts } from '../../domain/sale-settlement'
 import { ORDER_STATE_CONCLUDED, ORDER_STATE_REJECTED } from '../../domain/sale-settlement'
 import type { ActivityRefundRow, ActivityUnpaidCancellationRow } from '../../domain/financial-activity'
-import type { MoneyMovement, PeriodRefund } from '../../domain/sales-indicators'
+import type { MoneyMovement, PeriodRefund, SalesIndicatorsInput } from '../../domain/sales-indicators'
+import { ORIGINAL_MINOR_SQL } from '../persistence/sale-amounts.sql'
+import { rollupSlots } from '../persistence/sale-rollup'
+import { saleViewsOf, soldUnitsOf, salesInRange } from '../../../status_order/infrastructure/persistence/sale-history.views'
 
 export type FactsRange = { startAt: string; endAt: string }
 
 type SaleRow = {
   saleId: string; saleReference: string; orderState: number | string; createdAt: string | Date
-  originalMinor: number | string | null; soldUnits: number | string | null
+  originalMinor: number | string | null
 }
 type RefundRow = {
   saleId: string; status: RefundFact['status']; amountMinor: number | string; units: number | string | null
@@ -27,16 +29,7 @@ const iso = (value: string | Date | null): string | null => {
 }
 const minor = (value: unknown): bigint => BigInt(String(value ?? 0).split('.')[0])
 
-/**
- * Recognized merchandise of a sale in minor units: the persisted net (after
- * discount) or, for legacy rows without it, gross minus discount (never < 0).
- * Rounded once, in SQL, from the decimal column; everything after is integer.
- */
-export const ORIGINAL_MINOR_SQL = `CAST(ROUND(100 * CASE
-    WHEN o."netTotal" IS NOT NULL THEN CASE WHEN o."netTotal" < 0 THEN 0 ELSE o."netTotal" END
-    WHEN COALESCE(o."totalProductsPrice", 0) - COALESCE(o."discountAmount", 0) < 0 THEN 0
-    ELSE COALESCE(o."totalProductsPrice", 0) - COALESCE(o."discountAmount", 0)
-  END) AS BIGINT)`
+export { ORIGINAL_MINOR_SQL }
 
 /**
  * Reads the authoritative facts behind sales indicators and settlement states.
@@ -49,6 +42,14 @@ export class SequelizeSalesFactsRepository {
 
   constructor (readonly storeId: string, cash?: CashRepository) {
     this.cash = cash ?? new SequelizeCashRepository(storeId)
+  }
+
+  /**
+   * Tenant tables hold one store: the projections expose it as "idStore". The range paths read the
+   * partitions directly, so they check it here (same isolation as `o."idStore" = :store`).
+   */
+  private ownsTables (tx: TransactionPort): boolean {
+    return (/tenant_([^."]+)/.exec(tx.table('sale_index'))?.[1] ?? '') === this.storeId
   }
 
   private read<T> (work: (tx: TransactionPort) => Promise<T>): Promise<T> {
@@ -64,32 +65,82 @@ export class SequelizeSalesFactsRepository {
    * refund confirmed between reads cannot appear in one source and not the other.
    * Sequential on purpose: a transaction serves one statement at a time.
    */
-  async snapshot (range: FactsRange): Promise<{ cohort: SaleFacts[]; periodRefunds: PeriodRefund[]; movements: MoneyMovement[] }> {
-    return this.read(async tx => ({
-      cohort: await this.cohort(range, tx),
-      periodRefunds: await this.periodRefunds(range, tx),
-      movements: await this.movements(range, tx)
-    }))
+  async snapshot (range: FactsRange): Promise<{ cohort: SaleFacts[]; periodRefunds: PeriodRefund[]; movements: MoneyMovement[]; withoutRefunds: SalesIndicatorsInput['withoutRefunds'] }> {
+    return this.read(async tx => {
+      const { refunded, withoutRefunds } = await this.splitCohort(range, tx)
+      return {
+        cohort: refunded,
+        withoutRefunds,
+        periodRefunds: await this.periodRefunds(range, tx),
+        movements: await this.movements(range, tx)
+      }
+    })
   }
 
-  private saleSelect (tx: TransactionPort): string {
+  /**
+   * The indicator cohort split by volume: sales WITHOUT any refund as totals per state, computed in
+   * SQL quarter by quarter from sale_index (their settlement is fixed: PAID or CANCELLED), and full
+   * facts only for the sales that have refunds. A year of 400 k sales one fact each: ~4 s in JS.
+   */
+  private async splitCohort (range: FactsRange, tx: TransactionPort): Promise<{ refunded: SaleFacts[]; withoutRefunds: NonNullable<SalesIndicatorsInput['withoutRefunds']> }> {
+    const states = new Map((await tx.query<{ idStatus: string; state: number | string }>(
+      `SELECT "idStatus", "state" FROM ${tx.table('order_status_types')} WHERE "state" IN (:states)`,
+      { states: [ORDER_STATE_CONCLUDED, ORDER_STATE_REJECTED] })).map(row => [row.idStatus, Number(row.state)]))
+    const withoutRefunds = { concludedCount: 0, concludedMinor: 0n, rejectedCount: 0 }
+    if (!states.size || !this.ownsTables(tx)) return { refunded: [], withoutRefunds }
+    const fromMs = new Date(range.startAt).getTime(); const toMs = new Date(range.endAt).getTime()
+    const refunds = tx.table('sale_refunds')
+    const ids = (await tx.query<{ saleId: string }>(
+      `SELECT DISTINCT x."saleId" FROM ${refunds} r JOIN ${tx.table('sale_index')} x ON x."saleId" = r."saleId"
+        WHERE r."idStore" = :store AND x."createdAtMs" >= :fromMs AND x."createdAtMs" < :toMs AND x."idStatus" IN (:statusIds)`,
+      { store: this.storeId, fromMs, toMs, statusIds: [...states.keys()] })).map(row => row.saleId)
+    const refunded = await this.bySaleIds(ids, tx)
+
+    // Every sale of the cohort from the rollup (sale-rollup.ts, exact), minus the few with refunds,
+    // which are read one by one: what remains is the cohort without refunds.
+    for (const row of await rollupSlots(tx, { fromMs, toMs, statusIds: [...states.keys()] })) {
+      const state = states.get(row.idStatus)
+      if (state === ORDER_STATE_CONCLUDED) {
+        withoutRefunds.concludedCount += row.sales
+        withoutRefunds.concludedMinor += row.originalMinor
+      } else if (state === ORDER_STATE_REJECTED) withoutRefunds.rejectedCount += row.sales
+    }
+    for (const sale of refunded) {
+      if (sale.orderState === ORDER_STATE_CONCLUDED) {
+        withoutRefunds.concludedCount -= 1
+        withoutRefunds.concludedMinor -= sale.originalMinor
+      } else if (sale.orderState === ORDER_STATE_REJECTED) withoutRefunds.rejectedCount -= 1
+    }
+
+    return { refunded, withoutRefunds }
+  }
+
+  /** Sold units are attached afterwards (soldUnitsOf): per sale partition, by the line index. */
+  private async saleSelect (tx: TransactionPort): Promise<string> {
     return `SELECT o."stPId" AS "saleId", o."pCodeRef" AS "saleReference", t."state" AS "orderState",
-        o."createdAt" AS "createdAt", ${ORIGINAL_MINOR_SQL} AS "originalMinor",
-        (SELECT COALESCE(SUM(sc."cantProducts"), 0) FROM ${tx.table('shopping_carts')} sc
-          WHERE sc."shoppingCartRefCode" = o."shoppingCartRefCode") AS "soldUnits"
-      FROM ${tx.table('orders_statuses')} o
+        o."createdAt" AS "createdAt", ${ORIGINAL_MINOR_SQL} AS "originalMinor"
+      FROM ${(await saleViewsOf(tx)).orders} o
       INNER JOIN ${tx.table('order_status_types')} t ON t."idStatus" = o."idStatus"`
   }
 
-  private async attachRefunds (tx: TransactionPort, sales: SaleRow[]): Promise<SaleFacts[]> {
+  /**
+   * Refunds and sold units of the given sales. With `rangeMs` (a cohort) both are read by the sales'
+   * creation range instead of an IN list of every sale: a year of 400 k sales made the list itself
+   * the bottleneck. Units come from the line partitions (never from the carts projection per sale).
+   */
+  private async attachRefunds (tx: TransactionPort, sales: SaleRow[], rangeMs?: { fromMs: number; toMs: number }, known?: Map<string, number>): Promise<SaleFacts[]> {
     if (!sales.length) return []
     const ids = sales.map(s => s.saleId)
+    const units = known ?? await soldUnitsOf(tx, ids)
+    const refundsOf = rangeMs
+      ? `r."saleId" IN (SELECT x."saleId" FROM ${tx.table('sale_index')} x WHERE x."createdAtMs" >= :fromMs AND x."createdAtMs" < :toMs)`
+      : 'r."saleId" IN (:ids)'
     const refunds = await tx.query<RefundRow>(
       `SELECT r."saleId", r."status", r."amountMinor", r."confirmedAt", r."cancelledAt", r."requestedAt",
           (SELECT COALESCE(SUM(i."quantity"), 0) FROM ${tx.table('sale_refund_items')} i WHERE i."refundId" = r."id") AS "units"
         FROM ${tx.table('sale_refunds')} r
-        WHERE r."idStore" = :store AND r."saleId" IN (:ids)`,
-      { store: this.storeId, ids })
+        WHERE r."idStore" = :store AND ${refundsOf}`,
+      rangeMs ? { store: this.storeId, ...rangeMs } : { store: this.storeId, ids })
     const bySale = new Map<string, RefundFact[]>()
     for (const r of refunds) {
       const list = bySale.get(r.saleId) ?? []
@@ -109,26 +160,35 @@ export class SequelizeSalesFactsRepository {
       orderState: Number(s.orderState),
       createdAt: iso(s.createdAt) ?? '',
       originalMinor: minor(s.originalMinor),
-      soldUnits: Number(s.soldUnits ?? 0),
+      soldUnits: units.get(s.saleId) ?? 0,
       refunds: bySale.get(s.saleId) ?? []
     }))
   }
 
   /** Concluded and rejected orders created in [startAt, endAt), with all their refunds. */
   async cohort (range: FactsRange, within?: TransactionPort): Promise<SaleFacts[]> {
-    return this.within(within, async tx => this.attachRefunds(tx, await tx.query<SaleRow>(
-      `${this.saleSelect(tx)}
-        WHERE o."idStore" = :store AND t."state" IN (:states)
-          AND o."createdAt" >= :startAt AND o."createdAt" < :endAt`,
-      { store: this.storeId, states: [ORDER_STATE_CONCLUDED, ORDER_STATE_REJECTED],
-        startAt: toStoredUtcFormat(range.startAt), endAt: toStoredUtcFormat(range.endAt) })))
+    return this.within(within, async tx => {
+      if (!this.ownsTables(tx)) return []
+      // Quarter by quarter from sale_index (status + date index): through the orders projection a
+      // year of 400 k sales took 18 s (see salesInRange).
+      const states = new Map((await tx.query<{ idStatus: string; state: number | string }>(
+        `SELECT "idStatus", "state" FROM ${tx.table('order_status_types')} WHERE "state" IN (:states)`,
+        { states: [ORDER_STATE_CONCLUDED, ORDER_STATE_REJECTED] })).map(row => [row.idStatus, row.state]))
+      const fromMs = new Date(range.startAt).getTime(); const toMs = new Date(range.endAt).getTime()
+      const sales = await salesInRange(tx, { fromMs, toMs, statusIds: [...states.keys()], select: `${ORIGINAL_MINOR_SQL} AS "originalMinor"` })
+      const units = new Map(sales.map(sale => [sale.saleId, sale.soldUnits]))
+      return this.attachRefunds(tx, sales.map(sale => ({
+        saleId: sale.saleId, saleReference: sale.pCodeRef, orderState: states.get(sale.idStatus) as number | string,
+        createdAt: new Date(sale.createdAtMs), originalMinor: sale.originalMinor as number | string | null
+      })), { fromMs, toMs }, units)
+    })
   }
 
   /** Facts for specific sales (order list / detail), any state, by sale reference (pCodeRef). */
   async byReferences (references: readonly string[]): Promise<SaleFacts[]> {
     if (!references.length) return []
     return this.read(async tx => this.attachRefunds(tx, await tx.query<SaleRow>(
-      `${this.saleSelect(tx)} WHERE o."idStore" = :store AND o."pCodeRef" IN (:refs)`,
+      `${await this.saleSelect(tx)} WHERE o."idStore" = :store AND o."pCodeRef" IN (:refs)`,
       { store: this.storeId, refs: [...new Set(references)] })))
   }
 
@@ -138,7 +198,7 @@ export class SequelizeSalesFactsRepository {
       // Same population as the gross: refunds of concluded sales only, so a refund
       // can never subtract from a sale that never added (e.g. a later status change).
       `SELECT r."saleId", r."amountMinor" FROM ${tx.table('sale_refunds')} r
-        INNER JOIN ${tx.table('orders_statuses')} o ON o."stPId" = r."saleId" AND o."idStore" = r."idStore"
+        INNER JOIN ${(await saleViewsOf(tx)).saleIndex} o ON o."stPId" = r."saleId" AND o."idStore" = r."idStore"
         INNER JOIN ${tx.table('order_status_types')} t ON t."idStatus" = o."idStatus"
         WHERE r."idStore" = :store AND r."status" = 'COMPLETED' AND t."state" = :concluded
           AND r."confirmedAt" >= :startAt AND r."confirmedAt" < :endAt`,
@@ -147,12 +207,14 @@ export class SequelizeSalesFactsRepository {
       .map(r => ({ saleId: r.saleId, amountMinor: minor(r.amountMinor) })))
   }
 
-  /** Confirmed money movements (collections and refunds) in [startAt, endAt). */
+  /** Confirmed money movements (collections and refunds) in [startAt, endAt), one total per direction. */
   async movements (range: FactsRange, within?: TransactionPort): Promise<MoneyMovement[]> {
+    // Summed per direction in SQL (the indicators only add them up): a year has one payment per sale.
     return this.within(within, async tx => (await tx.query<{ direction: MoneyMovement['direction']; amountMinor: number | string }>(
-      `SELECT p."direction", p."settlementAmountMinor" AS "amountMinor" FROM ${tx.table('sale_payments')} p
+      `SELECT p."direction", SUM(p."settlementAmountMinor") AS "amountMinor" FROM ${tx.table('sale_payments')} p
         WHERE p."idStore" = :store AND p."status" = 'CONFIRMED'
-          AND p."confirmedAt" >= :startAt AND p."confirmedAt" < :endAt`,
+          AND p."confirmedAt" >= :startAt AND p."confirmedAt" < :endAt
+        GROUP BY p."direction"`,
       { store: this.storeId, startAt: new Date(range.startAt).toISOString(), endAt: new Date(range.endAt).toISOString() }))
       .map(p => ({ direction: p.direction, amountMinor: minor(p.amountMinor) })))
   }
@@ -207,7 +269,7 @@ export class SequelizeSalesFactsRepository {
   async bySaleIds (saleIds: readonly string[], within?: TransactionPort): Promise<SaleFacts[]> {
     if (!saleIds.length) return []
     return this.within(within, async tx => this.attachRefunds(tx, await tx.query<SaleRow>(
-      `${this.saleSelect(tx)} WHERE o."idStore" = :store AND o."stPId" IN (:ids)`,
+      `${await this.saleSelect(tx)} WHERE o."idStore" = :store AND o."stPId" IN (:ids)`,
       { store: this.storeId, ids: [...new Set(saleIds)] })))
   }
 }

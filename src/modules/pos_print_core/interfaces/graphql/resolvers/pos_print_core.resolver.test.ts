@@ -15,6 +15,7 @@ jest.mock('@modules/shopping/main/factories/shopping.factories', () => ({ Shoppi
 jest.mock('@modules/store/main/factories/store-services.factory', () => ({ StoreServicesTenantFactory: () => ({ findById: execute({ storeName: 'S' }) }) }))
 jest.mock('@modules/clients/main/factories/roles-services.factory', () => ({ ClientServicesTenantFactory: () => ({ findById: execute({ data: null }) }) }))
 jest.mock('fs/promises', () => ({ ...jest.requireActual('fs/promises'), mkdir: jest.fn(), writeFile: jest.fn() }))
+jest.mock('@modules/delivery/application/read-sale-delivery-terms', () => ({ readSaleDeliveryTerms: jest.fn().mockResolvedValue({ deliveryTerms: null }) }))
 
 import { loadLogoBase64, loadReceiptSettings } from '@modules/pos_print_core/infrastructure/receipt-settings.reader'
 import type { GraphQLContext } from '@shared/types/context'

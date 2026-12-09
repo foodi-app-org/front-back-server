@@ -117,7 +117,7 @@ export class StockService {
     const manageStock = Boolean(row.manageStock ?? true)
     const currentStock = Number(row.stock ?? 0)
     if (!manageStock) {
-      await this.repo.createStockHistory({ pId, delta: 0, type: StockEventType.DECREMENT, meta: { bypassed: true } }, transaction)
+      await this.repo.createStockHistory({ pId, delta: 0, type: StockEventType.DECREMENT, meta: { bypassed: true }, source: cfg.source }, transaction)
       return { pId, decremented: 0, remaining: currentStock }
     }
 
@@ -131,7 +131,7 @@ export class StockService {
 
     const newStock = currentStock - quantity
     await this.repo.updateStock(pId, newStock, currentStock, transaction)
-    await this.repo.createStockHistory({ pId, delta: -quantity, type: StockEventType.DECREMENT, meta: { requested: quantity } }, transaction)
+    await this.repo.createStockHistory({ pId, delta: -quantity, type: StockEventType.DECREMENT, meta: { requested: quantity }, source: cfg.source }, transaction)
     await this.repo.recordAvailabilityChange?.(pId, idStore, transaction)
     // Realtime only after the sale commits (never for a rolled-back sale).
     const emit = (event: string, payload: Record<string, unknown>): void => {

@@ -172,7 +172,7 @@ describe('caja', () => {
     expect(side(advance, 'ACCOUNTS_PAYABLE')).toBe(0n)
   })
 
-  it('R6.03: pago de propinas Dr 2380 / Cr 1105', () => {
+  it('R6.03: pago de propinas Dr 28150501 / Cr 1105', () => {
     const draft = cashMovementEntry({ ...movement, type: 'TIP_PAYOUT', direction: 'OUT' })
     expect(draft!.lines.map(l => [l.concept, l.debitMinor, l.creditMinor])).toEqual([
       ['COLLECTION_CASH', 0n, 100000n], ['TIPS_PAYABLE', 100000n, 0n]])
@@ -194,5 +194,50 @@ describe('caja', () => {
     // 2026-11-30 03:00 UTC is still 2026-11-29 in Bogotá.
     const draft = cashMovementEntry({ ...movement, type: 'EXPENSE', direction: 'OUT', createdAt: '2026-11-30T03:00:00.000Z' })
     expect(draft!.accountingDate).toBe('2026-11-29')
+  })
+})
+
+describe('C10: sobrante de caja como ingreso desde la fecha de corte', () => {
+  const { CASH_SURPLUS_INCOME_FROM, cashVarianceConcept } = require('./posting-rules') as typeof import('./posting-rules')
+  const lines = (draft: EntryDraft | null) => draft!.lines.map(l => [l.concept, l.debitMinor, l.creditMinor])
+  const closing = (varianceMinor: string, closedAt: string) => closingVarianceEntry({ sessionId: 's', registerId: 'r', varianceMinor, actorId: 'u', closedAt })
+  const opening = (openingVarianceMinor: string, openedAt: string) =>
+    openingEntry({ sessionId: 's', registerId: 'r', openingMinor: '10000000', actorId: 'u', openedAt, source: 'PREVIOUS_SESSION', openingVarianceMinor })
+  // La fecha contable es el día civil de Bogotá: 2026-12-05T05:00Z es el primer instante del 5 de diciembre.
+  const BEFORE = '2026-12-05T04:59:59.000Z'
+  const FROM = '2026-12-05T05:00:00.000Z'
+
+  it('la fecha de corte es 2026-12-05', () => {
+    expect(CASH_SURPLUS_INCOME_FROM).toBe('2026-12-05')
+    expect(cashVarianceConcept(1n, '2026-12-04')).toBe('CASH_OVER_SHORT')
+    expect(cashVarianceConcept(1n, '2026-12-05')).toBe('CASH_SURPLUS')
+    expect(cashVarianceConcept(1n, '2027-01-01')).toBe('CASH_SURPLUS')
+  })
+
+  it('cierre con sobrante: antes del corte acredita faltantes (regla anterior); desde el corte acredita el ingreso', () => {
+    expect(lines(closing('30000', BEFORE))).toEqual([['COLLECTION_CASH', 30000n, 0n], ['CASH_OVER_SHORT', 0n, 30000n]])
+    expect(closing('30000', BEFORE)!.accountingDate).toBe('2026-12-04')
+    expect(lines(closing('30000', FROM))).toEqual([['COLLECTION_CASH', 30000n, 0n], ['CASH_SURPLUS', 0n, 30000n]])
+    expect(closing('30000', FROM)!.accountingDate).toBe('2026-12-05')
+  })
+
+  it('cierre con faltante: siempre al gasto, antes y después del corte', () => {
+    for (const at of [BEFORE, FROM, '2027-06-01T15:00:00.000Z']) {
+      expect(lines(closing('-30000', at))).toEqual([['COLLECTION_CASH', 0n, 30000n], ['CASH_OVER_SHORT', 30000n, 0n]])
+    }
+  })
+
+  it('apertura con diferencia de conteo sigue la misma regla', () => {
+    expect(lines(opening('20000', BEFORE))).toEqual([['COLLECTION_CASH', 20000n, 0n], ['CASH_OVER_SHORT', 0n, 20000n]])
+    expect(lines(opening('20000', FROM))).toEqual([['COLLECTION_CASH', 20000n, 0n], ['CASH_SURPLUS', 0n, 20000n]])
+    expect(lines(opening('-20000', FROM))).toEqual([['COLLECTION_CASH', 0n, 20000n], ['CASH_OVER_SHORT', 20000n, 0n]])
+  })
+
+  it('reintentar un cierre anterior al corte reproduce el mismo borrador (misma huella)', () => {
+    const { fingerprint } = require('../application/ledger') as typeof import('../application/ledger')
+    const first = normalizeDraft(closing('30000', '2026-12-01T20:00:00.000Z')!)
+    const retry = normalizeDraft(closing('30000', '2026-12-01T20:00:00.000Z')!)
+    expect(fingerprint(retry)).toBe(fingerprint(first))
+    expect(first.lines.map(l => l.concept)).toEqual(['COLLECTION_CASH', 'CASH_OVER_SHORT'])
   })
 })

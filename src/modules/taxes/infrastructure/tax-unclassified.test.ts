@@ -1,4 +1,5 @@
 /** @jest-environment node */
+import { insertSales, saleHistorySchema } from '../../status_order/__tests__/support/sale-history-fixture'
 import { Sequelize } from 'sequelize'
 
 import { runTaxDiagnostics } from './tax-diagnostics'
@@ -31,6 +32,17 @@ beforeAll(async () => {
       ('e','R3','NO_GRAVADO','PERCENT',7000,0,'UNCLASSIFIED'), ('f','R4','NO_GRAVADO','PERCENT',8000,0,'UNCLASSIFIED'),
       ('g','R5','NO_GRAVADO','PERCENT',9000,0,NULL), ('h','R6','NO_GRAVADO','PERCENT',6000,0,'UNCLASSIFIED')`
   ]) await db.query(sql)
+  // The diagnostic reads the light history (ADR-P10); the report test above keeps its explicit former tables.
+  await saleHistorySchema(db, T)
+  const at = (day: number, month = 11) => `2026-${month}-${String(day).padStart(2, '0')} 15:00:00.000 +00:00`
+  const unclassified = { taxSource: 'UNCLASSIFIED', taxCode: 'NO_GRAVADO' }
+  await insertSales(db, T, [
+    { id: 's1', ref: 'R1', status: 'ok', createdAt: at(10), netTotal: 16900, taxEngineVersion: 1, lines: [unclassified, { taxSource: 'PRODUCT', taxCode: 'NO_GRAVADO' }] },
+    { id: 's2', ref: 'R2', status: 'ok', createdAt: at(11), netTotal: 3000.3, taxEngineVersion: 1, lines: [unclassified, unclassified] },
+    { id: 's3', ref: 'R3', status: 'void', createdAt: at(12), netTotal: 7000, taxEngineVersion: 1, lines: [unclassified] },
+    { id: 's4', ref: 'R4', status: 'ok', createdAt: at(5, 12), netTotal: 8000, taxEngineVersion: 1, lines: [unclassified] },
+    { id: 's5', ref: 'R5', status: 'ok', createdAt: at(13), netTotal: 9000, taxEngineVersion: 1, lines: [{ taxSource: null }] }
+  ])
 })
 
 afterAll(async () => { await db.close() })

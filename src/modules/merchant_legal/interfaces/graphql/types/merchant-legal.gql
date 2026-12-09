@@ -21,6 +21,10 @@ input IStoreLegal {
   legalRepresentativeDocument: String
   "RESPONSABLE_IVA | NO_RESPONSABLE_IVA | REGIMEN_SIMPLE"
   taxRegime: String!
+  "C1: responsable de IVA. Omitido = se deriva del régimen. En REGIMEN_SIMPLE, false = solo actividades del numeral 1 del art. 908 ET"
+  vatResponsible: Boolean
+  "D-11: responsable de impuesto al consumo. Omitido = sin declarar. Una persona jurídica no puede declarar false"
+  incResponsible: Boolean
   "Código CIIU de la actividad principal"
   primaryActivity: String!
   "Códigos CIIU secundarios (máximo 3)"
@@ -42,6 +46,8 @@ input IStoreLegalProfileUpdate {
   incResponsible: Boolean
   "C1: responsable de IVA. Omitido = sin declarar (se deriva del régimen). En REGIMEN_SIMPLE, false = solo actividades del numeral 1 del art. 908 ET"
   vatResponsible: Boolean
+  "C3: productor de bienes exentos (art. 477 ET). Omitido = sin declarar. false = minorista: los productos exentos se venden como excluidos"
+  exemptProducer: Boolean
   "ISO 8601; omitido = inmediato. No se acepta retroactivo"
   effectiveFrom: String
   reason: String!
@@ -60,6 +66,8 @@ type StoreTaxProfileVersion {
   incResponsible: Boolean
   "C1: responsable de IVA; null = sin declarar"
   vatResponsible: Boolean
+  "C3: productor de bienes exentos; null = sin declarar"
+  exemptProducer: Boolean
   previousTaxRegime: String
   "CURRENT (rige ahora) | SCHEDULED (programada) | PAST (rigió) | REPLACED (cancelada o reemplazada sin regir). Solo en storeLegalProfile"
   status: String
@@ -80,6 +88,8 @@ type StoreLegalProfileView {
   incResponsible: Boolean
   "Responsable de IVA declarado; null = sin declarar (se deriva del régimen)"
   vatResponsible: Boolean
+  "Productor de bienes exentos declarado; null = sin declarar"
+  exemptProducer: Boolean
   "Versiones más recientes primero"
   versions: [StoreTaxProfileVersion!]!
 }

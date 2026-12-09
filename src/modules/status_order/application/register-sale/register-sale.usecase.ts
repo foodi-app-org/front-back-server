@@ -21,6 +21,7 @@ import {
   assertClientMoney, assertDiscountAuthority, assertDiscountHeader, assertSaleHeader, assertTaxHeader, cents, DEFAULT_MAX_DISCOUNT_PERCENT,
   type DiscountAuthority, normalizeSaleDiscount, positiveQuantity
 } from '../sale-pricing-policy'
+import { MAX_SALE_LINES } from '../../domain/sale-limits'
 import type {
   DeliveryTerms, PersistedSale, RegisterSaleCommand, RegisterSaleDeps, SaleActor, SaleLineInput,
   SalePaymentPort, SaleResult, SaleTable, ServiceResult, SettledLine
@@ -28,6 +29,8 @@ import type {
 
 /** Shopping-cart row state for a live sale line (StateShoppingCart.ACTIVE). */
 const LINE_ACTIVE = 1
+/** 2.4: tipo de documento de origen de la salida de inventario por venta (`stock_history.sourceDocType`). */
+export const SALE_STOCK_SOURCE = 'SALE'
 
 const errorMessage = (error: unknown): string => (error instanceof Error ? error.message : String(error))
 
@@ -116,6 +119,7 @@ export class RegisterSaleUseCase {
     try {
       if (!await deps.storeExists()) return saleFailure('Store not found')
       if (!Array.isArray(command.input) || command.input.length === 0) return saleFailure('No products to add')
+      if (command.input.length > MAX_SALE_LINES) return saleFailure(`A sale can carry at most ${MAX_SALE_LINES} lines`)
       if (typeof command.pCodeRef !== 'string' || !command.pCodeRef.trim()) return saleFailure('Code sale reference is required')
       if (typeof command.shoppingCartRefCode !== 'string' || !command.shoppingCartRefCode.trim()) {
         return saleFailure('Shopping cart reference is required')
@@ -223,10 +227,21 @@ export class RegisterSaleUseCase {
         // TAX-2.3: one fiscal profile per sale; the rate in force at the sale date.
         const taxAt = new Date()
         const taxProfile = deps.taxes ? await deps.taxes.loadProfile(taxAt) : null
-        const lineTaxes: Array<{ soldPid: string; shoppingCartId: string; tax: LineTax; eaId: string | null; taxSource: string | null }> = []
+        const lineTaxes: Array<{ soldPid: string; shoppingCartId: string; tax: LineTax; eaId: string | null; taxSource: string | null; free: boolean }> = []
+        // Catalog reads are memoized per sale: the products and extras were locked above, so they
+        // cannot change inside this transaction, and a sale with thousands of lines of the same
+        // product reads it once instead of once per line.
+        const memo = <V>(cache: Map<string, Promise<V>>, key: string, load: () => Promise<V>): Promise<V> => {
+          let value = cache.get(key)
+          if (!value) { value = load(); cache.set(key, value) }
+          return value
+        }
+        const products = new Map<string, ReturnType<typeof deps.catalog.getProduct>>()
+        const optionalRules = new Map<string, Promise<unknown>>()
+        const extrasOf = new Map<string, ReturnType<typeof deps.catalog.getExtras>>()
         for (const { item, quantity, isFree, sellableExtras } of lines) {
           // Price always comes from the catalog inside the transaction, never from the client.
-          const catalogProduct = await deps.catalog.getProduct(String(item.pId), tx)
+          const catalogProduct = await memo(products, String(item.pId), () => deps.catalog.getProduct(String(item.pId), tx))
           const { unitPrice, name } = catalogProduct
           // Resolved against the LOCKED product. Extras share their line's tax (the engine applies
           // it over the line net). Tabs charge this same catalog price, so the tax follows it.
@@ -243,14 +258,18 @@ export class RegisterSaleUseCase {
           const resolved = classified ?? (unclassified ? { ...unclassified, source: 'UNCLASSIFIED' as const } : null)
           const lineTax = resolved ? toEngineTax(resolved) : null
           if (deps.catalog.getOptionalRules) {
-            const rules = await deps.catalog.getOptionalRules(String(item.pId), tx)
+            const getRules = deps.catalog.getOptionalRules.bind(deps.catalog)
+            const rules = await memo(optionalRules, String(item.pId), () => getRules(String(item.pId), tx)) as Awaited<ReturnType<typeof getRules>>
             const selectionError = findOptionalSelectionError(rules, item.dataOptional as never)
             if (selectionError) throw new SaleAbort(saleFailure(selectionError))
           }
           const effectivePrice = isFree ? 0 : unitPrice
-          const catalogExtras = await deps.catalog.getExtras(String(item.pId), sellableExtras, tx)
-          await identifyShortfall(deps.stock.decrementProduct(item.pId, quantity, tx), 'PRODUCT', name)
-          for (const extra of catalogExtras) await identifyShortfall(deps.stock.decrementExtra(extra.exPid, extra.quantity, tx), 'EXTRA', extra.extraName)
+          const catalogExtras = await memo(extrasOf, `${String(item.pId)}|${JSON.stringify(sellableExtras ?? null)}`,
+            () => deps.catalog.getExtras(String(item.pId), sellableExtras, tx))
+          // 2.4: la salida de inventario apunta a la venta que la originó (su referencia: el id aún no existe).
+          const stockSource = { type: SALE_STOCK_SOURCE, id: String(command.pCodeRef) }
+          await identifyShortfall(deps.stock.decrementProduct(item.pId, quantity, tx, stockSource), 'PRODUCT', name)
+          for (const extra of catalogExtras) await identifyShortfall(deps.stock.decrementExtra(extra.exPid, extra.quantity, tx, stockSource), 'EXTRA', extra.extraName)
 
           const timestamp = new Date()
           const cart = await deps.cart.createLine({
@@ -271,7 +290,7 @@ export class RegisterSaleUseCase {
             if (!extrasResult?.success) throw new SaleAbort(saleFailure(extrasResult?.message ?? 'Failed to create sold extras'))
           }
           if (!cart.data.shoppingCartId) throw new SaleAbort(saleFailure('Missing persisted shopping cart identifier'))
-          if (lineTax) lineTaxes.push({ soldPid: String(soldPid), shoppingCartId: String(cart.data.shoppingCartId), tax: lineTax, eaId: catalogProduct.category?.eaId ?? null, taxSource: resolved?.source ?? null })
+          if (lineTax) lineTaxes.push({ soldPid: String(soldPid), shoppingCartId: String(cart.data.shoppingCartId), tax: lineTax, eaId: catalogProduct.category?.eaId ?? null, taxSource: resolved?.source ?? null, free: isFree })
           pricingRows.push({
             shoppingCartId: String(cart.data.shoppingCartId), idStore,
             priceProduct: effectivePrice, cantProducts: quantity, free: isFree,
@@ -315,8 +334,9 @@ export class RegisterSaleUseCase {
             at: taxAt,
             ownDelivery: settlement?.classification === 'CLASSIFIED' ? settlement.deliveryRevenue : null,
             resolve: input => deps.taxes!.resolveLineTax(input),
-            // C5: en comercio el domicilio sigue la tarifa del pedido (art. 447 ET).
-            cartTaxes: lineTaxes.map(line => line.tax)
+            // C5: en comercio el domicilio sigue la tarifa del pedido (art. 447 ET). Las cortesías no cuentan:
+            // solo lo cobrado define la tarifa. Sin ninguna línea cobrada no hay pedido que seguir: default de la tienda.
+            cartTaxes: lines.every(line => line.isFree) ? null : lineTaxes.filter(line => !line.free).map(line => line.tax)
           })
           : null
         // taxIncludedTotal sigue siendo solo mercancía; la porción del domicilio va en taxDeliveryTotal.

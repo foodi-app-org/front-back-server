@@ -85,10 +85,10 @@ export class SequelizeCatalogImageRepository implements CatalogImageRepository {
   }
 
   async isFileReferencedElsewhere (entityType: CatalogImageEntity, fileName: string): Promise<boolean> {
-    // Orders copy the product image into product_models_sold (order detail, dashboard).
-    if (entityType !== 'PRODUCT') return false
-    const used = await models.ProductSold.schema(this.tenant).count({ where: { ProImage: fileName } })
-    return used > 0
+    // Sales no longer copy the product image (ADR-P10: the sold line keeps name, code and taxes only),
+    // so no sale holds a reference to a catalog file.
+    void entityType; void fileName
+    return false
   }
 
   async entityExists (entityType: CatalogImageEntity, entityId: string): Promise<boolean> {

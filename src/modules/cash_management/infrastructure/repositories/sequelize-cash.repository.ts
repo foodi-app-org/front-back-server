@@ -6,6 +6,7 @@ import { table, type Dialect } from '../db/sequelize/migrations/cash-schema'
 import { cashDialect, schemaPort } from '../db/sequelize/migrations/cash-migration-port'
 import { inspectCashSchema } from '../db/sequelize/migrations/cash-schema-health'
 import { scheduleCashSignal } from '../realtime/cash-signals'
+import {sqlSaleRecords} from '../../../status_order/infrastructure/queries/sale-records.sql'
 const sqliteTail = new WeakMap<Sequelize,Promise<unknown>>()
 function enqueue<T>(db:Sequelize,fn:()=>Promise<T>):Promise<T>{
  const previous=sqliteTail.get(db)??Promise.resolve();const task=previous.catch(()=>undefined).then(fn);sqliteTail.set(db,task)
@@ -19,7 +20,7 @@ export class SequelizeCashRepository implements CashRepository {
   if(!transaction)throw new Error('CASH_TRANSACTION_REQUIRED')
   const tx=transaction as Transaction
   const name=(n:string)=>table(this.dialect,this.schema,n)
-  return {table:name,query:async<T=Row>(sql:string,params:Row={})=>await this.db.query(sql,{replacements:params as any,type:QueryTypes.SELECT,transaction:tx}) as T[],exec:async(sql,params={})=>{await this.db.query(sql,{replacements:params as any,transaction:tx})},markCashChanged:(...topics)=>scheduleCashSignal(tx,this.idStore,...topics)}
+  return {sales:sqlSaleRecords,table:name,query:async<T=Row>(sql:string,params:Row={})=>await this.db.query(sql,{replacements:params as any,type:QueryTypes.SELECT,transaction:tx}) as T[],exec:async(sql,params={})=>{await this.db.query(sql,{replacements:params as any,transaction:tx})},markCashChanged:(...topics)=>scheduleCashSignal(tx,this.idStore,...topics)}
  }
  private run<T>(write:boolean,fn:(tx:TransactionPort, transaction:Transaction)=>Promise<T>):Promise<T>{const launch=()=>this.db.transaction(this.dialect==='sqlite'?{type:write?Transaction.TYPES.IMMEDIATE:Transaction.TYPES.DEFERRED}:{isolationLevel:write?Transaction.ISOLATION_LEVELS.READ_COMMITTED:Transaction.ISOLATION_LEVELS.REPEATABLE_READ},tx=>fn(this.bind(tx),tx));return this.dialect==='sqlite'?enqueue(this.db,launch):launch()}
  transaction<T>(fn:(tx:TransactionPort)=>Promise<T>):Promise<T>{return this.run(true,fn)}

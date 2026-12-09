@@ -24,6 +24,11 @@ export interface InventoryAvailabilityPayload {
   /** Monotonic per store (ms): clients ignore anything older than what they have per unit. */
   version: number
   units: Array<InventoryUnitRef & Availability>
+  /**
+   * Absent = CHANGE. REMOVED = the units no longer exist in the catalog (deleted).
+   * UPDATED = catalog data other than stock changed (e.g. the cover image): clients refetch.
+   */
+  kind?: 'CHANGE' | 'REMOVED' | 'UPDATED'
 }
 
 interface InventoryAvailabilityEvent extends DomainEvent<InventoryAvailabilityPayload> {
@@ -105,6 +110,47 @@ async function flushBatch (storeId: string): Promise<number> {
     if (!missingTable(error)) console.error('[inventory-outbox] flush failed', error instanceof Error ? error.message : error)
 
     return 0
+  }
+}
+
+/**
+ * Tells every session of the store that catalog units were deleted, so they drop them
+ * from their caches at once (a cashier may be selling them right now).
+ * Best effort: a session that misses it resyncs on its next READY (reconnection).
+ * @param storeId - Store whose catalog changed.
+ * @param units - Deleted units.
+ */
+export const publishInventoryRemoval = (storeId: string, units: readonly InventoryUnitRef[]): void => {
+  if (!storeId || units.length === 0) return
+  const payload: InventoryAvailabilityPayload = {
+    eventId: randomUUID(),
+    storeId,
+    version: Date.now(),
+    kind: 'REMOVED',
+    units: units.map(unit => ({ ...unit, onHand: 0, reserved: 0, available: 0, shortage: 0, managed: false }))
+  }
+  try {
+    eventBus.publish({ name: INVENTORY_AVAILABILITY_EVENT, occurredOn: new Date(), payload } as InventoryAvailabilityEvent)
+  } catch (error) {
+    // The deletion is already committed: a failed notification must not fail the mutation.
+    LogDanger(`[inventory-outbox] removal notice failed for store ${storeId}: ${error instanceof Error ? error.message : String(error)}`)
+  }
+}
+
+/**
+ * Tells every session of the store that catalog data other than stock changed (e.g. a cover
+ * image), so they refresh their catalog. Carries no units: a client that does not know this
+ * kind applies nothing. Best effort, like `publishInventoryRemoval`.
+ * @param storeId - Store whose catalog changed.
+ */
+export const publishCatalogUpdated = (storeId: string): void => {
+  if (!storeId) return
+  const payload: InventoryAvailabilityPayload = { eventId: randomUUID(), storeId, version: Date.now(), kind: 'UPDATED', units: [] }
+  try {
+    eventBus.publish({ name: INVENTORY_AVAILABILITY_EVENT, occurredOn: new Date(), payload } as InventoryAvailabilityEvent)
+  } catch (error) {
+    // The change is already committed: a failed notification must not fail the mutation.
+    LogDanger(`[inventory-outbox] catalog update notice failed for store ${storeId}: ${error instanceof Error ? error.message : String(error)}`)
   }
 }
 

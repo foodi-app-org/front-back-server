@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { CashRepository, TransactionPort } from '../../../cash_management/domain/repositories/cash.repository'
 import { ORDER_STATE_CONCLUDED, ORDER_STATE_REJECTED, type SaleFacts } from '../../../sales/domain/sale-settlement'
-import { toStoredUtcFormat } from '@shared/utils/period-range.utils'
+
 import { bogotaMonthKey, rewardsMonth } from '../../domain/monthly-period'
 import {
   payloadHash, saleEventType, saleIdempotencyKey, salePayload,
@@ -71,8 +71,8 @@ export class RewardsSyncOutbox {
   }
 
   private async changedSaleIds(tx: TransactionPort, since: string): Promise<string[]> {
-    const orders = await tx.query<{ id: string }>(`SELECT o."stPId" AS "id" FROM ${tx.table('orders_statuses')} o
-      WHERE o."idStore"=:store AND o."updatedAt" >= :since`, { store: this.store, since: toStoredUtcFormat(since) })
+    const orders = await tx.query<{ id: string }>(`SELECT i."saleId" AS "id" FROM ${tx.table('sale_index')} i
+      WHERE i."updatedAtMs" >= :sinceMs`, { sinceMs: Date.parse(since) })
     const refunds = await tx.query<{ id: string }>(`SELECT DISTINCT r."saleId" AS "id" FROM ${tx.table('sale_refunds')} r
       WHERE r."idStore"=:store AND (r."requestedAt" >= :since OR r."confirmedAt" >= :since OR r."cancelledAt" >= :since)`,
     { store: this.store, since })

@@ -1,6 +1,6 @@
 // File: ports/IProductRepository.ts
 import { Transaction } from 'sequelize'
-import { ProductStockRow } from '../types'
+import { ProductStockRow, type StockSourceDocument } from '../types'
 
 /**
  * Port: repository interface for product stock operations
@@ -38,6 +38,8 @@ export interface IProductRepository {
       delta: number
       type: 'RESERVE' | 'RELEASE' | 'DECREMENT' | 'RESTOCK' | 'ADJUST'
       meta?: Record<string, unknown>
+      /** 2.4: documento de origen del movimiento (venta, devolución). */
+      source?: StockSourceDocument | null
     },
     transaction?: Transaction
   ) => Promise<void>

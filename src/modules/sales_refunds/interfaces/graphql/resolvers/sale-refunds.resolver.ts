@@ -166,6 +166,8 @@ export const saleRefundResolvers = {
       }),
     getSaleRefundPreview: (_: unknown, args: { saleReference: string }, context: GraphQLContext) =>
       asGraphql(() => SaleRefundServicesTenantFactory(authorizedCash(context, 'read')).refunds.preview(args.saleReference)),
+    quoteSaleRefund: (_: unknown, args: { input: Pick<RequestSaleRefundInput, 'saleReference' | 'scope' | 'items' | 'defaultDisposition'> }, context: GraphQLContext) =>
+      asGraphql(() => SaleRefundServicesTenantFactory(authorizedCash(context, 'read')).refunds.quote(args.input)),
     quoteSaleRefundCash: (_: unknown, args: { input: RequestSaleRefundInput }, context: GraphQLContext) =>
       asGraphql(() => SaleRefundServicesTenantFactory(authorizedCash(context, 'read')).refunds.quoteCash(args.input)),
     getRefundCashOptions: (_: unknown, args: Pick<RequestSaleRefundInput, 'saleReference' | 'scope' | 'items' | 'defaultDisposition'>, context: GraphQLContext) =>

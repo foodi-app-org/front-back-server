@@ -1,7 +1,7 @@
 import { CatalogImagesServiceFactory } from '../../../../catalog_images/main/catalog-images.factory'
 import { SequelizeCashRepository } from '@modules/cash_management/infrastructure/repositories/sequelize-cash.repository'
 import { InventoryLedger } from '@modules/stock/infrastructure/reservations/inventory-ledger'
-import { scheduleInventoryFlush } from '@modules/stock/infrastructure/outbox/inventory-outbox.relay'
+import { publishInventoryRemoval, scheduleInventoryFlush } from '@modules/stock/infrastructure/outbox/inventory-outbox.relay'
 import { GraphQLResolveInfo } from 'graphql'
 
 import { GraphQLContext } from '../../../../../shared/types/context'
@@ -35,6 +35,19 @@ export const productExtraResolvers = {
       } catch (err) {
         console.error(err)
         return null
+      }
+    },
+    /** Complementos eliminados de un producto (borrado lógico). Se restauran con `deleteExtraProduct(id, state: 0)`. */
+    ExtProductFoodsDeleted: async (_: GraphQLResolveInfo, args: { pId: string }, context: GraphQLContext) => {
+      try {
+        const services = ProductExtraServicesTenantFactory(context.restaurant ?? '')
+        const result = await services.getDeletedByProductId.execute(String(args?.pId ?? ''))
+
+        return result?.data ?? []
+      } catch (err) {
+        console.error(err)
+
+        return []
       }
     },
     /**
@@ -150,7 +163,13 @@ export const productExtraResolvers = {
       }
       try {
         const services = ProductExtraServicesTenantFactory(idStore ?? '')
-        return await services.delete.execute({ id, state })
+        const result = await services.delete.execute({ id, state })
+        // Tiempo real: las demás sesiones (edición, punto de venta) lo quitan de inmediato.
+        // Solo al eliminar (state 1 → INACTIVE); cualquier otro state lo reactiva.
+        if ((result as { success?: boolean } | null)?.success && id && Number(state) === 1) {
+          publishInventoryRemoval(context.restaurant ?? idStore ?? '', [{ unitType: 'EXTRA', unitId: String(id) }])
+        }
+        return result
       } catch (err) {
         return {
           success: false,

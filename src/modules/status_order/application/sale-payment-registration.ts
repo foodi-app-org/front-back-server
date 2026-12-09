@@ -1,5 +1,4 @@
 import type { Actor } from '../../cash_management/application/use-cases/cash-operations'
-import { find } from '../../cash_management/application/use-cases/cash-operations'
 import { CashError, requireRule } from '../../cash_management/domain/services/cash-money'
 import { PaymentPolicyError } from '../../cash_management/domain/session-payment-policy'
 import type { CashRepository, TransactionPort } from '../../cash_management/domain/repositories/cash.repository'
@@ -12,6 +11,7 @@ import {
 } from '../../payments/application/use-cases/register-sale-payment'
 import type { SalePaymentInput } from '../../payments/domain/entities/sale-payment.entity'
 import type { SaleSettlement } from 'exact-cart-totals'
+import { salesOf } from '../domain/ports/sale-records.port'
 
 export type FinancialSaleRequest = {
   pCodeRef: string
@@ -79,9 +79,9 @@ export class SalePaymentRegistration {
   /** Do not use the legacy lookup, which can mask storage errors as not found. */
   async findVerifiedReplay(): Promise<ExistingSaleIdentity | null> {
     const read = async (tx: TransactionPort) => {
-      const sale = await find<ExistingSaleIdentity>(tx, 'orders_statuses', this.actor.storeId,
-        'pCodeRef', this.request.pCodeRef)
-      if (!sale) return null
+      const header = await salesOf(tx).headerByReference(tx, this.actor.storeId, this.request.pCodeRef)
+      if (!header) return null
+      const sale = { stPId: header.stPId, idStore: this.actor.storeId, pCodeRef: header.pCodeRef } as ExistingSaleIdentity
       requireRule(sale.stPId && sale.idStore === this.actor.storeId && sale.pCodeRef === this.request.pCodeRef,
         'IDEMPOTENCY_CONFLICT', 'La referencia de venta no coincide')
       for (const [index, input] of this.inputs().entries()) {

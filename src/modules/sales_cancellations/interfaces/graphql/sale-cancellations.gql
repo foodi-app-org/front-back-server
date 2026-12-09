@@ -70,6 +70,10 @@ type SaleCancellationFollowUp {
   nextAction: String!
 }
 type SaleCancellationView {
+  "Impuesto contenido en lo que aún se puede devolver, por tarifa."
+  remainingTaxes: [SaleRefundTaxPortion!]
+  "Impuesto de las devoluciones ya confirmadas, por tarifa."
+  confirmedTaxes: [SaleRefundTaxPortion!]
   operationId: ID
   operationPhase: String
   "NOT_EVALUATED | NOT_REQUIRED | CREDIT_NOTE_PENDING | CREDIT_NOTE_ISSUED"
@@ -119,6 +123,12 @@ type SaleCancellationCharges {
   merchandiseMinor: String
   tipMinor: String
   deliveryMinor: String
+  "Modalidad de domicilio de la venta; null sin snapshot."
+  deliveryMode: String
+  "Domicilio que el cliente pagó directo al proveedor (fuera del cobro)."
+  externalDeliveryMinor: String
+  "Parte del domicilio cobrado que pertenece a un proveedor."
+  thirdPartyDeliveryMinor: String
   "Cargo sin explicar (applied - mercancía - propina - domicilio). Distinto de 0 es una diferencia financiera."
   unexplainedMinor: String
 }

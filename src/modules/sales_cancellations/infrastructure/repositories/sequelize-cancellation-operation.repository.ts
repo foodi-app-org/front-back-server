@@ -1,3 +1,4 @@
+import { saleViewsOf } from '../../../status_order/infrastructure/persistence/sale-history.views'
 import { randomUUID } from 'node:crypto'
 import type { CashRepository, TransactionPort } from '@modules/cash_management/domain/repositories/cash.repository'
 import { SequelizeCashRepository } from '@modules/cash_management/infrastructure/repositories/sequelize-cash.repository'
@@ -88,8 +89,7 @@ export class SequelizeCancellationOperationRepository implements CancellationOpe
       assertCancellation(record.kind==='PAID_REFUND' && record.refundId===null && RECOVERABLE_PHASES.includes(record.phase),
         'CANCELLATION_NOT_RECOVERABLE','La cancelación no está atascada')
       // Same row lock the refund engine takes before writing money: no refund can appear mid-check.
-      await tx.exec(`UPDATE ${tx.table('orders_statuses')} SET "updatedAt"="updatedAt"
-        WHERE "idStore"=:store AND "stPId"=:sale`, {store:this.storeId,sale:record.saleId})
+      await tx.exec(`UPDATE ${tx.table('sale_index')} SET "updatedAtMs"="updatedAtMs" WHERE "idStore"=:store AND "saleId"=:sale`, {store:this.storeId,sale:record.saleId})
       const refunds=await tx.query<{id:string}>(`SELECT "id" FROM ${tx.table('sale_refunds')}
         WHERE "idStore"=:store AND "idempotencyKey"=:key LIMIT 1`,{store:this.storeId,key:record.refundKey})
       if(refunds.length)return false
@@ -110,8 +110,7 @@ export class SequelizeCancellationOperationRepository implements CancellationOpe
   }
   private async newRecord(tx:TransactionPort, input:NewCancellationOperation):Promise<CancellationOperation> {
     // The order row is the common pessimistic lock protecting concurrent requests for the same sale.
-    await tx.exec(`UPDATE ${tx.table('orders_statuses')} SET "updatedAt"="updatedAt"
-      WHERE "idStore"=:store AND "stPId"=:sale`, {store:this.storeId,sale:input.saleId})
+    await tx.exec(`UPDATE ${tx.table('sale_index')} SET "updatedAtMs"="updatedAtMs" WHERE "idStore"=:store AND "saleId"=:sale`, {store:this.storeId,sale:input.saleId})
     const existing=await tx.query<CancellationOperation>(`SELECT * FROM ${tx.table('sale_cancellation_operations')}
       WHERE "idStore"=:store AND "idempotencyKey"=:key LIMIT 2`,{store:this.storeId,key:input.idempotencyKey})
     if (existing.length) {
@@ -156,8 +155,7 @@ export class SequelizeCancellationOperationRepository implements CancellationOpe
     const rows=await tx.query<CancellationOperation>(`SELECT * FROM ${tx.table('sale_cancellation_operations')}
       WHERE "idStore"=:store AND "id"=:op LIMIT 2`,{store:this.storeId,op})
     assertCancellation(rows.length===1,'CANCELLATION_NOT_FOUND','Operación no encontrada')
-    await tx.exec(`UPDATE ${tx.table('orders_statuses')} SET "updatedAt"="updatedAt"
-      WHERE "idStore"=:store AND "stPId"=:sale`, {store:this.storeId,sale:rows[0].saleId})
+    await tx.exec(`UPDATE ${tx.table('sale_index')} SET "updatedAtMs"="updatedAtMs" WHERE "idStore"=:store AND "saleId"=:sale`, {store:this.storeId,sale:rows[0].saleId})
     // Relectura tras el bloqueo: en Postgres (READ COMMITTED) el primer SELECT pudo ver una fase ya superada.
     return safeRows(await tx.query<CancellationOperation>(`SELECT * FROM ${tx.table('sale_cancellation_operations')}
       WHERE "idStore"=:store AND "id"=:op LIMIT 2`,{store:this.storeId,op}))[0]
@@ -263,7 +261,7 @@ export class SequelizeCancellationOperationRepository implements CancellationOpe
     return this.cash.transaction(async tx=>{
       const sales=await tx.query<{idStatus:string;name:string;state:number|string;shoppingCartRefCode:string|null}>(`
         SELECT o."idStatus",o."shoppingCartRefCode",s."name",s."state"
-        FROM ${tx.table('orders_statuses')} o JOIN ${tx.table('order_status_types')} s ON s."idStatus"=o."idStatus"
+        FROM ${(await saleViewsOf(tx)).orders} o JOIN ${tx.table('order_status_types')} s ON s."idStatus"=o."idStatus"
         WHERE o."idStore"=:store AND o."stPId"=:sale LIMIT 2`,{store:this.storeId,sale:input.saleId})
       assertCancellation(sales.length===1,'CANCELLATION_ORDER_NOT_FOUND','Pedido no encontrado')
       assertCancellation([1, 2, 3].includes(Number(sales[0].state)) && sales[0].name!=='CONCLUIDA' && sales[0].name!=='RECHAZADA',
@@ -276,7 +274,7 @@ export class SequelizeCancellationOperationRepository implements CancellationOpe
         'Pedido con pagos o devoluciones; requiere conciliación, sin modificación automática')
       // ProductCart may have triggered stock changes without a reliable link. Fail closed.
       const carts=sales[0].shoppingCartRefCode?await tx.query<{id:string}>(`
-        SELECT "shoppingCartId" AS "id" FROM ${tx.table('shopping_carts')}
+        SELECT "shoppingCartId" AS "id" FROM ${(await saleViewsOf(tx)).carts}
         WHERE "idStore"=:store AND "shoppingCartRefCode"=:ref LIMIT 1`,
         {store:this.storeId,ref:sales[0].shoppingCartRefCode}):[]
       assertCancellation(carts.length===0,'CANCELLATION_UNPAID_INVENTORY_UNVERIFIED',
@@ -290,10 +288,11 @@ export class SequelizeCancellationOperationRepository implements CancellationOpe
         'CANCELLATION_OPERATION_INVALID','Operación ya procesada')
       if(op.phase==='ORDER_REJECTED')return op
       // Cross-service reference guard: status update only if unchanged under lock.
-      await tx.exec(`UPDATE ${tx.table('orders_statuses')}
-        SET "idStatus"=:rejected,"updatedAt"=:when
-        WHERE "idStore"=:store AND "stPId"=:sale AND "idStatus"=:previous`,
-        {rejected:target[0].idStatus,when:now(),store:this.storeId,sale:input.saleId,previous:sales[0].idStatus})
+      // Sale status lives only in sale_index (ADR-P3).
+      await tx.exec(`UPDATE ${tx.table('sale_index')}
+        SET "idStatus"=:rejected,"updatedAtMs"=:when
+        WHERE "saleId"=:sale AND "idStatus"=:previous`,
+        {rejected:target[0].idStatus,when:Date.parse(String(now())),sale:input.saleId,previous:sales[0].idStatus})
       await tx.exec(`UPDATE ${tx.table('sale_cancellation_operations')}
         SET "phase"='ORDER_REJECTED',"fiscalStatus"='NOT_REQUIRED',"updatedAt"=:when WHERE "idStore"=:store AND "id"=:op`,
         {when:now(),store:this.storeId,op:op.id})

@@ -50,6 +50,9 @@ function sampleSale(store: Awaited<ReturnType<typeof loadStore>>) {
     totals: {
       subtotal: 51000,
       grandTotalAfterGlobalDiscount: 51000,
+      // Muestra del domicilio que el cliente paga directamente al proveedor: no suma al cobro.
+      externalDelivery: 5000,
+      customerTotal: 56000,
       payments: [{ method: 'Efectivo', amount: 51000, tendered: 60000, change: 9000 }]
     }
   }

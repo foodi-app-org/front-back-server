@@ -15,6 +15,7 @@ import { productSubOptionalExtraResolvers } from '../../../modules/product_sub_o
 import { productResolvers } from '../../../modules/products/interfaces/graphql/resolvers/products.resolver'
 import { productAvailableResolvers } from '../../../modules/products/interfaces/graphql/resolvers/products-available.resolver'
 import { salesResolvers } from '../../../modules/sales/interfaces/graphql/resolvers/sales.resolver'
+import { orderNotesResolvers } from '../../../modules/order_notes/interfaces/graphql/resolvers/order-notes.resolver'
 import { orderWorkflowResolvers } from '../../../modules/order_workflow/interfaces/graphql/resolvers/order-workflow.resolver'
 import { tableSessionsResolvers } from '../../../modules/tables/interfaces/graphql/resolvers/table-sessions.resolver'
 import { pendingSalesResolvers } from '../../../modules/pending_sales/interfaces/graphql/resolvers/pending-sales.resolver'
@@ -114,6 +115,7 @@ export default {
         ...tableResolvers.Query,
         ...salesResolvers.Query,
         ...orderWorkflowResolvers.Query,
+        ...orderNotesResolvers.Query,
         ...tableSessionsResolvers.Query,
         ...pendingSalesResolvers.Query,
         ...inventoryAvailabilityResolvers.Query,
@@ -173,6 +175,7 @@ export default {
         ...tableResolvers.Mutation,
         ...salesResolvers.Mutation,
         ...orderWorkflowResolvers.Mutation,
+        ...orderNotesResolvers.Mutation,
         ...tableSessionsResolvers.Mutation,
         ...pendingSalesResolvers.Mutation,
         ...inventoryAvailabilityResolvers.Mutation,

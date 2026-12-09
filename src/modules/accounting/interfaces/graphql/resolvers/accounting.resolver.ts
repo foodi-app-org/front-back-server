@@ -35,7 +35,7 @@ export const accountingResolvers = {
   Query: {
     accountingAccounts: (_: unknown, _args: unknown, context: GraphQLContext) =>
       readLedger(context, 'accountingAccounts', (tx, store) => listAccounts(tx, store)),
-    journalEntries: (_: unknown, args: Range & { before?: number | null, limit?: number | null, sourceId?: string | null }, context: GraphQLContext) =>
+    journalEntries: (_: unknown, args: Range & { before?: number | null, limit?: number | null, sourceId?: string | null, saleReference?: string | null }, context: GraphQLContext) =>
       readLedger(context, 'journalEntries', (tx, store) => listEntries(tx, store, args)),
     journalEntry: (_: unknown, args: { id: string }, context: GraphQLContext) =>
       readLedger(context, 'journalEntry', (tx, store) => getEntry(tx, store, args.id)),

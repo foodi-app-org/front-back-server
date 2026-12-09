@@ -16,6 +16,7 @@ import {
   type ReceiptSenderScope
 } from '@modules/pos_print_core/application/use-cases/send-sale-receipt-whatsapp.usecase'
 import type { WhatsappReceiptData } from '@modules/pos_print_core/domain/services/whatsapp-receipt.service'
+import { readSaleDeliveryTerms } from '@modules/delivery/application/read-sale-delivery-terms'
 import { computeSaleReceiptTotals, type ReceiptSaleHeader } from '@modules/pos_print_core/application/sale-receipt-totals'
 import { hasTaxSnapshot } from '@modules/taxes/domain/sale-tax-snapshot'
 import { readSaleTaxSummary } from '@modules/status_order/infrastructure/queries/sale-tax-summary'
@@ -122,7 +123,8 @@ const loadSaleSnapshot = async (idStore: string, saleId: string) => {
 
   // TAX-2.6: what was charged (persisted header + tax snapshot), never the legacy recomputation
   // that added ProductSold.vat on top and read `discount` as a percentage.
-  const header = data as ReceiptSaleHeader
+  const deliveryTerms = await readSaleDeliveryTerms(idStore, saleId, stPId)
+  const header = { ...(data as ReceiptSaleHeader), ...deliveryTerms }
   const taxSummary = hasTaxSnapshot(header) && stPId ? await readSaleTaxSummary(idStore, String(stPId)) : null
   const totals = computeSaleReceiptTotals(header, (shopping ?? []) as unknown as Array<Record<string, unknown>>, taxSummary)
   if (!totals.valid) LogWarning(`Receipt financial reconciliation: ${totals.issues.join(', ')}`)

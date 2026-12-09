@@ -35,14 +35,14 @@ class LifetimeSalesFacts implements LifetimeSalesSource {
   async firstSaleAt(tx: TransactionPort): Promise<string | null> {
     const [row] = this.linked
       ? await tx.query<{ first: string | null }>(`SELECT MIN("saleCreatedAt") AS "first" FROM ${tx.table('rewards_synced_sales')} WHERE "idStore"=:store`, { store: this.storeId })
-      : await tx.query<{ first: string | null }>(`SELECT MIN("createdAt") AS "first" FROM ${tx.table('orders_statuses')} WHERE "idStore"=:store`, { store: this.storeId })
+      : await tx.query<{ first: string | null }>(`SELECT CASE WHEN MIN("createdAtMs") IS NULL THEN NULL ELSE strftime('%Y-%m-%d %H:%M:%f +00:00', MIN("createdAtMs") / 1000.0, 'unixepoch') END AS "first" FROM ${tx.table('sale_index')}`)
     return row?.first ?? null
   }
 
   async version(tx: TransactionPort): Promise<string> {
     const [row] = this.linked
       ? await tx.query<{ v: string }>(`SELECT COUNT(*) || ':' || COALESCE(MAX("receivedAt"),'') AS "v" FROM ${tx.table('rewards_synced_sales')} WHERE "idStore"=:store`, { store: this.storeId })
-      : await tx.query<{ v: string }>(`SELECT COUNT(*) || ':' || COALESCE(MAX("updatedAt"),'') AS "v" FROM ${tx.table('orders_statuses')} WHERE "idStore"=:store`, { store: this.storeId })
+      : await tx.query<{ v: string }>(`SELECT COUNT(*) || ':' || COALESCE(MAX("updatedAtMs"),'') AS "v" FROM ${tx.table('sale_index')}`)
     return `${this.linked ? 'synced' : 'local'}:${row?.v ?? ''}`
   }
 

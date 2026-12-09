@@ -201,4 +201,153 @@ describe('Venta, devolución y cancelación — integración SQLite', () => {
     const result = await new SequelizeStockRepository(sandbox.db.tenant).findTotalSales()
     expect(result).toMatchObject({ success: true, totalSales: 50000, totalRefunds: 40000, netTotal: 10000 })
   })
+
+  it('la auditoría del kardex de una devolución lee solo los reintegros (índice parcial), no todo el kardex', async () => {
+    const plan = await sandbox.db.connect().query(
+      `EXPLAIN QUERY PLAN SELECT "id","pId","delta","type","meta" FROM "${sandbox.db.tenant}.stock_history" WHERE "type"='RESTOCK' AND "meta" LIKE '%x%' LIMIT 10001`,
+      { type: 'SELECT' } as never) as unknown as Array<{ detail: string }>
+    expect(plan.map(row => row.detail).join(' ')).toMatch(/USING INDEX shx_[0-9a-f]{12}_restock/)
+  })
+
+  describe('unidades vendidas tras devoluciones y cancelaciones', () => {
+    const t = (name: string) => `"${sandbox.db.tenant}.${name}"`
+    const q = async <R,>(sql: string, replacements: Record<string, unknown> = {}) =>
+      await sandbox.db.connect().query(sql, { type: 'SELECT', replacements } as never) as unknown as R[]
+    const total = async (): Promise<number> => {
+      const { SequelizeStockRepository } = require('../../stock/infrastructure/repositories/sequelize.controller.repository')
+      return await new SequelizeStockRepository(sandbox.db.tenant).findTotalProductsSold()
+    }
+    const column = async (): Promise<number> => {
+      const { SequelizeProductRepository } = require('../../products/infrastructure/repositories/sequelize.controller.repository')
+      const metrics = await new SequelizeProductRepository(sandbox.db.tenant).getListMetrics([productId], { sold: true, extras: false, availability: false })
+      return metrics.get(productId)?.totalSold ?? -1
+    }
+    /** Independent oracle: line units of the concluded sales minus their completed refund units, from the raw tables. */
+    const oracle = async (): Promise<{ sold: number, refunded: number }> => {
+      const concluded = `SELECT ty."idStatus" FROM ${t('order_status_types')} ty WHERE ty."state" = 4`
+      const { sequelizeSqlPort } = require('@shared/infrastructure/persistence/partitioning')
+      const { salePartitionKeys, salePartitionTables } = require('../../status_order/infrastructure/persistence/sale-history.views')
+      const port = sequelizeSqlPort(STORE, null, sandbox.db.connect())
+      let sold = 0
+      for (const part of await salePartitionTables(port, await salePartitionKeys(port, { all: true }))) {
+        const [row] = await q<{ n: number | null }>(`SELECT SUM(l."quantity") AS n FROM ${part.line} l
+          INNER JOIN ${t('sale_index')} x ON x."saleNo" = l."saleNo" AND x."partitionKey" = :k WHERE x."idStatus" IN (${concluded})`, { k: part.key })
+        sold += Number(row?.n ?? 0)
+      }
+      const [refunded] = await q<{ n: number | null }>(`SELECT SUM(ri."quantity") AS n FROM ${t('sale_refunds')} r
+        INNER JOIN ${t('sale_refund_items')} ri ON ri."refundId" = r."id" INNER JOIN ${t('sale_index')} x ON x."saleId" = r."saleId"
+        WHERE r."status" = 'COMPLETED' AND x."idStatus" IN (${concluded})`)
+      return { sold, refunded: Number(refunded?.n ?? 0) }
+    }
+    const listenSales = () => {
+      const { eventBus } = require('@shared/infrastructure/event-bus')
+      const { CASH_MANAGEMENT_EVENT } = require('../domain/events/cash-management-changed.event')
+      const topics: string[][] = []
+      const off = eventBus.subscribe({ eventName: CASH_MANAGEMENT_EVENT, handler: (e: { payload: { topics: string[] } }) => { topics.push(e.payload.topics) } })
+      return { topics, off }
+    }
+
+    it('la cancelación deja la venta concluida y se descuenta una sola vez (sin doble resta)', async () => {
+      const states = await q<{ ref: string, state: number }>(`SELECT x."saleNo", ty."state" AS state, x."saleId" AS ref FROM ${t('sale_index')} x
+        INNER JOIN ${t('order_status_types')} ty ON ty."idStatus" = x."idStatus"`)
+      expect(states.map(s => Number(s.state))).toEqual([4, 4])
+      expect(await oracle()).toEqual({ sold: 5, refunded: 4 })
+      expect(await total()).toBe(1)
+      expect(await column()).toBe(1)
+    })
+
+    it('devolución total y cancelación nuevas: total, columna y oráculo cuadran y se emite SALES', async () => {
+      const { topics, off } = listenSales()
+      try {
+        expect(await sell('SALE-3', 2)).toMatchObject({ success: true })
+        expect(await total()).toBe(3)
+        const line = (await lazy().refunds.preview('SALE-3')).lines[0]
+        const refund = await lazy().refunds.request({
+          saleReference: 'SALE-3', scope: 'SELECTED', items: [{ shoppingCartId: line.shoppingCartId, quantity: 2, disposition: 'DAMAGED' }],
+          cashSessionId: sessionId, reason: 'Producto dañado', idempotencyKey: 'refund-3'
+        })
+        expect(refund.status).toBe('COMPLETED')
+        expect(await total()).toBe(1)
+
+        expect(await sell('SALE-4', 4)).toMatchObject({ success: true })
+        await lazy().cancellations.request({
+          saleReference: 'SALE-4', reason: 'Cliente se fue', idempotencyKey: 'cancel-4', disposition: 'NO_STOCK', cashSessionId: sessionId
+        })
+        await new Promise(resolve => setImmediate(resolve))
+        const { sold, refunded } = await oracle()
+        expect({ sold, refunded }).toEqual({ sold: 11, refunded: 10 })
+        expect(await total()).toBe(1)
+        expect(await column()).toBe(1)
+        // venta, devolución, venta, cancelación: cada una publica SALES tras su commit
+        expect(topics.filter(x => x.includes('SALES')).length).toBeGreaterThanOrEqual(4)
+      } finally {
+        off()
+      }
+    })
+
+    it('mismo resultado con el rollup consolidado (franjas guardadas, no sucias)', async () => {
+      const rollup = require('@modules/sales/infrastructure/persistence/sale-rollup')
+      const { sequelizeSqlPort } = require('@shared/infrastructure/persistence/partitioning')
+      await sandbox.db.connect().transaction(async (transaction: unknown) => {
+        await rollup.refreshSaleRollup(sequelizeSqlPort(STORE, transaction, sandbox.db.connect()), Number.MAX_SAFE_INTEGER)
+      })
+      expect(await q(`SELECT "slot" FROM ${t('sale_rollup_dirty')}`)).toEqual([])
+      expect(await total()).toBe(1)
+      expect(await column()).toBe(1)
+    })
+  })
+
+  it('el ranking de movimientos sale del acumulado del kardex y cuadra con el kardex crudo', async () => {
+    const { SequelizeStockRepository } = require('../../stock/infrastructure/repositories/sequelize.controller.repository')
+    const { hasKardexRollup } = require('../../stock/infrastructure/persistence/kardex-rollup')
+    const t = (name: string) => `"${sandbox.db.tenant}.${name}"`
+    const port = { query: async (sql: string, replacements: Record<string, unknown> = {}) => await sandbox.db.connect().query(sql, { type: 'SELECT', replacements } as never), table: t }
+    expect(await hasKardexRollup(port)).toBe(true)
+    const [raw] = await sandbox.db.connect().query(`SELECT SUM(-h."delta") AS "n" FROM ${t('stock_history')} h WHERE h."pId" = :pId AND h."type" = 'DECREMENT'`,
+      { type: 'SELECT', replacements: { pId: productId } } as never) as unknown as Array<{ n: number }>
+    expect(Number(raw.n)).toBeGreaterThan(0)
+    const ranking = await new SequelizeStockRepository(sandbox.db.tenant).findTopProductsMovements()
+    expect(ranking).toEqual([{ productName: 'Hamburguesa', totalMovements: Number(raw.n), idProduct: productId }])
+  })
+
+  describe('conciliación de ventas por trimestre', () => {
+    const t = (name: string) => `"${sandbox.db.tenant}.${name}"`
+    const q = async <R,>(sql: string, replacements: Record<string, unknown> = {}) =>
+      await sandbox.db.connect().query(sql, { type: 'SELECT', replacements } as never) as unknown as R[]
+
+    it('trae cabecera, líneas y adicionales de cada venta concluida del rango, igual que las tablas crudas', async () => {
+      const { DateTime } = require('luxon')
+      const { dateRange } = require('../../sales_reconciliation/application/reconciliation')
+      const { SequelizeReconciliationRepository } = require('../../sales_reconciliation/infrastructure/sequelize-reconciliation.repository')
+      const { sequelizeSqlPort } = require('@shared/infrastructure/persistence/partitioning')
+      const { salePartitionKeys, salePartitionTables } = require('../../status_order/infrastructure/persistence/sale-history.views')
+      const today = DateTime.now().setZone('America/Bogota').toISODate()
+      const range = dateRange(today, today)
+      const [{ channel }] = await q<{ channel: number }>(`SELECT MIN(x."channel") AS channel FROM ${t('sale_index')} x`)
+
+      // Independent oracle: concluded sales of the channel in the range, with their line quantities.
+      const port = sequelizeSqlPort(STORE, null, sandbox.db.connect())
+      const expected = new Map<string, number[]>()
+      for (const part of await salePartitionTables(port, await salePartitionKeys(port, { all: true }))) {
+        const rows = await q<{ ref: string, quantity: number }>(`SELECT s."pCodeRef" AS ref, l."quantity" AS quantity FROM ${part.sale} s
+          INNER JOIN ${part.line} l ON l."saleNo" = s."saleNo" INNER JOIN ${t('sale_index')} x ON x."saleId" = s."saleId"
+          INNER JOIN ${t('order_status_types')} ty ON ty."idStatus" = x."idStatus"
+          WHERE ty."state" = 4 AND x."channel" = :channel AND x."createdAtMs" >= :from AND x."createdAtMs" < :to`,
+        { channel, from: range.start.getTime(), to: range.endExclusive.getTime() })
+        for (const row of rows) expected.set(row.ref, [...(expected.get(row.ref) ?? []), Number(row.quantity)])
+      }
+      expect(expected.size).toBeGreaterThanOrEqual(2)
+
+      const snapshots = await new SequelizeReconciliationRepository(STORE).load(range, channel)
+      expect(new Map(snapshots.map((sale: { pCodeRef: string, lines: Array<{ cantProducts: number }> }) =>
+        [sale.pCodeRef, sale.lines.map(line => Number(line.cantProducts))]))).toEqual(expected)
+      for (const sale of snapshots) {
+        expect(sale.sourceIssues).toEqual([])
+        expect(sale).not.toHaveProperty('saleNo')
+        expect(sale).not.toHaveProperty('partitionKey')
+        expect(sale.lines.every((line: { products: unknown }) => line.products !== null)).toBe(true)
+      }
+    })
+  })
+
 })

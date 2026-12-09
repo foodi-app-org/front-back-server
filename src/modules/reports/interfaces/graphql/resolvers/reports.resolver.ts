@@ -13,7 +13,7 @@ import { ReportExportRequest, ReportJob } from '../../../domain/types'
 import { formatMinor } from '@modules/accounting/application/accounting-queries'
 import { authorizedCash } from '@modules/cash_management/infrastructure/validators/cash-access'
 import { resolveCash } from '@modules/cash_management/interfaces/graphql/resolvers/cash.resolver'
-import { loadProfitAndLoss } from '../../../application/data/profit-and-loss'
+import { loadProfitAndLoss } from '../../../infrastructure/data/profit-and-loss'
 
 /**
  * Resolves the authenticated actor (store + user) from the GraphQL context.

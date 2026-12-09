@@ -20,6 +20,9 @@ export const up = async (
     },
     DeviceColumns
   )
+  // Sign-in looks a device up by fingerprint and user; the list reads the most recent ones.
+  await queryInterface.addIndex({ tableName: USER_DEVICE_MODEL, schema: schemaName }, ['deviceId', 'userId'], { name: `${schemaName}_user_devices_device_user` })
+  await queryInterface.addIndex({ tableName: USER_DEVICE_MODEL, schema: schemaName }, ['updatedAt'], { name: `${schemaName}_user_devices_updated` })
 }
 
 /**

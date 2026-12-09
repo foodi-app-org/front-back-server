@@ -1,9 +1,13 @@
+import { tableHasColumns } from '@modules/stock/infrastructure/stock-history-source'
+import connect from '@shared/infrastructure/db/sequelize/sequelize.connect'
+import { getTenantName } from '@shared/utils/tenant.utils'
 import type { CashRepository, TransactionPort } from '@modules/cash_management/domain/repositories/cash.repository'
 import { SequelizeCashRepository } from '@modules/cash_management/infrastructure/repositories/sequelize-cash.repository'
 import { assertCancellation } from '../../domain/cancellation.policy'
 import { verifyRefundSettlement, type RefundSettlementSource } from '@modules/sales_refunds/domain/refund-settlement-ledger'
 import type { CancellationReadRepository } from '../../domain/repositories/cancellation.repository'
 import type { CancellationCashProof, CancellationSettlementVerification, SaleCancellationSnapshot, SalePaymentRead } from '../../domain/cancellation.types'
+import { saleViewsOf } from '../../../status_order/infrastructure/persistence/sale-history.views'
 
 type Header = {
   saleId: string; saleReference: string; historicalState: string | number
@@ -34,7 +38,7 @@ export class SequelizeCancellationReadRepository implements CancellationReadRepo
     return this.read(async tx => {
       const rows = await tx.query<Header>(`SELECT o."stPId" AS "saleId", o."pCodeRef" AS "saleReference",
         t."state" AS "historicalState", o."netTotal", o."valueDelivery", o."tip"
-        FROM ${tx.table('orders_statuses')} o
+        FROM ${(await saleViewsOf(tx)).orders} o
         INNER JOIN ${tx.table('order_status_types')} t ON t."idStatus"=o."idStatus"
         WHERE o."idStore"=:store AND o."pCodeRef"=:reference LIMIT 2`,
         { store: this.storeId, reference })
@@ -66,7 +70,19 @@ export class SequelizeCancellationReadRepository implements CancellationReadRepo
             String(m.amountMinor) === String(p.settlementAmountMinor))
         }
       })
+      // Modalidad financiera del domicilio (solo presentación): se sondea la tabla antes de leerla para no abortar la transacción.
+      const probe = { dialect: connect().getDialect(), schema: getTenantName(this.storeId), query: (sql: string, params?: unknown) => tx.query(sql, params as never) }
+      const delivery = await tableHasColumns(probe as never, 'sale_deliveries', ['mode', 'externalChargeMinor', 'thirdPartyPayableMinor', 'merchantCostMinor'] as never)
+        ? (await tx.query<{ mode: string; externalChargeMinor: unknown; thirdPartyPayableMinor: unknown; merchantCostMinor: unknown }>(
+          `SELECT "mode","externalChargeMinor","thirdPartyPayableMinor","merchantCostMinor" FROM ${tx.table('sale_deliveries')}
+           WHERE "idStore"=:store AND "saleId"=:saleId LIMIT 1`, { store: this.storeId, saleId: header.saleId }))[0] ?? null
+        : null
       return {
+        delivery: delivery ? {
+          mode: String(delivery.mode), externalChargeMinor: String(delivery.externalChargeMinor ?? 0),
+          thirdPartyPayableMinor: String(delivery.thirdPartyPayableMinor ?? 0),
+          merchantCostMinor: delivery.merchantCostMinor == null ? null : String(delivery.merchantCostMinor)
+        } : null,
         saleId: header.saleId, saleReference: header.saleReference,
         historicalState: Number(header.historicalState),
         merchandiseNetMinor: header.netTotal == null ? null : currencyToMinor(header.netTotal),

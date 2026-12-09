@@ -60,7 +60,34 @@ export type ManagedUnitsInStockResult = {
 /**
  * Options passed to StockService methods
  */
+/** Largo de las columnas `stock_history.sourceDocType` / `sourceDocId`. */
+export const STOCK_SOURCE_TYPE_MAX = 40
+export const STOCK_SOURCE_ID_MAX = 36
+
+/**
+ * 2.4: documento que originó un movimiento de kardex (`SALE` + referencia de la venta, `REFUND` + id de
+ * la devolución). Se guarda en `stock_history.sourceDocType/sourceDocId`.
+ */
+export interface StockSourceDocument {
+  type: string
+  id: string
+}
+
+/**
+ * Columnas de origen de una fila de kardex. Un origen ausente o que no cabe en las columnas se guarda
+ * como NULL (nunca truncado: un identificador cortado apuntaría a otro documento).
+ */
+export const stockSourceColumns = (source: StockSourceDocument | null | undefined): { sourceDocType: string | null, sourceDocId: string | null } => {
+  const type = source?.type?.trim() ?? ''
+  const id = source?.id?.trim() ?? ''
+  return type !== '' && id !== '' && type.length <= STOCK_SOURCE_TYPE_MAX && id.length <= STOCK_SOURCE_ID_MAX
+    ? { sourceDocType: type, sourceDocId: id }
+    : { sourceDocType: null, sourceDocId: null }
+}
+
 export type StockServiceOptions = {
+  /** 2.4: documento de origen del movimiento (venta, devolución). */
+  source?: StockSourceDocument | null
   allowNegativeStock?: boolean
   reservationTTL?: number // ms
   stockThresholdAlert?: number
