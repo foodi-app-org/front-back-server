@@ -1,3 +1,4 @@
+import { installPostgresSchemaIntrospection } from './postgres-schema-introspection'
 /* eslint-disable no-console */
 // src/infrastructure/db/index.ts
 
@@ -202,6 +203,7 @@ export function connect(): Sequelize {
       )
     }
 
+    installPostgresSchemaIntrospection(sequelize)
     return sequelize
   } catch (error) {
     throw new Error(error instanceof Error ? error.message : 'Database connection error')

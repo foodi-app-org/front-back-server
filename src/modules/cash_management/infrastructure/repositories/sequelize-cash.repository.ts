@@ -20,11 +20,12 @@ export class SequelizeCashRepository implements CashRepository {
   if(!transaction)throw new Error('CASH_TRANSACTION_REQUIRED')
   const tx=transaction as Transaction
   const name=(n:string)=>table(this.dialect,this.schema,n)
-  return {sales:sqlSaleRecords,table:name,query:async<T=Row>(sql:string,params:Row={})=>await this.db.query(sql,{replacements:params as any,type:QueryTypes.SELECT,transaction:tx}) as T[],exec:async(sql,params={})=>{await this.db.query(sql,{replacements:params as any,transaction:tx})},markCashChanged:(...topics)=>scheduleCashSignal(tx,this.idStore,...topics)}
+  return {sales:sqlSaleRecords,transaction:tx,table:name,query:async<T=Row>(sql:string,params:Row={})=>await this.db.query(sql,{replacements:params as any,type:QueryTypes.SELECT,transaction:tx}) as T[],exec:async(sql,params={})=>{await this.db.query(sql,{replacements:params as any,transaction:tx})},markCashChanged:(...topics)=>scheduleCashSignal(tx,this.idStore,...topics)}
  }
  private run<T>(write:boolean,fn:(tx:TransactionPort, transaction:Transaction)=>Promise<T>):Promise<T>{const launch=()=>this.db.transaction(this.dialect==='sqlite'?{type:write?Transaction.TYPES.IMMEDIATE:Transaction.TYPES.DEFERRED}:{isolationLevel:write?Transaction.ISOLATION_LEVELS.READ_COMMITTED:Transaction.ISOLATION_LEVELS.REPEATABLE_READ},tx=>fn(this.bind(tx),tx));return this.dialect==='sqlite'?enqueue(this.db,launch):launch()}
- transaction<T>(fn:(tx:TransactionPort)=>Promise<T>):Promise<T>{return this.run(true,fn)}
- read<T>(fn:(tx:TransactionPort)=>Promise<T>):Promise<T>{return this.run(false,fn)}
+ /** The Sequelize transaction is also handed over, for repositories that read and write through models in the same unit of work. */
+ transaction<T>(fn:(tx:TransactionPort, transaction:Transaction)=>Promise<T>):Promise<T>{return this.run(true,fn)}
+ read<T>(fn:(tx:TransactionPort, transaction:Transaction)=>Promise<T>):Promise<T>{return this.run(false,fn)}
  private async hasOperationalShift(tx:TransactionPort, operatorFilter:string, params:Row):Promise<boolean>{
   const exists=this.dialect==='sqlite'
    ? await tx.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = :name",{name:`${this.schema}.cash_sessions`})

@@ -21,7 +21,7 @@ describe('Menú de la tienda — integración SQLite', () => {
     const modules = await rows<{ mName: string; mPath: string; mPriority: number }>(
       `SELECT "mName","mPath","mPriority" FROM ${table('modules')} ORDER BY "mPriority"`)
     expect(modules.map(m => m.mName)).toEqual([
-      'Inicio', 'Ventas', 'Caja y contabilidad', 'Catálogo', 'Inventario', 'Clientes', 'Reportes', 'Tienda', 'Usuarios y roles'
+      'Inicio', 'Ventas', 'Caja y contabilidad', 'Catálogo', 'Inventario', 'Compras', 'Clientes', 'Reportes', 'Tienda', 'Usuarios y roles'
     ])
     for (const m of modules) {
       expect(Number.isInteger(Number(m.mPriority))).toBe(true)

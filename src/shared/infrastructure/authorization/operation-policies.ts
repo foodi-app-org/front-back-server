@@ -137,6 +137,16 @@ export const QUERY_POLICIES: Record<string, OperationPolicy> = {
 
   // order_workflow
   getOrderNotes: can(ORDERS_READ),
+  // third_parties (proveedores y clientes con documento); las compras también leen proveedores.
+  ...fill(['thirdParties', 'thirdParty', 'thirdPartyTaxProfiles'], can(['suppliers', 'read'], ['purchases', 'read'])),
+  // purchases (roadmap 07 F3+)
+  ...fill(['purchaseOrders', 'purchaseOrder'], can(['purchases', 'read'])),
+  purchaseTrend: can(['purchases', 'read'], ['reports', 'read']),
+  supplierProducts: can(['purchases', 'read'], ['suppliers', 'read'], ['inventory', 'read']),
+  ...fill(['goodsReceipts', 'goodsReceipt'], can(['purchases', 'read'])),
+  inventoryValuations: can(['purchases', 'read'], ['inventory', 'read'], ['finance', 'read']),
+  productRecipe: can(['products', 'read'], ['inventory', 'read']),
+  ...fill(['supplierInvoices', 'supplierInvoice', 'pendingReceiptLines', 'supplierPayments', 'supplierPayables', 'supplierCreditNotes'], can(['purchases', 'read'], ['finance', 'read'])),
   getOrderWorkflow: can(ORDERS_READ, ['settings', 'read']),
 
   // payment_method / payments
@@ -329,6 +339,26 @@ export const MUTATION_POLICIES: Record<string, OperationPolicy> = {
 
   // order_workflow
   addOrderNote: can(SELLING, ['orders', 'update']),
+  createThirdParty: can(['suppliers', 'create']),
+  ...fill(['updateThirdParty', 'scheduleThirdPartyTaxProfile', 'restoreThirdParty'], can(['suppliers', 'update'])),
+  archiveThirdParty: can(['suppliers', 'delete']),
+  ...fill(['createPurchaseOrder', 'updatePurchaseOrder'], can(['purchases', 'create'])),
+  approvePurchaseOrder: can(['purchases', 'approve']),
+  ...fill(['cancelPurchaseOrder', 'closePurchaseOrder', 'reverseGoodsReceipt', 'voidSupplierInvoice'], can(['purchases', 'cancel'])),
+  // La factura crea deuda (2205) e IVA descontable: requiere aprobar compras.
+  ...fill(['registerSupplierInvoice', 'registerDirectPurchase', 'registerSupplierCreditNote'], can(['purchases', 'approve'])),
+  // Devolver mercancía no facturada saca unidades al costo de compra.
+  returnGoodsToSupplier: can(['purchases', 'cancel']),
+  // Pagar a proveedores mueve dinero (caja o banco): acto de tesorería.
+  ...fill(['paySupplier', 'applySupplierAdvance'], can(['finance', 'create'])),
+  voidSupplierPayment: can(['finance', 'approve']),
+  // Recibir mercancía mueve inventario y contabiliza (Dr 1435 / Cr 220510).
+  receiveGoods: can(['purchases', 'update']),
+  saveProductRecipe: can(['products', 'update']),
+  removeProductRecipe: can(['products', 'update']),
+  // Apertura valorada: asiento contra patrimonio (360510); acto contable, no de compras.
+  openInventoryValuation: can(['finance', 'approve']),
+  ...fill(['upsertSupplierProduct', 'removeSupplierProduct'], can(['purchases', 'update'], ['suppliers', 'update'])),
   saveOrderWorkflow: can(['settings', 'update']),
 
   // payment_method / payments

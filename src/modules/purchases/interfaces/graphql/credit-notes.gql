@@ -1,0 +1,74 @@
+type SupplierCreditNoteLine {
+  invoiceLineId: ID!
+  unitId: ID!
+  "Unidades devueltas (0 = rebaja de precio)."
+  qty: Int!
+  base: String!
+  tax: String!
+  inStock: String!
+  sold: String!
+}
+
+"Nota crédito del proveedor: reduce la deuda (2205), el costo (1435/6135) y el IVA descontable."
+type SupplierCreditNote {
+  id: ID!
+  number: Int!
+  invoiceId: ID!
+  thirdPartyId: ID!
+  docNumber: String!
+  issueDate: String!
+  reason: String!
+  base: String!
+  tax: String!
+  deductible: String!
+  total: String!
+  lines: [SupplierCreditNoteLine!]!
+}
+
+input SupplierCreditNoteLineInput {
+  invoiceLineId: ID!
+  qty: Int!
+  base: String
+}
+
+input SupplierCreditNoteInput {
+  invoiceId: ID!
+  docNumber: String!
+  issueDate: String!
+  reason: String!
+  lines: [SupplierCreditNoteLineInput!]!
+}
+
+type SupplierCreditNotePayload {
+  success: Boolean!
+  message: String
+  code: String
+  creditNote: SupplierCreditNote
+}
+
+type SupplierCreditNotesPayload {
+  success: Boolean!
+  message: String
+  code: String
+  items: [SupplierCreditNote!]!
+}
+
+type PurchaseReturnPayload {
+  success: Boolean!
+  message: String
+  code: String
+  id: ID
+  number: Int
+  cost: String
+  replayed: Boolean
+}
+
+extend type Query {
+  supplierCreditNotes(invoiceId: ID!): SupplierCreditNotesPayload!
+}
+
+extend type Mutation {
+  registerSupplierCreditNote(idempotencyKey: String!, input: SupplierCreditNoteInput!): SupplierCreditNotePayload!
+  "Devuelve al proveedor mercancía recibida y aún no facturada (dañada o errada)."
+  returnGoodsToSupplier(idempotencyKey: String!, receiptLineId: ID!, qty: Int!, reason: String!): PurchaseReturnPayload!
+}

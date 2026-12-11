@@ -1,0 +1,127 @@
+"Tercero del comercio: proveedor y/o cliente identificado por documento."
+type ThirdParty {
+  id: ID!
+  "NATURAL | JURIDICA"
+  kind: String!
+  "NIT | CC | CE | TI | PAS | PEP | PPT | DIE | NIT_EXT"
+  docType: String!
+  docNumber: String!
+  "Dígito de verificación (solo NIT), calculado por el backend."
+  dv: String
+  name: String!
+  tradeName: String
+  email: String
+  phone: String
+  address: String
+  "Código DIVIPOLA del municipio (5 dígitos)."
+  municipalityCode: String
+  contactName: String
+  "Plazo de pago por defecto de sus facturas, en días."
+  paymentTermDays: Int!
+  isSupplier: Boolean!
+  isCustomer: Boolean!
+  notes: String
+  "ACTIVE | ARCHIVED"
+  status: String!
+  createdAt: String!
+  updatedAt: String!
+  "Responsabilidades tributarias vigentes hoy (America/Bogota)."
+  currentProfile: ThirdPartyTaxProfile
+}
+
+"Responsabilidades tributarias del tercero con vigencia [validFrom, validTo)."
+type ThirdPartyTaxProfile {
+  id: ID!
+  vatResponsible: Boolean!
+  incResponsible: Boolean!
+  largeTaxpayer: Boolean!
+  selfWithholder: Boolean!
+  simpleRegime: Boolean!
+  invoicingObligation: Boolean!
+  validFrom: String!
+  validTo: String
+  actorId: String!
+  reason: String!
+  createdAt: String!
+}
+
+type ThirdPartyPage {
+  success: Boolean!
+  message: String
+  code: String
+  items: [ThirdParty!]!
+  total: Int!
+}
+
+type ThirdPartyPayload {
+  success: Boolean!
+  message: String
+  code: String
+  thirdParty: ThirdParty
+}
+
+type ThirdPartyProfilesPayload {
+  success: Boolean!
+  message: String
+  code: String
+  profiles: [ThirdPartyTaxProfile!]!
+}
+
+input ThirdPartyInput {
+  kind: String!
+  docType: String!
+  docNumber: String!
+  dv: String
+  name: String!
+  tradeName: String
+  email: String
+  phone: String
+  address: String
+  municipalityCode: String
+  contactName: String
+  paymentTermDays: Int
+  isSupplier: Boolean!
+  isCustomer: Boolean!
+  notes: String
+}
+
+input ThirdPartyTaxFlagsInput {
+  vatResponsible: Boolean!
+  incResponsible: Boolean!
+  largeTaxpayer: Boolean!
+  selfWithholder: Boolean!
+  simpleRegime: Boolean!
+  invoicingObligation: Boolean!
+  "AAAA-MM-DD; por defecto hoy."
+  validFrom: String
+}
+
+input ThirdPartyTaxProfileInput {
+  vatResponsible: Boolean!
+  incResponsible: Boolean!
+  largeTaxpayer: Boolean!
+  selfWithholder: Boolean!
+  simpleRegime: Boolean!
+  invoicingObligation: Boolean!
+  "AAAA-MM-DD, posterior a la última vigencia."
+  validFrom: String!
+  reason: String!
+}
+
+type Query {
+  "Terceros activos (o archivados) por nombre, nombre comercial o documento. role: SUPPLIER | CUSTOMER."
+  thirdParties(search: String, role: String, status: String, limit: Int, offset: Int): ThirdPartyPage!
+  thirdParty(id: ID!): ThirdPartyPayload!
+  "Historial de responsabilidades tributarias del tercero, de la más antigua a la más reciente."
+  thirdPartyTaxProfiles(thirdPartyId: ID!): ThirdPartyProfilesPayload!
+}
+
+type Mutation {
+  createThirdParty(input: ThirdPartyInput!, profile: ThirdPartyTaxFlagsInput): ThirdPartyPayload!
+  updateThirdParty(id: ID!, input: ThirdPartyInput!): ThirdPartyPayload!
+  "Archiva (nunca borra): sus documentos siguen referenciándolo."
+  archiveThirdParty(id: ID!): ThirdPartyPayload!
+  restoreThirdParty(id: ID!): ThirdPartyPayload!
+  "Programa una versión nueva del perfil tributario; cierra la vigente en esa fecha."
+  scheduleThirdPartyTaxProfile(thirdPartyId: ID!, input: ThirdPartyTaxProfileInput!): ThirdPartyProfilesPayload!
+}

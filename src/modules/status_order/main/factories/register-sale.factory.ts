@@ -1,3 +1,6 @@
+import { SequelizeRecipeRepository } from '@modules/recipes/infrastructure/recipe.repository'
+import { SaleCosting } from '@modules/inventory_valuation/application/sale-costing'
+import { bogotaDate } from '@modules/third_parties/domain/third-party'
 import type { Transaction } from 'sequelize'
 
 import { AuthorizeSalePaymentUseCase } from '@modules/cash_management/application/use-cases/session-payment-policy.use-cases'
@@ -136,6 +139,16 @@ export function RegisterSaleFactory (options: {
       resolveLineTax,
       recordLineTaxes: (lines, tx) => history.recordLineTaxes(lines, asTx(tx)),
       recordSaleTaxLines: (input, tx) => history.recordSaleTaxLines(input, asTx(tx))
+    },
+    recipes: {
+      ingredientsOf: async (productIds, tx) => await new SequelizeRecipeRepository(idStore).ingredientsOf(productIds, asTx(tx)),
+      explode: async (productId, quantity, tx) => await new SequelizeRecipeRepository(idStore).explode(productId, quantity, asTx(tx))
+    },
+    costing: {
+      issue: async (unit, quantity, saleRef, tx, recipe) => { await new SaleCosting(idStore, asTx(tx)).issue(unit, quantity, saleRef, recipe) },
+      post: async (input, tx) => {
+        await new SaleCosting(idStore, asTx(tx)).post(new SequelizeCashRepository(idStore).bind(asTx(tx)), { ...input, accountingDate: bogotaDate() })
+      }
     },
     stock: {
       decrementProduct: async (pId, quantity, tx, source) => { await parentStock.decrement(pId, quantity, idStore, asTx(tx), { source }) },

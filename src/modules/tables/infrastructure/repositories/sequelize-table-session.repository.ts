@@ -117,8 +117,31 @@ export class PortSessionTx implements SessionTx {
     this.inventory = new InventoryLedger(tx, storeId)
   }
 
-  async lockUnits (lines: Parameters<SessionTx['lockUnits']>[0]) { await this.inventory.lockLines(lines) }
-  async reserveItems (input: Parameters<SessionTx['reserveItems']>[0]) { await this.inventory.reserve({ ...input, lines: input.items }) }
+  private async recipeLines<T extends { pId: string, quantity: number, extras: ReadonlyArray<{ exPid: string, quantity: number }> }> (lines: readonly T[]): Promise<T[]> {
+    if (!this.tx.transaction) return [...lines]
+    // Carga diferida: los puertos simulados de las pruebas no necesitan modelos Sequelize.
+    const { SequelizeRecipeRepository } = require('@modules/recipes/infrastructure/recipe.repository') as typeof import('@modules/recipes/infrastructure/recipe.repository')
+    const recipes = new SequelizeRecipeRepository(this.storeId)
+    const transaction = this.tx.transaction as import('sequelize').Transaction
+    await recipes.ingredientsOf(lines.map(line => line.pId), transaction)
+    const expanded: T[] = []
+    for (const line of lines) {
+      const ingredients = await recipes.explode(line.pId, line.quantity, transaction)
+      if (!ingredients) { expanded.push(line); continue }
+      for (const [index, ingredient] of ingredients.entries()) {
+        expanded.push({ ...line, pId: ingredient.ingredientId, quantity: ingredient.qty, extras: index === 0 ? line.extras : [] })
+      }
+    }
+    return expanded
+  }
+
+  async lockUnits (lines: Parameters<SessionTx['lockUnits']>[0]) {
+    const expanded = await this.recipeLines(lines)
+    await this.inventory.lockLines([...lines, ...expanded])
+  }
+  async reserveItems (input: Parameters<SessionTx['reserveItems']>[0]) {
+    await this.inventory.reserve({ ...input, lines: await this.recipeLines(input.items) })
+  }
   async releaseItems (itemIds: readonly string[]) { await this.inventory.releaseItems(itemIds) }
   async releaseSession (sessionId: string) { await this.inventory.releaseSession(sessionId) }
   async moveSession (sessionId: string, tableId: string) { await this.inventory.moveSession(sessionId, tableId) }

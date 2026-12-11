@@ -45,7 +45,7 @@ const BATCH_SIZE = 500
 
 /** Schema-qualified, quoted table reference (SQLite emulates tenant schemas as
  *  a `"<schema>.<table>"` prefix, matching the repositories/migrations). */
-const table = (schemaName: string, name: string): string => `"${schemaName}.${name}"`
+const table = (schemaName: string, name: string, postgres: boolean): string => postgres ? `"${schemaName}"."${name}"` : `"${schemaName}.${name}"`
 
 interface CandidateRow {
   stPId: string
@@ -92,7 +92,7 @@ export const up = async (
         o."stPId" AS "stPId",
         o."totalProductsPrice" AS "gross",
         o."discount" AS "legacyDiscount"
-      FROM ${table(schemaName, STATUS_ORDER_MODEL)} o
+      FROM ${table(schemaName, STATUS_ORDER_MODEL, sequelize.getDialect() === 'postgres')} o
       WHERE o."netTotal" IS NULL
         AND o."stPId" > :lastKey
       ORDER BY o."stPId" ASC
@@ -125,7 +125,7 @@ export const up = async (
 
         await sequelize.query(
           `
-          UPDATE ${table(schemaName, STATUS_ORDER_MODEL)}
+          UPDATE ${table(schemaName, STATUS_ORDER_MODEL, sequelize.getDialect() === 'postgres')}
           SET "netTotal" = :netTotal,
               "discountAmount" = :discountAmount,
               "discountType" = :discountType,

@@ -1,3 +1,6 @@
+import type { Transaction } from 'sequelize'
+
+import { bogotaDate } from '@modules/third_parties/domain/third-party'
 import { InventoryLedger } from '@modules/stock/infrastructure/reservations/inventory-ledger'
 import { stockHistorySourceRow, tableHasColumns, type StockHistoryProbe } from '@modules/stock/infrastructure/stock-history-source'
 import connect from '@shared/infrastructure/db/sequelize/sequelize.connect'
@@ -298,7 +301,15 @@ class SqlRefundUnit implements RefundWork {
       // las tiene (migración 20261201172100); si faltan, la fila queda sin origen y la devolución no falla.
       ...await stockHistorySourceRow(this.catalogProbe(), { type: 'REFUND', id: refund.id }),
       createdAt: now(), updatedAt: now()
-    })
+    })    // F11: reintegro al costo congelado de la venta (Dr 1435 / Cr 6135), misma transacción que la devolución.
+    if (this.tx.transaction) {
+      // Carga diferida: los modelos de valoración solo se cargan cuando hay transacción real (no en pruebas unitarias).
+      const { SaleCosting } = require('@modules/inventory_valuation/application/sale-costing') as typeof import('@modules/inventory_valuation/application/sale-costing')
+      await new SaleCosting(this.store, this.tx.transaction as Transaction).restore(this.tx, {
+        saleId: refund.saleId, unit: { unitType: kind, unitId: catalogId }, qty: amount, docRef: `${refund.id}:${refundItem.id}`,
+        actorId: refund.confirmedBy ?? refund.requestedBy, accountingDate: bogotaDate()
+      })
+    }
   }
 
   async lockInventory(lines: readonly SoldRefundLine[]): Promise<void> {

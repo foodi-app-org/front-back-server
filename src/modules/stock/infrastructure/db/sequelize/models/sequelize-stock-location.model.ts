@@ -26,7 +26,7 @@ export const columnsStockLocation = {
     defaultValue: DataTypes.UUIDV4
   },
   idStore: {
-    type: DataTypes.STRING(32),
+    type: DataTypes.STRING(36),
     allowNull: false
   },
   name: {

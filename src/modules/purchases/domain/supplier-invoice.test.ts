@@ -1,0 +1,36 @@
+import { checkInvoicedTax, dueDateOf, resolvePurchaseLineTax, signedDivHalfUp, splitCostDelta } from './supplier-invoice'
+
+const retail = { vatResponsible: true, activity: 'RETAIL_IVA' as const, isFranchise: false }
+
+describe('factura de proveedor — reglas', () => {
+  it('§46.4: descontable solo con documento soporte, IVA, comprador responsable y destino gravado', () => {
+    const base = { buyer: retail, docKind: 'ELECTRONIC_INVOICE' as const, family: 'IVA' as const, destination: 'TAXED' as const, taxMinor: 1900n }
+    expect(resolvePurchaseLineTax(base)).toEqual({ deductibleMinor: 1900n, nonRecoverableMinor: 0n, reason: 'DEDUCTIBLE' })
+    expect(resolvePurchaseLineTax({ ...base, docKind: 'POS_TICKET' }).reason).toBe('DOC_NOT_SUPPORTING')
+    expect(resolvePurchaseLineTax({ ...base, family: 'INC' }).reason).toBe('NOT_VAT_FAMILY')
+    expect(resolvePurchaseLineTax({ ...base, buyer: { ...retail, vatResponsible: false } }).reason).toBe('BUYER_NOT_VAT_RESPONSIBLE')
+    expect(resolvePurchaseLineTax({ ...base, buyer: { ...retail, activity: 'RESTAURANT_INC' } })).toEqual({ deductibleMinor: 0n, nonRecoverableMinor: 1900n, reason: 'RESTAURANT_INC' })
+    expect(resolvePurchaseLineTax({ ...base, buyer: { ...retail, activity: 'RESTAURANT_INC', isFranchise: true } }).reason).toBe('DEDUCTIBLE')
+    expect(resolvePurchaseLineTax({ ...base, destination: 'EXCLUDED' }).reason).toBe('EXCLUDED_DESTINATION')
+    expect(resolvePurchaseLineTax({ ...base, taxMinor: 0n }).reason).toBe('NO_TAX')
+  })
+
+  it('tolerancia de impuesto por línea', () => {
+    expect(() => checkInvoicedTax(1_900_00n, 1_900_99n, 1)).not.toThrow()
+    expect(() => checkInvoicedTax(1_900_00n, 1_901_01n, 1)).toThrow(expect.objectContaining({ code: 'PURCHASE_TAX_MISMATCH' }))
+  })
+
+  it('§45.5 escenario K: Δ repartido entre existencia y vendido; simétrico para Δ negativo; sin valor negativo', () => {
+    expect(splitCostDelta(1_000n, 10, 10, 5_000n)).toEqual({ inStockMinor: 1_000n, soldMinor: 0n })
+    expect(splitCostDelta(1_000n, 10, 4, 5_000n)).toEqual({ inStockMinor: 400n, soldMinor: 600n })
+    expect(splitCostDelta(-1_000n, 10, 4, 5_000n)).toEqual({ inStockMinor: -400n, soldMinor: -600n })
+    expect(splitCostDelta(-1_000n, 10, 10, 300n)).toEqual({ inStockMinor: -300n, soldMinor: -700n })
+    expect(splitCostDelta(5n, 3, 0, 0n)).toEqual({ inStockMinor: 0n, soldMinor: 5n })
+    expect(signedDivHalfUp(-5n, 2n)).toBe(-3n)
+  })
+
+  it('vencimiento por plazo', () => {
+    expect(dueDateOf('2026-12-20', 30)).toBe('2027-01-19')
+    expect(dueDateOf('2026-12-20', 0)).toBe('2026-12-20')
+  })
+})

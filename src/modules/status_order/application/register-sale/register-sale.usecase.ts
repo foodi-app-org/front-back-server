@@ -32,6 +32,8 @@ const LINE_ACTIVE = 1
 /** 2.4: tipo de documento de origen de la salida de inventario por venta (`stock_history.sourceDocType`). */
 export const SALE_STOCK_SOURCE = 'SALE'
 
+const pCodeRefOf = (command: { pCodeRef?: unknown }): string => String(command.pCodeRef)
+
 const errorMessage = (error: unknown): string => (error instanceof Error ? error.message : String(error))
 
 /** '' / whitespace / non-string mean "no table" (takeaway, delivery, counter sale). */
@@ -182,7 +184,10 @@ export class RegisterSaleUseCase {
         // Lock every product first, in a deterministic order (sorted pId), with a write.
         // Cart order would let A+B vs B+A deadlock on Postgres; starting with a write also
         // keeps SQLite from failing to upgrade a read snapshot when several registers sell.
-        const lockOrder = [...new Set(lines.map(({ item }) => String(item.pId)))].sort()
+        const plates = [...new Set(lines.map(({ item }) => String(item.pId)))]
+        // F13: los insumos de las recetas se bloquean en la misma pasada ordenada que los platos.
+        const ingredients = deps.recipes ? await deps.recipes.ingredientsOf(plates, tx) : []
+        const lockOrder = [...new Set([...plates, ...ingredients])].sort()
         await deps.catalog.lockProducts(lockOrder, tx)
         // Then ALL extras of the sale, sorted (products → extras): no per-line order inversions.
         const extraOrder = [...new Set(lines.flatMap(({ item }) => (Array.isArray(item.dataExtra) ? item.dataExtra : [])
@@ -270,6 +275,18 @@ export class RegisterSaleUseCase {
           const stockSource = { type: SALE_STOCK_SOURCE, id: String(command.pCodeRef) }
           await identifyShortfall(deps.stock.decrementProduct(item.pId, quantity, tx, stockSource), 'PRODUCT', name)
           for (const extra of catalogExtras) await identifyShortfall(deps.stock.decrementExtra(extra.exPid, extra.quantity, tx, stockSource), 'EXTRA', extra.extraName)
+          // F11: el costo sale de la capa al promedio y queda congelado para la venta (mismo commit).
+          const recipe = deps.recipes ? await deps.recipes.explode(String(item.pId), quantity, tx) : null
+          if (recipe) {
+            // El plato no controla stock (su decremento es nulo); salen los insumos y su costo se atribuye al plato.
+            for (const ingredient of recipe) {
+              await identifyShortfall(deps.stock.decrementProduct(ingredient.ingredientId, ingredient.qty, tx, stockSource), 'PRODUCT', ingredient.ingredientName)
+              await deps.costing?.issue({ unitType: 'PRODUCT', unitId: ingredient.ingredientId }, ingredient.qty, pCodeRefOf(command), tx, { productId: String(item.pId), recipeId: ingredient.recipeId })
+            }
+          } else {
+            await deps.costing?.issue({ unitType: 'PRODUCT', unitId: String(item.pId) }, quantity, pCodeRefOf(command), tx)
+          }
+          for (const extra of catalogExtras) await deps.costing?.issue({ unitType: 'EXTRA', unitId: String(extra.exPid) }, extra.quantity, pCodeRefOf(command), tx)
 
           const timestamp = new Date()
           const cart = await deps.cart.createLine({
@@ -396,6 +413,7 @@ export class RegisterSaleUseCase {
         if (taxHeader && deps.taxes) {
           await deps.taxes.recordSaleTaxLines({ saleId: String(result.data.stPId), pCodeRef, idStore, rows: taxRowsWithActivity(mergeDeliveryTax(pricing.totals.taxSummary ?? [], deliveryTax), lineTaxes.map(line => ({ code: line.tax.code, eaId: line.eaId }))) }, tx)
         }
+        await deps.costing?.post({ saleRef: pCodeRef, saleId: String(result.data.stPId), actorId: actor.userId ?? 'unknown' }, tx)
         if (deliveryInput && deliveryTerms) await this.recordDelivery(result.data, deliveryInput, deliveryTerms, pCodeRef, actor, tx)
         if (tableSessionId && saleTable && deps.tableSessions) {
           // Closing the tab is part of the sale: if it fails, nothing (stock, cash, accounting) is kept.

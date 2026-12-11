@@ -47,6 +47,15 @@ import { SequelizePasswordResetModel, SequelizeUserIdentityModel, SequelizeUserS
 import { SequelizeStoreMembershipModel } from '@modules/employees/infrastructure/db/sequelize/models/sequelize-store-membership.model'
 import  SequelizeSessionPaymentPolicyModel, { MODEL_SESSION_PAYMENT_POLICY_NAME } from '@modules/cash_management/infrastructure/db/sequelize/models/cash_session_payment_policy'
 
+import { SequelizeRecipeLineModel, SequelizeRecipeModel } from '@modules/recipes/infrastructure/recipe.models'
+import { SequelizeCostLayerModel } from '@modules/inventory_valuation/infrastructure/db/sequelize/models/sequelize-cost-layer.model'
+import { SequelizeGoodsReceiptLineModel, SequelizeGoodsReceiptModel, SequelizeInventoryOpeningModel } from '@modules/purchases/infrastructure/db/sequelize/models/sequelize-goods-receipt.models'
+import { SequelizePurchaseReturnModel, SequelizeSupplierCreditNoteLineModel, SequelizeSupplierCreditNoteModel } from '@modules/purchases/infrastructure/db/sequelize/models/sequelize-supplier-credit-note.models'
+import { SequelizePaymentApplicationModel, SequelizeSupplierPaymentModel } from '@modules/purchases/infrastructure/db/sequelize/models/sequelize-supplier-payment.models'
+import { SequelizeSupplierInvoiceLineModel, SequelizeSupplierInvoiceModel } from '@modules/purchases/infrastructure/db/sequelize/models/sequelize-supplier-invoice.models'
+import { SequelizePurchaseCounterModel, SequelizePurchaseOrderLineModel, SequelizePurchaseOrderModel, SequelizeSupplierProductModel } from '@modules/purchases/infrastructure/db/sequelize/models/sequelize-purchase-order.models'
+import { SequelizeThirdPartyModel, SequelizeThirdPartyTaxProfileModel } from '@modules/third_parties/infrastructure/db/sequelize/models/sequelize-third-party.model'
+
 export const models = {
   User: SequelizeUserModel,
   Store: SequelizeStoreModel,
@@ -111,7 +120,28 @@ export const models = {
   PasswordReset: SequelizePasswordResetModel,
   TemporarySession: SequelizeTemporarySessionModel,
   SecurityEvent: SequelizeSecurityEventModel,
-  EmployeeAccessCode: SequelizeEmployeeAccessCodeModel
+  EmployeeAccessCode: SequelizeEmployeeAccessCodeModel,
+  // Terceros (proveedores)
+  ThirdParty: SequelizeThirdPartyModel,
+  ThirdPartyTaxProfile: SequelizeThirdPartyTaxProfileModel,
+  // Compras
+  SupplierProduct: SequelizeSupplierProductModel,
+  PurchaseOrder: SequelizePurchaseOrderModel,
+  PurchaseOrderLine: SequelizePurchaseOrderLineModel,
+  PurchaseCounter: SequelizePurchaseCounterModel,
+  GoodsReceipt: SequelizeGoodsReceiptModel,
+  GoodsReceiptLine: SequelizeGoodsReceiptLineModel,
+  InventoryOpening: SequelizeInventoryOpeningModel,
+  InventoryCostLayer: SequelizeCostLayerModel,
+  ProductRecipe: SequelizeRecipeModel,
+  ProductRecipeLine: SequelizeRecipeLineModel,
+  SupplierInvoice: SequelizeSupplierInvoiceModel,
+  SupplierInvoiceLine: SequelizeSupplierInvoiceLineModel,
+  SupplierPayment: SequelizeSupplierPaymentModel,
+  SupplierPaymentApplication: SequelizePaymentApplicationModel,
+  SupplierCreditNote: SequelizeSupplierCreditNoteModel,
+  SupplierCreditNoteLine: SequelizeSupplierCreditNoteLineModel,
+  PurchaseReturn: SequelizePurchaseReturnModel
 }
 
 export const models_names = {

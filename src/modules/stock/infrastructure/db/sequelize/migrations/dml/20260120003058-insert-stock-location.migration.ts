@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { QueryInterface } from 'sequelize'
 
 import { removeTenantPrefix } from '../../../../../../../shared/utils/tenant.utils'
@@ -28,7 +29,7 @@ export const up = async (
     const idStore = removeTenantPrefix(schemaName)
     const now = new Date()
     const stockLocation = types.map((type, index) => ({
-      id: `stock-location-${type.toLowerCase()}`,
+      id: randomUUID(),
       name: `${typesDescription[type as keyof typeof typesDescription]}`,
       description: `Default location for ${typesDescription[type as keyof typeof typesDescription]}`,
       type,

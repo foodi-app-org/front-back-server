@@ -1,6 +1,6 @@
 import type { TransactionPort } from '../../cash_management/domain/repositories/cash.repository'
 import { removeTenantPrefix } from '@shared/utils/tenant.utils'
-import { BASE_CONCEPTS, DEFAULT_ACCOUNTS, DEFAULT_MAPPINGS, VALUATION_CONCEPTS, normalSide } from '../domain/chart'
+import { BASE_CONCEPTS, DEFAULT_ACCOUNTS, DEFAULT_MAPPINGS, PURCHASE_CONCEPTS, VALUATION_CONCEPTS, normalSide, type Concept } from '../domain/chart'
 import { AccountingError } from '../domain/journal'
 
 export type Dialect = 'sqlite' | 'postgres'
@@ -179,11 +179,20 @@ async function seed (tx: TransactionPort, schema: string, newId: () => string): 
 
 /** Leave default accounts with existing or historical owners available to those owners only. */
 export async function seedValuationMappings (tx: TransactionPort, store: string): Promise<void> {
+  await seedOwnedMappings(tx, store, VALUATION_CONCEPTS)
+}
+
+/**
+ * Maps each concept to its default account only when neither the concept nor the account is mapped, now or in
+ * the mapping history, to something else: an existing store keeps its chart, and an account never ends up
+ * carrying two concepts. A concept left unmapped fails where it is posted, never silently.
+ */
+async function seedOwnedMappings (tx: TransactionPort, store: string, concepts: readonly Concept[]): Promise<void> {
   const accounts = tx.table('accounting_accounts')
   const mappings = tx.table('accounting_mappings')
   const changes = tx.table('accounting_mapping_changes')
   const at = new Date().toISOString()
-  for (const concept of VALUATION_CONCEPTS) {
+  for (const concept of concepts) {
     await tx.exec(
       `INSERT INTO ${mappings} ("idStore","concept","accountId","updatedAt")
        SELECT :store,:concept,a."id",:at FROM ${accounts} a
@@ -227,4 +236,12 @@ export async function ensureAccountingSchema (tx: TransactionPort, d: Dialect, s
     { store, concepts: [...BASE_CONCEPTS] })
   if (Number(mapped[0]?.n ?? 0) < BASE_CONCEPTS.length) await seed(tx, schema, newId)
   if (createTables && options.seedValuation !== false) await seedValuationMappings(tx, store)
+  // Compras (roadmap 07 F1): también en comercios existentes. One indexed count when already seeded.
+  const purchases = await tx.query<{ n: number }>(
+    `SELECT COUNT(*) AS "n" FROM ${tx.table('accounting_mappings')} WHERE "idStore"=:store AND "concept" IN (:concepts)`,
+    { store, concepts: [...PURCHASE_CONCEPTS] })
+  if (Number(purchases[0]?.n ?? 0) < PURCHASE_CONCEPTS.length) {
+    await seed(tx, schema, newId)
+    await seedOwnedMappings(tx, store, PURCHASE_CONCEPTS)
+  }
 }

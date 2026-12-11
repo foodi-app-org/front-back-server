@@ -66,7 +66,20 @@ export const STORE_MENU: ModuleSeed[] = [
     ]
   },
   {
-    mName: 'Clientes', view: 'clients', mPath: 'clients', mPriority: 6, mIcon: 'IconUser',
+    mName: 'Compras', view: 'purchases', mPath: 'purchases', mPriority: 6, mIcon: 'IconBox',
+    globalConfig: {},
+    submodules: [
+      { smName: 'Proveedores', view: 'suppliers', smPath: 'suppliers', smPriority: 1, smIcon: 'IconUser' },
+      { smName: 'Órdenes de compra', view: 'purchases', smPath: 'purchases/orders', smPriority: 2, smIcon: 'IconTicket' },
+      { smName: 'Recepciones', view: 'purchases', smPath: 'purchases/receipts', smPriority: 3, smIcon: 'IconInventory' },
+      { smName: 'Facturas de proveedor', view: 'purchases', smPath: 'purchases/invoices', smPriority: 4, smIcon: 'IconInvoice' },
+      { smName: 'Cuentas por pagar', view: 'purchases', smPath: 'purchases/payables', smPriority: 5, smIcon: 'IconCashRegister' },
+      { smName: 'Valoración del inventario', view: 'purchases', smPath: 'purchases/valuation', smPriority: 6, smIcon: 'IconChart' },
+      { smName: 'Recetas', view: 'purchases', smPath: 'purchases/recipes', smPriority: 7, smIcon: 'IconBox' }
+    ]
+  },
+  {
+    mName: 'Clientes', view: 'clients', mPath: 'clients', mPriority: 7, mIcon: 'IconUser',
     globalConfig: {},
     submodules: [
       { smName: 'Activos', view: 'clients', smPath: 'clients/active', smPriority: 1, smIcon: 'IconUser' },
@@ -74,7 +87,7 @@ export const STORE_MENU: ModuleSeed[] = [
     ]
   },
   {
-    mName: 'Reportes', view: 'reports', mPath: 'analytics', mPriority: 7, mIcon: 'IconChart',
+    mName: 'Reportes', view: 'reports', mPath: 'analytics', mPriority: 8, mIcon: 'IconChart',
     globalConfig: {},
     submodules: [
       { smName: 'Ventas diarias', view: 'reports', smPath: 'sales/daily', smPriority: 1, smIcon: 'IconChart' },
@@ -84,7 +97,7 @@ export const STORE_MENU: ModuleSeed[] = [
     ]
   },
   {
-    mName: 'Tienda', view: 'settings', mPath: 'configuration', mPriority: 8, mIcon: 'IconStore',
+    mName: 'Tienda', view: 'settings', mPath: 'configuration', mPriority: 9, mIcon: 'IconStore',
     globalConfig: {},
     submodules: [
       { smName: 'Configuración general', view: 'settings', smPath: 'configuration', smPriority: 1, smIcon: 'IconConfig' },
@@ -97,7 +110,7 @@ export const STORE_MENU: ModuleSeed[] = [
     ]
   },
   {
-    mName: 'Usuarios y roles', view: 'roles', mPath: 'management', mPriority: 9, mIcon: 'IconPlusUser',
+    mName: 'Usuarios y roles', view: 'roles', mPath: 'management', mPriority: 10, mIcon: 'IconPlusUser',
     globalConfig: {}, submodules: []
   }
 ]

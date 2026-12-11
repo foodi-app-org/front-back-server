@@ -52,6 +52,7 @@ export function createTenantSandbox (store: string, owner: { id: string }) {
         idStore: store, id: owner.id, storeName: 'Tienda de prueba', deliveryTimeMinutes: 30,
         emailStore: 'tienda@test.local', storePhone: '3000000000'
       })
+      if (pg) await db.connect().getQueryInterface().createSchema(db.tenant)
       await (await db.umzug.createUmzugMigrator(db.tenant)).up()
     },
     async teardown () {

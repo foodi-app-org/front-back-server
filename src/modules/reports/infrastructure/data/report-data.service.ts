@@ -1,3 +1,4 @@
+import { minor } from 'exact-cart-totals'
 import { msOf, salePartitionKeys, salePartitionTables, saleTimestampSql, unionPerPartition } from '../../../status_order/infrastructure/persistence/sale-history.views'
 import { models } from '@shared/infrastructure/db'
 import { MigrationFolder } from '@shared/infrastructure/db/sequelize/migrations/umzug.config'
@@ -35,6 +36,7 @@ import {
   fixedUtcOffsetMinutes,
   groupSalesByCivilDay,
   minorToNumber,
+  productMarginRows,
   profitAndLossRows,
   profitAndLossLabels,
   reportSql,
@@ -42,6 +44,10 @@ import {
   SalesDayEventRow,
   toSalesByDayRow
 } from './report-data.helpers'
+import { loadUnitCosts } from '@modules/inventory_valuation/application/unit-costs'
+import { sequelizeStockHistoryProbe, tableHasColumns } from '@modules/stock/infrastructure/stock-history-source'
+import { PurchaseReports } from '@modules/purchases/application/purchase-reports'
+import { SequelizeSupplierPaymentRepository } from '@modules/purchases/infrastructure/repositories/sequelize-supplier-payment.repository'
 import { loadEntriesBySale, loadProfitAndLoss } from './profit-and-loss'
 import { queryTaxReport, queryTaxReportUnclassified, TAX_REPORT_CONCLUDED_STATE, taxReportRange } from '@modules/taxes/infrastructure/tax-report.query'
 
@@ -213,6 +219,13 @@ export class ReportDataService {
         return { ...base, ...(await this.taxesDetail(startDate, endDate, filters)) }
       case 'financial.profit':
         return { ...base, ...(await this.profitAndLoss(startDate, endDate)) }
+      case 'purchases.list':
+      case 'purchases.payablesAging':
+      case 'purchases.vatDeductible':
+      case 'purchases.notInvoiced':
+        return { ...base, ...(await this.purchaseReport(reportId, startDate, endDate, filters)) }
+      case 'financial.productMargin':
+        return { ...base, ...(await this.productMargin(range)) }
       default:
         throw new Error(`Report not implemented: ${reportId}`)
     }
@@ -228,15 +241,19 @@ export class ReportDataService {
     const report = await queryTaxReport(this.sequelize, this.tenant, removeTenantPrefix(this.tenant), startDate, endDate)
     // D-13 (RT-03-04): NO_GRAVADO sin clasificar aparte del no gravado legal; informativo (migración pendiente → se omite).
     const unclassified = await queryTaxReportUnclassified(this.sequelize, this.tenant, removeTenantPrefix(this.tenant), startDate, endDate).catch(() => null)
+    const purchases = new PurchaseReports(removeTenantPrefix(this.tenant))
+    const purchaseRows = await purchases.ready() ? await purchases.vatDeductible(startDate, endDate) : []
+    const purchaseVat = purchaseRows.reduce((total, row) => total + minor(String(row.deductible), 'deductible'), 0n)
     return {
       rows: report.rows.map(r => ({ ...r })),
       summary: [
         { label: 'Base neta', value: report.totals.netBase },
         { label: 'Impuesto neto', value: report.totals.netTax },
+        { label: 'IVA descontable de compras (neto de notas crédito)', value: Number(formatMinor(purchaseVat)) },
         ...report.totals.byFamily.map(f => ({ label: `Impuesto ${f.family}`, value: f.netTax })),
         ...(unclassified ? [{ label: `${unclassified.label} (NO_GRAVADO) — base`, value: unclassified.base }, { label: `${unclassified.label} — ventas`, value: unclassified.saleCount }] : [])
       ],
-      note: 'Devoluciones imputadas por su fecha de confirmación; solo ventas con snapshot fiscal.'
+      note: 'Ventas y devoluciones con snapshot fiscal. El IVA descontable de compras se informa separado de los impuestos generados; este reporte no determina por sí solo el impuesto a pagar.'
     }
   }
 
@@ -286,6 +303,68 @@ export class ReportDataService {
   }
 
   /** R3.04 (ACC-4): P&G from the journal; the accounting date is the Colombian civil day. */
+  /** F14: reportes de compras (facturas, CxP, IVA descontable, recepciones sin factura). */
+  private async purchaseReport(reportId: string, startDate: string, endDate: string, filters: ReportFilterValues = {}): Promise<ReportTableData> {
+    const storeId = removeTenantPrefix(this.tenant)
+    const suppliers = this.asArray(filters.thirdPartyId)
+    const reports = new PurchaseReports(storeId)
+    if (!await reports.ready()) return { rows: [], note: 'El módulo de compras aún no está habilitado en este comercio.' }
+    if (reportId === 'purchases.list') {
+      const rows = await reports.purchasesList(startDate, endDate, suppliers)
+      const posted = rows.filter(row => row.status !== 'Anulada')
+      const sum = (key: string) => Math.round(posted.reduce((total, row) => total + Number(row[key]), 0) * 100) / 100
+      return { rows, summary: [{ label: 'Total compras', value: sum('total') }, { label: 'IVA descontable', value: sum('deductible') }, { label: 'Saldo por pagar', value: sum('balance') }] }
+    }
+    if (reportId === 'purchases.vatDeductible') {
+      const rows = await reports.vatDeductible(startDate, endDate, suppliers)
+      const deductible = Math.round(rows.reduce((total, row) => total + Number(row.deductible), 0) * 100) / 100
+      return { rows, summary: [{ label: 'IVA descontable neto', value: deductible }], note: 'Solo facturas contabilizadas. Validar con el contador antes de declarar.' }
+    }
+    if (reportId === 'purchases.notInvoiced') {
+      const rows = await reports.receiptsNotInvoiced(suppliers)
+      return { rows, summary: [{ label: 'Valor pendiente de factura', value: Math.round(rows.reduce((total, row) => total + Number(row.value), 0) * 100) / 100 }] }
+    }
+    const aging = await new SequelizeSupplierPaymentRepository(storeId).payables(endDate)
+    return {
+      rows: aging.filter(row => !suppliers.length || suppliers.includes(row.thirdPartyId)).map(row => ({
+        supplier: row.supplierName ?? '', current: Number(row.current), days1to30: Number(row.days1to30), days31to60: Number(row.days31to60),
+        days61to90: Number(row.days61to90), over90: Number(row.over90), openInvoices: Number(row.openInvoices), advances: Number(row.advances),
+        reconciled: row.reconciled ? 'Sí' : `No (libro 2205: ${row.ledgerPayable})`
+      })),
+      note: `Saldos al ${endDate}.`
+    }
+  }
+
+  /** F12: margen bruto por producto. Ingreso de las particiones de ventas; costo congelado de `sale_cost_lines`. */
+  private async productMargin(range: StoredRange): Promise<ReportTableData> {
+    const models = await this.sqlModels(range)
+    const replacements = { concluded: ORDER_STATE_CONCLUDED, ...range, ...this.refundBounds(range) }
+    type RevenueRow = { unitId: string | null, product: string | null, units: number | string | null, total: number | string | null }
+    const [products, extras] = await Promise.all([
+      this.sequelize.query<RevenueRow>(reportSql.marginRevenueBase(this.tenant, models), { type: QueryTypes.SELECT, replacements }),
+      this.sequelize.query<RevenueRow>(reportSql.marginRevenueExtras(this.tenant, models), { type: QueryTypes.SELECT, replacements })
+    ])
+    const revenue = [
+      ...products.map(row => ({ type: 'Producto' as const, row })),
+      ...extras.map(row => ({ type: 'Complemento' as const, row }))
+    ].filter(({ row }) => row.unitId != null && Number(row.units ?? 0) !== 0)
+      .map(({ type, row }) => ({ type, unitId: String(row.unitId), product: String(row.product ?? ''), units: Number(row.units ?? 0), total: Math.round(Number(row.total ?? 0) * 100) / 100 }))
+    const costs = await loadUnitCosts(removeTenantPrefix(this.tenant), new Date(range.startAt), new Date(range.endAt))
+    const rows = productMarginRows(revenue, costs)
+    const totalRevenue = rows.reduce((sum, row) => sum + row.revenue, 0)
+    const totalMargin = rows.reduce((sum, row) => sum + (row.margin ?? 0), 0)
+    const pending = rows.filter(row => row.cost === null).length
+    return {
+      rows,
+      summary: [
+        { label: 'Ingreso neto', value: totalRevenue },
+        { label: 'Margen bruto (productos costeados)', value: Math.round(totalMargin * 100) / 100 },
+        { label: 'Productos sin costo completo', value: pending }
+      ],
+      note: 'Costo = promedio ponderado congelado al vender; las devoluciones reingresan a ese costo. Productos sin apertura valorada no tienen margen. [VALIDAR CONTADOR]'
+    }
+  }
+
   private async profitAndLoss(startDate: string, endDate: string): Promise<ReportTableData> {
     const pl = await loadProfitAndLoss(removeTenantPrefix(this.tenant), startDate, endDate)
     return {
@@ -786,6 +865,8 @@ export class ReportDataService {
   private async inventoryMovements(range: StoredRange, filters: ReportFilterValues): Promise<ReportTableData> {
     const typeFilter = this.asArray(filters.movementType)
     const typeClause = typeFilter.length ? 'AND h."type" IN (:types)' : ''
+    // F14 kardex valorado: las columnas de costo existen solo en comercios migrados (2.4).
+    const valued = await tableHasColumns(sequelizeStockHistoryProbe(this.sequelize, this.tenant), 'stock_history', ['unitCostMinor', 'valueDeltaMinor'])
 
     // Join product and extra names so each movement is identifiable. Extras live
     // in the same stock_history table keyed by exPid.
@@ -795,13 +876,15 @@ export class ReportDataService {
       type: string
       delta: number | string
       meta: string | null
+      unitCostMinor?: number | string | null
+      valueDeltaMinor?: number | string | null
     }>(
       `
       SELECT h."createdAt" AS "date",
              COALESCE(p."pName", e."extraName", h."pId") AS "product",
              h."type" AS "type",
              h."delta" AS "delta",
-             h."meta" AS "meta"
+             h."meta" AS "meta"${valued ? ', h."unitCostMinor" AS "unitCostMinor", h."valueDeltaMinor" AS "valueDeltaMinor"' : ''}
       FROM "${this.tenant}.stock_history" h
       LEFT JOIN "${this.tenant}.${PRODUCT_MODEL}" p ON p."pId" = h."pId"
       LEFT JOIN "${this.tenant}.${EXTRA_PRODUCT_MODEL}" e ON e."exPid" = h."pId"
@@ -839,6 +922,8 @@ export class ReportDataService {
           product: r.product ?? '',
           type: typeLabels[r.type] ?? r.type,
           delta: Number(r.delta ?? 0),
+          unitCost: r.unitCostMinor == null ? null : minorToNumber(BigInt(String(r.unitCostMinor))),
+          value: r.valueDeltaMinor == null ? null : minorToNumber(BigInt(String(r.valueDeltaMinor))),
           reference
         }
       }),

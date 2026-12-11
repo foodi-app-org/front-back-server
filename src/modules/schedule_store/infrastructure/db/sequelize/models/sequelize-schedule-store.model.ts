@@ -61,7 +61,7 @@ export const columnsScheduleStore = {
     allowNull: false
   },
   schDay: {
-    type: DataTypes.NUMBER,
+    type: DataTypes.INTEGER,
     unique: true,
     allowNull: false
   },

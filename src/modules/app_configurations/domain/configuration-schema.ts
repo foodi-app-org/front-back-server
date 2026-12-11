@@ -1,3 +1,4 @@
+import { assertFinancialPolicyProposal } from '@modules/accounting/domain/financial-policy'
 import { TAX_CODES } from '@modules/taxes/domain/tax-catalog'
 import { effectiveTaxActivity, TAX_ACTIVITIES } from '@modules/taxes/domain/tax-profile'
 
@@ -139,6 +140,12 @@ export const assertValidConfigurationValue = (input: {
   }
   if (Buffer.byteLength(serialized, 'utf8') > MAX_SERIALIZED_VALUE_BYTES) {
     throw new Error('El valor de configuración es demasiado grande')
+  }
+
+  if (input.componentName === 'FinancialPolicies') {
+    if (input.scope !== ConfigurationScope.STORE || input.key !== 'proposal') throw new Error('La propuesta financiera solo admite alcance STORE y llave proposal')
+    assertFinancialPolicyProposal(input.value)
+    return
   }
 
   if (input.componentName === 'QuickShortcuts') {

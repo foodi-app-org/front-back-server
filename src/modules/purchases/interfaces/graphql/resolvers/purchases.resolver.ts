@@ -1,0 +1,168 @@
+import { PurchaseReports, type PurchaseTrendPoint } from '../../../application/purchase-reports'
+import { directPurchase } from '../../../main/factories/direct-purchase.factory'
+import { type DirectPurchaseInput } from '../../../application/direct-purchase'
+import { sessionActor } from '@modules/cash_management/infrastructure/validators/cash-access'
+import type { GraphQLContext } from '@shared/types/context'
+
+import { type InventoryUnitType, PurchaseError, type PurchaseOrderInput } from '../../../domain/purchase-order'
+import { type GoodsReceiptView, type ReceiptInput, SequelizeGoodsReceiptRepository, type ValuationView } from '../../../infrastructure/repositories/sequelize-goods-receipt.repository'
+import { type CreditNoteInput, type CreditNoteView, SequelizeSupplierCreditNoteRepository } from '../../../infrastructure/repositories/sequelize-supplier-credit-note.repository'
+import { type ApplicationInput, type PayableRow, SequelizeSupplierPaymentRepository, type SupplierPaymentInput, type SupplierPaymentView } from '../../../infrastructure/repositories/sequelize-supplier-payment.repository'
+import { SequelizeSupplierInvoiceRepository, type SupplierInvoiceInput, type SupplierInvoiceView } from '../../../infrastructure/repositories/sequelize-supplier-invoice.repository'
+import { type PurchaseOrderView, SequelizePurchaseOrderRepository, type SupplierProductView } from '../../../infrastructure/repositories/sequelize-purchase-order.repository'
+
+/** Errores de negocio → payload con código; el resto sube como error del servidor. */
+export async function purchaseGuard<T extends object> (empty: T, run: () => Promise<T>): Promise<T & { success: boolean, message: string | null, code: string | null }> {
+  try {
+    return { success: true, message: null, code: null, ...(await run()) }
+  } catch (error) {
+    if (error instanceof PurchaseError) return { ...empty, success: false, message: error.message, code: error.code }
+    throw error
+  }
+}
+
+const repo = (storeId: string) => new SequelizePurchaseOrderRepository(storeId)
+const noOrder = { order: null as PurchaseOrderView | null }
+const receipts = (storeId: string) => new SequelizeGoodsReceiptRepository(storeId)
+const noReceipt = { receipt: null as GoodsReceiptView | null }
+const invoices = (storeId: string) => new SequelizeSupplierInvoiceRepository(storeId)
+const noInvoice = { invoice: null as SupplierInvoiceView | null }
+const payments = (storeId: string) => new SequelizeSupplierPaymentRepository(storeId)
+const noPayment = { payment: null as SupplierPaymentView | null }
+const credits = (storeId: string) => new SequelizeSupplierCreditNoteRepository(storeId)
+const notFound = (): never => { throw new PurchaseError('PURCHASE_ORDER_NOT_FOUND', 'La orden de compra no existe') }
+
+export const purchasesResolvers = {
+  Query: {
+    purchaseOrders: async (_: unknown, args: { status?: string, thirdPartyId?: string, limit?: number, offset?: number }, context: GraphQLContext) => {
+      const { storeId } = sessionActor(context)
+      return await purchaseGuard({ items: [] as PurchaseOrderView[], total: 0 }, async () => await repo(storeId).list(args))
+    },
+    purchaseOrder: async (_: unknown, args: { id: string }, context: GraphQLContext) => {
+      const { storeId } = sessionActor(context)
+      return await purchaseGuard(noOrder, async () => ({ order: await repo(storeId).get(args.id) ?? notFound() }))
+    },
+    purchaseTrend: async (_: unknown, args: { from: string, to: string, thirdPartyId?: string }, context: GraphQLContext) => {
+      const actor = sessionActor(context)
+      return await purchaseGuard({ items: [] as PurchaseTrendPoint[], total: '0.00' }, async () => await new PurchaseReports(actor.storeId).trend(args.from, args.to, args.thirdPartyId))
+    },
+    supplierProducts: async (_: unknown, args: { thirdPartyId?: string, unitType?: InventoryUnitType, unitId?: string }, context: GraphQLContext) => {
+      const { storeId } = sessionActor(context)
+      return await purchaseGuard({ items: [] as SupplierProductView[] }, async () => ({ items: await repo(storeId).listSupplierProducts(args) }))
+    },
+    goodsReceipts: async (_: unknown, args: { status?: string, thirdPartyId?: string, purchaseOrderId?: string, limit?: number, offset?: number }, context: GraphQLContext) => {
+      const { storeId } = sessionActor(context)
+      return await purchaseGuard({ items: [] as GoodsReceiptView[], total: 0 }, async () => await receipts(storeId).list(args))
+    },
+    goodsReceipt: async (_: unknown, args: { id: string }, context: GraphQLContext) => {
+      const { storeId } = sessionActor(context)
+      return await purchaseGuard(noReceipt, async () => ({ receipt: await receipts(storeId).get(args.id) ?? (() => { throw new PurchaseError('PURCHASE_RECEIPT_NOT_FOUND', 'La recepción no existe') })() }))
+    },
+    supplierInvoices: async (_: unknown, args: { status?: string, thirdPartyId?: string, onlyOpen?: boolean, limit?: number, offset?: number }, context: GraphQLContext) => {
+      const { storeId } = sessionActor(context)
+      return await purchaseGuard({ items: [] as SupplierInvoiceView[], total: 0 }, async () => await invoices(storeId).list(args))
+    },
+    supplierInvoice: async (_: unknown, args: { id: string }, context: GraphQLContext) => {
+      const { storeId } = sessionActor(context)
+      return await purchaseGuard(noInvoice, async () => ({ invoice: await invoices(storeId).get(args.id) ?? (() => { throw new PurchaseError('PURCHASE_INVOICE_NOT_FOUND', 'La factura no existe') })() }))
+    },
+    pendingReceiptLines: async (_: unknown, args: { thirdPartyId: string }, context: GraphQLContext) => {
+      const { storeId } = sessionActor(context)
+      return await purchaseGuard({ items: [] as Awaited<ReturnType<SequelizeSupplierInvoiceRepository['pendingReceiptLines']>> }, async () => ({ items: await invoices(storeId).pendingReceiptLines(args.thirdPartyId) }))
+    },
+    supplierPayments: async (_: unknown, args: { thirdPartyId?: string, limit?: number, offset?: number }, context: GraphQLContext) => {
+      const { storeId } = sessionActor(context)
+      return await purchaseGuard({ items: [] as SupplierPaymentView[], total: 0 }, async () => await payments(storeId).list(args))
+    },
+    supplierPayables: async (_: unknown, args: { asOf?: string }, context: GraphQLContext) => {
+      const { storeId } = sessionActor(context)
+      return await purchaseGuard({ items: [] as PayableRow[] }, async () => ({ items: await payments(storeId).payables(args.asOf ?? undefined) }))
+    },
+    supplierCreditNotes: async (_: unknown, args: { invoiceId: string }, context: GraphQLContext) => {
+      const { storeId } = sessionActor(context)
+      return await purchaseGuard({ items: [] as CreditNoteView[] }, async () => ({ items: await credits(storeId).listCreditNotes(args.invoiceId) }))
+    },
+    inventoryValuations: async (_: unknown, args: { units: Array<{ unitType: InventoryUnitType, unitId: string }> }, context: GraphQLContext) => {
+      const { storeId } = sessionActor(context)
+      if (args.units.length > 500) throw new PurchaseError('VALUATION_TOO_MANY_UNITS', 'Máximo 500 productos por consulta')
+      return await purchaseGuard({ items: [] as ValuationView[] }, async () => ({ items: await receipts(storeId).valuations(args.units) }))
+    }
+  },
+  Mutation: {
+    createPurchaseOrder: async (_: unknown, args: { idempotencyKey: string, input: PurchaseOrderInput }, context: GraphQLContext) => {
+      const actor = sessionActor(context)
+      return await purchaseGuard(noOrder, async () => ({ order: await repo(actor.storeId).create({ ...args.input, idempotencyKey: args.idempotencyKey }, actor.id) }))
+    },
+    updatePurchaseOrder: async (_: unknown, args: { id: string, input: PurchaseOrderInput }, context: GraphQLContext) => {
+      const { storeId } = sessionActor(context)
+      return await purchaseGuard(noOrder, async () => ({ order: await repo(storeId).update(args.id, args.input) }))
+    },
+    approvePurchaseOrder: async (_: unknown, args: { id: string }, context: GraphQLContext) => {
+      const actor = sessionActor(context)
+      return await purchaseGuard(noOrder, async () => ({ order: await repo(actor.storeId).approve(args.id, actor.id) }))
+    },
+    cancelPurchaseOrder: async (_: unknown, args: { id: string, reason: string }, context: GraphQLContext) => {
+      const actor = sessionActor(context)
+      return await purchaseGuard(noOrder, async () => ({ order: await repo(actor.storeId).finish(args.id, 'cancel', args.reason, actor.id) }))
+    },
+    closePurchaseOrder: async (_: unknown, args: { id: string, reason: string }, context: GraphQLContext) => {
+      const actor = sessionActor(context)
+      return await purchaseGuard(noOrder, async () => ({ order: await repo(actor.storeId).finish(args.id, 'close', args.reason, actor.id) }))
+    },
+    registerDirectPurchase: async (_: unknown, args: { idempotencyKey: string, input: DirectPurchaseInput }, context: GraphQLContext) => {
+      const actor = sessionActor(context)
+      return await purchaseGuard(noInvoice, async () => ({ invoice: await directPurchase(actor.storeId).execute(args.input, args.idempotencyKey, actor.id) }))
+    },
+    registerSupplierInvoice: async (_: unknown, args: { idempotencyKey: string, input: SupplierInvoiceInput }, context: GraphQLContext) => {
+      const actor = sessionActor(context)
+      return await purchaseGuard(noInvoice, async () => ({ invoice: await invoices(actor.storeId).register({ ...args.input, idempotencyKey: args.idempotencyKey }, actor.id) }))
+    },
+    voidSupplierInvoice: async (_: unknown, args: { id: string, reason: string }, context: GraphQLContext) => {
+      const actor = sessionActor(context)
+      return await purchaseGuard(noInvoice, async () => ({ invoice: await invoices(actor.storeId).void(args.id, args.reason, actor.id) }))
+    },
+    paySupplier: async (_: unknown, args: { idempotencyKey: string, input: SupplierPaymentInput }, context: GraphQLContext) => {
+      const actor = sessionActor(context)
+      return await purchaseGuard(noPayment, async () => ({ payment: await payments(actor.storeId).pay({ ...args.input, idempotencyKey: args.idempotencyKey }, actor.id) }))
+    },
+    applySupplierAdvance: async (_: unknown, args: { paymentId: string, applications: ApplicationInput[], idempotencyKey?: string }, context: GraphQLContext) => {
+      const actor = sessionActor(context)
+      return await purchaseGuard(noPayment, async () => ({ payment: await payments(actor.storeId).applyAdvance(args.paymentId, args.applications, actor.id, args.idempotencyKey) }))
+    },
+    voidSupplierPayment: async (_: unknown, args: { id: string, reason: string }, context: GraphQLContext) => {
+      const actor = sessionActor(context)
+      return await purchaseGuard(noPayment, async () => ({ payment: await payments(actor.storeId).void(args.id, args.reason, actor.id) }))
+    },
+    registerSupplierCreditNote: async (_: unknown, args: { idempotencyKey: string, input: CreditNoteInput }, context: GraphQLContext) => {
+      const actor = sessionActor(context)
+      return await purchaseGuard({ creditNote: null as CreditNoteView | null }, async () => ({ creditNote: await credits(actor.storeId).registerCreditNote({ ...args.input, idempotencyKey: args.idempotencyKey }, actor.id) }))
+    },
+    returnGoodsToSupplier: async (_: unknown, args: { idempotencyKey: string, receiptLineId: string, qty: number, reason: string }, context: GraphQLContext) => {
+      const actor = sessionActor(context)
+      return await purchaseGuard({ id: null as string | null, number: null as number | null, cost: null as string | null, replayed: null as boolean | null }, async () => await credits(actor.storeId).returnGoods(args, actor.id))
+    },
+    receiveGoods: async (_: unknown, args: { idempotencyKey: string, input: ReceiptInput }, context: GraphQLContext) => {
+      const actor = sessionActor(context)
+      return await purchaseGuard(noReceipt, async () => ({ receipt: await receipts(actor.storeId).receive({ ...args.input, idempotencyKey: args.idempotencyKey }, actor.id) }))
+    },
+    reverseGoodsReceipt: async (_: unknown, args: { id: string, reason: string }, context: GraphQLContext) => {
+      const actor = sessionActor(context)
+      return await purchaseGuard(noReceipt, async () => ({ receipt: await receipts(actor.storeId).reverse(args.id, args.reason, actor.id) }))
+    },
+    openInventoryValuation: async (_: unknown, args: { idempotencyKey: string, lines: Array<{ unitType: InventoryUnitType, unitId: string, unitCost: string }> }, context: GraphQLContext) => {
+      const actor = sessionActor(context)
+      return await purchaseGuard({ value: null as string | null, units: null as number | null, replayed: null as boolean | null }, async () => await receipts(actor.storeId).openValuation({ idempotencyKey: args.idempotencyKey, lines: args.lines }, actor.id))
+    },
+    upsertSupplierProduct: async (_: unknown, args: { input: Parameters<SequelizePurchaseOrderRepository['upsertSupplierProduct']>[0] }, context: GraphQLContext) => {
+      const { storeId } = sessionActor(context)
+      return await purchaseGuard({ supplierProduct: null as SupplierProductView | null }, async () => ({ supplierProduct: await repo(storeId).upsertSupplierProduct(args.input) }))
+    },
+    removeSupplierProduct: async (_: unknown, args: { id: string }, context: GraphQLContext) => {
+      const { storeId } = sessionActor(context)
+      return await purchaseGuard({}, async () => {
+        if (!(await repo(storeId).removeSupplierProduct(args.id))) throw new PurchaseError('PURCHASE_SUPPLIER_PRODUCT_NOT_FOUND', 'La relación no existe')
+        return {}
+      })
+    }
+  }
+}

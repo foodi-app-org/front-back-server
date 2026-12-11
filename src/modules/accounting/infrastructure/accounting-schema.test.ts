@@ -76,6 +76,35 @@ describe('ensureAccountingSchema (SQLite)', () => {
     expect(Number(mapped.n)).toBe(CONCEPTS.length)
   })
 
+  it('F1 compras: un comercio sin los conceptos de compras los recibe sin tocar sus mapeos; la cuenta ajena no se toma', async () => {
+    await ensure()
+    const t = tx()
+    const accounts = t.table('accounting_accounts')
+    const mappings = t.table('accounting_mappings')
+    const { PURCHASE_CONCEPTS } = require('../domain/chart') as typeof import('../domain/chart')
+    // Comercio anterior a compras: sin conceptos ni cuentas de compras, y el dueño usó 4210 para otra cosa.
+    await t.exec(`DELETE FROM ${mappings} WHERE "idStore"=:store AND "concept" IN (:concepts)`, { store: STORE, concepts: [...PURCHASE_CONCEPTS] })
+    await t.exec(`DELETE FROM ${accounts} WHERE "idStore"=:store AND "systemKey" IN ('VAT_RECEIVABLE','GOODS_RECEIVED_NOT_INVOICED','FINANCIAL_INCOME')`, { store: STORE })
+    await t.exec(`INSERT INTO ${accounts} ("id","idStore","code","name","type","normalSide","systemKey","active","createdAt","updatedAt")
+      VALUES ('own-4210',:store,'4210','Intereses propios','INCOME','CREDIT',NULL,TRUE,'2026-01-01','2026-01-01')`, { store: STORE })
+    const before = await t.query<{ concept: string, accountId: string }>(
+      `SELECT "concept","accountId" FROM ${mappings} WHERE "idStore"=:store ORDER BY "concept"`, { store: STORE })
+
+    await ensure()
+    const after = await t.query<{ concept: string, accountId: string, code: string }>(
+      `SELECT m."concept", m."accountId", a."code" FROM ${mappings} m JOIN ${accounts} a ON a."id"=m."accountId" WHERE m."idStore"=:store ORDER BY m."concept"`, { store: STORE })
+    const byConcept = Object.fromEntries(after.map(row => [row.concept, row]))
+    for (const row of before) expect(byConcept[row.concept].accountId).toBe(row.accountId)
+    expect(byConcept.TAX_RECEIVABLE_VAT.code).toBe('240810')
+    expect(byConcept.GOODS_RECEIVED_NOT_INVOICED.code).toBe('220510')
+    expect(byConcept.FINANCIAL_INCOME.code).toBe('421095')
+    expect(byConcept.FINANCIAL_INCOME.accountId).not.toBe('own-4210')
+    expect(after).toHaveLength(CONCEPTS.length)
+    // Ninguna cuenta registra dos conceptos (salvo los cobros no efectivo, que comparten 1345 por diseño).
+    const own = after.filter(row => !row.concept.startsWith('COLLECTION_') || row.concept === 'COLLECTION_CASH')
+    expect(new Set(own.map(row => row.accountId)).size).toBe(own.length)
+  })
+
   it('C10: comercio nuevo nace con la semilla reorganizada', async () => {
     const { DEFAULT_ACCOUNTS, DEFAULT_MAPPINGS } = require('../domain/chart') as typeof import('../domain/chart')
     const code = (key: string) => DEFAULT_ACCOUNTS.find(account => account.key === key)?.code

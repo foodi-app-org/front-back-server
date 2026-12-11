@@ -60,7 +60,7 @@ describe('notifyProductRestored', () => {
     flush = jest.spyOn(relay, 'scheduleInventoryFlush').mockImplementation(() => undefined)
     findAll = jest.fn().mockResolvedValue([{ exPid: 'ex-1' }, { exPid: 'ex-2' }])
     jest.spyOn(models.ProductExtra, 'schema').mockReturnValue({ findAll } as never)
-    jest.spyOn(SequelizeCashRepository.prototype, 'transaction').mockImplementation(async (fn: (tx: never) => Promise<unknown>) => fn({} as never) as never)
+    jest.spyOn(SequelizeCashRepository.prototype, 'transaction').mockImplementation(async (fn: (tx: never, transaction: never) => Promise<unknown>) => fn({} as never, {} as never) as never)
   })
   afterEach(() => { jest.restoreAllMocks() })
 
@@ -96,7 +96,7 @@ describe('updateStatusProduct: restaurar publica disponibilidad', () => {
     removal = jest.spyOn(relay, 'publishInventoryRemoval').mockImplementation(() => undefined)
     jest.spyOn(relay, 'scheduleInventoryFlush').mockImplementation(() => undefined)
     jest.spyOn(models.ProductExtra, 'schema').mockReturnValue({ findAll: jest.fn().mockResolvedValue([]) } as never)
-    jest.spyOn(SequelizeCashRepository.prototype, 'transaction').mockImplementation(async (fn: (tx: never) => Promise<unknown>) => fn({} as never) as never)
+    jest.spyOn(SequelizeCashRepository.prototype, 'transaction').mockImplementation(async (fn: (tx: never, transaction: never) => Promise<unknown>) => fn({} as never, {} as never) as never)
     updateStatus.mockReset().mockResolvedValue({ success: true, message: 'ok', data: null })
   })
   afterEach(() => { jest.restoreAllMocks() })

@@ -208,6 +208,46 @@ export const reportSql = {
       GROUP BY "product"
       ORDER BY "units" DESC;
       `,
+  /** F12: ingreso neto por producto del catálogo (mismas reglas que salesByProductBase, agrupado por id). */
+  marginRevenueBase: (t: string, m: ReportSqlModels): string => `
+      SELECT "unitId", MAX("product") AS "product", SUM("units") AS "units", SUM("total") AS "total"
+      FROM (
+        ${unionPerPartition(m.parts, p => `
+        SELECT l."productId" AS "unitId", COALESCE(l."name", 'Producto') AS "product", l."quantity" AS "units", l."unitPrice" * l."quantity" AS "total"
+        ${salesOfPeriod(t, m, p, `INNER JOIN ${p.line} l ON l."saleNo" = i."saleNo"`)}`, none('unitId,product,units,total'))}
+        UNION ALL
+        ${unionPerPartition(m.refundParts, p => `
+        SELECT l."productId" AS "unitId", COALESCE(l."name", 'Producto') AS "product", -ri."quantity" AS "units", -(l."unitPrice" * ri."quantity") AS "total"
+        ${refundsOfPeriod(t, m, p)}
+        INNER JOIN "${t}.sale_refund_items" ri ON ri."refundId" = r."id"
+        INNER JOIN ${p.line} l ON l."lineId" = ri."shoppingCartId"
+        WHERE r."status" = 'COMPLETED' AND ty."state" = :concluded
+          AND r."confirmedAt" >= :refundStart AND r."confirmedAt" < :refundEnd`, none('unitId,product,units,total'))}
+      ) lines
+      GROUP BY "unitId";
+      `,
+  /** F12: ingreso neto por complemento del catálogo (mismas reglas que salesByProductExtras, agrupado por id). */
+  marginRevenueExtras: (t: string, m: ReportSqlModels): string => `
+      SELECT "unitId", MAX("product") AS "product", SUM("units") AS "units", SUM("total") AS "total"
+      FROM (
+        ${unionPerPartition(m.parts, p => `
+        SELECT e."extraId" AS "unitId", COALESCE(e."name", 'Complemento') AS "product", e."quantity" AS "units", e."unitPrice" * e."quantity" AS "total"
+        ${salesOfPeriod(t, m, p, `INNER JOIN ${p.line} l ON l."saleNo" = i."saleNo"
+        INNER JOIN ${p.extra} e ON e."lineNo" = l."lineNo"`)}`, none('unitId,product,units,total'))}
+        UNION ALL
+        ${unionPerPartition(m.refundParts, p => `
+        SELECT e."extraId" AS "unitId", COALESCE(e."name", 'Complemento') AS "product",
+          -(1.0 * e."quantity" * ri."quantity" / l."quantity") AS "units",
+          -(e."unitPrice" * e."quantity" * ri."quantity" / (1.0 * l."quantity")) AS "total"
+        ${refundsOfPeriod(t, m, p)}
+        INNER JOIN "${t}.sale_refund_items" ri ON ri."refundId" = r."id"
+        INNER JOIN ${p.line} l ON l."lineId" = ri."shoppingCartId"
+        INNER JOIN ${p.extra} e ON e."lineNo" = l."lineNo"
+        WHERE r."status" = 'COMPLETED' AND ty."state" = :concluded AND l."quantity" > 0
+          AND r."confirmedAt" >= :refundStart AND r."confirmedAt" < :refundEnd`, none('unitId,product,units,total'))}
+      ) lines
+      GROUP BY "unitId";
+      `,
   /**
    * HISTORICAL sales by sold extra (independent lines, no current-state filter),
    * net of the extras returned with their line in the period: proportional to
@@ -587,3 +627,23 @@ export const profitAndLossRows = (pl: ProfitAndLoss): Array<{ line: string, amou
     { line: label.net, amount: minorToNumber(pl.netProfitMinor) }
   ]
 }
+
+type UnitCostTotals = { costMinor: bigint, unknownQty: number }
+
+/** Fila del margen por producto (F12): ingreso en pesos; costo en minor. */
+export const productMarginRows = (
+  revenue: ReadonlyArray<{ type: 'Producto' | 'Complemento', unitId: string, product: string, units: number, total: number }>,
+  costs: ReadonlyMap<string, UnitCostTotals>
+): Array<{ type: string, product: string, units: number, revenue: number, cost: number | null, margin: number | null, marginPct: string, costStatus: string }> =>
+  revenue.map(row => {
+    const unitCost = costs.get(`${row.type === 'Producto' ? 'PRODUCT' : 'EXTRA'}:${row.unitId}`)
+    const known = unitCost && unitCost.unknownQty === 0 ? unitCost : null
+    const cost = known ? minorToNumber(known.costMinor) : null
+    const margin = cost === null ? null : Math.round((row.total - cost) * 100) / 100
+    const costStatus = !unitCost ? 'Sin control de costo' : unitCost.unknownQty > 0 ? 'Pendiente: costo incompleto' : 'Costeado'
+    return {
+      type: row.type, product: row.product, units: row.units, revenue: row.total, cost, margin,
+      marginPct: margin === null || row.total === 0 ? '—' : `${(Math.round(margin / row.total * 10000) / 100).toFixed(2)} %`,
+      costStatus
+    }
+  }).sort((a, b) => (b.margin ?? -Infinity) - (a.margin ?? -Infinity))
