@@ -389,6 +389,28 @@ export async function rollupCategories (port: ReadPort, range: Window & { status
   return [...totals.values()]
 }
 
+/** Product totals (line share of the merchandise net, units) of the sales created in [fromMs, toMs), all products. Exact. */
+export async function rollupProducts (port: ReadPort, range: Window & { statusIds: readonly string[] }): Promise<Array<{ productId: string, netMinor: bigint, units: number }>> {
+  if (!range.statusIds.length) return []
+  const { stored, live } = await plan(port, range, SALE_ROLLUP.product)
+  const totals = new Map<string, { productId: string, netMinor: bigint, units: number }>()
+  const add = (productId: string, netMinor: bigint, units: number): void => {
+    const acc = totals.get(productId)
+    if (acc) { acc.netMinor += netMinor; acc.units += units } else totals.set(productId, { productId, netMinor, units })
+  }
+  for (const row of await liveProducts(port, live, range.statusIds)) add(row.productId, row.netMinor, row.units)
+  if (stored) {
+    const rows = await port.query<{ productId: string, netMinor: number | string, units: number | string }>(
+      `SELECT "productId", SUM("netMinor") AS "netMinor", SUM("units") AS "units" FROM ${port.table(SALE_ROLLUP.product)}
+        WHERE "slot" >= :from AND "slot" < :to AND "idStatus" IN (:statusIds) ${exclude(stored.dirty)}
+        GROUP BY "productId"`,
+      { from: stored.from, to: stored.to, statusIds: [...range.statusIds] })
+    for (const row of rows) add(String(row.productId), big(row.netMinor), Number(row.units ?? 0))
+  }
+
+  return [...totals.values()]
+}
+
 /**
  * One product's totals per slot of the sales created in [fromMs, toMs) with one of `statusIds`:
  * stored slots read by the product's primary-key range, dirty and edge slots computed live. Exact.

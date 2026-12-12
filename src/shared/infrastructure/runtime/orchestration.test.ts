@@ -7,6 +7,8 @@ import type { AddressInfo } from 'node:net'
 import {
   bindHost,
   createShutdown,
+  DB_LOCKED_PREFIX,
+  formatDbLockedLine,
   formatReadyLine,
   listenPort,
   publicOrigin,
@@ -66,6 +68,13 @@ describe('runtime orchestration contract', () => {
     })
     expect(line.endsWith('\n')).toBe(true)
     expect(JSON.parse(line.slice(READY_PREFIX.length))).toMatchObject({ port: 5555 })
+  })
+
+  it('prints a single parseable DB_LOCKED line with the owner pid', () => {
+    const line = formatDbLockedLine({ pid: 87253, startedAt: '2026-12-12T08:20:32.471Z' })
+    expect(line.startsWith(DB_LOCKED_PREFIX)).toBe(true)
+    expect(line.endsWith('\n')).toBe(true)
+    expect(JSON.parse(line.slice(DB_LOCKED_PREFIX.length))).toEqual({ pid: 87253, startedAt: '2026-12-12T08:20:32.471Z' })
   })
 
   it('PORT=0 binds a real OS-assigned port even when the preferred one is busy', async () => {

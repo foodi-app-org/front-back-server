@@ -1,28 +1,28 @@
 {
   "input": [
     {
-      "pId": "415d15d5-7a83-45c4-93cc-8b083fba73fd",
-      "shoppingCartRefCode": "C-T-WAMHFN7",
+      "pId": "d242f331-823f-46fe-a257-1d4a0ff80eab",
+      "shoppingCartRefCode": "C-T-SEED4KCTJ",
       "comments": "",
-      "cantProducts": 2,
-      "refCodePid": "R-T-WAMHFN7",
+      "cantProducts": 1,
+      "refCodePid": "R-T-SEED4KCTJ",
       "dataExtra": [],
       "dataOptional": []
     }
   ],
-  "pCodeRef": "T-WAMHFN7",
+  "pCodeRef": "T-SEED4KCTJ",
   "change": 0,
-  "shoppingCartRefCode": "C-T-WAMHFN7",
-  "payId": "c89e787c-160a-4201-8c65-92a330291e81",
-  "totalProductsPrice": 19000,
+  "shoppingCartRefCode": "C-T-SEED4KCTJ",
+  "payId": "17a9ae8a-2c5b-4b2f-95fd-87813d7a867f",
+  "totalProductsPrice": 10000,
   "valueDelivery": 0,
-  "cashSessionId": "363c6c32-8f35-4acb-a58c-d1327e7d9414",
+  "cashSessionId": "8f7bc28b-7d4d-49f7-8763-1ab99700dc91",
   "paymentInput": {
-    "methodId": "c89e787c-160a-4201-8c65-92a330291e81",
-    "amountApplied": "19000.00",
-    "cashTendered": "19000.00",
+    "methodId": "17a9ae8a-2c5b-4b2f-95fd-87813d7a867f",
+    "amountApplied": "10000.00",
+    "cashTendered": "10000.00",
     "expectedChange": "0.00",
-    "idempotencyKey": "pay-T-WAMHFN7",
+    "idempotencyKey": "pay-T-SEED4KCTJ",
     "confirmed": true
   }
 }

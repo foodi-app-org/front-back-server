@@ -1,11 +1,12 @@
 import { InventoryLedger } from '@modules/stock/infrastructure/reservations/inventory-ledger'
 import { createHash, randomUUID } from 'node:crypto'
 import { formatMinor } from 'exact-cart-totals'
-import { Op, type Transaction, type WhereOptions } from 'sequelize'
+import { col, fn, literal, Op, type Transaction, where as sqlWhere, type WhereOptions } from 'sequelize'
 
 import { SequelizeCashRepository } from '@modules/cash_management/infrastructure/repositories/sequelize-cash.repository'
 import { SequelizeProductExtra } from '@modules/product_extra/infrastructure/db/sequelize/models/sequelize-product-extra.model/sequelize-product-extra.model'
 import { SequelizeProductModel } from '@modules/products/infrastructure/db/sequelize/models/sequelize-product.model'
+import { normalizeSku } from '@modules/products/domain/services/sku.service'
 import { bogotaDate, isIsoDate } from '@modules/third_parties/domain/third-party'
 import { SequelizeThirdPartyModel } from '@modules/third_parties/infrastructure/db/sequelize/models/sequelize-third-party.model'
 import { getTenantName } from '@shared/utils/tenant.utils'
@@ -89,6 +90,36 @@ export interface SupplierProductView {
   updatedAt: string
 }
 
+export interface SupplierProductCandidate {
+  id: string
+  name: string
+  sku: string | null
+  barcode: string | null
+  linked: boolean
+}
+
+const CANDIDATE_PAGE_SIZE = 25
+/**
+ * Equivalencias para buscar nombres sin distinguir tildes. `lower()` de SQLite solo convierte ASCII,
+ * así que mayúsculas y minúsculas acentuadas se pliegan aparte. La ñ es una letra propia.
+ */
+export const NAME_FOLDS: ReadonlyArray<readonly [string, string]> = [['Á', 'a'], ['á', 'a'], ['É', 'e'], ['é', 'e'], ['Í', 'i'], ['í', 'i'], ['Ó', 'o'], ['ó', 'o'], ['Ú', 'u'], ['ú', 'u'], ['Ü', 'u'], ['ü', 'u'], ['Ñ', 'ñ']]
+const foldName = (text: string): string => NAME_FOLDS.reduce((value, [from, to]) => value.split(from).join(to), text.normalize('NFC').toLowerCase())
+const SUPPLIER_PRODUCT_MAX_ROWS = 500
+/** Un NUL trunca la sentencia en SQLite y ningún carácter de control es texto de búsqueda válido. */
+const CONTROL_CHARS = /[\u0000-\u001F\u007F]/
+
+const decodeCandidateCursor = (cursor: string): { name: string, id: string } => {
+  try {
+    if (cursor.length > 2048) throw new Error()
+    const value: unknown = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8'))
+    if (Array.isArray(value) && value.length === 2 && typeof value[0] === 'string' && typeof value[1] === 'string' && !value[0].includes('\u0000') && !value[1].includes('\u0000')) {
+      return { name: value[0], id: value[1] }
+    }
+  } catch { /* Invalid cursor is a recoverable search error. */ }
+  return purchaseFail('PURCHASE_PRODUCT_CURSOR_INVALID', 'Vuelve a iniciar la búsqueda de productos')
+}
+
 const big = (value: unknown): bigint => BigInt(String(value ?? '0'))
 const isoOrNull = (value: unknown): string | null => (value == null ? null : new Date(value as string).toISOString())
 const bool = (value: unknown): boolean => value === true || value === 1 || value === '1'
@@ -136,21 +167,25 @@ export class SequelizePurchaseOrderRepository {
   }
 
   /** Nombres de las unidades de inventario; lanza si alguna no existe en el comercio. */
-  async unitNames (units: ReadonlyArray<{ unitType: InventoryUnitType, unitId: string }>, transaction: Transaction, strict = true): Promise<Map<string, string>> {
+  async unitNames (units: ReadonlyArray<{ unitType: InventoryUnitType, unitId: string }>, transaction: Transaction, strict = true, activeOnly = false): Promise<Map<string, string>> {
     const names = new Map<string, string>()
     const productIds = units.filter(unit => unit.unitType === 'PRODUCT').map(unit => unit.unitId)
     const extraIds = units.filter(unit => unit.unitType === 'EXTRA').map(unit => unit.unitId)
     if (productIds.length) {
-      const rows = await SequelizeProductModel.schema(this.schema).findAll({ attributes: ['pId', 'pName'], where: { pId: { [Op.in]: productIds } }, raw: true, transaction }) as unknown as Row[]
+      const where: WhereOptions = { pId: { [Op.in]: productIds } }
+      if (activeOnly) Object.assign(where, { pState: { [Op.gt]: 0 } })
+      const rows = await SequelizeProductModel.schema(this.schema).findAll({ attributes: ['pId', 'pName'], where, raw: true, transaction }) as unknown as Row[]
       for (const row of rows) names.set(`PRODUCT:${String(row.pId)}`, String(row.pName))
     }
     if (extraIds.length) {
-      const rows = await SequelizeProductExtra.schema(this.schema).findAll({ attributes: ['exPid', 'extraName'], where: { exPid: { [Op.in]: extraIds } }, raw: true, transaction }) as unknown as Row[]
+      const where: WhereOptions = { exPid: { [Op.in]: extraIds } }
+      if (activeOnly) Object.assign(where, { exState: { [Op.gt]: 0 } })
+      const rows = await SequelizeProductExtra.schema(this.schema).findAll({ attributes: ['exPid', 'extraName'], where, raw: true, transaction }) as unknown as Row[]
       for (const row of rows) names.set(`EXTRA:${String(row.exPid)}`, String(row.extraName))
     }
     if (strict) {
       const missing = units.find(unit => !names.has(`${unit.unitType}:${unit.unitId}`))
-      if (missing) purchaseFail('PURCHASE_UNIT_NOT_FOUND', 'Uno de los productos no existe en el comercio')
+      if (missing) purchaseFail('PURCHASE_UNIT_NOT_FOUND', activeOnly ? 'El producto no existe, está inactivo o fue archivado en este comercio' : 'Uno de los productos no existe en el comercio')
     }
     return names
   }
@@ -314,7 +349,7 @@ export class SequelizePurchaseOrderRepository {
 
   /* ---------------- Producto-proveedor ---------------- */
 
-  async upsertSupplierProduct (input: { thirdPartyId: string, unitType: InventoryUnitType, unitId: string, supplierSku?: string | null, purchaseUnit?: string | null, conversionFactor?: number | null, preferred?: boolean | null }): Promise<SupplierProductView> {
+  async upsertSupplierProduct (input: { thirdPartyId: string, unitType: InventoryUnitType, unitId: string, supplierSku?: string | null, purchaseUnit?: string | null, conversionFactor?: number | null, preferred?: boolean | null, createOnly?: boolean | null }): Promise<SupplierProductView> {
     const factor = input.conversionFactor ?? 1
     // R5.06: el inventario es entero; un factor no entero redondearía unidades en silencio.
     if (!Number.isInteger(factor) || factor < 1 || factor > 10_000) purchaseFail('PURCHASE_CONVERSION_INVALID', 'El factor de conversión debe ser un entero entre 1 y 10.000')
@@ -331,9 +366,13 @@ export class SequelizePurchaseOrderRepository {
         preferred: Boolean(input.preferred),
         updatedAt: now
       }
+      const existing = await this.supplierProducts.findOne({ attributes: ['id'], where: { thirdPartyId: input.thirdPartyId, unitType: input.unitType, unitId: input.unitId }, raw: true, transaction }) as unknown as Row | null
+      if (existing && input.createOnly) purchaseFail('SUPPLIER_PRODUCT_ALREADY_LINKED', 'El producto ya está vinculado al proveedor')
+      // Solo un vínculo nuevo exige unidad activa: las condiciones de uno existente se pueden
+      // corregir (p. ej. quitar el preferido) aunque el producto quede inactivo después.
+      if (!existing) await this.unitNames([input], transaction, true, true)
       // Un solo proveedor preferido por unidad.
       if (values.preferred) await this.supplierProducts.update({ preferred: false }, { where: { unitType: input.unitType, unitId: input.unitId }, transaction })
-      const existing = await this.supplierProducts.findOne({ attributes: ['id'], where: { thirdPartyId: input.thirdPartyId, unitType: input.unitType, unitId: input.unitId }, raw: true, transaction }) as unknown as Row | null
       const id = existing ? String(existing.id) : randomUUID()
       if (existing) await this.supplierProducts.update(values, { where: { id }, transaction })
       else await this.supplierProducts.create({ id, idStore: this.storeId, thirdPartyId: input.thirdPartyId, unitType: input.unitType, unitId: input.unitId, lastCostMinor: null, createdAt: now, ...values }, { transaction })
@@ -345,17 +384,105 @@ export class SequelizePurchaseOrderRepository {
     return await this.unit.transaction(async (_tx, transaction) => (await this.supplierProducts.destroy({ where: { id, idStore: this.storeId }, transaction })) > 0)
   }
 
-  async listSupplierProducts (filter: { thirdPartyId?: string | null, unitType?: InventoryUnitType | null, unitId?: string | null }): Promise<SupplierProductView[]> {
+  async listSupplierProducts (filter: { thirdPartyId?: string | null, unitType?: InventoryUnitType | null, unitId?: string | null, unitIds?: string[] | null, search?: string | null, limit?: number | null, offset?: number | null }): Promise<{ items: SupplierProductView[], total: number }> {
+    const unitIds = filter.unitIds ?? []
+    if (unitIds.length > SUPPLIER_PRODUCT_MAX_ROWS) purchaseFail('SUPPLIER_PRODUCT_FILTER_INVALID', `Consulta hasta ${SUPPLIER_PRODUCT_MAX_ROWS} artículos por vez`)
+    // Un identificador no distingue producto de complemento: la lista exige el tipo.
+    if (unitIds.length && !filter.unitType) purchaseFail('SUPPLIER_PRODUCT_FILTER_INVALID', 'Indica el tipo de artículo para consultar varios identificadores')
+    const search = (filter.search ?? '').trim()
+    if (search.length > 100) purchaseFail('SUPPLIER_PRODUCT_FILTER_INVALID', 'Ingresa hasta 100 caracteres para buscar')
+    if (CONTROL_CHARS.test(search)) purchaseFail('SUPPLIER_PRODUCT_FILTER_INVALID', 'La búsqueda contiene caracteres no permitidos')
+    const limit = filter.limit ?? SUPPLIER_PRODUCT_MAX_ROWS
+    const offset = filter.offset ?? 0
+    if (!Number.isInteger(limit) || limit < 1 || limit > SUPPLIER_PRODUCT_MAX_ROWS || !Number.isInteger(offset) || offset < 0) {
+      purchaseFail('SUPPLIER_PRODUCT_FILTER_INVALID', `La página debe tener entre 1 y ${SUPPLIER_PRODUCT_MAX_ROWS} filas`)
+    }
     return await this.unit.read(async (_tx, transaction) => {
       const where: WhereOptions = { idStore: this.storeId }
       if (filter.thirdPartyId) Object.assign(where, { thirdPartyId: filter.thirdPartyId })
-      if (filter.unitType && filter.unitId) Object.assign(where, { unitType: filter.unitType, unitId: filter.unitId })
-      return await this.supplierProductViews(where, transaction)
+      if (unitIds.length) Object.assign(where, { unitId: { [Op.in]: unitIds } })
+      if (filter.unitType) Object.assign(where, { unitType: filter.unitType })
+      if (filter.unitId && !unitIds.length) Object.assign(where, { unitId: filter.unitId })
+      if (search) Object.assign(where, { [Op.and]: [this.supplierProductSearch(search)] })
+      const items = await this.supplierProductViews(where, transaction, limit, offset)
+      const total = await this.supplierProducts.count({ where, transaction })
+      return { items, total }
     })
   }
 
-  private async supplierProductViews (where: WhereOptions, transaction: Transaction): Promise<SupplierProductView[]> {
-    const rows = await this.supplierProducts.findAll({ attributes: SUPPLIER_PRODUCT_ATTRIBUTES, where, order: [['preferred', 'DESC'], ['updatedAt', 'DESC']], limit: 500, raw: true, transaction }) as unknown as Row[]
+  /** Coincidencia parcial sin distinguir mayúsculas ni tildes en referencia, presentación o nombre del artículo. */
+  private supplierProductSearch (search: string): WhereOptions {
+    const sequelize = SequelizeProductModel.sequelize
+    if (!sequelize) return purchaseFail('PURCHASE_STORE_UNAVAILABLE', 'La base de datos no está disponible')
+    const generator = sequelize.getQueryInterface().queryGenerator as unknown as { quoteTable: (table: unknown) => string, quoteIdentifier: (name: string) => string }
+    const pattern = sequelize.escape(`%${foldName(search).replace(/[\\%_]/g, match => `\\${match}`)}%`)
+    // Mismo plegado que la búsqueda de candidatos: `lower()` de SQLite solo convierte ASCII.
+    const folded = (column: string) => NAME_FOLDS.reduce((expression, [from, to]) => fn('replace', expression, from, to), fn('lower', col(column)))
+    const like = (column: string): string =>
+      `${NAME_FOLDS.reduce((expression, [from, to]) => `replace(${expression}, ${sequelize.escape(from)}, ${sequelize.escape(to)})`, `lower(${generator.quoteIdentifier(column)})`)} LIKE ${pattern} ESCAPE '\\'`
+    const named = (table: unknown, id: string, name: string): string =>
+      `SELECT ${generator.quoteIdentifier(id)} FROM ${generator.quoteTable(table)} WHERE ${like(name)}`
+    // SQL plano: el nombre vive en las tablas de productos y complementos, sin asociación Sequelize con
+    // supplier_products (constraints:false). La subconsulta filtra y pagina en el servidor sin traer
+    // todos los vínculos; el valor va escapado por el dialecto y no admite comodines del usuario.
+    return {
+      [Op.or]: [
+        sqlWhere(folded('supplierSku'), { [Op.like]: literal(`${pattern} ESCAPE '\\'`) }),
+        sqlWhere(folded('purchaseUnit'), { [Op.like]: literal(`${pattern} ESCAPE '\\'`) }),
+        { unitType: 'PRODUCT', unitId: { [Op.in]: literal(`(${named(SequelizeProductModel.schema(this.schema).getTableName(), 'pId', 'pName')})`) } },
+        { unitType: 'EXTRA', unitId: { [Op.in]: literal(`(${named(SequelizeProductExtra.schema(this.schema).getTableName(), 'exPid', 'extraName')})`) } }
+      ]
+    }
+  }
+
+  async searchSupplierProductCandidates (input: { thirdPartyId: string, search: string, mode?: 'NAME' | 'CODE' | null, after?: string | null }): Promise<{ items: SupplierProductCandidate[], nextCursor: string | null }> {
+    const search = input.search.trim()
+    const minLength = input.mode === 'CODE' ? 1 : 2
+    if (search.length < minLength || search.length > 100) purchaseFail('PURCHASE_PRODUCT_SEARCH_INVALID', `Ingresa entre ${minLength} y 100 caracteres para buscar`)
+    if (CONTROL_CHARS.test(search)) purchaseFail('PURCHASE_PRODUCT_SEARCH_INVALID', 'La búsqueda contiene caracteres no permitidos')
+    const cursor = input.after ? decodeCandidateCursor(input.after) : null
+    const prefix = foldName(search)
+    // «arbol» encuentra «Árbol» y «ÁRBOL». Costo medido en scripts/bench/supplier-candidates.js.
+    const productPrefix = NAME_FOLDS.reduce((expression, [from, to]) => fn('replace', expression, from, to), fn('lower', fn('substr', col('pName'), 1, [...prefix].length)))
+    // Códigos exactos usan los índices existentes. El prefijo literal de nombre
+    // no admite comodines y devuelve una página sin contar todo el catálogo.
+    const condition: WhereOptions = input.mode === 'CODE'
+      ? { [Op.or]: [{ pCode: normalizeSku(search) }, { ProBarCode: search }] }
+      : sqlWhere(productPrefix, prefix)
+    const conditions: WhereOptions[] = [condition]
+    if (cursor) conditions.push({
+      pName: { [Op.gte]: cursor.name },
+      [Op.or]: [{ pName: { [Op.gt]: cursor.name } }, { pName: cursor.name, pId: { [Op.gt]: cursor.id } }]
+    })
+
+    return await this.unit.read(async (_tx, transaction) => {
+      await this.requireSupplier(input.thirdPartyId, transaction)
+      const products = await SequelizeProductModel.schema(this.schema).findAll({
+        attributes: ['pId', 'pName', 'pCode', 'ProBarCode'],
+        where: { idStore: this.storeId, pState: 1, [Op.and]: conditions },
+        order: [['pName', 'ASC'], ['pId', 'ASC']],
+        limit: CANDIDATE_PAGE_SIZE + 1,
+        raw: true,
+        transaction
+      })
+      const page = products.slice(0, CANDIDATE_PAGE_SIZE)
+      const related = page.length === 0 ? [] : await this.supplierProducts.findAll({
+        attributes: ['unitId'],
+        where: { idStore: this.storeId, thirdPartyId: input.thirdPartyId, unitType: 'PRODUCT', unitId: { [Op.in]: page.map(row => row.pId) } },
+        raw: true,
+        transaction
+      })
+      const linkedIds = new Set(related.map(row => row.unitId))
+      const items = page.map(row => ({ id: row.pId, name: row.pName, sku: row.pCode ?? null, barcode: row.ProBarCode ?? null, linked: linkedIds.has(row.pId) }))
+      const last = items.at(-1)
+      const nextCursor = last && products.length > page.length ? Buffer.from(JSON.stringify([last.name, last.id])).toString('base64url') : null
+      return { items, nextCursor }
+    })
+  }
+
+  private async supplierProductViews (where: WhereOptions, transaction: Transaction, limit = SUPPLIER_PRODUCT_MAX_ROWS, offset = 0): Promise<SupplierProductView[]> {
+    // El id desempata para que las páginas no repitan ni omitan filas.
+    const rows = await this.supplierProducts.findAll({ attributes: SUPPLIER_PRODUCT_ATTRIBUTES, where, order: [['preferred', 'DESC'], ['updatedAt', 'DESC'], ['id', 'ASC']], limit, offset, raw: true, transaction }) as unknown as Row[]
     const names = await this.unitNames(rows.map(row => ({ unitType: row.unitType as InventoryUnitType, unitId: String(row.unitId) })), transaction, false)
     const partyIds = [...new Set(rows.map(row => String(row.thirdPartyId)))]
     const parties = partyIds.length ? await this.parties.findAll({ attributes: ['id', 'name'], where: { id: { [Op.in]: partyIds } }, raw: true, transaction }) as unknown as Row[] : []

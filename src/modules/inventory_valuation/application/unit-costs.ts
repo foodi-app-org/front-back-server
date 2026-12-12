@@ -1,41 +1,26 @@
-import { fn, col, literal, Op } from 'sequelize'
-
-import { sequelizeStockHistoryProbe, tableHasColumns } from '@modules/stock/infrastructure/stock-history-source'
-import connect from '@shared/infrastructure/db/sequelize/sequelize.connect'
-import { getTenantName } from '@shared/utils/tenant.utils'
-
-import { SequelizeSaleCostLineModel } from '../infrastructure/db/sequelize/models/sequelize-cost-layer.model'
+import { createSaleCostStore } from '../infrastructure/persistence/create-sale-cost-store'
+import type { SaleCostStore } from './sale-cost-store'
 
 export interface UnitCostTotals { costMinor: bigint, unknownQty: number }
 
 /**
- * Costo neto (ventas − reintegros) por unidad del catálogo en [from, to), desde el costo congelado (F11).
- * Clave `PRODUCT:<id>` | `EXTRA:<id>`. Sin tablas de valoración devuelve vacío.
+ * Costo neto (ventas − reintegros) por unidad del catálogo reconocido en [from, to), desde el costo congelado (F11).
+ * Una venta cuenta en el instante de la venta y un reintegro en el de su confirmación (`recognizedAtMs`), aunque
+ * viva en la partición de la venta original. Clave `PRODUCT:<id>` | `EXTRA:<id>`; los insumos de receta se
+ * atribuyen al plato vendido. Sin tablas de valoración devuelve vacío.
  */
-export async function loadUnitCosts (storeId: string, from: Date, to: Date): Promise<Map<string, UnitCostTotals>> {
-  const schema = getTenantName(storeId)
-  if (!await tableHasColumns(sequelizeStockHistoryProbe(connect(), schema), 'sale_cost_lines', ['saleRef'])) return new Map()
-  const rows = await SequelizeSaleCostLineModel.schema(schema).findAll({
-    attributes: [
-      'unitType', 'unitId', 'sourceUnitId', 'kind',
-      [fn('SUM', col('costMinor')), 'cost'],
-      [fn('SUM', literal('CASE WHEN "costMinor" IS NULL THEN "qty" ELSE 0 END')), 'unknownQty']
-    ],
-    where: { idStore: storeId, createdAt: { [Op.gte]: from, [Op.lt]: to } },
-    group: ['unitType', 'unitId', 'sourceUnitId', 'kind'],
-    raw: true
-  }) as unknown as Array<{ unitType: string, unitId: string, sourceUnitId: string | null, kind: string, cost: string | number | null, unknownQty: string | number | null }>
+export async function loadUnitCosts (storeId: string, from: Date, to: Date, store: SaleCostStore = createSaleCostStore(storeId, null)): Promise<Map<string, UnitCostTotals>> {
+  if (!await store.ready()) return new Map()
   const totals = new Map<string, UnitCostTotals>()
-  for (const row of rows) {
-    // Insumos de receta: el costo pertenece al plato vendido (F13).
-    const key = row.sourceUnitId ? `PRODUCT:${row.sourceUnitId}` : `${row.unitType}:${row.unitId}`
+  for (const row of await store.unitTotals({ fromMs: from.getTime(), toMs: to.getTime() })) {
+    const key = `${row.unitType}:${row.unitId}`
     const current = totals.get(key) ?? { costMinor: 0n, unknownQty: 0 }
     const sign = row.kind === 'RETURN' ? -1n : 1n
-    const cost = BigInt(Math.round(Number(row.cost ?? 0)))
     // Una devolución sin costo de una venta sin costo no deja pendiente: solo cuentan las ventas sin costo netas.
-    const unknown = Number(row.unknownQty ?? 0) * (row.kind === 'RETURN' ? -1 : 1)
-    totals.set(key, { costMinor: current.costMinor + sign * cost, unknownQty: current.unknownQty + unknown })
+    const unknown = row.kind === 'RETURN' ? -row.unknownQty : row.unknownQty
+    totals.set(key, { costMinor: current.costMinor + sign * row.costMinor, unknownQty: current.unknownQty + unknown })
   }
   for (const total of totals.values()) total.unknownQty = Math.max(0, total.unknownQty)
+
   return totals
 }

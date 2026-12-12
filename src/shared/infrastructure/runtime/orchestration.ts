@@ -82,6 +82,29 @@ export const announceReady = (payload: ReadyPayload, env: NodeJS.ProcessEnv = pr
   process.stdout.write(formatReadyLine(payload))
 }
 
+/** Must match front-admin-storev2/electron/src/services/startBackend.ts */
+export const DB_LOCKED_PREFIX = 'POS_DB_LOCKED '
+
+export interface DbLockedPayload {
+  pid: number | null
+  startedAt: string | null
+}
+
+export const formatDbLockedLine = (payload: DbLockedPayload): string =>
+  `${DB_LOCKED_PREFIX}${JSON.stringify(payload)}\n`
+
+/** Tells the launcher which live server holds the SQLite file, so it can offer to stop it. */
+export const announceDbLocked = (payload: DbLockedPayload, env: NodeJS.ProcessEnv = process.env): Promise<void> => {
+  if (!isOrchestrated(env)) return Promise.resolve()
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, 1000)
+    process.stderr.write(formatDbLockedLine(payload), () => {
+      clearTimeout(timer)
+      resolve()
+    })
+  })
+}
+
 export interface RuntimeHealth {
   service: 'backend'
   status: 'ok'

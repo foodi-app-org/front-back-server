@@ -197,13 +197,20 @@ describe('Reglas de devolución y cancelación — integración SQLite', () => {
     expect(await purchasesResolvers.Mutation.openInventoryValuation(null, {
       idempotencyKey: `open-${id}`, lines: [{ unitType: 'PRODUCT', unitId: id, unitCost: '1' }]
     }, context)).toMatchObject({ success: true })
-    const { SequelizeCostLayerModel, SequelizeSaleCostLineModel } = require('@modules/inventory_valuation/infrastructure/db/sequelize/models/sequelize-cost-layer.model')
+    const { SequelizeCostLayerModel } = require('@modules/inventory_valuation/infrastructure/db/sequelize/models/sequelize-cost-layer.model')
     const layers = SequelizeCostLayerModel.schema(sandbox.db.tenant)
-    const costs = SequelizeSaleCostLineModel.schema(sandbox.db.tenant)
+    // El costo congelado vive en las particiones de ventas (sale_cost_line): se lee por la misma ruta de producción.
+    const costs = {
+      findAll: async ({ where }: { where: { saleRef: string, kind: string } }): Promise<any[]> => {
+        const sql = require('@shared/infrastructure/persistence/partitioning').sequelizeSqlPort(STORE)
+        const parts = await require('@modules/partitioning/main/partition-catalog').partitionRouter.forRange(sql, 'sale_cost_line', null, null)
+        return await sql.query(parts.map((table: unknown) => `SELECT "saleId", "costMinor" FROM ${String(table)} WHERE "saleRef" = :ref AND "kind" = :kind`).join(' UNION ALL '), { ref: where.saleRef, kind: where.kind })
+      }
+    }
     await layers.update({ valueMinor: '10000' }, { where: { unitType: 'PRODUCT', unitId: id } })
     const ref = `F11-${lastAction}`
     await sell(ref, 2, id)
-    const sold = await costs.findAll({ where: { saleRef: ref, kind: 'SALE' }, raw: true })
+    const sold = await costs.findAll({ where: { saleRef: ref, kind: 'SALE' } })
     expect(sold).toHaveLength(1)
     expect(BigInt(sold[0].costMinor)).toBe(6667n)
     const line = await lineOf(ref)
@@ -220,7 +227,7 @@ describe('Reglas de devolución y cancelación — integración SQLite', () => {
     } else {
       expect((await lazy().refunds.request({ ...first, idempotencyKey: `${ref}-last` })).status).toBe('COMPLETED')
     }
-    const returned = await costs.findAll({ where: { saleRef: ref, kind: 'RETURN' }, raw: true })
+    const returned = await costs.findAll({ where: { saleRef: ref, kind: 'RETURN' } })
     expect(returned.map((row: any) => Number(row.costMinor)).sort((a: number, b: number) => a - b)).toEqual([3333, 3334])
     const layer = await layers.findOne({ where: { unitType: 'PRODUCT', unitId: id }, raw: true })
     expect(Number(layer.qtyOnHand)).toBe(3)

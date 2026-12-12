@@ -1,6 +1,9 @@
+import { UniqueConstraintError } from 'sequelize'
+
 import { MigrationFolder } from '../../../../shared/infrastructure/db/sequelize/migrations/umzug.config'
 import { models } from '../../../../shared/infrastructure/db/sequelize/orm/models'
 import { Device } from '../../domain/entities/devices.entity'
+import { DeviceAlreadyExistsError } from '../../domain/errors/device-already-exists.error'
 import { DeviceRepository, DeviceSeenPatch } from '../../domain/repositories/devices.repository'
 
 /** Columns read for a device: the GraphQL `DeviceUser` fields, never `SELECT *`. */
@@ -24,6 +27,7 @@ export class SequelizeDeviceStoreRepository implements DeviceRepository {
     try {
       return await models.Device.schema(this.tenant).create({ ...device, createdAt: new Date() })
     } catch (e) {
+      if (e instanceof UniqueConstraintError) throw new DeviceAlreadyExistsError()
       return rethrow(e)
     }
   }

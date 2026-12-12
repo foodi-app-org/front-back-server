@@ -98,6 +98,22 @@ describe('Recepciones de mercancía y valoración — integración SQLite', () =
     expect(after).toMatchObject({ qtyOnHand: 6, value: '260.00', averageCost: '43.33', costSource: 'PROVISIONAL', opened: true })
   })
 
+  it('conserva las unidades iniciales al vincular un producto y registra solo el RESTOCK de apertura', async () => {
+    const { SequelizeProductRepository } = require('@modules/products/infrastructure/repositories/sequelize.controller.repository')
+    const repository = new SequelizeProductRepository(sandbox.db.tenant)
+    const created = await repository.create({ pName: 'Producto con apertura', pCode: 'APER-INIT', idStore: STORE, ProPrice: 1000, manageStock: true, stock: 5 })
+    const unitId = String(created.get('pId'))
+
+    expect(await purchases().Mutation.upsertSupplierProduct(null, { input: { thirdPartyId: supplierId, unitType: 'PRODUCT', unitId, conversionFactor: 12 } }, context()))
+      .toMatchObject({ success: true })
+    expect(await stockOf(unitId)).toBe(5)
+    expect(await sandbox.db.models.StockHistory.schema(sandbox.db.tenant).findAll({
+      attributes: ['delta', 'type'], where: { pId: unitId }, raw: true
+    })).toEqual([{ delta: 5, type: 'RESTOCK' }])
+    const valuations = await purchases().Query.inventoryValuations(null, { units: [{ unitType: 'PRODUCT', unitId }] }, context())
+    expect(valuations.items[0]).toMatchObject({ qtyOnHand: 5, value: null, opened: false })
+  })
+
   it('reverso: devuelve stock, capa, OC y asiento espejo; bloqueado si hubo movimiento valorado posterior', async () => {
     const { items } = await purchases().Query.goodsReceipts(null, { thirdPartyId: supplierId }, context())
     const oilReceipt = items.find((receipt: { lines: Array<{ unitId: string }> }) => receipt.lines[0].unitId === oil)

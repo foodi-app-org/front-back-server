@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import { ALL_PARTITION } from '@shared/domain/partitioning/partition-key'
 
 import type { PartitionCatalog } from './partition-catalog'
-import { type PartitionRecord, PartitionRegistry } from './partition-registry'
+import { type PartitionRecord, PartitionRegistry, physicalPartitionName } from './partition-registry'
 import type { PartitionRouter } from './partition-router'
 import type { SqlPort } from './sql-port'
 
@@ -53,8 +53,42 @@ export class PartitionLifecycle {
       }
       upgraded.push({ logicalTable: table.name, partitionKey: record.partitionKey, from: record.templateVersion, to: group.templateVersion })
     }
+    upgraded.push(...await this.createMissingTables(sql))
 
     return upgraded
+  }
+
+  /**
+   * A table added to a group after a partition was created (v4: sale_cost_line) does not exist in
+   * that partition: create it with the current template and register it with the range of its
+   * siblings. Archived partitions are left alone. Idempotent (`IF NOT EXISTS` + registry check).
+   */
+  private async createMissingTables (sql: SqlPort): Promise<Array<{ logicalTable: string, partitionKey: string, from: number, to: number }>> {
+    const created: Array<{ logicalTable: string, partitionKey: string, from: number, to: number }> = []
+    const byPartition = new Map<string, PartitionRecord[]>()
+    for (const record of await this.registry.all(sql)) {
+      if (!this.catalog.has(record.partitionGroup)) continue
+      const key = `${record.partitionGroup}|${record.partitionKey}`
+      byPartition.set(key, [...byPartition.get(key) ?? [], record])
+    }
+    for (const records of byPartition.values()) {
+      const [head] = records
+      const group = this.catalog.group(head.partitionGroup)
+      if (records.some(record => record.state === 'ARCHIVED')) continue
+      const have = new Set(records.map(record => record.logicalTable))
+      for (const table of group.tables) {
+        if (have.has(table.name)) continue
+        const names = this.router.names(sql, group, table.name, head.partitionKey)
+        for (const statement of table.create(names)) await sql.exec(statement)
+        await this.registry.record(sql, {
+          logicalTable: table.name, partitionKey: head.partitionKey, partitionGroup: group.name, physicalName: physicalPartitionName(table.name, head.partitionKey),
+          templateVersion: group.templateVersion, rangeStartUtc: head.rangeStartUtc, rangeEndUtc: head.rangeEndUtc, createdAt: new Date().toISOString()
+        })
+        created.push({ logicalTable: table.name, partitionKey: head.partitionKey, from: 0, to: group.templateVersion })
+      }
+    }
+
+    return created
   }
 
   async sealClosedPeriods (sql: SqlPort, now: Date, graceDays = 15): Promise<string[]> {

@@ -64,7 +64,17 @@ export const PURCHASE_CONCEPTS = [
   'FINANCIAL_INCOME',
   'INVENTORY_LOSSES',
   'INVENTORY_SURPLUS',
-  'INVENTORY_OPENING'
+  'INVENTORY_OPENING',
+  // Gastos por naturaleza (plan 07 fase 1): cada categoría del módulo de gastos apunta a su concepto y cada
+  // comercio puede remapearlo. OPERATING_EXPENSES queda como «otros gastos operativos».
+  'EXPENSE_PAYROLL',
+  'EXPENSE_FEES',
+  'EXPENSE_RENT',
+  'EXPENSE_UTILITIES',
+  'EXPENSE_MAINTENANCE',
+  'EXPENSE_MARKETING',
+  'EXPENSE_SUPPLIES',
+  'EXPENSE_TRANSPORT'
 ] as const
 
 /** Every posting rule addresses one of these concepts, never an account code. */
@@ -128,6 +138,15 @@ export const DEFAULT_ACCOUNTS: readonly DefaultAccount[] = [
   { key: 'CASH_SURPLUS', code: '429553', name: 'Sobrantes de caja', type: 'INCOME' },
   { key: 'COGS', code: '6135', name: 'Costo de la mercancía vendida', type: 'COST' },
   { key: 'OPERATING_EXPENSES', code: '5195', name: 'Gastos operativos', type: 'EXPENSE' },
+  // Gastos por naturaleza [VALIDAR CONTADOR]: códigos de referencia al PUC, remapeables por comercio.
+  { key: 'EXPENSE_PAYROLL', code: '5105', name: 'Gastos de personal', type: 'EXPENSE' },
+  { key: 'EXPENSE_FEES', code: '5110', name: 'Honorarios', type: 'EXPENSE' },
+  { key: 'EXPENSE_RENT', code: '5120', name: 'Arrendamientos', type: 'EXPENSE' },
+  { key: 'EXPENSE_UTILITIES', code: '5135', name: 'Servicios (energía, agua, gas, internet)', type: 'EXPENSE' },
+  { key: 'EXPENSE_MAINTENANCE', code: '5145', name: 'Mantenimiento y reparaciones', type: 'EXPENSE' },
+  { key: 'EXPENSE_MARKETING', code: '523560', name: 'Publicidad y propaganda', type: 'EXPENSE' },
+  { key: 'EXPENSE_SUPPLIES', code: '519525', name: 'Elementos de aseo y cafetería', type: 'EXPENSE' },
+  { key: 'EXPENSE_TRANSPORT', code: '5155', name: 'Gastos de viaje y transporte', type: 'EXPENSE' },
   { key: 'INVENTORY_LOSSES', code: '519530', name: 'Pérdidas de inventario (mermas y vencidos)', type: 'EXPENSE' },
   { key: 'CARD_FEES', code: '5305', name: 'Comisiones financieras', type: 'EXPENSE' },
   { key: 'CASH_OVER_SHORT', code: '5315', name: 'Faltantes de caja', type: 'EXPENSE' },
@@ -171,7 +190,15 @@ export const DEFAULT_MAPPINGS: Readonly<Record<Concept, string>> = {
   FINANCIAL_INCOME: 'FINANCIAL_INCOME',
   INVENTORY_LOSSES: 'INVENTORY_LOSSES',
   INVENTORY_SURPLUS: 'INVENTORY_SURPLUS',
-  INVENTORY_OPENING: 'INVENTORY_OPENING'
+  INVENTORY_OPENING: 'INVENTORY_OPENING',
+  EXPENSE_PAYROLL: 'EXPENSE_PAYROLL',
+  EXPENSE_FEES: 'EXPENSE_FEES',
+  EXPENSE_RENT: 'EXPENSE_RENT',
+  EXPENSE_UTILITIES: 'EXPENSE_UTILITIES',
+  EXPENSE_MAINTENANCE: 'EXPENSE_MAINTENANCE',
+  EXPENSE_MARKETING: 'EXPENSE_MARKETING',
+  EXPENSE_SUPPLIES: 'EXPENSE_SUPPLIES',
+  EXPENSE_TRANSPORT: 'EXPENSE_TRANSPORT'
 }
 
 /** Assets, costs and expenses grow on the debit side; the rest on the credit side. */

@@ -17,6 +17,7 @@ import { applyAuthorization } from './shared/infrastructure/authorization/author
 import { getLocalIpv4 } from './shared/utils/network.utils'
 import {
   announceReady,
+  announceDbLocked,
   bindHost,
   runtimeHealth,
   watchParent,
@@ -63,6 +64,7 @@ import { sqliteFiles } from '@shared/infrastructure/db/sequelize/sequelize.conne
 import { bootstrapCancellationRecovery } from '@modules/sales_cancellations/main/cancellation-recovery.bootstrap'
 import { startRewardsReconciliation } from '@modules/rewards/infrastructure/reconcile-worker'
 import { startRewardsSync } from '@modules/rewards/infrastructure/sync/sync-worker'
+import { productImportProgressSubscriber, startProductImportProcessor } from '@modules/product_imports/infrastructure/processing/product-import-runner'
 import { startRewardsAchievements } from '@modules/rewards/infrastructure/achievements-worker'
 import { startRewardsCampaigns } from '@modules/rewards/infrastructure/campaigns-worker'
 import { startSaleMaintenance, type SaleMaintenance } from '@modules/sales/infrastructure/sale-maintenance-worker'
@@ -87,6 +89,7 @@ const listeners: Array<{ close: () => unknown }> = []
 const SQLITE_BLOCKING_BACKUP_MAX_BYTES = 256 * 1024 * 1024
 let stopRewardsReconciliation: (() => void) | undefined
 let stopRewardsSync: (() => void) | undefined
+let stopProductImports: (() => void) | undefined
 let stopRewardsAchievements: (() => void) | undefined
 let stopRewardsCampaigns: (() => void) | undefined
 let saleMaintenance: SaleMaintenance | undefined
@@ -105,6 +108,7 @@ const shutdown = createShutdown({
     stopWhatsappEventRelay()
     stopRewardsReconciliation?.()
     stopRewardsSync?.()
+    stopProductImports?.()
     stopRewardsAchievements?.()
     stopRewardsCampaigns?.()
     stopSqliteBackups?.()
@@ -167,6 +171,8 @@ const server = new ApolloServer({
     if (!lock.acquired) {
       console.error(`⛔ Otro servidor (pid ${lock.owner?.pid ?? '?'}, desde ${lock.owner?.startedAt ?? '?'}) ya usa ${lockedDatabase}. ` +
         'Detenlo antes de iniciar este: dos servidores sobre la misma base impiden reiniciar el WAL.')
+      // Pipes are asynchronous on macOS/Windows: exit once the launcher got the line.
+      await announceDbLocked({ pid: lock.owner?.pid ?? null, startedAt: lock.owner?.startedAt ?? null })
       process.exit(1)
     }
     if (lock.replaced) LogInfo(`SQLite: bloqueo de un servidor terminado (pid ${lock.replaced.pid}) reemplazado`)
@@ -181,6 +187,7 @@ const server = new ApolloServer({
   eventBus.subscribe(cashManagementChangedSubscriber(pubsub))
   eventBus.subscribe(tableActivitySubscriber(pubsub))
   eventBus.subscribe(inventoryAvailabilitySubscriber(pubsub))
+  eventBus.subscribe(productImportProgressSubscriber(pubsub))
   // Ensure the `public.*` tables and their seed data exist before serving
   // requests. Idempotent: only pending migrations are applied. A failure here
   // is logged but does not prevent the server from starting.
@@ -544,6 +551,8 @@ const server = new ApolloServer({
   }
   stopRewardsReconciliation = startRewardsReconciliation()
   stopRewardsSync = startRewardsSync()
+  // Product imports: resumes confirmed jobs left QUEUED or PROCESSING and processes new ones, one per store.
+  stopProductImports = startProductImportProcessor()
   stopRewardsAchievements = startRewardsAchievements()
   stopRewardsCampaigns = startRewardsCampaigns()
   // Sale aggregates (rollup refresh, counter reconciliation): background only, never on a sale or a read.

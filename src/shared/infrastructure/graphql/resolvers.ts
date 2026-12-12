@@ -16,7 +16,9 @@ import { productResolvers } from '../../../modules/products/interfaces/graphql/r
 import { productAvailableResolvers } from '../../../modules/products/interfaces/graphql/resolvers/products-available.resolver'
 import { salesResolvers } from '../../../modules/sales/interfaces/graphql/resolvers/sales.resolver'
 import { orderNotesResolvers } from '../../../modules/order_notes/interfaces/graphql/resolvers/order-notes.resolver'
+import { expensesResolvers } from '../../../modules/expenses/interfaces/graphql/resolvers/expenses.resolver'
 import { purchasesResolvers } from '../../../modules/purchases/interfaces/graphql/resolvers/purchases.resolver'
+import { productImportsResolvers } from '../../../modules/product_imports/interfaces/graphql/resolvers/product-imports.resolver'
 import { recipesResolvers } from '../../../modules/recipes/interfaces/graphql/resolvers/recipes.resolver'
 import { thirdPartiesResolvers } from '../../../modules/third_parties/interfaces/graphql/resolvers/third-parties.resolver'
 import { orderWorkflowResolvers } from '../../../modules/order_workflow/interfaces/graphql/resolvers/order-workflow.resolver'
@@ -121,6 +123,8 @@ export default {
         ...orderNotesResolvers.Query,
         ...thirdPartiesResolvers.Query,
         ...purchasesResolvers.Query,
+        ...expensesResolvers.Query,
+        ...productImportsResolvers.Query,
         ...recipesResolvers.Query,
         ...tableSessionsResolvers.Query,
         ...pendingSalesResolvers.Query,
@@ -184,6 +188,8 @@ export default {
         ...orderNotesResolvers.Mutation,
         ...thirdPartiesResolvers.Mutation,
         ...purchasesResolvers.Mutation,
+        ...expensesResolvers.Mutation,
+        ...productImportsResolvers.Mutation,
         ...recipesResolvers.Mutation,
         ...tableSessionsResolvers.Mutation,
         ...pendingSalesResolvers.Mutation,
@@ -221,7 +227,8 @@ export default {
     Subscription: {
      numberIncremented: {
         subscribe: () => (pubsub as any).asyncIterator(['NUMBER_INCREMENTED'])
-    }
+    },
+     ...productImportsResolvers.Subscription
     },
     DateTime: dateTimeScalar,
     Money: moneyScalar,

@@ -89,7 +89,16 @@ export interface TrendPoint {
   averageTicket: number
   /** `closed`, `open` (contains now) or `future` (no confirmed figure yet). */
   status: 'closed' | 'open' | 'future'
+  /** Solo con métricas pedidas: valores en el orden pedido (null = no determinable). */
+  metrics?: MetricValue[]
 }
+
+/** Valor de una métrica en un intervalo; null = no determinable con los datos disponibles (≠ 0). */
+export interface MetricValue { id: string, value: number | null }
+
+export interface MetricTotal { id: string, value: number | null, previous: number | null, changeAbs: number | null, changePct: number | null }
+
+export interface MetricCoverage { unitsPct: number | null, amountPct: number | null, soldUnits: number, unknownCostUnits: number }
 
 /**
  * KPI summary returned for the four top cards.
@@ -173,6 +182,43 @@ export interface SalesTrend {
   partiallyRefundedOrders: number
   /** Sales of the period fully refunded at the cut-off. */
   fullyRefundedOrders: number
+  /** Solo con métricas pedidas: totales del periodo y del anterior, en el orden pedido. */
+  metrics?: MetricTotal[]
+  coverage?: MetricCoverage | null
+  /** Notas en español sobre métricas no calculables (costo incompleto, mermas, compras). */
+  notes?: string[]
+}
+
+export type ProfitabilityDimension = 'PRODUCT' | 'CATEGORY'
+export type ProfitabilityOrder = 'PROFIT_DESC' | 'PROFIT_ASC' | 'MARGIN_ASC' | 'MARGIN_DESC'
+
+export interface ProfitabilityRow {
+  dimension: ProfitabilityDimension
+  id: string | null
+  name: string | null
+  units: number
+  revenueExTax: number | null
+  cost: number | null
+  profit: number | null
+  marginPct: number | null
+  markupPct: number | null
+  profitSharePct: number | null
+  unknownCostUnits: number
+  belowCost: boolean
+}
+
+export interface ProfitabilityPage {
+  rows: ProfitabilityRow[]
+  total: number
+  coverage: MetricCoverage | null
+  notes: string[]
+}
+
+export interface ProfitabilityQuery {
+  dimension: ProfitabilityDimension
+  order: ProfitabilityOrder
+  limit: number
+  offset: number
 }
 
 /**
@@ -271,7 +317,8 @@ export interface ProductSalesByMonth {
 export interface IDashboardCommercialRepository {
   getProductSalesByMonth(productId: string, year: number, timezone: string): Promise<ProductSalesByMonth>
   getSummary(filter: DashboardFilter): Promise<DashboardSummary>
-  getSalesTrend(filter: DashboardFilter): Promise<SalesTrend>
+  getSalesTrend(filter: DashboardFilter, metrics?: readonly string[]): Promise<SalesTrend>
+  getProfitability(filter: DashboardFilter, query: ProfitabilityQuery): Promise<ProfitabilityPage>
   getSalesByCategory(filter: DashboardFilter): Promise<SalesByCategory>
   getTopProducts(filter: DashboardFilter): Promise<TopProductSale[]>
   getRecentOrders(filter: DashboardFilter): Promise<RecentOrdersPage>

@@ -55,6 +55,7 @@ import { SequelizePaymentApplicationModel, SequelizeSupplierPaymentModel } from 
 import { SequelizeSupplierInvoiceLineModel, SequelizeSupplierInvoiceModel } from '@modules/purchases/infrastructure/db/sequelize/models/sequelize-supplier-invoice.models'
 import { SequelizePurchaseCounterModel, SequelizePurchaseOrderLineModel, SequelizePurchaseOrderModel, SequelizeSupplierProductModel } from '@modules/purchases/infrastructure/db/sequelize/models/sequelize-purchase-order.models'
 import { SequelizeThirdPartyModel, SequelizeThirdPartyTaxProfileModel } from '@modules/third_parties/infrastructure/db/sequelize/models/sequelize-third-party.model'
+import { SequelizeProductImportJobModel, SequelizeProductImportRowModel } from '@modules/product_imports/infrastructure/db/sequelize/models/sequelize-product-import.models'
 
 export const models = {
   User: SequelizeUserModel,
@@ -141,7 +142,10 @@ export const models = {
   SupplierPaymentApplication: SequelizePaymentApplicationModel,
   SupplierCreditNote: SequelizeSupplierCreditNoteModel,
   SupplierCreditNoteLine: SequelizeSupplierCreditNoteLineModel,
-  PurchaseReturn: SequelizePurchaseReturnModel
+  PurchaseReturn: SequelizePurchaseReturnModel,
+  // Importación masiva de productos
+  ProductImportJob: SequelizeProductImportJobModel,
+  ProductImportRow: SequelizeProductImportRowModel
 }
 
 export const models_names = {

@@ -68,6 +68,8 @@ export function signedDivHalfUp (numerator: bigint, denominator: bigint): bigint
  * salidas va al costo de ventas del periodo de la factura. El inventario nunca queda con valor negativo.
  */
 export function splitCostDelta (deltaMinor: bigint, qty: number, qtyOnHand: number, layerValueMinor: bigint): { inStockMinor: bigint, soldMinor: bigint } {
+  if (!Number.isSafeInteger(qty) || qty <= 0) purchaseFail('PURCHASE_LINE_QTY_INVALID', 'La cantidad facturada debe ser un entero positivo')
+  if (!Number.isSafeInteger(qtyOnHand) || qtyOnHand < 0 || layerValueMinor < 0n) purchaseFail('VALUATION_STATE_INVALID', 'La existencia o el valor del inventario no son válidos')
   const inStockQty = Math.max(0, Math.min(qty, qtyOnHand))
   let inStockMinor = inStockQty === 0 ? 0n : signedDivHalfUp(deltaMinor * BigInt(inStockQty), BigInt(qty))
   if (layerValueMinor + inStockMinor < 0n) inStockMinor = -layerValueMinor

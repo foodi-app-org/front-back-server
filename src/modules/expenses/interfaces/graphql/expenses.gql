@@ -1,0 +1,152 @@
+"Categoría de gasto: cada una apunta a un concepto contable que el comercio puede remapear."
+type ExpenseCategory {
+  key: String!
+  label: String!
+  description: String!
+}
+
+type ExpenseLine {
+  categoryKey: String!
+  categoryLabel: String!
+  description: String!
+  amount: String!
+  tax: String!
+  deductible: String!
+  nonRecoverable: String!
+}
+
+type ExpensePayment {
+  id: ID!
+  number: Int!
+  "CASH | BANK"
+  method: String!
+  amount: String!
+  accountingDate: String!
+  reference: String
+}
+
+"Documento de gasto (no es una compra de mercancía: no toca inventario ni costo de ventas)."
+type Expense {
+  id: ID!
+  number: Int!
+  thirdPartyId: ID
+  supplierName: String
+  docKind: String!
+  docLabel: String
+  issueDate: String!
+  dueDate: String!
+  accountingDate: String!
+  "CASH | BANK | CREDIT"
+  paymentMode: String!
+  "POSTED | VOIDED"
+  status: String!
+  subtotal: String!
+  tax: String!
+  deductible: String!
+  nonRecoverable: String!
+  total: String!
+  paid: String!
+  "Saldo por pagar (solo gastos a crédito vigentes)."
+  balance: String!
+  reference: String
+  notes: String
+  voidReason: String
+  lines: [ExpenseLine!]!
+  payments: [ExpensePayment!]!
+}
+
+type ExpensePage {
+  items: [Expense!]!
+  total: Int!
+}
+
+type ExpenseCategoryTotal {
+  categoryKey: String!
+  categoryLabel: String!
+  count: Int!
+  amount: String!
+}
+
+type ExpenseSummary {
+  from: String!
+  to: String!
+  count: Int!
+  total: String!
+  byCategory: [ExpenseCategoryTotal!]!
+}
+
+type ExpenseCategoriesPayload {
+  success: Boolean!
+  message: String
+  code: String
+  categories: [ExpenseCategory!]!
+}
+
+type ExpensePayload {
+  success: Boolean!
+  message: String
+  code: String
+  expense: Expense
+}
+
+type ExpensePagePayload {
+  success: Boolean!
+  message: String
+  code: String
+  page: ExpensePage
+}
+
+type ExpenseSummaryPayload {
+  success: Boolean!
+  message: String
+  code: String
+  summary: ExpenseSummary
+}
+
+input ExpenseLineInput {
+  categoryKey: String!
+  description: String!
+  amount: String!
+  taxAmount: String
+  "DEDUCTIBLE | NON_RECOVERABLE (por defecto). DEDUCTIBLE exige factura, documento soporte o equivalente."
+  taxTreatment: String
+}
+
+input ExpenseInput {
+  thirdPartyId: ID
+  "ELECTRONIC_INVOICE | SUPPORT_DOCUMENT | EQUIVALENT_DOCUMENT | POS_TICKET | NO_DOCUMENT"
+  docKind: String!
+  docPrefix: String
+  docNumber: String
+  issueDate: String!
+  dueDate: String
+  accountingDate: String
+  "CASH | BANK | CREDIT"
+  paymentMode: String!
+  "CASH: caja abierta de donde sale el efectivo."
+  sessionId: ID
+  reference: String
+  notes: String
+  lines: [ExpenseLineInput!]!
+}
+
+input ExpensePaymentInput {
+  amount: String!
+  "CASH | BANK"
+  method: String!
+  sessionId: ID
+  reference: String
+}
+
+extend type Query {
+  expenseCategories: ExpenseCategoriesPayload!
+  expenses(from: String, to: String, categoryKey: String, thirdPartyId: ID, status: String, limit: Int, offset: Int): ExpensePagePayload!
+  expense(id: ID!): ExpensePayload!
+  expenseSummary(from: String!, to: String!): ExpenseSummaryPayload!
+}
+
+extend type Mutation {
+  registerExpense(idempotencyKey: String!, input: ExpenseInput!): ExpensePayload!
+  payExpense(idempotencyKey: String!, expenseId: ID!, input: ExpensePaymentInput!): ExpensePayload!
+  voidExpense(id: ID!, reason: String!): ExpensePayload!
+}

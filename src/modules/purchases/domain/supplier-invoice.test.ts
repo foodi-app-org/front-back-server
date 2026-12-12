@@ -29,6 +29,17 @@ describe('factura de proveedor — reglas', () => {
     expect(signedDivHalfUp(-5n, 2n)).toBe(-3n)
   })
 
+  it('splitCostDelta conserva el delta exacto y rechaza estados o cantidades inválidas', () => {
+    for (const [delta, qty, onHand, value] of [[7n, 3, 1, 5n], [-7n, 3, 1, 5n], [-9n, 3, 3, 2n]] as const) {
+      const split = splitCostDelta(delta, qty, onHand, value)
+      expect(split.inStockMinor + split.soldMinor).toBe(delta)
+      expect(value + split.inStockMinor).toBeGreaterThanOrEqual(0n)
+    }
+    expect(() => splitCostDelta(1n, 0, 0, 0n)).toThrow(expect.objectContaining({ code: 'PURCHASE_LINE_QTY_INVALID' }))
+    expect(() => splitCostDelta(1n, 2, -1, 0n)).toThrow(expect.objectContaining({ code: 'VALUATION_STATE_INVALID' }))
+    expect(() => splitCostDelta(1n, 2, 1, -1n)).toThrow(expect.objectContaining({ code: 'VALUATION_STATE_INVALID' }))
+  })
+
   it('vencimiento por plazo', () => {
     expect(dueDateOf('2026-12-20', 30)).toBe('2027-01-19')
     expect(dueDateOf('2026-12-20', 0)).toBe('2026-12-20')

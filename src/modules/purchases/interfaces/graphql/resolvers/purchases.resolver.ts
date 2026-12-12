@@ -9,7 +9,7 @@ import { type GoodsReceiptView, type ReceiptInput, SequelizeGoodsReceiptReposito
 import { type CreditNoteInput, type CreditNoteView, SequelizeSupplierCreditNoteRepository } from '../../../infrastructure/repositories/sequelize-supplier-credit-note.repository'
 import { type ApplicationInput, type PayableRow, SequelizeSupplierPaymentRepository, type SupplierPaymentInput, type SupplierPaymentView } from '../../../infrastructure/repositories/sequelize-supplier-payment.repository'
 import { SequelizeSupplierInvoiceRepository, type SupplierInvoiceInput, type SupplierInvoiceView } from '../../../infrastructure/repositories/sequelize-supplier-invoice.repository'
-import { type PurchaseOrderView, SequelizePurchaseOrderRepository, type SupplierProductView } from '../../../infrastructure/repositories/sequelize-purchase-order.repository'
+import { type PurchaseOrderView, SequelizePurchaseOrderRepository, type SupplierProductCandidate, type SupplierProductView } from '../../../infrastructure/repositories/sequelize-purchase-order.repository'
 
 /** Errores de negocio → payload con código; el resto sube como error del servidor. */
 export async function purchaseGuard<T extends object> (empty: T, run: () => Promise<T>): Promise<T & { success: boolean, message: string | null, code: string | null }> {
@@ -46,9 +46,13 @@ export const purchasesResolvers = {
       const actor = sessionActor(context)
       return await purchaseGuard({ items: [] as PurchaseTrendPoint[], total: '0.00' }, async () => await new PurchaseReports(actor.storeId).trend(args.from, args.to, args.thirdPartyId))
     },
-    supplierProducts: async (_: unknown, args: { thirdPartyId?: string, unitType?: InventoryUnitType, unitId?: string }, context: GraphQLContext) => {
+    supplierProducts: async (_: unknown, args: { thirdPartyId?: string, unitType?: InventoryUnitType, unitId?: string, unitIds?: string[], search?: string, limit?: number, offset?: number }, context: GraphQLContext) => {
       const { storeId } = sessionActor(context)
-      return await purchaseGuard({ items: [] as SupplierProductView[] }, async () => ({ items: await repo(storeId).listSupplierProducts(args) }))
+      return await purchaseGuard({ items: [] as SupplierProductView[], total: 0 }, async () => await repo(storeId).listSupplierProducts(args))
+    },
+    supplierProductCandidates: async (_: unknown, args: Parameters<SequelizePurchaseOrderRepository['searchSupplierProductCandidates']>[0], context: GraphQLContext) => {
+      const { storeId } = sessionActor(context)
+      return await purchaseGuard({ items: [] as SupplierProductCandidate[], nextCursor: null as string | null }, async () => await repo(storeId).searchSupplierProductCandidates(args))
     },
     goodsReceipts: async (_: unknown, args: { status?: string, thirdPartyId?: string, purchaseOrderId?: string, limit?: number, offset?: number }, context: GraphQLContext) => {
       const { storeId } = sessionActor(context)

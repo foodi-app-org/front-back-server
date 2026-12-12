@@ -6,6 +6,8 @@ import { listStoreIds } from '@shared/infrastructure/db/sequelize/store-ids'
 import { sequelizeSqlPort } from '@shared/infrastructure/persistence/partitioning'
 import { LogInfo, LogWarning } from '@shared/utils/logger.utils'
 
+import { syncSaleCostRollup } from '@modules/inventory_valuation/infrastructure/persistence/sale-cost-rollup'
+
 import { compareSaleIndexAmounts } from '../../status_order/infrastructure/persistence/sale-index-amounts'
 import { syncSaleRollup } from './persistence/sale-rollup'
 import { reconcileSaleTotals, type SaleTotalsReconciliation } from './persistence/sale-totals'
@@ -85,6 +87,8 @@ export function startSaleMaintenance (options: SaleMaintenanceOptions = {}): Sal
         if (stopped) break
         try {
           await syncSaleRollup(db, store, settings.rollupBatch)
+          // Frozen-cost rollup (inventory_valuation): same dirty-slot mechanism and batch.
+          await syncSaleCostRollup(db, store, settings.rollupBatch)
         } catch (error) {
           LogWarning(`[sale-rollup] ${store}: ${message(error)}`)
         }

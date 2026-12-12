@@ -86,6 +86,28 @@ type SupplierProductList {
   message: String
   code: String
   items: [SupplierProduct!]!
+  total: Int!
+}
+
+enum SupplierProductSearchMode {
+  NAME
+  CODE
+}
+
+type SupplierProductCandidate {
+  id: ID!
+  name: String!
+  sku: String
+  barcode: String
+  linked: Boolean!
+}
+
+type SupplierProductCandidatePage {
+  success: Boolean!
+  message: String
+  code: String
+  items: [SupplierProductCandidate!]!
+  nextCursor: String
 }
 
 type PurchaseResult {
@@ -119,13 +141,17 @@ input SupplierProductInput {
   purchaseUnit: String
   conversionFactor: Int
   preferred: Boolean
+  "Rechaza una relación existente sin modificar sus datos."
+  createOnly: Boolean
 }
 
 type Query {
   purchaseOrders(status: String, thirdPartyId: ID, limit: Int, offset: Int): PurchaseOrderPage!
   purchaseOrder(id: ID!): PurchaseOrderPayload!
-  "Por proveedor, o por unidad (unitType + unitId) para ver a quién se le compra."
-  supplierProducts(thirdPartyId: ID, unitType: String, unitId: ID): SupplierProductList!
+  "Por proveedor, o por unidad (unitType + unitId) para ver a quién se le compra. Sin limit devuelve hasta 500 filas; total cuenta todas las coincidencias."
+  supplierProducts(thirdPartyId: ID, unitType: String, unitId: ID, unitIds: [ID!], search: String, limit: Int, offset: Int): SupplierProductList!
+  "Productos activos para asociar, paginados de 25 en 25."
+  supplierProductCandidates(thirdPartyId: ID!, search: String!, mode: SupplierProductSearchMode, after: String): SupplierProductCandidatePage!
 }
 
 type Mutation {

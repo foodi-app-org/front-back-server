@@ -1,4 +1,5 @@
 import { Device } from '../../domain/entities/devices.entity'
+import { DeviceAlreadyExistsError } from '../../domain/errors/device-already-exists.error'
 import { DeviceRepository } from '../../domain/repositories/devices.repository'
 
 /**
@@ -38,24 +39,38 @@ export class CreateDeviceUseCase {
     // One row per browser fingerprint and user: signing in again refreshes it instead of
     // duplicating it, and two users on the same browser keep their own row.
     const existing = await this.deviceRepository.findByDeviceAndUser(input.deviceId, input.userId ?? null)
-    if (existing) {
-      const patch = {
-        deviceName: input.deviceName,
-        type: input.type,
-        shortName: input.shortName,
-        platform: input.platform,
-        version: input.version,
-        family: input.family,
-        os: input.os,
-        model: input.model,
-        ip: input.ip,
-        isBot: input.isBot
-      }
-      await this.deviceRepository.markSeen(existing.dId, patch)
-      return Object.assign(existing, patch, { updatedAt: new Date() })
-    }
+    if (existing) return await this.refresh(existing, input)
 
-    return await this.deviceRepository.create(new Device({
+    try {
+      return await this.deviceRepository.create(this.toEntity(input))
+    } catch (e) {
+      if (!(e instanceof DeviceAlreadyExistsError)) throw e
+      // A concurrent sign-in inserted the row first (unique index): refresh that one.
+      const winner = await this.deviceRepository.findByDeviceAndUser(input.deviceId, input.userId ?? null)
+      if (!winner) throw e
+      return await this.refresh(winner, input)
+    }
+  }
+
+  private async refresh(existing: Device, input: CreateDeviceDTO): Promise<Device> {
+    const patch = {
+      deviceName: input.deviceName,
+      type: input.type,
+      shortName: input.shortName,
+      platform: input.platform,
+      version: input.version,
+      family: input.family,
+      os: input.os,
+      model: input.model,
+      ip: input.ip,
+      isBot: input.isBot
+    }
+    await this.deviceRepository.markSeen(existing.dId, patch)
+    return Object.assign(existing, patch, { updatedAt: new Date() })
+  }
+
+  private toEntity(input: CreateDeviceDTO): Device {
+    return new Device({
       userId: input.userId ?? null,
       deviceId: input.deviceId,
       deviceName: input.deviceName,
@@ -70,6 +85,6 @@ export class CreateDeviceUseCase {
       ip: input.ip,
       isBot: input.isBot,
       dState: input.dState
-    }))
+    })
   }
 }

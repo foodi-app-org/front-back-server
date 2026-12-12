@@ -112,7 +112,7 @@ export const QUERY_POLICIES: Record<string, OperationPolicy> = {
   // dashboard_commercial
   ...fill([
     'getProductSalesByMonth', 'getDashboardSummary', 'getDashboardSalesTrend', 'getDashboardSalesByCategory',
-    'getDashboardTopProducts', 'getDashboardRecentOrders'
+    'getDashboardTopProducts', 'getDashboardRecentOrders', 'getDashboardMetricCatalog', 'getDashboardProfitability'
   ], can(['dashboard', 'read'])),
 
   // delivery
@@ -143,10 +143,17 @@ export const QUERY_POLICIES: Record<string, OperationPolicy> = {
   ...fill(['purchaseOrders', 'purchaseOrder'], can(['purchases', 'read'])),
   purchaseTrend: can(['purchases', 'read'], ['reports', 'read']),
   supplierProducts: can(['purchases', 'read'], ['suppliers', 'read'], ['inventory', 'read']),
+  supplierProductCandidates: can(['purchases', 'update'], ['suppliers', 'update']),
   ...fill(['goodsReceipts', 'goodsReceipt'], can(['purchases', 'read'])),
   inventoryValuations: can(['purchases', 'read'], ['inventory', 'read'], ['finance', 'read']),
   productRecipe: can(['products', 'read'], ['inventory', 'read']),
+  // product_imports: el borrador y su historial se leen con el catálogo.
+  ...fill(['productImportTemplate', 'productImport', 'productImportRows', 'productImports', 'productImportFailedRows', 'productImportReportFile'], can(['products', 'read'])),
+  // Política de socket de la suscripción de progreso de una importación.
+  productImportProgress: can(['products', 'read']),
   ...fill(['supplierInvoices', 'supplierInvoice', 'pendingReceiptLines', 'supplierPayments', 'supplierPayables', 'supplierCreditNotes'], can(['purchases', 'read'], ['finance', 'read'])),
+  // expenses (plan de proveedores, fase 1)
+  ...fill(['expenseCategories', 'expenses', 'expense', 'expenseSummary'], can(['purchases', 'read'], ['finance', 'read'])),
   getOrderWorkflow: can(ORDERS_READ, ['settings', 'read']),
 
   // payment_method / payments
@@ -347,6 +354,9 @@ export const MUTATION_POLICIES: Record<string, OperationPolicy> = {
   ...fill(['cancelPurchaseOrder', 'closePurchaseOrder', 'reverseGoodsReceipt', 'voidSupplierInvoice'], can(['purchases', 'cancel'])),
   // La factura crea deuda (2205) e IVA descontable: requiere aprobar compras.
   ...fill(['registerSupplierInvoice', 'registerDirectPurchase', 'registerSupplierCreditNote'], can(['purchases', 'approve'])),
+  registerExpense: can(['purchases', 'approve'], ['finance', 'create']),
+  payExpense: can(['finance', 'create']),
+  voidExpense: can(['purchases', 'cancel'], ['finance', 'update']),
   // Devolver mercancía no facturada saca unidades al costo de compra.
   returnGoodsToSupplier: can(['purchases', 'cancel']),
   // Pagar a proveedores mueve dinero (caja o banco): acto de tesorería.
@@ -355,6 +365,10 @@ export const MUTATION_POLICIES: Record<string, OperationPolicy> = {
   // Recibir mercancía mueve inventario y contabiliza (Dr 1435 / Cr 220510).
   receiveGoods: can(['purchases', 'update']),
   saveProductRecipe: can(['products', 'update']),
+  // product_imports: el borrador no escribe en el catálogo; compras e inventario se validan al confirmar.
+  ...fill(['createProductImport', 'appendProductImportRows', 'validateProductImport', 'updateProductImportRows', 'bulkUpdateProductImportRows', 'setProductImportDocuments', 'discardProductImport', 'confirmProductImport', 'cancelProductImport', 'retryProductImport'], can(['products', 'create'], ['products', 'update'])),
+  // Margen objetivo del comercio: configuración STORE (mismo criterio que app_configurations).
+  setProductImportTargetMargin: can(['settings', 'update']),
   removeProductRecipe: can(['products', 'update']),
   // Apertura valorada: asiento contra patrimonio (360510); acto contable, no de compras.
   openInventoryValuation: can(['finance', 'approve']),

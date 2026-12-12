@@ -1,5 +1,7 @@
 import type { PartitionGroup, PartitionTableNames } from '@shared/infrastructure/persistence/partitioning'
 
+import { saleCostLineTable } from '@modules/inventory_valuation/infrastructure/persistence/sale-cost-line.partition'
+
 import { SALE_INDEX_AMOUNT_COLUMNS, saleIndexAmountSql } from './sale-index-amounts'
 
 /**
@@ -38,7 +40,7 @@ function amountsTrigger ({ self, index, key, dialect, global }: PartitionTableNa
 
 export const saleHistoryGroup: PartitionGroup = {
   name: SALE_HISTORY_GROUP,
-  templateVersion: 3,
+  templateVersion: 4,
   tables: [
     {
       name: 'sale',
@@ -84,12 +86,14 @@ export const saleHistoryGroup: PartitionGroup = {
         2: ({ self, index }) => [`CREATE INDEX IF NOT EXISTS "${index('cart')}" ON ${self} ("shoppingCartRefCode")`],
         // v3: sale_index carries the sale's amounts (sale-index-amounts.ts) for the transactional
         // sale counters; a change of the header's amounts updates them in the same statement.
-        3: names => amountsTrigger(names)
+        3: names => amountsTrigger(names),
+        // v4: only adds the sale_cost_line table to the group; the header is unchanged.
+        4: () => []
       }
     },
     {
       name: 'sale_line',
-      upgrades: { 2: () => [], 3: () => [] },
+      upgrades: { 2: () => [], 3: () => [], 4: () => [] },
       create: ({ self, sibling, index, serialKey }) => [
         `CREATE TABLE IF NOT EXISTS ${self} (
           "lineNo" ${serialKey},
@@ -129,7 +133,7 @@ export const saleHistoryGroup: PartitionGroup = {
     },
     {
       name: 'sale_line_extra',
-      upgrades: { 2: () => [], 3: () => [] },
+      upgrades: { 2: () => [], 3: () => [], 4: () => [] },
       create: ({ self, sibling, index, serialKey }) => [
         `CREATE TABLE IF NOT EXISTS ${self} (
           "extraNo" ${serialKey},
@@ -146,7 +150,7 @@ export const saleHistoryGroup: PartitionGroup = {
     },
     {
       name: 'sale_line_optional',
-      upgrades: { 2: () => [], 3: () => [] },
+      upgrades: { 2: () => [], 3: () => [], 4: () => [] },
       create: ({ self, sibling, index, serialKey }) => [
         `CREATE TABLE IF NOT EXISTS ${self} (
           "optionalNo" ${serialKey},
@@ -163,7 +167,7 @@ export const saleHistoryGroup: PartitionGroup = {
     },
     {
       name: 'sale_line_sub_optional',
-      upgrades: { 2: () => [], 3: () => [] },
+      upgrades: { 2: () => [], 3: () => [], 4: () => [] },
       create: ({ self, sibling, index, serialKey }) => [
         `CREATE TABLE IF NOT EXISTS ${self} (
           "subOptionalNo" ${serialKey},
@@ -178,7 +182,7 @@ export const saleHistoryGroup: PartitionGroup = {
     },
     {
       name: 'sale_tax',
-      upgrades: { 2: () => [], 3: () => [] },
+      upgrades: { 2: () => [], 3: () => [], 4: () => [] },
       create: ({ self, sibling, index }) => [
         `CREATE TABLE IF NOT EXISTS ${self} (
           "saleNo" BIGINT NOT NULL REFERENCES ${sibling('sale')} ("saleNo") ON DELETE RESTRICT,
@@ -198,7 +202,7 @@ export const saleHistoryGroup: PartitionGroup = {
     },
     {
       name: 'sale_board_history',
-      upgrades: { 2: () => [], 3: () => [] },
+      upgrades: { 2: () => [], 3: () => [], 4: () => [] },
       create: ({ self, sibling, index, serialKey }) => [
         `CREATE TABLE IF NOT EXISTS ${self} (
           "moveNo" ${serialKey},
@@ -210,6 +214,8 @@ export const saleHistoryGroup: PartitionGroup = {
         )`,
         `CREATE INDEX IF NOT EXISTS "${index('sale')}" ON ${self} ("saleNo", "atMs")`
       ]
-    }
+    },
+    // v4: frozen cost of the units of a sale and of its returns (inventory_valuation), in the sale's partition.
+    saleCostLineTable
   ]
 }

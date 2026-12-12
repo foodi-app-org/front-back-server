@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto'
 import type { Transaction } from 'sequelize'
 
 import { postEntry } from '@modules/accounting/application/ledger'
@@ -11,19 +10,18 @@ import connect from '@shared/infrastructure/db/sequelize/sequelize.connect'
 import { getTenantName } from '@shared/utils/tenant.utils'
 
 import { averageCost, divHalfUp, ValuationError } from '../domain/valuation'
-import { SequelizeSaleCostLineModel } from '../infrastructure/db/sequelize/models/sequelize-cost-layer.model'
+import { createSaleCostStore } from '../infrastructure/persistence/create-sale-cost-store'
 import { InventoryValuation, type UnitRef } from './inventory-valuation'
+import type { SaleCostStore } from './sale-cost-store'
 
 type Row = Record<string, unknown>
-const big = (value: unknown): bigint => BigInt(String(value ?? '0'))
 
 /**
  * Las tablas existen solo tras la migración de valoración: sin ellas el costeo se omite y la venta no falla.
  * Se consulta el catálogo (nunca una consulta que falle: en Postgres abortaría la transacción de la venta).
  */
-async function valuationReady (schema: string, transaction: Transaction): Promise<boolean> {
-  const probe = sequelizeStockHistoryProbe(connect(), schema, transaction)
-  return await tableHasColumns(probe, 'inventory_cost_layers', ['qtyOnHand']) && await tableHasColumns(probe, 'sale_cost_lines', ['saleRef'])
+async function valuationReady (schema: string, transaction: Transaction, store: SaleCostStore): Promise<boolean> {
+  return await tableHasColumns(sequelizeStockHistoryProbe(connect(), schema, transaction), 'inventory_cost_layers', ['qtyOnHand']) && await store.ready()
 }
 
 /**
@@ -34,42 +32,54 @@ async function valuationReady (schema: string, transaction: Transaction): Promis
  */
 export class SaleCosting {
   private readonly schema: string
+  private readonly store: SaleCostStore
+  private readonly now: () => Date
 
-  constructor (private readonly storeId: string, private readonly transaction: Transaction) {
+  /** `store` and `now` are injectable (contract tests, a return confirmed at another instant); by default the adapter of the engine and the wall clock. */
+  constructor (private readonly storeId: string, private readonly transaction: Transaction, options: { store?: SaleCostStore, now?: () => Date } = {}) {
     this.schema = getTenantName(storeId)
+    this.now = options.now ?? (() => new Date())
+    this.store = options.store ?? createSaleCostStore(storeId, transaction, this.now)
   }
 
-  private async stockRow (unit: UnitRef): Promise<{ stock: number, managed: boolean } | null> {
+  /** Category the catalog gives a product (null when none or unreadable): kept with the cost row for profitability by category. */
+  private async categoryOf (productId: string): Promise<string | null> {
+    const row = await SequelizeProductModel.schema(this.schema).findOne({ attributes: ['caId'], where: { pId: productId }, raw: true, transaction: this.transaction }) as unknown as Row | null
+
+    return row?.caId == null ? null : String(row.caId)
+  }
+
+  private async stockRow (unit: UnitRef): Promise<{ stock: number, managed: boolean, categoryId: string | null } | null> {
     const row = unit.unitType === 'PRODUCT'
-      ? await SequelizeProductModel.schema(this.schema).findOne({ attributes: ['stock', 'manageStock'], where: { pId: unit.unitId }, raw: true, transaction: this.transaction }) as unknown as Row | null
+      ? await SequelizeProductModel.schema(this.schema).findOne({ attributes: ['stock', 'manageStock', 'caId'], where: { pId: unit.unitId }, raw: true, transaction: this.transaction }) as unknown as Row | null
       : await SequelizeProductExtra.schema(this.schema).findOne({ attributes: ['stock', 'manageStock'], where: { exPid: unit.unitId }, raw: true, transaction: this.transaction }) as unknown as Row | null
     if (!row) return null
     const managed = row.manageStock === null || row.manageStock === undefined ? true : [true, 1, '1', 'true'].includes(row.manageStock as never)
-    return { stock: Number(row.stock ?? 0), managed }
+    return { stock: Number(row.stock ?? 0), managed, categoryId: row.caId == null ? null : String(row.caId) }
   }
 
   /** Salida por venta de `qty` unidades ya descontadas del stock. */
   async issue (unit: UnitRef, qty: number, saleRef: string, recipe?: { productId: string, recipeId: string }): Promise<void> {
-    if (!Number.isInteger(qty) || qty <= 0 || !await valuationReady(this.schema, this.transaction)) return
+    if (!Number.isInteger(qty) || qty <= 0 || !await valuationReady(this.schema, this.transaction, this.store)) return
     const row = await this.stockRow(unit)
     if (!row || !row.managed) return
     const valuation = new InventoryValuation(this.storeId, this.transaction)
     const layer = await valuation.lock(unit, row.stock + qty)
     let costMinor: bigint | null = null
     if (layer.qtyOnHand >= qty) costMinor = (await valuation.issue(layer, qty)).costMinor
-    await SequelizeSaleCostLineModel.schema(this.schema).create({
-      id: randomUUID(), idStore: this.storeId, saleRef, saleId: null, kind: 'SALE', docRef: recipe ? `recipe:${recipe.recipeId}` : null, sourceUnitId: recipe?.productId ?? null, unitType: unit.unitType, unitId: unit.unitId, qty,
-      costMinor: costMinor === null ? null : String(costMinor), costSource: costMinor === null ? 'UNKNOWN' : layer.costSource, createdAt: new Date()
-    }, { transaction: this.transaction })
+    // The sale has no id yet (nor a partition): the line waits in the store until `post` (see PartitionedSaleCostStore).
+    await this.store.stage({
+      saleRef, docRef: recipe ? `recipe:${recipe.recipeId}` : null, unit, sourceUnitId: recipe?.productId ?? null,
+      categoryId: recipe ? await this.categoryOf(recipe.productId) : row.categoryId, qty, costMinor,
+      costSource: costMinor === null ? 'UNKNOWN' : layer.costSource, createdAtMs: this.now().getTime()
+    })
   }
 
   /** Cierra la venta: asocia el id y postea el costo total conocido. */
   async post (port: TransactionPort, input: { saleRef: string, saleId: string, actorId: string, accountingDate: string }): Promise<void> {
-    if (!await valuationReady(this.schema, this.transaction)) return
-    const lines = SequelizeSaleCostLineModel.schema(this.schema)
-    await lines.update({ saleId: input.saleId }, { where: { saleRef: input.saleRef, kind: 'SALE' }, transaction: this.transaction })
-    const rows = await lines.findAll({ attributes: ['costMinor'], where: { saleRef: input.saleRef, kind: 'SALE' }, raw: true, transaction: this.transaction }) as unknown as Row[]
-    const total = rows.reduce((sum, row) => sum + (row.costMinor == null ? 0n : big(row.costMinor)), 0n)
+    if (!await valuationReady(this.schema, this.transaction, this.store)) return
+    const rows = await this.store.settle({ saleRef: input.saleRef, saleId: input.saleId })
+    const total = rows.reduce((sum, row) => sum + (row.costMinor ?? 0n), 0n)
     const draft = saleCostEntry({ saleRef: input.saleRef, saleId: input.saleId, accountingDate: input.accountingDate, createdBy: input.actorId, costMinor: total })
     if (draft) await postEntry(port, this.storeId, draft)
   }
@@ -80,13 +90,10 @@ export class SaleCosting {
    * Sin snapshot se conserva el promedio vigente; con capa sin valor el reintegro queda sin costo.
    */
   async restore (port: TransactionPort, input: { saleId: string, unit: UnitRef, qty: number, docRef: string, actorId: string, accountingDate: string }): Promise<void> {
-    if (!Number.isInteger(input.qty) || input.qty <= 0 || !await valuationReady(this.schema, this.transaction)) return
+    if (!Number.isInteger(input.qty) || input.qty <= 0 || !await valuationReady(this.schema, this.transaction, this.store)) return
     const row = await this.stockRow(input.unit)
     if (!row || !row.managed) return
-    const lines = SequelizeSaleCostLineModel.schema(this.schema)
-    const sold = await lines.findAll({
-      attributes: ['saleRef', 'kind', 'qty', 'costMinor'], where: { saleId: input.saleId, unitType: input.unit.unitType, unitId: input.unit.unitId }, raw: true, transaction: this.transaction
-    }) as unknown as Row[]
+    const sold = await this.store.linesOf(input.saleId, input.unit)
     const sales = sold.filter(line => line.kind === 'SALE')
     const returns = sold.filter(line => line.kind === 'RETURN')
     const soldQty = sales.reduce((sum, line) => sum + Number(line.qty), 0)
@@ -99,14 +106,14 @@ export class SaleCosting {
     }
     const valuation = new InventoryValuation(this.storeId, this.transaction)
     const layer = await valuation.lock(input.unit, row.stock - input.qty)
-    const known = sales.length > 0 && sales.every(line => line.costMinor != null) && soldQty > 0
+    const known = sales.length > 0 && sales.every(line => line.costMinor !== null) && soldQty > 0
     let costMinor: bigint | null = null
     if (layer.valueMinor !== null) {
       if (known) {
-        const soldCost = sales.reduce((sum, line) => sum + big(line.costMinor), 0n)
-        const returnedCost = returns.reduce((sum, line) => sum + big(line.costMinor), 0n)
+        const soldCost = sales.reduce((sum, line) => sum + (line.costMinor ?? 0n), 0n)
+        const returnedCost = returns.reduce((sum, line) => sum + (line.costMinor ?? 0n), 0n)
         // Un reintegro anterior sin valorar no traslada su costo a las unidades devueltas hoy.
-        const unvaluedQty = returns.filter(line => line.costMinor == null).reduce((sum, line) => sum + Number(line.qty), 0)
+        const unvaluedQty = returns.filter(line => line.costMinor === null).reduce((sum, line) => sum + Number(line.qty), 0)
         const unvaluedCost = divHalfUp(soldCost * BigInt(unvaluedQty), BigInt(soldQty))
         const remainingCost = soldCost - returnedCost - unvaluedCost
         if (remainingCost < 0n) {
@@ -123,18 +130,17 @@ export class SaleCosting {
       // Capa sin valor: las unidades vuelven sin costo (la apertura valorada sigue pendiente).
       await valuation.lock(input.unit, row.stock)
     }
-    await lines.create({
-      id: randomUUID(), idStore: this.storeId, saleRef: String(sales[0]?.saleRef ?? input.saleId), saleId: input.saleId, kind: 'RETURN', docRef: input.docRef,
-      unitType: input.unit.unitType, unitId: input.unit.unitId, qty: input.qty, costMinor: costMinor === null ? null : String(costMinor),
-      costSource: costMinor === null ? 'UNKNOWN' : 'VALUED', createdAt: new Date()
-    }, { transaction: this.transaction })
+    await this.store.append({
+      saleId: input.saleId, saleRef: sales[0]?.saleRef ?? input.saleId, docRef: input.docRef, unit: input.unit, categoryId: sales[0]?.categoryId ?? null, qty: input.qty, costMinor,
+      costSource: costMinor === null ? 'UNKNOWN' : 'VALUED', recognizedAtMs: this.now().getTime()
+    })
     const draft = costMinor === null ? null : refundCostEntry({ sourceId: `refund-cost:${input.docRef}:${input.unit.unitId}`.slice(0, 120), saleId: input.saleId, accountingDate: input.accountingDate, createdBy: input.actorId, costMinor })
     if (draft) await postEntry(port, this.storeId, draft)
   }
 
   /** Ajuste a la baja ya aplicado al stock: sale al promedio y postea la pérdida. Devuelve el costo (null = desconocido). */
   async writeOff (port: TransactionPort, input: { unit: UnitRef, qty: number, stockAfter: number, adjustmentId: string, reason: string, actorId: string, accountingDate: string }): Promise<bigint | null> {
-    if (!Number.isInteger(input.qty) || input.qty <= 0 || !await valuationReady(this.schema, this.transaction)) return null
+    if (!Number.isInteger(input.qty) || input.qty <= 0 || !await valuationReady(this.schema, this.transaction, this.store)) return null
     const valuation = new InventoryValuation(this.storeId, this.transaction)
     const layer = await valuation.lock(input.unit, input.stockAfter + input.qty)
     if (layer.qtyOnHand < input.qty) return null

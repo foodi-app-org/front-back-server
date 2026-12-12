@@ -18,6 +18,16 @@ describe('Costo de ventas (F11) — integración SQLite', () => {
   const product = () => sandbox.db.models.Product.schema(sandbox.db.tenant)
   const unit = () => new (require('@modules/cash_management/infrastructure/repositories/sequelize-cash.repository').SequelizeCashRepository)(STORE)
   const costing = (transaction: unknown) => new (require('../application/sale-costing').SaleCosting)(STORE, transaction)
+  /** Filas de costo congelado de todas las particiones (columnas explícitas). */
+  const costRows = async (columns: string, where: string, replacements: Record<string, unknown> = {}) => {
+    // PostgreSQL no tiene particiones: el costo vive en la tabla única (adaptador de tabla única).
+    if (db().getDialect() === 'postgres') return await db().query(`SELECT ${columns} FROM "${sandbox.db.tenant}"."sale_cost_lines" WHERE ${where}`, { replacements, type: 'SELECT' })
+    const { partitionRouter } = require('@modules/partitioning/main/partition-catalog')
+    const { sequelizeSqlPort } = require('@shared/infrastructure/persistence/partitioning')
+    const sql = sequelizeSqlPort(STORE)
+    const tables = await partitionRouter.forRange(sql, 'sale_cost_line', null, null)
+    return await sql.query(tables.map((table: unknown) => `SELECT ${columns} FROM ${String(table)} WHERE ${where}`).join(' UNION ALL '), replacements)
+  }
   const layer = async (id: string) => (await db().query(`SELECT "qtyOnHand","valueMinor" FROM ${t('inventory_cost_layers')} WHERE "unitId"=:id`, { replacements: { id }, type: 'SELECT' }))[0]
   const entry = async (sourceType: string, sourceId: string) => await db().query(
     `SELECT a."code" AS "account", l."debitMinor" AS "debit", l."creditMinor" AS "credit" FROM ${t('journal_entry_lines')} l
@@ -66,7 +76,7 @@ describe('Costo de ventas (F11) — integración SQLite', () => {
   it('producto sin apertura valorada: la venta no falla, congela costo desconocido y no postea', async () => {
     await sell('V-3', 'sale-3', [[beans, 2]])
     expect(await entry('SALE_COST', 'V-3')).toEqual([])
-    const lines = await db().query(`SELECT "costMinor","costSource","saleId" FROM ${t('sale_cost_lines')} WHERE "saleRef"='V-3'`, { type: 'SELECT' })
+    const lines = await costRows('"costMinor","costSource","saleId"', `"saleRef"='V-3'`)
     expect(lines).toEqual([{ costMinor: null, costSource: 'UNKNOWN', saleId: 'sale-3' }])
     await refund('sale-3', beans, 1, 'r2:i1')
     expect(await entry('REFUND_COST', `refund-cost:r2:i1:${beans}`)).toEqual([])
@@ -114,7 +124,7 @@ describe('Costo de ventas (F11) — integración SQLite', () => {
     expect(await layer(id)).toMatchObject({ qtyOnHand: qty, valueMinor: cost })
     expect(Number((await product().findByPk(id)).get('stock'))).toBe(qty)
     expect(await entry('REFUND_COST', `refund-cost:excess:${id}`)).toEqual([])
-    const returned = await db().query(`SELECT "qty","costMinor" FROM ${t('sale_cost_lines')} WHERE "saleId"=:id AND "kind"='RETURN'`, { replacements: { id }, type: 'SELECT' }) as Array<{ qty: number, costMinor: number }>
+    const returned = await costRows('"qty","costMinor"', `"saleId"=:id AND "kind"='RETURN'`, { id }) as Array<{ qty: number, costMinor: number }>
     expect(returned).toHaveLength(qty)
     expect(returned.reduce((sum, line) => sum + Number(line.costMinor), 0)).toBe(cost)
   })

@@ -15,6 +15,7 @@ import { getTenantName } from '@shared/utils/tenant.utils'
 import { PurchaseError, purchaseFail, sumMinor } from '../../domain/purchase-order'
 import { SequelizeSupplierInvoiceModel } from '../db/sequelize/models/sequelize-supplier-invoice.models'
 import { SequelizePaymentApplicationModel, SequelizeSupplierPaymentModel } from '../db/sequelize/models/sequelize-supplier-payment.models'
+import { openExpenseBalances } from '@modules/expenses/infrastructure/repositories/sequelize-expense.repository'
 import { requestHashOf, SequelizePurchaseOrderRepository } from './sequelize-purchase-order.repository'
 
 type Row = Record<string, unknown>
@@ -279,6 +280,8 @@ export class SequelizeSupplierPaymentRepository {
     return await this.unit.read(async (_port, transaction) => {
       const open = await this.invoices.findAll({ attributes: ['thirdPartyId', 'dueDate', 'totalMinor', 'paidMinor', 'creditedMinor'], where: { idStore: this.storeId, status: 'POSTED' }, raw: true, transaction }) as unknown as Row[]
       const payments = await this.payments.findAll({ attributes: ['thirdPartyId', 'amountMinor', 'appliedMinor'], where: { idStore: this.storeId, status: 'POSTED' }, raw: true, transaction }) as unknown as Row[]
+      // Gastos a crédito (módulo de gastos): también son deuda con el proveedor y su asiento va a 2205 con tercero.
+      const expenses = await openExpenseBalances(this.storeId, transaction)
       const sqlite = connect().getDialect() === 'sqlite'
       const table = (name: string) => (sqlite ? `\`${this.schema}.${name}\`` : `"${this.schema}"."${name}"`)
       // Agregación por tercero de las cuentas mapeadas a 2205 y 1330 (SQL plano: SUM/GROUP BY con join a mapeos).
@@ -287,7 +290,7 @@ export class SequelizeSupplierPaymentRepository {
          FROM ${table('journal_entry_lines')} l JOIN ${table('accounting_mappings')} m ON m."accountId" = l."accountId"
          WHERE m."concept" IN ('ACCOUNTS_PAYABLE','SUPPLIER_ADVANCES') AND l."thirdPartyId" IS NOT NULL
          GROUP BY l."thirdPartyId", m."concept"`, { type: QueryTypes.SELECT, transaction }) as Array<{ thirdPartyId: string, concept: string, debit: unknown, credit: unknown }>
-      const parties = new Set<string>([...open.map(row => String(row.thirdPartyId)), ...payments.map(row => String(row.thirdPartyId)), ...ledger.map(row => row.thirdPartyId)])
+      const parties = new Set<string>([...open.map(row => String(row.thirdPartyId)), ...expenses.map(row => row.thirdPartyId), ...payments.map(row => String(row.thirdPartyId)), ...ledger.map(row => row.thirdPartyId)])
       const result: PayableRow[] = []
       for (const party of parties) {
         const buckets = [0n, 0n, 0n, 0n, 0n]
@@ -296,6 +299,10 @@ export class SequelizeSupplierPaymentRepository {
           if (balance === 0n) continue
           const late = dayDiff(String(row.dueDate), asOf)
           buckets[late <= 0 ? 0 : late <= 30 ? 1 : late <= 60 ? 2 : late <= 90 ? 3 : 4] += balance
+        }
+        for (const row of expenses.filter(item => item.thirdPartyId === party)) {
+          const late = dayDiff(row.dueDate, asOf)
+          buckets[late <= 0 ? 0 : late <= 30 ? 1 : late <= 60 ? 2 : late <= 90 ? 3 : 4] += row.balanceMinor
         }
         const openTotal = sumMinor(buckets)
         const advances = sumMinor(payments.filter(item => item.thirdPartyId === party).map(item => big(item.amountMinor) - big(item.appliedMinor)))

@@ -26,6 +26,14 @@ import {
   toStoredUtcFormat
 } from '../../../../shared/utils/period-range.utils'
 import { divideHalfUp } from '../../../sales/domain/sales-indicators'
+import { computeMetrics } from '../../domain/metrics/metric-engine'
+import { resolveMetrics } from '../../domain/metrics/metric-registry'
+import type { MetricSources } from '../../domain/metrics/metric-sources'
+import { createCostMetricSource } from '../metrics/cost-metric-source'
+import { createPurchaseMetricSource } from '../metrics/purchase-metric-source'
+import { readProfitability } from '../metrics/profitability-reader'
+import { createSalesMetricSource } from '../metrics/sales-metric-source'
+import { createWriteOffMetricSource } from '../metrics/write-off-metric-source'
 import { buildKpiMetric, revenueExcludingTaxMinor, roundMoney, toMinor } from '../../application/kpi.math'
 import { RECENT_ORDERS_SORT_ALLOWLIST } from '../../application/filters.validator'
 import {
@@ -34,6 +42,9 @@ import {
   DashboardSummary,
   IDashboardCommercialRepository,
   ProductSalesByMonth,
+  ProfitabilityDimension,
+  ProfitabilityPage,
+  ProfitabilityQuery,
   RecentOrdersPage,
   RecentOrderRow,
   SalesByCategory,
@@ -648,8 +659,11 @@ implements IDashboardCommercialRepository {
   }
 
   async getSalesTrend(
-    filter: DashboardFilter
+    filter: DashboardFilter,
+    metrics?: readonly string[]
   ): Promise<SalesTrend> {
+    // Ids validados contra el registro antes de leer nada (desconocido o no disponible → error).
+    const definitions = metrics?.length ? resolveMetrics(metrics) : []
     const now = new Date()
     const previous = getPreviousPeriodRange({
       startAt: filter.startAt,
@@ -675,10 +689,23 @@ implements IDashboardCommercialRepository {
       events.sales.reduce((total, sale) => total + pick(sale), 0n)
     const refundedTax = events.refunds.reduce((total, refund) => total + refund.taxMinor, 0n)
 
+    // Sin métricas pedidas: `extra` es null y la respuesta es la de siempre (sin consultas adicionales).
+    const extra = definitions.length
+      ? await computeMetrics({
+        definitions,
+        sources: this.metricSources(filter, events, previousEvents),
+        current: { range: { startAt: filter.startAt, endAt: filter.endAt }, buckets: points.map(({ bucket, status }) => ({ bucket, status })) },
+        previous: { range: { startAt: previous.startAt, endAt: previous.endAt }, buckets: previousPoints.map(({ bucket, status }) => ({ bucket, status })) },
+        granularity,
+        timezone: filter.timezone
+      })
+      : null
+
     return {
       granularity,
-      points,
-      previousPoints,
+      points: extra ? points.map((point, index) => ({ ...point, metrics: extra.points[index] })) : points,
+      previousPoints: extra ? previousPoints.map((point, index) => ({ ...point, metrics: extra.previousPoints[index] })) : previousPoints,
+      ...(extra ? { metrics: extra.totals, coverage: extra.coverage, notes: extra.notes } : {}),
       range: { startAt: filter.startAt, endAt: filter.endAt, timezone: filter.timezone },
       previousRange: { startAt: previous.startAt, endAt: previous.endAt, timezone: filter.timezone },
       isPartial: now.getTime() < Date.parse(filter.endAt),
@@ -700,6 +727,48 @@ implements IDashboardCommercialRepository {
       partiallyRefundedOrders: totals.partiallyRefundedSalesCount,
       fullyRefundedOrders: totals.fullyRefundedSalesCount
     }
+  }
+
+  /** Fuentes de métricas del comercio; el motor solo llama a las que piden las métricas seleccionadas. */
+  private metricSources (
+    filter: DashboardFilter,
+    events: RevenueEvents,
+    previousEvents: RevenueEvents
+  ): MetricSources {
+    const storeId = removeTenantPrefix(this.tenant)
+
+    return {
+      // Reutiliza lo ya cargado para la serie base: no hay segunda lectura de ventas.
+      sales: createSalesMetricSource(async range => range.startAt === filter.startAt ? events : previousEvents),
+      cost: createCostMetricSource(storeId),
+      purchases: createPurchaseMetricSource(storeId),
+      writeOffs: createWriteOffMetricSource(storeId)
+    }
+  }
+
+  /** Rentabilidad bruta por producto o categoría (consulta pesada: costo en vivo; no se usa en la gráfica). */
+  async getProfitability (filter: DashboardFilter, query: ProfitabilityQuery): Promise<ProfitabilityPage> {
+    return await readProfitability({
+      storeId: removeTenantPrefix(this.tenant),
+      tenant: this.tenant,
+      sequelize: this.getSequelize(),
+      port: this.port(),
+      concludedStatusIds: async () => await this.concludedStatusIds(),
+      table: name => this.table(name),
+      namesOf: async (dimension, ids) => await this.dimensionNames(dimension, ids)
+    }, { startAt: filter.startAt, endAt: filter.endAt }, query)
+  }
+
+  private async dimensionNames (dimension: ProfitabilityDimension, ids: string[]): Promise<Map<string, string>> {
+    if (!ids.length) return new Map()
+    if (dimension === 'PRODUCT') {
+      const rows = await models.Product.schema(this.tenant).findAll({ attributes: ['pId', 'pName'], where: { pId: ids }, raw: true }) as unknown as Array<{ pId: string, pName: string }>
+
+      return new Map(rows.map(row => [String(row.pId), String(row.pName)]))
+    }
+    const rows = await models.CategoryProduct.schema(this.tenant).findAll({ attributes: ['carProId', 'pName'], where: { carProId: ids }, raw: true }) as unknown as Array<{ carProId: string, pName: string }>
+
+    return new Map(rows.map(row => [String(row.carProId), String(row.pName)]))
   }
 
   /**
