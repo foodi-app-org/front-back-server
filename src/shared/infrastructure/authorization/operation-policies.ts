@@ -152,6 +152,8 @@ export const QUERY_POLICIES: Record<string, OperationPolicy> = {
   // Política de socket de la suscripción de progreso de una importación.
   productImportProgress: can(['products', 'read']),
   ...fill(['supplierInvoices', 'supplierInvoice', 'pendingReceiptLines', 'supplierPayments', 'supplierPayables', 'supplierCreditNotes'], can(['purchases', 'read'], ['finance', 'read'])),
+  // expenses (plan de proveedores, fase 1)
+  ...fill(['expenseCategories', 'expenses', 'expense', 'expenseSummary'], can(['purchases', 'read'], ['finance', 'read'])),
   getOrderWorkflow: can(ORDERS_READ, ['settings', 'read']),
 
   // payment_method / payments
@@ -352,6 +354,9 @@ export const MUTATION_POLICIES: Record<string, OperationPolicy> = {
   ...fill(['cancelPurchaseOrder', 'closePurchaseOrder', 'reverseGoodsReceipt', 'voidSupplierInvoice'], can(['purchases', 'cancel'])),
   // La factura crea deuda (2205) e IVA descontable: requiere aprobar compras.
   ...fill(['registerSupplierInvoice', 'registerDirectPurchase', 'registerSupplierCreditNote'], can(['purchases', 'approve'])),
+  registerExpense: can(['purchases', 'approve'], ['finance', 'create']),
+  payExpense: can(['finance', 'create']),
+  voidExpense: can(['purchases', 'cancel'], ['finance', 'update']),
   // Devolver mercancía no facturada saca unidades al costo de compra.
   returnGoodsToSupplier: can(['purchases', 'cancel']),
   // Pagar a proveedores mueve dinero (caja o banco): acto de tesorería.

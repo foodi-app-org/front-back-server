@@ -1,4 +1,4 @@
-import { removeTenantPrefix } from '@shared/utils/tenant.utils'
+import { getTenantName, removeTenantPrefix } from '@shared/utils/tenant.utils'
 import { fn, col, literal, Op, QueryTypes, where as sqlWhere } from 'sequelize'
 import { v4 as uuidv4 } from 'uuid'
 
@@ -22,6 +22,8 @@ import {
 } from '../../domain/repositories/products.repository'
 import { normalizeBarcode } from '../../domain/services/barcode.service'
 import { parseSkuSequence } from '../../domain/services/sku.service'
+import { planProductSearch } from '../../domain/services/product-search.service'
+import { buildProductSearchWhere } from '../db/sequelize/product-search.where'
 import { StateProductAvailable } from '../db/sequelize/models/sequelize-available-product.model'
 import { type SaleHistoryViews, type SalePartitionTables, saleHistoryViewsFor, salePartitionKeys, salePartitionTables, unionPerPartition } from '../../../status_order/infrastructure/persistence/sale-history.views'
 import { hasRollup as hasSaleRollup, rollupProductUnits, SALE_ROLLUP } from '../../../sales/infrastructure/persistence/sale-rollup'
@@ -380,7 +382,29 @@ export class SequelizeProductRepository implements ProductRepository {
     filters?: ProductListFilters
   ): Promise<ProductPagination> {
     try {
-      const { where: filterWhere, orderFields } = this.buildFilterClauses(filters)
+      const { where: builtWhere, orderFields } = this.buildFilterClauses(filters)
+      // Explicit state with the default order: compare through `+"pState"` so the planner walks the
+      // (createdAt, pId, pState) index (filter + offset inside the index) instead of reading the state
+      // index and sorting the whole catalog (1 M, pState = 1, deep page: 33 s). With a custom order the
+      // (pState, pName) index may serve the order itself, so the plain column is kept.
+      const { pState: explicitState, ...filterWhere } = builtWhere
+      const stateClause = explicitState === undefined
+        ? null
+        : orderFields.length === 0
+          ? sqlWhere(literal('+"pState"'), Op.eq, explicitState as number)
+          : { pState: explicitState }
+      // Hybrid search (name via FTS5/pg_trgm or LIKE + exact codes), built here instead of the generic
+      // substring search so each kind of term uses its own index. See product-search.where.ts.
+      const plan = planProductSearch(search)
+      const sequelize = models.Product.sequelize
+      const searchWhere = plan && sequelize ? await buildProductSearchWhere(sequelize, getTenantName(idStore), plan) : null
+      const andClauses = [
+        // Default: only active/positive-state products, unless a filter overrides pState. The unary `+`
+        // keeps the planner off the (pState, pName) index for this range: through it a text search reads
+        // the whole index plus each row (1 M bench: p95 88 ms vs 17 ms scanning the table).
+        stateClause ?? sqlWhere(literal('+"pState"'), Op.gt, 0),
+        ...(searchWhere ? [searchWhere] : [])
+      ]
 
       const result = await this.genericService.getAll({
         searchFields: ['pName', 'pId'],
@@ -388,11 +412,9 @@ export class SequelizeProductRepository implements ProductRepository {
         idStore,
         ...(orderFields.length > 0 ? { orderFields } : {}),
         where: {
-          // Default: only active/positive-state products, unless a filter overrides pState. The unary `+`
-          // keeps the planner off the (pState, pName) index for this range: through it a text search reads
-          // the whole index plus each row (1 M bench: p95 88 ms vs 17 ms scanning the table).
-          ...('pState' in filterWhere ? {} : { [Op.and]: [sqlWhere(literal('+"pState"'), Op.gt, 0)] }),
-          ...(search ? { search: String(search) } : {}),
+          ...(andClauses.length > 0 ? { [Op.and]: andClauses } : {}),
+          // Fallback when the ORM has no connection to plan with: the generic substring search.
+          ...(plan && !searchWhere ? { search: plan.term } : {}),
           ...filterWhere
         }
       })

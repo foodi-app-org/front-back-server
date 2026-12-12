@@ -1,0 +1,52 @@
+name: Cancelaciones y devoluciones en Postgres
+# Las pruebas de concurrencia solo son concluyentes en Postgres (SQLite serializa las escrituras).
+on:
+  pull_request:
+    paths:
+      - 'src/modules/sales_cancellations/**'
+      - 'src/modules/sales_refunds/**'
+      - 'src/modules/cash_management/**'
+      - 'src/modules/stock/infrastructure/outbox/**'
+      - 'src/shared/infrastructure/db/**'
+      - '.github/workflows/cancellations-postgres.yml'
+  push:
+    branches:
+      - main
+      - develop
+
+jobs:
+  cancellations-postgres:
+    name: Integración Postgres (cancelaciones, devoluciones, caja)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: it
+          POSTGRES_PASSWORD: it
+          POSTGRES_DB: it
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U it"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      TEST_DB: postgres
+      DATABASE_URL: postgres://it:it@localhost:5432/it
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - name: Pruebas de integración en Postgres
+        run: >-
+          npx jest --runInBand
+          src/modules/sales_cancellations
+          src/modules/sales_refunds/__tests__
+          src/modules/cash_management/__tests__/sale-refund-cancel.integration.test.ts
+          src/modules/sales/__tests__/sales-indicators.integration.test.ts

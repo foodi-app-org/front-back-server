@@ -18,7 +18,9 @@ export const SOURCE_TYPES = [
   'ADVANCE_APPLICATION',
   'SALE_COST',
   'REFUND_COST',
-  'INVENTORY_VALUATION'
+  'INVENTORY_VALUATION',
+  'EXPENSE_DOCUMENT',
+  'EXPENSE_PAYMENT'
 ] as const
 export type SourceType = typeof SOURCE_TYPES[number]
 

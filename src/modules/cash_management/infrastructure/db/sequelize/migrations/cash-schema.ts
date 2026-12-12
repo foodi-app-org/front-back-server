@@ -31,3 +31,5 @@ export function externalFKs(schema:string){const t=(n:string)=>table('postgres',
 export const movementConceptColumn=`"accountingConcept" VARCHAR(40) CHECK ("accountingConcept" IS NULL OR "accountingConcept" IN ('OPERATING_EXPENSES','SUPPLIER_ADVANCES'))`
 export const movementConceptDDL=(d:Dialect,s:string)=>`ALTER TABLE ${table(d,s,'cash_movements')} ADD COLUMN ${movementConceptColumn}`
 export const financialKindDDL=(d:Dialect,s:string)=>`ALTER TABLE ${table(d,s,'payment_methods')} ADD COLUMN "financialKind" VARCHAR(24) NOT NULL DEFAULT 'UNKNOWN' CHECK ("financialKind" IN ('CASH','CARD','BANK_TRANSFER','DIGITAL_WALLET','OTHER','UNKNOWN'))`
+/** Descripción opcional del medio de pago (PaymentMethodColumns.description) para bases creadas antes de la columna. */
+export const descriptionDDL=(d:Dialect,s:string)=>`ALTER TABLE ${table(d,s,'payment_methods')} ADD COLUMN "description" VARCHAR(255) NULL`

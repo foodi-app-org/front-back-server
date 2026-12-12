@@ -6,6 +6,9 @@ import { PaymentMethod } from '../../domain/entities/payment-method.entity'
 import { PaymentMethodRepository } from '../../domain/repositories/module.repository'
 import { PaymentMethodState, PaymentMethodType } from '../db/sequelize/models/sequelize-payment_method.model'
 
+/** Columns read for a payment method: the GraphQL `PaymentMethod` fields, never `SELECT *`. */
+export const PAYMENT_METHOD_ATTRIBUTES = ['payId', 'name', 'icon', 'state', 'paymentPriority', 'createdAt', 'updatedAt'] as const
+
 export class SequelizePaymentMethodRepository implements PaymentMethodRepository {
   private readonly tenant: string = MigrationFolder.Public
 
@@ -33,6 +36,7 @@ export class SequelizePaymentMethodRepository implements PaymentMethodRepository
   async getAll(): Promise<PaymentMethod[]> {
     try {
       const paymentMethods = await models.PaymentMethod.schema(this.tenant).findAll({
+        attributes: [...PAYMENT_METHOD_ATTRIBUTES],
         where: {
           state: PaymentMethodState.ACTIVE
         },
@@ -50,6 +54,7 @@ export class SequelizePaymentMethodRepository implements PaymentMethodRepository
   async getOneById(id: string): Promise<PaymentMethod | null> {
     try {
       const paymentMethod = await models.PaymentMethod.schema(this.tenant).findOne({
+        attributes: [...PAYMENT_METHOD_ATTRIBUTES],
         where: {
           payId: id,
           state: PaymentMethodState.ACTIVE

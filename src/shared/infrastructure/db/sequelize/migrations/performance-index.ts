@@ -55,7 +55,14 @@ export async function removePerformanceIndexes (
   if (!isTenant(schemaName)) return
   for (const index of indexes) {
     try {
-      await qi.removeIndex({ tableName: index.table, schema: schemaName }, performanceIndexName(schemaName, tag, index.name))
+      const name = performanceIndexName(schemaName, tag, index.name)
+      if (qi.sequelize.getDialect() === 'postgres') {
+        // removeIndex emits an unqualified `DROP INDEX IF EXISTS "name"`: resolved through search_path,
+        // it never finds the tenant schema's index and silently does nothing.
+        await qi.sequelize.query(`DROP INDEX IF EXISTS "${schemaName.replace(/"/g, '""')}"."${name}"`)
+        continue
+      }
+      await qi.removeIndex({ tableName: index.table, schema: schemaName }, name)
     } catch (error) {
       if (/no such index|does not exist/i.test(message(error)) || MISSING_TABLE.test(message(error))) continue
       throw error

@@ -1,5 +1,5 @@
 import { PG_INDEX_VALIDITY_SQL } from '../../../../../../shared/infrastructure/db/sequelize/migrations/unique-index'
-import { cashDDL, externalFKs, financialKindDDL, table, type Dialect } from './cash-schema'
+import { cashDDL, descriptionDDL, externalFKs, financialKindDDL, table, type Dialect } from './cash-schema'
 
 /** Same physical naming as Venty's delivery module. Never fall back to public. */
 export type SchemaPort = {
@@ -9,7 +9,7 @@ export type SchemaPort = {
 const CASH = ['cash_registers','cash_sessions','sale_payments','cash_movements','cash_counts','cash_count_details'] as const
 const REQUIRED: Record<string, string[]> = {
   orders_statuses: ['stPId','idStore','pCodeRef','netTotal','valueDelivery','tip'],
-  payment_methods: ['payId','name','state','paymentPriority','type','icon','financialKind'],
+  payment_methods: ['payId','name','state','paymentPriority','type','icon','financialKind','description'],
   sale_deliveries: ['id','idStore','saleId','saleReference','deliveryStatus','currency','mode','policyVersion','customerFeeMinor','providerCostMinor','posChargeMinor','externalChargeMinor','merchantRevenueMinor','thirdPartyPayableMinor','merchantCostMinor'],
   cash_registers: ['id','idStore','code','name','deviceId','currency','defaultFloatMinor','minimumFloatMinor','closingToleranceMinor','blindCountRequired','policyVersion','active','revision','createdAt','updatedAt'],
   cash_sessions: ['id','idStore','registerId','currency','status','openedBy','openedAt','businessDate','openingMinor','openingSource','previousSessionId','sourceReference','openingVarianceMinor','expectedBalanceMinor','movementSequence','version','policySnapshot','openingKey','openingHash','closingCountId','expectedAtCountMinor','countAtCloseMinor','varianceMinor','retainedMinor','transferredMinor','closedBy','closedAt','approvedBy','approvedAt','closeKey','closeHash','reason','closingDestination'],
@@ -84,15 +84,19 @@ export async function ensureCashTables(tx:SchemaPort,dialect:Dialect,schema:stri
   for(const sql of cashDDL(dialect,schema).filter(s=>/^CREATE (?:UNIQUE )?INDEX /.test(s))) await tx.exec(sql.replace(/^CREATE (UNIQUE )?INDEX /,(_,unique)=>`CREATE ${unique??''}INDEX IF NOT EXISTS `))
 }
 
+/** payment_methods columns added after the original DDL; repairCashSchema adds them with ALTER instead of failing. */
+const REPAIRABLE_METHOD_COLUMNS=['payment_methods.financialKind','payment_methods.description']
+
 /** Safe forward repair. Never creates fake payments, opening balances or historical movements. */
 export async function repairCashSchema(tx:SchemaPort,dialect:Dialect,schema:string):Promise<CashSchemaStatus> {
   const before=await inspectCashSchema(tx,dialect,schema)
   const dependencies=before.missingTables.filter(n=>!CASH.includes(n as typeof CASH[number]))
-  const missingLegacy=before.missingColumns.filter(s=>!CASH.some(n=>s.startsWith(n+'.'))&&s!=='payment_methods.financialKind')
+  const missingLegacy=before.missingColumns.filter(s=>!CASH.some(n=>s.startsWith(n+'.'))&&!REPAIRABLE_METHOD_COLUMNS.includes(s))
   if(dependencies.length||missingLegacy.length) throw new Error(`CASH_PREREQUISITES_MISSING: ${[...dependencies,...missingLegacy].join(', ')}`)
   await ensureCashTables(tx,dialect,schema)
   const mid=await inspectCashSchema(tx,dialect,schema)
   if(mid.missingColumns.includes('payment_methods.financialKind')) await tx.exec(financialKindDDL(dialect,schema))
+  if(mid.missingColumns.includes('payment_methods.description')) await tx.exec(descriptionDDL(dialect,schema))
   if(dialect==='postgres') {
     for(const sql of externalFKs(schema)) if(mid.missingConstraints.some(name=>sql.includes(`"${name}"`))) await tx.exec(sql)
   }

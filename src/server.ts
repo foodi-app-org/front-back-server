@@ -17,6 +17,7 @@ import { applyAuthorization } from './shared/infrastructure/authorization/author
 import { getLocalIpv4 } from './shared/utils/network.utils'
 import {
   announceReady,
+  announceDbLocked,
   bindHost,
   runtimeHealth,
   watchParent,
@@ -170,6 +171,8 @@ const server = new ApolloServer({
     if (!lock.acquired) {
       console.error(`⛔ Otro servidor (pid ${lock.owner?.pid ?? '?'}, desde ${lock.owner?.startedAt ?? '?'}) ya usa ${lockedDatabase}. ` +
         'Detenlo antes de iniciar este: dos servidores sobre la misma base impiden reiniciar el WAL.')
+      // Pipes are asynchronous on macOS/Windows: exit once the launcher got the line.
+      await announceDbLocked({ pid: lock.owner?.pid ?? null, startedAt: lock.owner?.startedAt ?? null })
       process.exit(1)
     }
     if (lock.replaced) LogInfo(`SQLite: bloqueo de un servidor terminado (pid ${lock.replaced.pid}) reemplazado`)

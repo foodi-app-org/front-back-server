@@ -1,6 +1,6 @@
 import { clientDeviceName, parseExtendedUserAgent } from '../../../shared/utils/deviceInfo.utils'
 import { CreateDeviceUseCase } from '../application/use-cases/create-devices-store.usecase'
-import { DEVICES_LIST_LIMIT, GetAllDevicesUseCase } from '../application/use-cases/get-all-devices-store.usecase'
+import { DEVICES_FETCH_LIMIT, DEVICES_LIST_LIMIT, GetAllDevicesUseCase } from '../application/use-cases/get-all-devices-store.usecase'
 import { Device } from '../domain/entities/devices.entity'
 import { DeviceAlreadyExistsError } from '../domain/errors/device-already-exists.error'
 import { DeviceRepository, DeviceSeenPatch } from '../domain/repositories/devices.repository'
@@ -91,7 +91,23 @@ describe('CreateDeviceUseCase: sin duplicados', () => {
 it('GetAllDevicesUseCase: lista acotada', async () => {
   const r = repo(null)
   await new GetAllDevicesUseCase(r).execute()
-  expect(r.getAll).toHaveBeenCalledWith(DEVICES_LIST_LIMIT)
+  expect(r.getAll).toHaveBeenCalledWith(DEVICES_FETCH_LIMIT)
+  expect(DEVICES_FETCH_LIMIT).toBe(200)
+})
+
+it('GetAllDevicesUseCase: con huellas compartidas devuelve 50 distintas, no menos', async () => {
+  const r = repo(null)
+  // 60 huellas, cada una usada por 2 usuarios: 120 filas en orden de uso reciente.
+  const rows = Array.from({ length: 60 }, (_, i) => [
+    new Device({ ...input, deviceId: `fp-${i}`, dState: 0, userId: 'u1' } as any),
+    new Device({ ...input, deviceId: `fp-${i}`, dState: 0, userId: 'u2' } as any)
+  ]).flat()
+  r.getAll.mockImplementationOnce(async (limit: number) => rows.slice(0, limit))
+  const list = await new GetAllDevicesUseCase(r).execute()
+  expect(list).toHaveLength(DEVICES_LIST_LIMIT)
+  expect(new Set(list?.map(d => d.deviceId)).size).toBe(50)
+  expect(list?.[0].deviceId).toBe('fp-0')
+  expect(list?.[49].deviceId).toBe('fp-49')
 })
 
 it('GetAllDevicesUseCase: un solo registro por huella (el más reciente primero)', async () => {

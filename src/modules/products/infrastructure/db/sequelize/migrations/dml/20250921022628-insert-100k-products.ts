@@ -3,7 +3,9 @@ import { v4 as uuidv4 } from 'uuid'
 
 import { PRODUCT_MODEL } from '../../models/sequelize-product.model'
 
-const TOTAL_PRODUCTS = 0
+// Opt-in load seed: this DML runs for EVERY new tenant (and every integration sandbox), so a hard-coded
+// volume seeds real stores and blocks the test suite. Set SEED_PRODUCTS_COUNT (e.g. 1000000) only for benchmarks.
+const TOTAL_PRODUCTS = Math.max(0, Math.trunc(Number(process.env.SEED_PRODUCTS_COUNT ?? 0)) || 0)
 // Keep each INSERT bounded; a zero size produces an empty bulkInsert (and an
 // infinite loop) instead of advancing through the seed data.
 const CHUNK_SIZE = 500
