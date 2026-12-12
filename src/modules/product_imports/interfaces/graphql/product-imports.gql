@@ -1,0 +1,441 @@
+"""
+Importación masiva de productos. El trabajo (job) es el borrador: el cliente sube filas por lotes,
+el servidor las valida y clasifica sin escribir en el catálogo, el usuario decide y solo `confirmProductImport`
+encola escrituras definitivas. Montos como decimales canónicos en texto ("1250.50"); nunca float.
+"""
+enum ProductImportStatus {
+  "Borrador: recibiendo filas y decisiones."
+  PENDING
+  VALIDATING
+  "Confirmado, en espera del procesador."
+  QUEUED
+  PROCESSING
+  COMPLETED
+  COMPLETED_WITH_ERRORS
+  CANCELLED
+  FAILED
+}
+
+enum ProductImportRowKind {
+  NEW
+  EXISTING
+  "Mismo código que otra fila del archivo."
+  DUPLICATE_IN_FILE
+  "Coincide solo por nombre o con varios productos: requiere decisión."
+  AMBIGUOUS
+}
+
+enum ProductImportRowState {
+  "Lista para procesar."
+  READY
+  "Tiene errores que impiden procesarla."
+  BLOCKED
+  "Falta una decisión del usuario (p. ej. categoría o proveedor sin resolver, costo o motivo de ajuste)."
+  NEEDS_DECISION
+  SKIPPED
+  PROCESSING
+  DONE
+  FAILED
+}
+
+enum ProductImportAction {
+  CREATE
+  "Producto existente: aplica solo los campos de updateFields y/o la operación de existencias."
+  UPDATE
+  SKIP
+}
+
+enum ProductImportStockMode {
+  "Solo catálogo: no entra mercancía."
+  NONE
+  "Inventario que ya se tiene: entrada valorada con el costo unitario. Sin proveedor ni deuda."
+  OPENING
+  "Compra real al proveedor: recepción + factura (cuenta por pagar, impuestos, inventario)."
+  PURCHASE
+  "Bajar existencias a la cantidad indicada con motivo (solo productos existentes). El servidor lo fija cuando quantityMode es SET y la cantidad es menor que el stock."
+  ADJUST
+}
+
+enum ProductImportQuantityMode {
+  "La cantidad se suma a lo que hay."
+  ADD
+  "La cantidad es el total que debe quedar."
+  SET
+}
+
+enum ProductImportField {
+  NAME
+  SALE_PRICE
+  CATEGORY
+  TAX
+  BARCODE
+}
+
+enum ProductImportIssueLevel {
+  ERROR
+  WARNING
+}
+
+enum ProductImportProfitStatus {
+  LOSS
+  ZERO
+  BELOW_TARGET
+  OK
+  "Falta costo, precio o tratamiento tributario: no se calcula ni se asume cero."
+  UNKNOWN
+}
+
+enum ProductImportTemplateFormat {
+  XLSX
+  CSV
+}
+
+type ProductImportIssue {
+  level: ProductImportIssueLevel!
+  code: String!
+  "Campo de la fila al que aplica (name, barcode, salePrice…), si corresponde."
+  field: String
+  message: String!
+}
+
+type ProductImportMatch {
+  productId: ID!
+  name: String!
+  sku: String
+  barcode: String
+  "BARCODE | SKU | SUPPLIER_SKU | NAME"
+  reason: String!
+  "true cuando el código identifica el producto sin ambigüedad."
+  exact: Boolean!
+  stock: Int!
+  salePrice: String
+}
+
+type ProductImportProfit {
+  status: ProductImportProfitStatus!
+  taxCode: String
+  taxLabel: String
+  taxRate: String
+  priceIncludesTax: Boolean
+  salePrice: String
+  "Base de venta sin impuesto por unidad."
+  saleBase: String
+  "Impuesto por unidad."
+  taxAmount: String
+  "Costo por unidad."
+  unitCost: String
+  "Costo promedio por unidad que quedaría tras la entrada."
+  valuedUnitCost: String
+  "Utilidad bruta por unidad."
+  grossProfitUnit: String
+  "Utilidad bruta / base de venta, en porcentaje con 2 decimales. No es markup."
+  marginPercent: String
+  "investment, potentialSale y potentialProfit son por la cantidad de la fila (en SET, por la diferencia que entra; 0 si se decidió no ingresar existencias)."
+  investment: String
+  potentialSale: String
+  potentialProfit: String
+}
+
+type ProductImportRow {
+  id: ID!
+  rowNumber: Int!
+  name: String
+  barcode: String
+  sku: String
+  category: String
+  salePrice: String
+  unitCost: String
+  quantity: Int
+  supplier: String
+  supplierSku: String
+  taxCode: String
+  kind: ProductImportRowKind!
+  state: ProductImportRowState!
+  action: ProductImportAction!
+  stockMode: ProductImportStockMode!
+  quantityMode: ProductImportQuantityMode!
+  updateFields: [ProductImportField!]!
+  matchProductId: ID
+  matches: [ProductImportMatch!]!
+  categoryId: ID
+  createCategory: Boolean!
+  supplierId: ID
+  linkSupplier: Boolean!
+  documentKey: String
+  "Motivo del ajuste cuando stockMode es ADJUST."
+  adjustReason: String
+  currentStock: Int
+  resultingStock: Int
+  issues: [ProductImportIssue!]!
+  profit: ProductImportProfit
+  "Resultado del procesamiento."
+  productId: ID
+  error: String
+}
+
+type ProductImportDocument {
+  key: String!
+  supplierId: ID!
+  supplierName: String
+  docKind: String!
+  docPrefix: String
+  docNumber: String!
+  issueDate: String!
+  dueDate: String
+}
+
+type ProductImportNameCount {
+  name: String!
+  rows: Int!
+}
+
+type ProductImportTaxBucket {
+  taxCode: String
+  label: String!
+  rows: Int!
+  saleBase: String!
+  taxAmount: String!
+}
+
+type ProductImportSummary {
+  totalRows: Int!
+  newRows: Int!
+  existingRows: Int!
+  duplicateRows: Int!
+  ambiguousRows: Int!
+  errorRows: Int!
+  warningRows: Int!
+  decisionRows: Int!
+  skippedRows: Int!
+  toCreate: Int!
+  toUpdate: Int!
+  unitsIn: Int!
+  purchases: Int!
+  unresolvedCategories: [ProductImportNameCount!]!
+  unresolvedSuppliers: [ProductImportNameCount!]!
+  investment: String!
+  potentialSale: String!
+  potentialProfit: String
+  "Margen bruto ponderado por base de venta; null si no hay filas calculables."
+  weightedMarginPercent: String
+  lossRows: Int!
+  unknownProfitRows: Int!
+  taxDistribution: [ProductImportTaxBucket!]!
+  "Margen objetivo del comercio en porcentaje; null si no está configurado."
+  targetMarginPercent: String
+  "Todos los nombres distintos de categoría del archivo con su número de filas."
+  fileCategories: [ProductImportNameCount!]!
+  "Todos los nombres distintos de proveedor del archivo con su número de filas."
+  fileSuppliers: [ProductImportNameCount!]!
+  "Categorías nuevas que se crearán al confirmar."
+  categoriesToCreate: Int!
+  "Filas que vincularán su producto con el proveedor."
+  supplierLinks: Int!
+}
+
+type ProductImportReport {
+  created: Int!
+  updated: Int!
+  skipped: Int!
+  failed: Int!
+  categoriesCreated: Int!
+  supplierLinks: Int!
+  unitsIn: Int!
+  inventoryValue: String!
+  potentialSale: String!
+  potentialProfit: String
+  weightedMarginPercent: String
+  lossRows: Int!
+  stockMovements: Int!
+  purchasesRegistered: Int!
+  journalEntries: Int!
+  durationMs: Int
+  taxDistribution: [ProductImportTaxBucket!]!
+}
+
+type ProductImportJob {
+  id: ID!
+  status: ProductImportStatus!
+  fileName: String!
+  totalRows: Int!
+  processedRows: Int!
+  failedRows: Int!
+  createdBy: String
+  createdByName: String
+  createdAt: String!
+  confirmedAt: String
+  finishedAt: String
+  summary: ProductImportSummary
+  documents: [ProductImportDocument!]!
+  report: ProductImportReport
+  error: String
+}
+
+type ProductImportJobPayload {
+  success: Boolean!
+  message: String
+  code: String
+  job: ProductImportJob
+}
+
+type ProductImportRowPage {
+  success: Boolean!
+  message: String
+  code: String
+  items: [ProductImportRow!]!
+  total: Int!
+}
+
+type ProductImportJobPage {
+  success: Boolean!
+  message: String
+  code: String
+  items: [ProductImportJob!]!
+  total: Int!
+}
+
+type ProductImportFile {
+  success: Boolean!
+  message: String
+  code: String
+  fileName: String
+  mimeType: String
+  contentBase64: String
+}
+
+type ProductImportProgress {
+  jobId: ID!
+  status: ProductImportStatus!
+  totalRows: Int!
+  processedRows: Int!
+  failedRows: Int!
+}
+
+input ProductImportRowInput {
+  rowNumber: Int!
+  name: String
+  barcode: String
+  sku: String
+  category: String
+  salePrice: String
+  unitCost: String
+  quantity: Int
+  supplier: String
+  supplierSku: String
+  taxCode: String
+}
+
+"Cambios del usuario sobre una fila; solo se aplican los campos enviados."
+input ProductImportRowPatch {
+  id: ID!
+  name: String
+  barcode: String
+  sku: String
+  category: String
+  salePrice: String
+  unitCost: String
+  quantity: Int
+  supplier: String
+  supplierSku: String
+  taxCode: String
+  action: ProductImportAction
+  stockMode: ProductImportStockMode
+  quantityMode: ProductImportQuantityMode
+  updateFields: [ProductImportField!]
+  matchProductId: ID
+  categoryId: ID
+  createCategory: Boolean
+  supplierId: ID
+  linkSupplier: Boolean
+  documentKey: String
+  "Motivo del ajuste de existencias (máx. 500). Obligatorio para bajar existencias."
+  adjustReason: String
+  "Campos que deben quedar vacíos: name, barcode, sku, category, salePrice, unitCost, quantity, supplier, supplierSku, taxCode, matchProductId, categoryId, supplierId, documentKey, adjustReason."
+  clearFields: [String!]
+}
+
+"Decisión masiva: aplica el patch a todas las filas del filtro."
+input ProductImportBulkPatch {
+  filter: ProductImportRowFilter!
+  action: ProductImportAction
+  stockMode: ProductImportStockMode
+  quantityMode: ProductImportQuantityMode
+  updateFields: [ProductImportField!]
+  categoryId: ID
+  createCategory: Boolean
+  supplierId: ID
+  linkSupplier: Boolean
+  "En filas que no son PURCHASE se ignora."
+  documentKey: String
+  adjustReason: String
+  taxCode: String
+  category: String
+  supplier: String
+  "Misma semántica que en el patch por fila."
+  clearFields: [String!]
+}
+
+input ProductImportRowFilter {
+  kind: ProductImportRowKind
+  state: ProductImportRowState
+  stockMode: ProductImportStockMode
+  "ERROR | WARNING: filas con al menos una incidencia de ese nivel."
+  issueLevel: ProductImportIssueLevel
+  profitStatus: ProductImportProfitStatus
+  "Nombre de categoría del archivo (exacto, sin distinguir mayúsculas ni tildes)."
+  category: String
+  "Nombre de proveedor del archivo."
+  supplier: String
+  "Texto en nombre, código de barras o referencia."
+  search: String
+}
+
+input ProductImportDocumentInput {
+  key: String!
+  supplierId: ID!
+  docKind: String!
+  docPrefix: String
+  docNumber: String!
+  issueDate: String!
+  dueDate: String
+}
+
+type Query {
+  "Plantilla con las categorías, proveedores e impuestos vigentes del comercio."
+  productImportTemplate(format: ProductImportTemplateFormat!): ProductImportFile!
+  productImport(id: ID!): ProductImportJobPayload!
+  productImportRows(jobId: ID!, filter: ProductImportRowFilter, limit: Int, offset: Int): ProductImportRowPage!
+  "Historial de importaciones del comercio, más recientes primero."
+  productImports(limit: Int, offset: Int): ProductImportJobPage!
+  "Filas fallidas en CSV, listas para corregir y volver a importar."
+  productImportFailedRows(jobId: ID!): ProductImportFile!
+  "Reporte final en CSV."
+  productImportReportFile(jobId: ID!): ProductImportFile!
+}
+
+type Mutation {
+  "Crea el borrador. La misma clave devuelve el mismo trabajo."
+  createProductImport(idempotencyKey: String!, fileName: String!): ProductImportJobPayload!
+  "Agrega hasta 500 filas al borrador. Repetir un rowNumber lo reemplaza."
+  appendProductImportRows(jobId: ID!, rows: [ProductImportRowInput!]!): ProductImportJobPayload!
+  "Valida y clasifica todas las filas sin escribir en el catálogo. Devuelve el resumen."
+  validateProductImport(jobId: ID!): ProductImportJobPayload!
+  "Máximo 500 patches por llamada. Devuelve el trabajo con el resumen recalculado."
+  updateProductImportRows(jobId: ID!, patches: [ProductImportRowPatch!]!): ProductImportJobPayload!
+  bulkUpdateProductImportRows(jobId: ID!, patch: ProductImportBulkPatch!): ProductImportJobPayload!
+  "Datos de factura por proveedor/documento para las filas con stockMode PURCHASE. Cada key es única, de máximo 120 caracteres, y su proveedor debe existir y estar activo."
+  setProductImportDocuments(jobId: ID!, documents: [ProductImportDocumentInput!]!): ProductImportJobPayload!
+  "Revalida en el servidor y encola solo las filas READY. onlyValid debe ser true si quedan filas bloqueadas."
+  confirmProductImport(jobId: ID!, onlyValid: Boolean): ProductImportJobPayload!
+  "Detiene lo que aún no se procesó; lo ya confirmado no se revierte."
+  cancelProductImport(jobId: ID!): ProductImportJobPayload!
+  "Vuelve a encolar únicamente las filas fallidas."
+  retryProductImport(jobId: ID!): ProductImportJobPayload!
+  discardProductImport(jobId: ID!): ProductImportJobPayload!
+  "Margen bruto objetivo del comercio (0–100) o null para quitarlo."
+  setProductImportTargetMargin(percent: String): ProductImportJobPayload!
+}
+
+type Subscription {
+  productImportProgress(jobId: ID!): ProductImportProgress!
+}

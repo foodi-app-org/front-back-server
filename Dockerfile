@@ -15,6 +15,7 @@ FROM base as build
 
 # Copiar los archivos de configuración de la aplicación
 COPY package*.json ./
+COPY vendor/ ./vendor/
 
 # Instalar las dependencias de desarrollo
 RUN npm install --production=false

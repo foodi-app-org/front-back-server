@@ -1,0 +1,31 @@
+enum RewardsSyncInstallationStatus {
+  ACTIVE
+  REVOKED
+}
+
+type RewardsSyncInstallation {
+  installationId: ID!
+  label: String!
+  status: RewardsSyncInstallationStatus!
+  createdBy: String!
+  createdAt: String!
+  revokedAt: String
+  coverageFrom: String
+  watermark: String
+  lastSeenAt: String
+}
+
+"""The token is returned only once; the authority stores its SHA-256 hash."""
+type RewardsSyncCredential {
+  installationId: ID!
+  token: String!
+}
+
+extend type Query {
+  rewardsSyncInstallations: [RewardsSyncInstallation!]!
+}
+
+extend type Mutation {
+  registerRewardsSyncInstallation(label: String!): RewardsSyncCredential!
+  revokeRewardsSyncInstallation(installationId: ID!): Boolean!
+}

@@ -1,94 +1,77 @@
-// infrastructure/repositories/sequelize-store.repository.ts
+import { UniqueConstraintError } from 'sequelize'
 
 import { MigrationFolder } from '../../../../shared/infrastructure/db/sequelize/migrations/umzug.config'
 import { models } from '../../../../shared/infrastructure/db/sequelize/orm/models'
 import { Device } from '../../domain/entities/devices.entity'
-import { DeviceRepository } from '../../domain/repositories/devices.repository'
+import { DeviceAlreadyExistsError } from '../../domain/errors/device-already-exists.error'
+import { DeviceRepository, DeviceSeenPatch } from '../../domain/repositories/devices.repository'
+
+/** Columns read for a device: the GraphQL `DeviceUser` fields, never `SELECT *`. */
+const DEVICE_ATTRIBUTES = [
+  'dId', 'userId', 'deviceId', 'deviceName', 'type', 'shortName', 'locationFormat', 'platform', 'version',
+  'family', 'os', 'model', 'ip', 'isBot', 'dState', 'createdAt', 'updatedAt'
+]
+
+const rethrow = (e: unknown): never => {
+  throw new Error(e instanceof Error ? e.message : String(e))
+}
+
 export class SequelizeDeviceStoreRepository implements DeviceRepository {
   private readonly tenant: string = MigrationFolder.Public
 
   constructor(tenant: string) {
     this.tenant = tenant ?? MigrationFolder.Public
   }
+
   async create(device: Device): Promise<Device | null> {
     try {
-      const created = await models.Device.schema(this.tenant).create({
-        ...device,
-        createdAt: new Date()
-      })
-      return created
+      return await models.Device.schema(this.tenant).create({ ...device, createdAt: new Date() })
     } catch (e) {
-      if (e instanceof Error) {
-        throw new Error(e.message)
-      }
-      throw new Error(String(e))
+      if (e instanceof UniqueConstraintError) throw new DeviceAlreadyExistsError()
+      return rethrow(e)
     }
   }
 
-  async getAll(): Promise<Device[] | null> {
+  async getAll(limit: number): Promise<Device[] | null> {
     try {
-      const devices = await models.Device.schema(this.tenant).findAll()
-      return devices
+      return await models.Device.schema(this.tenant).findAll({
+        attributes: DEVICE_ATTRIBUTES,
+        order: [['updatedAt', 'DESC'], ['dId', 'ASC']],
+        limit
+      })
     } catch (e) {
-      if (e instanceof Error) {
-        throw new Error(e.message)
-      }
-      throw new Error(String(e))
+      return rethrow(e)
     }
   }
-  async findById(deviceId: string): Promise<Device | null> {
-    try {
-      const device = await models.Device.schema(this.tenant).findByPk(deviceId)
-      return device
-    } catch (e) {
-      if (e instanceof Error) {
-        throw new Error(e.message)
-      }
-      throw new Error(String(e))
-    }
-  }
+
   async findByDeviceId(deviceId: string): Promise<Device | null> {
     try {
-      const device = await models.Device.schema(this.tenant).findOne({
-        where: { deviceId }
+      return await models.Device.schema(this.tenant).findOne({
+        attributes: DEVICE_ATTRIBUTES,
+        where: { deviceId },
+        order: [['updatedAt', 'DESC']]
       })
-      return device
     } catch (e) {
-      if (e instanceof Error) {
-        throw new Error(e.message)
-      }
-      throw new Error(String(e))
+      return rethrow(e)
     }
   }
 
-  /**
-   * Find an existing device by unique criteria
-   * @param criteria - search filters like userId, platform, os, model, family
-   * @returns Device or null if not found
-   */
-  async findByUniqueCriteria(criteria: {
-    userId?: string | null
-    platform?: string | null
-    os?: string | null
-    model?: string | null
-    family?: string | null
-  }): Promise<Device | null> {
+  async findByDeviceAndUser(deviceId: string, userId: string | null): Promise<Device | null> {
     try {
-      const where: Record<string, any> = {}
-
-      // Build dynamic where clause only with defined values
-      if (criteria.userId) where.userId = criteria.userId
-      if (criteria.platform) where.platform = criteria.platform
-      if (criteria.os) where.os = criteria.os
-      if (criteria.model) where.model = criteria.model
-      if (criteria.family) where.family = criteria.family
-
-      const device = await models.Device.schema(this.tenant).findOne({ where })
-
-      return device
+      return await models.Device.schema(this.tenant).findOne({
+        attributes: DEVICE_ATTRIBUTES,
+        where: { deviceId, userId }
+      })
     } catch (e) {
-      if (e instanceof Error) throw new Error(e.message)
-      throw new Error(String(e))
+      return rethrow(e)
+    }
+  }
+
+  async markSeen(dId: string, patch: DeviceSeenPatch): Promise<void> {
+    try {
+      await models.Device.schema(this.tenant).update({ ...patch, updatedAt: new Date() }, { where: { dId } })
+    } catch (e) {
+      rethrow(e)
     }
   }
 }

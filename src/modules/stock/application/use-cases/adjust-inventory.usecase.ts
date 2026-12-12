@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 
 import { insert } from '@modules/cash_management/application/use-cases/cash-operations'
+import { bogotaDate } from '@modules/third_parties/domain/third-party'
 import type { CashRepository } from '@modules/cash_management/domain/repositories/cash.repository'
 
 import { availability, type InventoryUnitRef } from '../../domain/inventory-reservation'
@@ -67,11 +68,19 @@ export class AdjustInventoryUseCase {
       await tx.exec(`UPDATE ${tx.table(table)} SET "stock"=:target,"previousStock"=:previous WHERE "${pk}"=:id`,
         { target, previous: row.onHand, id: unit.unitId })
       const at = new Date().toISOString()
+      const adjustmentId = randomUUID()
+      // F7: la merma sale al costo promedio (Dr 519530 / Cr 1435) en la misma transacción. Carga diferida: solo con
+      // transacción Sequelize real (las pruebas unitarias usan puertos simulados sin ella).
+      const costMinor = tx.transaction
+        ? await new (require('@modules/inventory_valuation/application/sale-costing') as typeof import('@modules/inventory_valuation/application/sale-costing')).SaleCosting(this.storeId, tx.transaction as never)
+          .writeOff(tx, { unit, qty: row.onHand - target, stockAfter: target, adjustmentId, reason, actorId: actor.id, accountingDate: bogotaDate() })
+        : null
       await insert(tx, 'stock_history', {
-        id: randomUUID(), pId: unit.unitId, delta: target - row.onHand, type: 'ADJUST',
+        id: adjustmentId, pId: unit.unitId, delta: target - row.onHand, type: 'ADJUST',
         meta: JSON.stringify({
           reason, previous: row.onHand, target, reserved, actorId: actor.id,
-          approved: target < reserved, shortage: Math.max(0, reserved - target), unitType: unit.unitType
+          approved: target < reserved, shortage: Math.max(0, reserved - target), unitType: unit.unitType,
+          costMinor: costMinor === null ? null : String(costMinor)
         }),
         createdAt: at, updatedAt: at
       })

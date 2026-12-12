@@ -1,4 +1,4 @@
-import { Op, Transaction } from 'sequelize'
+import { Op } from 'sequelize'
 
 import { MigrationFolder } from '../../../../shared/infrastructure/db/sequelize/migrations/umzug.config'
 import { models } from '../../../../shared/infrastructure/db/sequelize/orm/models'
@@ -7,8 +7,6 @@ import { StateProductSubOptionalExtra } from '../../../product_sub_optional_extr
 import { ProductOptionalExtra, ProductOptionalExtraPagination } from '../../domain/entities/product-optional-extra.entity'
 import { IProductOptionalExtraRepo } from '../../domain/repositories/product-optional-extra.repository'
 import { type SequelizeProductOptionalExtra, StateProductOptionalExtra } from '../db/sequelize/models/sequelize-product-optional-extra.model'
-import { UpdateProductOptionalAndSubOptionalInput } from '@modules/product_optional_extra/application/use-cases/bulk-insert-product-optional-and-sub-optional-extra.usecase'
-import { v4 as uuiv4 } from 'uuid'
 export class SequelizeProductOptionalExtraRepository implements IProductOptionalExtraRepo {
   private readonly genericService: GenericService<SequelizeProductOptionalExtra>
   private readonly tenant: string
@@ -125,11 +123,16 @@ export class SequelizeProductOptionalExtraRepository implements IProductOptional
   }
 
   async getAllProductOptionalByProductId(pId: string): Promise<ProductOptionalExtra[] | null> {
+    // `constraints: false`: la asociación es solo para JOINs. Sin esto Sequelize añade al objeto de columnas
+    // (compartido con las migraciones DDL) una FK `exCodeOptionExtra -> public.products_optional_extras(code)`:
+    // todo comercio creado después de esta consulta nacía con esa FK inválida (otro schema, `code` no único)
+    // y fallaba con "foreign key mismatch" al escribir sub-opcionales.
     if (!models.ProductOptionalExtra.associations.ExtProductFoodsSubOptionalAll) {
       models.ProductOptionalExtra.hasMany(models.ProductSubOptionalExtra, {
         foreignKey: 'exCodeOptionExtra',
         sourceKey: 'code',
-        as: 'ExtProductFoodsSubOptionalAll'
+        as: 'ExtProductFoodsSubOptionalAll',
+        constraints: false
       })
     }
 
@@ -137,7 +140,8 @@ export class SequelizeProductOptionalExtraRepository implements IProductOptional
       models.ProductSubOptionalExtra.belongsTo(models.ProductOptionalExtra, {
         foreignKey: 'exCodeOptionExtra',
         targetKey: 'code',
-        as: 'ExtProductFoodsOptionalAll'
+        as: 'ExtProductFoodsOptionalAll',
+        constraints: false
       })
     }
     try {
@@ -157,8 +161,7 @@ export class SequelizeProductOptionalExtraRepository implements IProductOptional
                 state: StateProductSubOptionalExtra.ACTIVE
               }
             }
-          ],
-          logging: console.log
+          ]
         })
 
       return products
@@ -170,69 +173,5 @@ export class SequelizeProductOptionalExtraRepository implements IProductOptional
     }
   }
 
-  async bulkCreateOrUpdateProductOptionalAndSubOptional(dataOptional: UpdateProductOptionalAndSubOptionalInput[], transaction: Transaction): Promise<UpdateProductOptionalAndSubOptionalInput[] | null> {
-    try {
-      if (!Array.isArray(dataOptional) || dataOptional.length === 0) return null
-      await Promise.all(dataOptional.map(async (optional) => {
-        const {
-          pId,
-          opExPid,
-          OptionalProName,
-          state,
-          code,
-          numbersOptionalOnly,
-          numbersOptionalMin,
-          idStore,
-          required,
-          ExtProductFoodsSubOptionalAll
-        } = optional
-        // For example:
-        const responseExtraOptional = await models.ProductOptionalExtraSold.schema(this.tenant).create({
-          pId: String(pId),
-          opExPid: uuiv4(),
-          OptionalProName: String(OptionalProName),
-          state,
-          code,
-          numbersOptionalOnly,
-          numbersOptionalMin: numbersOptionalMin ?? (Number(required) === 1 ? 1 : 0),
-          required,
-          idStore,
-          pCodeRef: optional.pCodeRef,
-          originalExtraId: String(opExPid),
-          createdAt: new Date(),
-          updatedAt: new Date()
-        },
-          {
-            transaction
-          }
-        )
-        
-        if (Array.isArray(ExtProductFoodsSubOptionalAll) && ExtProductFoodsSubOptionalAll.length > 0) {
-          await Promise.all(ExtProductFoodsSubOptionalAll.map(async (subOptional) => {
-            await models.ProductSubOptionalExtraSold.schema(this.tenant).upsert({
-              pId: String(pId),
-              opExPid: responseExtraOptional.get({ plain: true }).opExPid,
-              opSubExPid: uuiv4(),
-              OptionalSubProName: subOptional.OptionalSubProName,
-              exCodeOptionExtra: subOptional.exCodeOptionExtra,
-              exCode: subOptional.exCode,
-              state: subOptional.state,
-              pCodeRef: optional.pCodeRef,
-              optionalSubExtraId: String(subOptional.opSubExPid),
-              createdAt: new Date(),
-              updatedAt: new Date(),
-              idStore: subOptional.idStore
-            }, { transaction })
-          }))
-        }
-      }))
-      return dataOptional
-    } catch (err) {
-      if (err instanceof Error) {
-        throw new Error(err.message)
-      }
-      throw new Error(String(err))
-    }
-  }
 }
 

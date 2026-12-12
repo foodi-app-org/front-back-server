@@ -2,6 +2,14 @@
 import type { SaleSettlement } from 'exact-cart-totals'
 import { fingerprint } from '../application/ledger'
 import { loadRefundTaxFacts, loadSaleTaxFacts } from '../application/record-operations'
+import type { SaleRecordsReader } from '../../status_order/domain/ports/sale-records.port'
+
+/** Fake sale reader: each method consumes the next queued query result, in the order the engine asks. */
+const sqlSaleRecords = {
+  taxHeader: async (tx: { query: (sql: string) => Promise<unknown[]> }) => (await tx.query('taxHeader'))[0] ?? null,
+  taxBreakdown: async (tx: { query: (sql: string) => Promise<unknown[]> }) => tx.query('taxBreakdown'),
+  courtesyPerUnitTaxes: async (tx: { query: (sql: string) => Promise<unknown[]> }) => tx.query('courtesyPerUnitTaxes')
+} as unknown as SaleRecordsReader
 import { DEFAULT_ACCOUNTS, DEFAULT_MAPPINGS, type Concept } from './chart'
 import { normalizeDraft, type EntryDraft } from './journal'
 import {
@@ -47,7 +55,7 @@ const mv = (over: Partial<MovementFacts>): MovementFacts => ({
 })
 const fakeTx = (results: unknown[][]) => {
   const query = jest.fn(async () => results.shift() ?? [])
-  return { tx: { table: (n: string) => n, query, exec: jest.fn() } as never, query }
+  return { tx: { table: (n: string) => n, query, exec: jest.fn(), sales: sqlSaleRecords } as never, query }
 }
 
 describe('RT-02 matriz: venta', () => {
@@ -59,17 +67,17 @@ describe('RT-02 matriz: venta', () => {
     expect(incomeOf(d)).toBe(10000000n)
   })
 
-  it('INC8 108.000 + INC_BOLSA 73 con tarjeta: Dr 1345; INC y bolsa a 2495, nunca ingreso', () => {
+  it('INC8 108.000 + INC_BOLSA 73 con tarjeta: Dr 138095; INC y bolsa a 2495, nunca ingreso', () => {
     const d = saleCollectionEntry(pay({ paymentKind: 'CARD', amountAppliedMinor: '10807300', settlementAmountMinor: '10807300' }),
       st('108073.00'), v1(['INC_8', 800000n], ['INC_BOLSA', 7300n]))
-    expect(byCode(d)).toEqual({ 1345: 10807300n, 4135: -10000000n, 2495: -807300n })
+    expect(byCode(d)).toEqual({ 138095: 10807300n, 4135: -10000000n, 2495: -807300n })
     expect(incomeOf(d)).toBe(10000000n)
   })
 
-  it('excluida 50.000 + propina 10.000: propina a 2380 (no ingreso); el cambio no existe en el asiento', () => {
+  it('excluida 50.000 + propina 10.000: propina a 28150501 (no ingreso); el cambio no existe en el asiento', () => {
     const d = saleCollectionEntry(pay({ amountAppliedMinor: '6000000', settlementAmountMinor: '6000000' }),
       st('50000.00', { tip: '10000.00', checkoutTotal: '60000.00' }), v1(['IVA_EXCLUIDO', 0n]))
-    expect(byCode(d)).toEqual({ 1105: 6000000n, 4135: -5000000n, 2380: -1000000n })
+    expect(byCode(d)).toEqual({ 1105: 6000000n, 4135: -5000000n, 28150501: -1000000n })
     expect(incomeOf(d)).toBe(5000000n)
   })
 
@@ -78,23 +86,23 @@ describe('RT-02 matriz: venta', () => {
     expect(byCode(d)).toEqual({ 1105: 1000000n, 5395: 2000n, 4135: -1002000n })
   })
 
-  it('cargo legacy sin clasificar → 2815, no ingreso', () => {
+  it('cargo legacy sin clasificar → 2895, no ingreso', () => {
     const d = saleCollectionEntry(pay({ amountAppliedMinor: '1500000', settlementAmountMinor: '1500000' }), st('10000.00', { posCharge: '5000.00', checkoutTotal: '15000.00' }), null)
-    expect(byCode(d)).toEqual({ 1105: 1500000n, 4135: -1000000n, 2815: -500000n })
+    expect(byCode(d)).toEqual({ 1105: 1500000n, 4135: -1000000n, 2895: -500000n })
   })
 
-  it('domicilio clasificado: propio a 4235 neto de su IVA; terceros a 2335', () => {
+  it('domicilio clasificado: propio a 41359501 neto de su IVA; terceros a 28150502', () => {
     const d = saleCollectionEntry(pay({ amountAppliedMinor: '13000000', settlementAmountMinor: '13000000' }),
       st('119000.00', { classification: 'CLASSIFIED', posCharge: '11000.00', deliveryRevenue: '5950.00', thirdPartyPayable: '5050.00', checkoutTotal: '130000.00' }),
       { engineVersion: 1, lines: [{ taxCode: 'IVA_19', taxMinor: 1995000n }], delivery: { taxCode: 'IVA_19', taxMinor: 95000n } })
-    expect(byCode(d)).toEqual({ 1105: 13000000n, 4135: -10000000n, 2408: -1995000n, 4235: -500000n, 2335: -505000n })
+    expect(byCode(d)).toEqual({ 1105: 13000000n, 4135: -10000000n, 2408: -1995000n, 41359501: -500000n, 28150502: -505000n })
   })
 
   it('cobro mixto (flag interno): UN asiento, un débito por pago, impuestos una sola vez', () => {
     const cash = pay({ id: 'p-cash', amountAppliedMinor: '5000000', settlementAmountMinor: '5000000' })
     const card = pay({ id: 'p-card', paymentKind: 'CARD', amountAppliedMinor: '6900000', settlementAmountMinor: '6900000' })
     const d = saleCollectionEntry([cash, card], st('119000.00'), v1(['IVA_19', 1900000n]))
-    expect(byCode(d)).toEqual({ 1105: 5000000n, 1345: 6900000n, 4135: -10000000n, 2408: -1900000n })
+    expect(byCode(d)).toEqual({ 1105: 5000000n, 138095: 6900000n, 4135: -10000000n, 2408: -1900000n })
     // RT-02-02: débitos en orden de id de pago (determinista).
     expect(normalizeDraft(d).lines.filter(l => l.debitMinor > 0n).map(l => l.paymentId)).toEqual(['p-card', 'p-cash'])
     expect(() => saleCollectionEntry([cash, cash], st('119000.00'), null)).toThrow()
@@ -129,7 +137,7 @@ describe('H16 (RT-05-06): desglose de venta que no suma el total cobrado', () =>
     }
     // Con propina y cargo POS el desglose sí suma: 100.000 + 10.000 + 9.000 = 119.000.
     expect(byCode(saleCollectionEntry(pay(), st('100000.00', { tip: '10000.00', posCharge: '9000.00', checkoutTotal: '119000.00' }), null)))
-      .toEqual({ 1105: 11900000n, 4135: -10000000n, 2380: -1000000n, 2815: -900000n })
+      .toEqual({ 1105: 11900000n, 4135: -10000000n, 28150501: -1000000n, 2895: -900000n })
   })
 })
 
@@ -157,12 +165,12 @@ describe('RT-02 matriz: movimientos de caja, apertura, cierre, reclasificación'
     ['EXPENSE', 'OUT', null, { 5195: 2000000n, 1105: -2000000n }],
     ['SUPPLIER_PAYMENT', 'OUT', 'OPERATING_EXPENSES', { 5195: 2000000n, 1105: -2000000n }],
     ['SUPPLIER_PAYMENT', 'OUT', 'SUPPLIER_ADVANCES', { 1330: 2000000n, 1105: -2000000n }],
-    ['TIP_PAYOUT', 'OUT', null, { 2380: 2000000n, 1105: -2000000n }],
-    ['DELIVERY_PAYOUT', 'OUT', null, { 2335: 2000000n, 1105: -2000000n }],
-    ['CASH_DROP', 'OUT', null, { 110510: 2000000n, 1105: -2000000n }],
-    ['CLOSING_TRANSFER', 'OUT', null, { 110510: 2000000n, 1105: -2000000n }],
-    ['MANUAL_IN', 'IN', null, { 1105: 2000000n, 110595: -2000000n }],
-    ['MANUAL_OUT', 'OUT', null, { 110595: 2000000n, 1105: -2000000n }]
+    ['TIP_PAYOUT', 'OUT', null, { 28150501: 2000000n, 1105: -2000000n }],
+    ['DELIVERY_PAYOUT', 'OUT', null, { 28150502: 2000000n, 1105: -2000000n }],
+    ['CASH_DROP', 'OUT', null, { 11050502: 2000000n, 1105: -2000000n }],
+    ['CLOSING_TRANSFER', 'OUT', null, { 11050502: 2000000n, 1105: -2000000n }],
+    ['MANUAL_IN', 'IN', null, { 1105: 2000000n, 11050503: -2000000n }],
+    ['MANUAL_OUT', 'OUT', null, { 11050503: 2000000n, 1105: -2000000n }]
   ] as const)('%s %s %s → cuenta económica exacta, ningún ingreso', (type, direction, concept, expected) => {
     const d = cashMovementEntry(mv({ type, direction, accountingConcept: concept }))!
     expect(byCode(d)).toEqual(expected)
@@ -188,10 +196,10 @@ describe('RT-02 matriz: movimientos de caja, apertura, cierre, reclasificación'
         .toThrow(expect.objectContaining({ code: 'ACCOUNTING_MOVEMENT_DIRECTION' }))
     }
   })
-  it('apertura: tesorería → 110510, otro → 110595, sesión previa solo diferencia → 5315; nunca ingreso', () => {
+  it('apertura: tesorería → 11050502, otro → 11050503, sesión previa solo diferencia → 5315; nunca ingreso', () => {
     const base = { sessionId: 's', registerId: 'r', openingVarianceMinor: null, actorId: 'u', openedAt: '2026-11-30T13:00:00Z' }
-    expect(byCode(openingEntry({ ...base, source: 'TREASURY', openingMinor: '20000000' })!)).toEqual({ 1105: 20000000n, 110510: -20000000n })
-    expect(byCode(openingEntry({ ...base, source: 'OTHER_DOCUMENTED', openingMinor: '20000000' })!)).toEqual({ 1105: 20000000n, 110595: -20000000n })
+    expect(byCode(openingEntry({ ...base, source: 'TREASURY', openingMinor: '20000000' })!)).toEqual({ 1105: 20000000n, 11050502: -20000000n })
+    expect(byCode(openingEntry({ ...base, source: 'OTHER_DOCUMENTED', openingMinor: '20000000' })!)).toEqual({ 1105: 20000000n, 11050503: -20000000n })
     expect(openingEntry({ ...base, source: 'PREVIOUS_SESSION', openingMinor: '20000000', openingVarianceMinor: '0' })).toBeNull()
     expect(byCode(openingEntry({ ...base, source: 'PREVIOUS_SESSION', openingMinor: '20000000', openingVarianceMinor: '-5000' })!)).toEqual({ 1105: -5000n, 5315: 5000n })
   })
@@ -200,9 +208,9 @@ describe('RT-02 matriz: movimientos de caja, apertura, cierre, reclasificación'
     expect(byCode(closingVarianceEntry({ ...c, varianceMinor: '-10000' })!)).toEqual({ 1105: -10000n, 5315: 10000n })
     expect(byCode(closingVarianceEntry({ ...c, varianceMinor: '10000' })!)).toEqual({ 1105: 10000n, 5315: -10000n })
   })
-  it('reclasificación 2815: Dr 2815 / Cr destino; destino inválido o importe ≤ 0 se rechaza', () => {
+  it('reclasificación 2895: Dr 2895 / Cr destino; destino inválido o importe ≤ 0 se rechaza', () => {
     const f = { id: 'reclass:k', target: 'THIRD_PARTY_PAYABLE', amountMinor: 500n, reason: 'r', actorId: 'u', createdAt: '2026-11-30T12:00:00Z' }
-    expect(byCode(unclassifiedChargesReclassEntry(f))).toEqual({ 2815: 500n, 2335: -500n })
+    expect(byCode(unclassifiedChargesReclassEntry(f))).toEqual({ 2895: 500n, 28150502: -500n })
     expect(() => unclassifiedChargesReclassEntry({ ...f, target: 'SALES_REVENUE' })).toThrow()
     expect(() => unclassifiedChargesReclassEntry({ ...f, amountMinor: 0n })).toThrow()
   })

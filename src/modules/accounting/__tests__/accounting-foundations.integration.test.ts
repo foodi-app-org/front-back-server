@@ -1,5 +1,6 @@
 /** @jest-environment node */
 import { createHash } from 'node:crypto'
+import { performanceIndexName } from '@shared/infrastructure/db/sequelize/migrations/performance-index'
 import { createTenantSandbox } from '../../cash_management/__tests__/support/tenant-sandbox'
 import { credit, debit, type EntryDraft } from '../domain/journal'
 
@@ -42,6 +43,8 @@ it('amplía un tenant existente dos veces, preserva asientos y kardex y respeta 
     const lines = tx.table('journal_entry_lines')
     const history = tx.table('stock_history')
     await tx.exec(`ALTER TABLE ${lines} DROP COLUMN "thirdPartyId"`)
+    // Un comercio anterior a esas columnas tampoco tiene su índice (SQLite no deja quitar una columna indexada).
+    await tx.exec(`DROP INDEX IF EXISTS "${performanceIndexName(sandbox.db.tenant, 'shx', 'source')}"`)
     for (const column of ['unitCostMinor', 'valueDeltaMinor', 'sourceDocType', 'sourceDocId']) {
       await tx.exec(`ALTER TABLE ${history} DROP COLUMN "${column}"`)
     }

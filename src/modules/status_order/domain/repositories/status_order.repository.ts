@@ -11,6 +11,10 @@ export interface GetAllByStatusTypeFilters {
   channel?: number
   /** Sales registered on this table. */
   tableId?: string
+  /** Page size (1–1000). Without it the whole filtered range is returned, as before. */
+  first?: number
+  /** pCodeRef of the last sale of the previous page: the next page starts right after it. */
+  after?: string
 }
 
 export interface StatusOrderRepository {

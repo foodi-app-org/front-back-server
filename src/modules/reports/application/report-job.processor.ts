@@ -3,7 +3,7 @@ import { DateTime } from 'luxon'
 import { ReportJob, ReportTable } from '../domain/types'
 import { SequelizeReportJobRepository } from '../infrastructure/repositories/sequelize-report-job.repository'
 import { ReportStorageService } from '../infrastructure/storage/report-storage.service'
-import { ReportDataService } from './data/report-data.service'
+import { ReportDataService } from '../infrastructure/data/report-data.service'
 import { ReportExportService } from './export/report-export.service'
 import { ReportNotificationService } from './report-notification.service'
 

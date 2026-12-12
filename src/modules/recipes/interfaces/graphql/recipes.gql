@@ -1,0 +1,40 @@
+type RecipeLine {
+  ingredientId: ID!
+  ingredientName: String!
+  "Cantidad entera en la unidad del insumo (g, ml, unidad)"
+  qty: Int!
+  unitCost: String
+  cost: String
+}
+
+type Recipe {
+  id: ID!
+  productId: ID!
+  version: Int!
+  createdAt: String!
+  lines: [RecipeLine!]!
+  "Costo estimado al promedio vigente; null si algún insumo no tiene costo"
+  cost: String
+  complete: Boolean!
+}
+
+input RecipeLineInput {
+  ingredientId: ID!
+  qty: Int!
+}
+
+type RecipePayload {
+  success: Boolean!
+  message: String
+  code: String
+  recipe: Recipe
+}
+
+extend type Query {
+  productRecipe(productId: ID!): Recipe
+}
+
+extend type Mutation {
+  saveProductRecipe(productId: ID!, lines: [RecipeLineInput!]!): RecipePayload!
+  removeProductRecipe(productId: ID!): RecipePayload!
+}

@@ -1,5 +1,8 @@
 import type { CancellationOperation, NewCancellationOperation, CancellationOperationPhase } from '../cancellation-operation'
 
+export interface ProviderSettlementEvidence { reference: string; amountMinor: string; settledAt: string }
+export interface CreditNoteEvidence { reference: string; issuedAt: string }
+
 export interface CancellationOperationRepository {
   readonly storeId: string
   bySaleId(saleId: string): Promise<CancellationOperation[]>
@@ -17,8 +20,22 @@ export interface CancellationOperationRepository {
    */
   discardWithoutRefund(operationId: string, actorId: string, reason: string): Promise<boolean>
   acquire(input: NewCancellationOperation): Promise<CancellationOperation>
+  /** First link only from PREPARED/RECOVERY_REQUIRED; a replay never moves a phase backwards. */
   attachRefund(operationId: string, refundId: string, phase: CancellationOperationPhase, actorId: string): Promise<void>
-  updatePhase(operationId: string, phase: CancellationOperationPhase, actorId: string, reason: string, externalReference?: string | null): Promise<void>
+  /**
+   * Compare-and-set under the sale lock: applies `to` only from one of `from`. Returns false when the
+   * operation already is in `to` or beyond (replay); throws CANCELLATION_PHASE_CONFLICT otherwise.
+   * Closing phases (RECORDED_CASH/PROVIDER_VERIFIED) create the credit-note obligation + outbox event.
+   */
+  advance(operationId: string, from: readonly CancellationOperationPhase[], to: CancellationOperationPhase,
+    actorId: string, reason: string, externalReference?: string | null): Promise<boolean>
+  /** OPERATOR_CONFIRMED → PROVIDER_VERIFIED by someone other than the confirmer; same evidence replays. */
+  /** allowSameActor: SUPERADMIN (store owner) may reconcile a refund they confirmed. */
+  verifyProviderSettlement(operationId: string, evidence: ProviderSettlementEvidence, actorId: string, allowSameActor?: boolean): Promise<boolean>
+  /** CREDIT_NOTE_PENDING → CREDIT_NOTE_ISSUED; the same reference replays, another one conflicts. */
+  registerCreditNote(operationId: string, evidence: CreditNoteEvidence, actorId: string): Promise<boolean>
+  /** Operations that still need a person: stuck, pending provider, pending verification or credit note. */
+  followUps(limit: number): Promise<CancellationOperation[]>
   /** Atomically verify no collection/refund or unresolved stock and mark an unpaid order RECHAZADA. */
   rejectUnpaidOrder(input: NewCancellationOperation): Promise<CancellationOperation>
 }

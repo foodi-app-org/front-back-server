@@ -1,3 +1,5 @@
+import { QueryTypes } from 'sequelize'
+import { salePartitionKeys, salePartitionTables, saleTimestampSql, unionPerPartition, type SalePartitionTables } from '../../status_order/infrastructure/persistence/sale-history.views'
 import { hasTaxSnapshot, soldLineTax } from '@modules/taxes/domain/sale-tax-snapshot'
 import { SequelizeCashRepository } from '@modules/cash_management/infrastructure/repositories/sequelize-cash.repository'
 import { loadPaymentVerificationBatch } from '../application/payment-reconciliation'
@@ -35,7 +37,36 @@ export class SequelizeReconciliationRepository implements ReconciliationReposito
     return db.transaction({isolationLevel},async transaction=>{
       const status=raw(await models.StatusOrderTypes.schema(this.tenant).findAll({where:{name:StatusTypeOrder.CONCLUDES},attributes:['idStatus'],transaction,raw:true}))
       const statusIds=ids(status,'idStatus');if(!statusIds.length)throw new Error('CONCLUDED_STATUS_NOT_CONFIGURED')
-      const headers=raw(await models.StatusOrder.schema(this.tenant).findAll({where:{idStatus:{[Op.in]:statusIds},channel,createdAt:{[Op.gte]:range.start,[Op.lt]:range.endExclusive}},attributes:['stPId','pCodeRef','idStore','shoppingCartRefCode','createdAt','payId','totalProductsPrice','discountAmount','netTotal','discountType','discountValue','discount','valueDelivery','tip','change','taxEngineVersion','taxAddedTotal'],order:[['createdAt','ASC'],['stPId','ASC']],limit:MAX_SALES+1,raw:true,transaction}))
+      // ADR-P10: sales come from the light history projections, inside this same snapshot transaction.
+      const q=async(sql:string,params:Record<string,unknown>={})=>raw(await db.query(sql,{type:QueryTypes.SELECT,replacements:params,transaction}) as Raw[])
+      const port={query:((sql:string,params?:Record<string,unknown>)=>db.query(sql,{type:QueryTypes.SELECT,replacements:params??{},transaction})) as never,table:(name:string)=>db.getDialect()==='sqlite'?`"${this.tenant}.${name}"`:`"${this.tenant}"."${name}"`}
+      const start=new Date(range.start as unknown as string).getTime(), end=new Date(range.endExclusive as unknown as string).getTime()
+      // Quarters of the range only, entering by sale_index (status, quarter, date); lines and extras are read
+      // by saleNo inside each sale's own quarter. The projections over every quarter scanned whole tables.
+      const parts=await salePartitionTables(port,await salePartitionKeys(port,{fromMs:start,toMs:end}))
+      const partByKey=new Map<string,SalePartitionTables>(parts.map(p=>[p.key,p]))
+      const located=await q(`SELECT "stPId","pCodeRef","idStore","shoppingCartRefCode","createdAt","payId","totalProductsPrice","discountAmount","netTotal","discountType","discountValue","discount","valueDelivery","tip","change","taxEngineVersion","taxAddedTotal","createdAtMs","saleNo","partitionKey"
+        FROM (${unionPerPartition(parts,p=>`SELECT s."saleId" AS "stPId", s."pCodeRef" AS "pCodeRef", :idStore AS "idStore", s."shoppingCartRefCode" AS "shoppingCartRefCode",
+            ${saleTimestampSql('s."createdAtMs"')} AS "createdAt", s."payId" AS "payId", s."totalProductsPrice" AS "totalProductsPrice", s."discountAmount" AS "discountAmount",
+            s."netTotal" AS "netTotal", s."discountType" AS "discountType", s."discountValue" AS "discountValue", NULL AS "discount", s."valueDelivery" AS "valueDelivery",
+            s."tip" AS "tip", s."change" AS "change", s."taxEngineVersion" AS "taxEngineVersion", s."taxAddedTotal" AS "taxAddedTotal",
+            s."createdAtMs" AS "createdAtMs", s."saleNo" AS "saleNo", '${p.key}' AS "partitionKey"
+          FROM ${p.index} i JOIN ${p.sale} s ON s."saleNo"=i."saleNo"
+          WHERE i."idStatus" IN (:statusIds) AND i."partitionKey"='${p.key}' AND i."channel" = :channel AND i."createdAtMs" >= :start AND i."createdAtMs" < :end`,
+        'SELECT NULL AS "stPId", NULL AS "pCodeRef", NULL AS "idStore", NULL AS "shoppingCartRefCode", NULL AS "createdAt", NULL AS "payId", NULL AS "totalProductsPrice", NULL AS "discountAmount", NULL AS "netTotal", NULL AS "discountType", NULL AS "discountValue", NULL AS "discount", NULL AS "valueDelivery", NULL AS "tip", NULL AS "change", NULL AS "taxEngineVersion", NULL AS "taxAddedTotal", NULL AS "createdAtMs", NULL AS "saleNo", NULL AS "partitionKey" WHERE 1=0')}) h
+        ORDER BY "createdAtMs","stPId" LIMIT ${MAX_SALES+1}`,
+        {statusIds,channel,start,end,idStore:this.idStore})
+      // Location columns stay out of the snapshot (same shape as before).
+      const saleLocation=new Map(located.map(row=>[value(row.stPId),{saleNo:Number(row.saleNo),partitionKey:value(row.partitionKey)}]))
+      const headers=located.map(({createdAtMs:_ms,saleNo:_no,partitionKey:_key,...header})=>header)
+      // Lines (cart and sold product are the same line) and extras of a batch, one indexed arm per quarter.
+      const linesOf=async(batch:Raw[],body:(p:SalePartitionTables,nos:string)=>string,columns:string,order:string)=>{
+        const byKey=new Map<string,number[]>()
+        for(const h of batch){const at=saleLocation.get(value(h.stPId));if(!at||!Number.isSafeInteger(at.saleNo))continue;const list=byKey.get(at.partitionKey)??[];list.push(at.saleNo);byKey.set(at.partitionKey,list)}
+        const arms=[...byKey].flatMap(([key,nos])=>{const p=partByKey.get(key);return p?[{p,nos}]:[]})
+        if(!arms.length)return []
+        return count(await q(`SELECT ${columns} FROM (${arms.map(({p,nos})=>`SELECT ${columns} FROM (${body(p,nos.join(','))}) a`).join(' UNION ALL ')}) x ORDER BY ${order} LIMIT ${limit()}`,{idStore:this.idStore}))
+      }
       if(headers.length>MAX_SALES)throw new Error('REPORT_LIMIT')
       const paymentIds=ids(headers,'payId')
       const payments=paymentIds.length?one(raw(await models.PaymentMethod.schema(this.tenant).findAll({where:{payId:{[Op.in]:paymentIds}},attributes:['payId','name'],raw:true,transaction})),'payId'):new Map<string,Raw>()
@@ -43,11 +74,18 @@ export class SequelizeReconciliationRepository implements ReconciliationReposito
       const limit=()=>Math.max(1,MAX_DETAIL-details+1)
       const count=(r:Raw[])=>{details+=r.length;if(details>MAX_DETAIL)throw new Error('DETAIL_LIMIT');return r}
       for(let offset=0;offset<headers.length;offset+=BATCH){
-        const batch=headers.slice(offset,offset+BATCH), refs=ids(batch,'shoppingCartRefCode')
-        const carts=refs.length?count(raw(await models.ShoppingCart.schema(this.tenant).findAll({where:{shoppingCartRefCode:{[Op.in]:refs}},attributes:['shoppingCartId','shoppingCartRefCode','pId','idStore','priceProduct','cantProducts','free','sState'],order:[['shoppingCartId','ASC']],limit:limit(),transaction,raw:true}))):[]
-        const pids=ids(carts,'pId'), saleRefs=ids(batch,'pCodeRef')
-        const products=(pids.length||saleRefs.length)?count(raw(await models.ProductSold.schema(this.tenant).findAll({where:{[Op.or]:[{pId:{[Op.in]:pids}},{pCodeRef:{[Op.in]:saleRefs}}]},attributes:['pId','pCodeRef','ProPrice','free','ProQuantity','taxCode','taxKind','taxRate','taxIncluded','taxAmountPerUnit'],limit:limit(),transaction,raw:true}))):[]
-        const extras=(pids.length||saleRefs.length)?count(raw(await models.ProductExtraSold.schema(this.tenant).findAll({where:{[Op.or]:[{pId:{[Op.in]:pids}},{pCodeRef:{[Op.in]:saleRefs}}]},attributes:['pId','pCodeRef','exPid','extraPrice','quantity'],order:[['exPid','ASC']],limit:limit(),transaction,raw:true}))):[]
+        const batch=headers.slice(offset,offset+BATCH)
+        const carts=await linesOf(batch,(p,nos)=>`SELECT l."lineId" AS "shoppingCartId", s."shoppingCartRefCode" AS "shoppingCartRefCode", l."lineId" AS "pId", :idStore AS "idStore",
+            l."unitPrice" AS "priceProduct", l."quantity" AS "cantProducts", l."free" AS "free", 1 AS "sState"
+          FROM ${p.line} l JOIN ${p.sale} s ON s."saleNo"=l."saleNo" WHERE l."saleNo" IN (${nos})`,
+          '"shoppingCartId","shoppingCartRefCode","pId","idStore","priceProduct","cantProducts","free","sState"','"shoppingCartId"')
+        const products=await linesOf(batch,(p,nos)=>`SELECT l."lineId" AS "pId", s."pCodeRef" AS "pCodeRef", l."catalogPrice" AS "ProPrice", l."free" AS "free", l."quantity" AS "ProQuantity",
+            l."taxCode" AS "taxCode", l."taxKind" AS "taxKind", l."taxRate" AS "taxRate", l."taxIncluded" AS "taxIncluded", l."taxAmountPerUnit" AS "taxAmountPerUnit"
+          FROM ${p.line} l JOIN ${p.sale} s ON s."saleNo"=l."saleNo" WHERE l."saleNo" IN (${nos})`,
+          '"pId","pCodeRef","ProPrice","free","ProQuantity","taxCode","taxKind","taxRate","taxIncluded","taxAmountPerUnit"','"pId"')
+        const extras=await linesOf(batch,(p,nos)=>`SELECT l."lineId" AS "pId", s."pCodeRef" AS "pCodeRef", CAST(e."extraNo" AS TEXT) AS "exPid", e."unitPrice" AS "extraPrice", e."quantity" AS "quantity"
+          FROM ${p.extra} e JOIN ${p.line} l ON l."lineNo"=e."lineNo" JOIN ${p.sale} s ON s."saleNo"=l."saleNo" WHERE l."saleNo" IN (${nos})`,
+          '"pId","pCodeRef","exPid","extraPrice","quantity"','"exPid"')
         // Batch by persisted sale PK, not live catalogue or one query per order.
         const saleIds=ids(batch,'stPId')
         const deliveryRows=saleIds.length?count(raw(await SequelizeSaleDelivery.schema(this.tenant).findAll({where:{saleId:{[Op.in]:saleIds}},attributes:['saleId','saleReference','idStore','mode','currency','policyVersion','providerType','collector','beneficiary','customerFeeMinor','providerCostMinor','posChargeMinor','externalChargeMinor','merchantRevenueMinor','thirdPartyPayableMinor','merchantCostMinor'],raw:true,transaction,limit:limit()}))):[]

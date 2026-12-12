@@ -1,5 +1,7 @@
 import type { TransactionPort } from '../../../cash_management/domain/repositories/cash.repository'
+import { MAX_SALE_LINES } from '../../../status_order/domain/sale-limits'
 import { expectedRestocksForSale, reconcileRefundKardex, type RefundInventoryLine, type SoldInventoryLine, type RefundKardexEntry } from '../../domain/refund-kardex-reconciliation'
+import { saleViewsOf } from '../../../status_order/infrastructure/persistence/sale-history.views'
 
 type RefundHeader = { id: string; saleId: string; saleReference: string; status: RefundInventoryLine['status'] }
 type ItemRow = { id: string; refundId: string; shoppingCartId: string; quantity: number | string; disposition: RefundInventoryLine['disposition']; status: RefundInventoryLine['status']; requestedAt: string }
@@ -19,14 +21,14 @@ export async function auditRefundKardexQuantitative(tx:TransactionPort,refundId:
     LIMIT 10001`,{saleId:header.saleId,store:storeId})
   if(items.length>10000)throw Error('REFUND_AUDIT_DETAIL_LIMIT')
   const carts=await tx.query<CartRow>(`SELECT c."shoppingCartId",c."pId",c."cantProducts",p."optionalProductId" AS "originalProductId"
-    FROM ${tx.table('shopping_carts')} c
-    JOIN ${tx.table('product_models_sold')} p ON p."pId"=c."pId" AND p."idStore"=c."idStore"
-    JOIN ${tx.table('orders_statuses')} o ON o."shoppingCartRefCode"=c."shoppingCartRefCode" AND o."idStore"=c."idStore"
-    WHERE o."stPId"=:saleId AND o."idStore"=:store AND p."pCodeRef"=o."pCodeRef" LIMIT 1001`,
+    FROM ${(await saleViewsOf(tx)).carts} c
+    JOIN ${(await saleViewsOf(tx)).sold} p ON p."pId"=c."pId" AND p."idStore"=c."idStore"
+    JOIN ${(await saleViewsOf(tx)).orders} o ON o."shoppingCartRefCode"=c."shoppingCartRefCode" AND o."idStore"=c."idStore"
+    WHERE o."stPId"=:saleId AND o."idStore"=:store AND p."pCodeRef"=o."pCodeRef" LIMIT ${MAX_SALE_LINES + 1}`,
     {saleId:header.saleId,store:storeId})
-  if(carts.length>1000)throw Error('REFUND_AUDIT_DETAIL_LIMIT')
+  if(carts.length>MAX_SALE_LINES)throw Error('REFUND_AUDIT_DETAIL_LIMIT')
   const soldIds=carts.map(c=>c.pId)
-  const extras=soldIds.length?await tx.query<ExtraRow>(`SELECT "pId","originalExPid","quantity" FROM ${tx.table('products_extras_sold')}
+  const extras=soldIds.length?await tx.query<ExtraRow>(`SELECT "pId","originalExPid","quantity" FROM ${(await saleViewsOf(tx)).extrasSold}
     WHERE "pId" IN (:ids) AND "pCodeRef"=:reference AND "idStore"=:store LIMIT 10001`,
     {ids:soldIds,reference:header.saleReference,store:storeId}):[]
   if(extras.length>10000)throw Error('REFUND_AUDIT_DETAIL_LIMIT')

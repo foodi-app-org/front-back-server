@@ -21,6 +21,7 @@ import {
   assertClientMoney, assertDiscountAuthority, assertDiscountHeader, assertSaleHeader, assertTaxHeader, cents, DEFAULT_MAX_DISCOUNT_PERCENT,
   type DiscountAuthority, normalizeSaleDiscount, positiveQuantity
 } from '../sale-pricing-policy'
+import { MAX_SALE_LINES } from '../../domain/sale-limits'
 import type {
   DeliveryTerms, PersistedSale, RegisterSaleCommand, RegisterSaleDeps, SaleActor, SaleLineInput,
   SalePaymentPort, SaleResult, SaleTable, ServiceResult, SettledLine
@@ -28,6 +29,10 @@ import type {
 
 /** Shopping-cart row state for a live sale line (StateShoppingCart.ACTIVE). */
 const LINE_ACTIVE = 1
+/** 2.4: tipo de documento de origen de la salida de inventario por venta (`stock_history.sourceDocType`). */
+export const SALE_STOCK_SOURCE = 'SALE'
+
+const pCodeRefOf = (command: { pCodeRef?: unknown }): string => String(command.pCodeRef)
 
 const errorMessage = (error: unknown): string => (error instanceof Error ? error.message : String(error))
 
@@ -95,6 +100,7 @@ export class RegisterSaleUseCase {
     // Grouped tab ("unificar mesas"): the sale records every table it served, not only the main one.
     let groupTableName: string | null = null
     let settledVersion: number | null = null
+    let committedTotal: string | null = null
     let settledEvents: NonNullable<Awaited<ReturnType<NonNullable<RegisterSaleDeps['tableSessions']>['settle']>>['events']> = []
     const tableId = normalizeTableId(command.tableId)
     const tableSessionId = normalizeTableId(command.tableSessionId)
@@ -115,6 +121,7 @@ export class RegisterSaleUseCase {
     try {
       if (!await deps.storeExists()) return saleFailure('Store not found')
       if (!Array.isArray(command.input) || command.input.length === 0) return saleFailure('No products to add')
+      if (command.input.length > MAX_SALE_LINES) return saleFailure(`A sale can carry at most ${MAX_SALE_LINES} lines`)
       if (typeof command.pCodeRef !== 'string' || !command.pCodeRef.trim()) return saleFailure('Code sale reference is required')
       if (typeof command.shoppingCartRefCode !== 'string' || !command.shoppingCartRefCode.trim()) {
         return saleFailure('Shopping cart reference is required')
@@ -177,7 +184,10 @@ export class RegisterSaleUseCase {
         // Lock every product first, in a deterministic order (sorted pId), with a write.
         // Cart order would let A+B vs B+A deadlock on Postgres; starting with a write also
         // keeps SQLite from failing to upgrade a read snapshot when several registers sell.
-        const lockOrder = [...new Set(lines.map(({ item }) => String(item.pId)))].sort()
+        const plates = [...new Set(lines.map(({ item }) => String(item.pId)))]
+        // F13: los insumos de las recetas se bloquean en la misma pasada ordenada que los platos.
+        const ingredients = deps.recipes ? await deps.recipes.ingredientsOf(plates, tx) : []
+        const lockOrder = [...new Set([...plates, ...ingredients])].sort()
         await deps.catalog.lockProducts(lockOrder, tx)
         // Then ALL extras of the sale, sorted (products → extras): no per-line order inversions.
         const extraOrder = [...new Set(lines.flatMap(({ item }) => (Array.isArray(item.dataExtra) ? item.dataExtra : [])
@@ -222,10 +232,21 @@ export class RegisterSaleUseCase {
         // TAX-2.3: one fiscal profile per sale; the rate in force at the sale date.
         const taxAt = new Date()
         const taxProfile = deps.taxes ? await deps.taxes.loadProfile(taxAt) : null
-        const lineTaxes: Array<{ soldPid: string; shoppingCartId: string; tax: LineTax; eaId: string | null; taxSource: string | null }> = []
+        const lineTaxes: Array<{ soldPid: string; shoppingCartId: string; tax: LineTax; eaId: string | null; taxSource: string | null; free: boolean }> = []
+        // Catalog reads are memoized per sale: the products and extras were locked above, so they
+        // cannot change inside this transaction, and a sale with thousands of lines of the same
+        // product reads it once instead of once per line.
+        const memo = <V>(cache: Map<string, Promise<V>>, key: string, load: () => Promise<V>): Promise<V> => {
+          let value = cache.get(key)
+          if (!value) { value = load(); cache.set(key, value) }
+          return value
+        }
+        const products = new Map<string, ReturnType<typeof deps.catalog.getProduct>>()
+        const optionalRules = new Map<string, Promise<unknown>>()
+        const extrasOf = new Map<string, ReturnType<typeof deps.catalog.getExtras>>()
         for (const { item, quantity, isFree, sellableExtras } of lines) {
           // Price always comes from the catalog inside the transaction, never from the client.
-          const catalogProduct = await deps.catalog.getProduct(String(item.pId), tx)
+          const catalogProduct = await memo(products, String(item.pId), () => deps.catalog.getProduct(String(item.pId), tx))
           const { unitPrice, name } = catalogProduct
           // Resolved against the LOCKED product. Extras share their line's tax (the engine applies
           // it over the line net). Tabs charge this same catalog price, so the tax follows it.
@@ -242,14 +263,30 @@ export class RegisterSaleUseCase {
           const resolved = classified ?? (unclassified ? { ...unclassified, source: 'UNCLASSIFIED' as const } : null)
           const lineTax = resolved ? toEngineTax(resolved) : null
           if (deps.catalog.getOptionalRules) {
-            const rules = await deps.catalog.getOptionalRules(String(item.pId), tx)
+            const getRules = deps.catalog.getOptionalRules.bind(deps.catalog)
+            const rules = await memo(optionalRules, String(item.pId), () => getRules(String(item.pId), tx)) as Awaited<ReturnType<typeof getRules>>
             const selectionError = findOptionalSelectionError(rules, item.dataOptional as never)
             if (selectionError) throw new SaleAbort(saleFailure(selectionError))
           }
           const effectivePrice = isFree ? 0 : unitPrice
-          const catalogExtras = await deps.catalog.getExtras(String(item.pId), sellableExtras, tx)
-          await identifyShortfall(deps.stock.decrementProduct(item.pId, quantity, tx), 'PRODUCT', name)
-          for (const extra of catalogExtras) await identifyShortfall(deps.stock.decrementExtra(extra.exPid, extra.quantity, tx), 'EXTRA', extra.extraName)
+          const catalogExtras = await memo(extrasOf, `${String(item.pId)}|${JSON.stringify(sellableExtras ?? null)}`,
+            () => deps.catalog.getExtras(String(item.pId), sellableExtras, tx))
+          // 2.4: la salida de inventario apunta a la venta que la originó (su referencia: el id aún no existe).
+          const stockSource = { type: SALE_STOCK_SOURCE, id: String(command.pCodeRef) }
+          await identifyShortfall(deps.stock.decrementProduct(item.pId, quantity, tx, stockSource), 'PRODUCT', name)
+          for (const extra of catalogExtras) await identifyShortfall(deps.stock.decrementExtra(extra.exPid, extra.quantity, tx, stockSource), 'EXTRA', extra.extraName)
+          // F11: el costo sale de la capa al promedio y queda congelado para la venta (mismo commit).
+          const recipe = deps.recipes ? await deps.recipes.explode(String(item.pId), quantity, tx) : null
+          if (recipe) {
+            // El plato no controla stock (su decremento es nulo); salen los insumos y su costo se atribuye al plato.
+            for (const ingredient of recipe) {
+              await identifyShortfall(deps.stock.decrementProduct(ingredient.ingredientId, ingredient.qty, tx, stockSource), 'PRODUCT', ingredient.ingredientName)
+              await deps.costing?.issue({ unitType: 'PRODUCT', unitId: ingredient.ingredientId }, ingredient.qty, pCodeRefOf(command), tx, { productId: String(item.pId), recipeId: ingredient.recipeId })
+            }
+          } else {
+            await deps.costing?.issue({ unitType: 'PRODUCT', unitId: String(item.pId) }, quantity, pCodeRefOf(command), tx)
+          }
+          for (const extra of catalogExtras) await deps.costing?.issue({ unitType: 'EXTRA', unitId: String(extra.exPid) }, extra.quantity, pCodeRefOf(command), tx)
 
           const timestamp = new Date()
           const cart = await deps.cart.createLine({
@@ -270,7 +307,7 @@ export class RegisterSaleUseCase {
             if (!extrasResult?.success) throw new SaleAbort(saleFailure(extrasResult?.message ?? 'Failed to create sold extras'))
           }
           if (!cart.data.shoppingCartId) throw new SaleAbort(saleFailure('Missing persisted shopping cart identifier'))
-          if (lineTax) lineTaxes.push({ soldPid: String(soldPid), shoppingCartId: String(cart.data.shoppingCartId), tax: lineTax, eaId: catalogProduct.category?.eaId ?? null, taxSource: resolved?.source ?? null })
+          if (lineTax) lineTaxes.push({ soldPid: String(soldPid), shoppingCartId: String(cart.data.shoppingCartId), tax: lineTax, eaId: catalogProduct.category?.eaId ?? null, taxSource: resolved?.source ?? null, free: isFree })
           pricingRows.push({
             shoppingCartId: String(cart.data.shoppingCartId), idStore,
             priceProduct: effectivePrice, cantProducts: quantity, free: isFree,
@@ -293,6 +330,7 @@ export class RegisterSaleUseCase {
           deliveryTerms: financialTerms
         } as Parameters<typeof calculateSalePricing>[1])
         const { header, discount: discountInput } = pricing
+        committedTotal = String(pricing.totals.settlement.checkoutTotal)
         assertDiscountAuthority(discountAuthority, {
           hasFree, discount: discountInput, eligibleMinor: cents(pricing.totals.exact.discountableSubtotal, 'discountableSubtotal')
         })
@@ -304,7 +342,7 @@ export class RegisterSaleUseCase {
         if (deliveryTerms) assertClientMoney(pricing.totals.settlement.checkoutTotal, command.expectedCheckoutTotal, 'checkout.total')
         // TAX-2.3: no line taxed (store disabled or every line null) → the sale is exactly as before.
         const lineTaxHeader = lineTaxes.length > 0 ? this.taxHeader(pricing.totals) : null
-        // H5: domicilio PROPIO gravado con el default efectivo de la tienda, siempre incluido (el cobro no
+        // H5: domicilio PROPIO gravado (default de la tienda o, C5, la tarifa del pedido), siempre incluido (el cobro no
         // cambia). Solo en ventas con desglose fiscal; el de terceros (thirdPartyPayable) nunca.
         const settlement = pricing.totals.settlement
         const deliveryTax = lineTaxHeader && taxProfile && deps.taxes
@@ -312,7 +350,10 @@ export class RegisterSaleUseCase {
             store: taxProfile,
             at: taxAt,
             ownDelivery: settlement?.classification === 'CLASSIFIED' ? settlement.deliveryRevenue : null,
-            resolve: input => deps.taxes!.resolveLineTax(input)
+            resolve: input => deps.taxes!.resolveLineTax(input),
+            // C5: en comercio el domicilio sigue la tarifa del pedido (art. 447 ET). Las cortesías no cuentan:
+            // solo lo cobrado define la tarifa. Sin ninguna línea cobrada no hay pedido que seguir: default de la tienda.
+            cartTaxes: lines.every(line => line.isFree) ? null : lineTaxes.filter(line => !line.free).map(line => line.tax)
           })
           : null
         // taxIncludedTotal sigue siendo solo mercancía; la porción del domicilio va en taxDeliveryTotal.
@@ -337,7 +378,9 @@ export class RegisterSaleUseCase {
           pSState: LINE_ACTIVE,
           shoppingCartRefCode,
           locationUser: '',
-          discount: discountInput,
+          // Columna heredada (INTEGER en el modelo; antes un porcentaje): el objeto {type, value} quedaba como
+          // "[object Object]" (SQLite) o puede rechazarse en Postgres. El descuento vive en discountType/Value/Amount y netTotal.
+          discount: null,
           ...header,
           // D-12: quién aplicó la cortesía o el descuento: quien la guardó en el pendiente, o si no quien cobra
           // (venta directa: aplica y cobra la misma persona; la mesa no admite cortesías ni descuentos).
@@ -370,6 +413,7 @@ export class RegisterSaleUseCase {
         if (taxHeader && deps.taxes) {
           await deps.taxes.recordSaleTaxLines({ saleId: String(result.data.stPId), pCodeRef, idStore, rows: taxRowsWithActivity(mergeDeliveryTax(pricing.totals.taxSummary ?? [], deliveryTax), lineTaxes.map(line => ({ code: line.tax.code, eaId: line.eaId }))) }, tx)
         }
+        await deps.costing?.post({ saleRef: pCodeRef, saleId: String(result.data.stPId), actorId: actor.userId ?? 'unknown' }, tx)
         if (deliveryInput && deliveryTerms) await this.recordDelivery(result.data, deliveryInput, deliveryTerms, pCodeRef, actor, tx)
         if (tableSessionId && saleTable && deps.tableSessions) {
           // Closing the tab is part of the sale: if it fails, nothing (stock, cash, accounting) is kept.
@@ -397,6 +441,10 @@ export class RegisterSaleUseCase {
 
       // Only reached after commit.
       await deps.publishSale({ id: String(created.data.id ?? ''), idStore, pCodeRef: String(created.data.pCodeRef ?? '') })
+      if (deps.notifySale && committedTotal !== null) {
+        // Fire and forget: a slow or failing notice never delays nor fails the committed sale.
+        deps.notifySale({ idStore, pCodeRef: String(created.data.pCodeRef ?? ''), total: committedTotal })
+      }
       // Assigned inside the transaction callback (TS cannot see it).
       const committedTable = saleTable as SaleTable | null
       if (committedTable && deps.publishTableSale) {

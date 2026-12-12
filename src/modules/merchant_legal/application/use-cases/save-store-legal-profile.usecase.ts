@@ -63,6 +63,9 @@ export class SaveStoreLegalProfileUseCase {
       legalRepresentative: input.legalRepresentative?.trim() || null,
       legalRepresentativeDocument: normalizeDocumentNumber(input.legalRepresentativeDocument) || null,
       taxRegime: input.taxRegime,
+      // C1/D-11: lo declarado en el alta; sin declarar queda null y se deriva al cobrar.
+      vatResponsible: typeof input.vatResponsible === 'boolean' ? input.vatResponsible : null,
+      incResponsible: typeof input.incResponsible === 'boolean' ? input.incResponsible : null,
       termsVersion: TERMS_VERSION,
       acceptedTermsAt: now,
       acceptedPrivacyAt: now,

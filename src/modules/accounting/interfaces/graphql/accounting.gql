@@ -99,7 +99,7 @@ extend type Query {
   "Chart of accounts with the concepts mapped to each account."
   accountingAccounts: [AccountingAccount!]!
   "Journal (libro diario), newest first. Paginate with before = last number received."
-  journalEntries(from: String, to: String, before: Int, limit: Int, sourceId: String): [JournalEntry!]!
+  journalEntries(from: String, to: String, before: Int, limit: Int, sourceId: String, "Referencia de la venta (T-…): asientos de esa venta y sus reversos." saleReference: String): [JournalEntry!]!
   journalEntry(id: ID!): JournalEntry
   "Trial balance (balance de comprobación) for a date range."
   trialBalance(from: String, to: String): TrialBalance!

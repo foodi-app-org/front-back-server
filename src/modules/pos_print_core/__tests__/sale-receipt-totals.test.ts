@@ -1,4 +1,5 @@
 /** @jest-environment node */
+import { calculateDeliveryDistribution, type DeliveryMode } from 'exact-cart-totals'
 import { computeSaleReceiptTotals } from '../application/sale-receipt-totals'
 import { buildWhatsappReceiptText } from '../domain/services/whatsapp-receipt.service'
 import { buildReceiptTotals, receiptTaxLabel } from '../domain/services/receipt-totals'
@@ -58,6 +59,16 @@ describe('TAX-2.6 totales del ticket desde lo persistido', () => {
     expect(() => buildReceiptTotals({ ...view, tip: 'abc' as unknown as number }, null)).toThrow(/monto inválido/)
   })
 
+  it('H1: venta legada con descuento > bruto o montos negativos no tumba el recibo; omite "Neto de mercancía"', () => {
+    const view = { gross: 1000, discountAmount: 0, delivery: 0, tip: 0, payableTotal: 1000, breakdownVerified: true, calculated: null, tax: null }
+    expect(buildReceiptTotals({ ...view, discountAmount: 200 }, null).merchandiseNet).toBe(800)
+    for (const bad of [{ discountAmount: 1500 }, { discountAmount: -50 }, { gross: -1000, discountAmount: 10 }]) {
+      const totals = buildReceiptTotals({ ...view, ...bad }, null)
+      expect(totals.merchandiseNet).toBeNull()
+      expect(printTotals(totals)).not.toContain('Neto de mercancía')
+    }
+  })
+
   it('venta antigua con vat=19 en ProductSold: total = lo cobrado (sin +19%), con domicilio y propina', () => {
     const totals = computeSaleReceiptTotals(
       { totalProductsPrice: 20000, netTotal: 20000, discountAmount: 0, valueDelivery: 3000, tip: 1000 },
@@ -82,8 +93,8 @@ describe('TAX-2.6 totales del ticket desde lo persistido', () => {
     )
     expect(totals).toMatchObject({ subtotal: 50000, globalDiscountValue: 5000, globalDiscountPercent: 0, grandTotalAfterGlobalDiscount: 45000 })
     const ticket = printTotals(totals)
-    expect(ticket).toMatch(/Descuento\s+-\$5\.000/)
-    expect(ticket).not.toContain('Descuento (')
+    expect(ticket).toMatch(/Descuento comercial\s+-\$5\.000/)
+    expect(ticket).not.toContain('Descuento comercial (')
     expect(ticket).toMatch(/TOTAL\s+\$45\.000/)
     expect(whatsapp(totals)).toContain('Descuento global: -$ 5.000')
     expect(whatsapp(totals)).toContain('*Total: $ 45.000*')
@@ -207,5 +218,74 @@ describe('detalle por línea para el ticket', () => {
     expect(totals.lines[0]).toMatchObject({ unitPrice: 10000, quantity: 2, productGross: 20000, free: false })
     expect(totals.lines[0].extras?.[0]).toMatchObject({ gross: 3000 })
     expect(totals.lines[1]).toMatchObject({ free: true, productGross: 0 })
+  })
+})
+
+describe('ticket: tres escenarios de domicilio ($100.000 de mercancía, domicilio $5.000)', () => {
+  const ticket = (mode: DeliveryMode, fee = '5000.00', cost: string | null = null) => {
+    const d = calculateDeliveryDistribution(mode, fee, cost)
+    const deliveryTerms = { mode, currency: 'COP' as const, policyVersion: 1, ...d }
+    const totals = computeSaleReceiptTotals(
+      { totalProductsPrice: 100000, netTotal: 100000, discountAmount: 0, valueDelivery: Number(d.posCharge), tip: 0, deliveryTerms },
+      [{ shoppingCartId: 'l1', cantProducts: 1, priceProduct: 100000, products: { ProPrice: 100000, dataExtra: [], dataOptional: [], discount: 0 } }],
+      null
+    )
+    return { totals, text: printTotals(totals) }
+  }
+
+  it('pago directo: TOTAL $100.000, bloque de domicilio externo y costo total $105.000', () => {
+    const { totals, text } = ticket('THIRD_PARTY_DIRECT')
+    expect(totals.valid).toBe(true)
+    expect(totals).toMatchObject({ grandTotalAfterGlobalDiscount: 100000, delivery: 0, externalDelivery: 5000, customerTotal: 105000 })
+    expect(text).toMatch(/TOTAL\s+\$\s?100\.000/)
+    expect(text).toMatch(/Domicilio externo\s+\$\s?5\.000/)
+    expect(text).toMatch(/directamente al\s+proveedor/)
+    expect(text).toMatch(/Costo total para el cliente\s+\$\s?105\.000/)
+    expect(text.indexOf('TOTAL')).toBeLessThan(text.indexOf('Domicilio externo'))
+    const wa = whatsapp(totals)
+    expect(wa).toMatch(/\*Total: .*100\.000\*/)
+    expect(wa).toMatch(/Domicilio externo.*5\.000/)
+    expect(wa).toMatch(/Costo total para el cliente: .*105\.000/)
+  })
+
+  it('domicilio propio: se cobra en el POS y no hay bloque externo', () => {
+    const { totals, text } = ticket('MERCHANT')
+    expect(totals).toMatchObject({ grandTotalAfterGlobalDiscount: 105000, delivery: 5000, externalDelivery: 0, customerTotal: null })
+    expect(text).toMatch(/Domicilio\s+\$\s?5\.000/)
+    expect(text).not.toContain('Domicilio externo')
+  })
+
+  it('recaudado para un tercero: se cobra en el POS y no hay bloque externo', () => {
+    const { totals, text } = ticket('THIRD_PARTY_COLLECTED')
+    expect(totals).toMatchObject({ grandTotalAfterGlobalDiscount: 105000, delivery: 5000, externalDelivery: 0, customerTotal: null })
+    expect(text).not.toContain('Domicilio externo')
+  })
+
+  it('domicilio asumido por el comercio: el ticket dice cortesía y no imprime el costo del comercio', () => {
+    const { totals, text } = ticket('MERCHANT_SUBSIDIZED_EXTERNAL', '0.00', '6000.00')
+    expect(totals).toMatchObject({ grandTotalAfterGlobalDiscount: 100000, delivery: 0, externalDelivery: 0, deliveryCourtesy: true })
+    expect(text).toMatch(/Domicilio\s+Cortesía del comercio/)
+    expect(text).not.toContain('6.000')
+    expect(text).not.toContain('Domicilio externo')
+    expect(whatsapp(totals)).toContain('Domicilio: Cortesía del comercio')
+  })
+
+  it.each([['MERCHANT_EXTERNAL', '5000.00', '4000.00', 105000, false], ['MERCHANT_SUBSIDIZED', '0.00', '6000.00', 100000, true], ['NONE', '0.00', null, 100000, false]] as const)(
+    '%s: total, cortesía y sin bloque externo',
+    (mode, fee, cost, total, courtesy) => {
+      const { totals, text } = ticket(mode, fee, cost)
+      expect(totals).toMatchObject({ grandTotalAfterGlobalDiscount: total, externalDelivery: 0, deliveryCourtesy: courtesy })
+      expect(text).not.toContain('Domicilio externo')
+      expect(text.includes('Cortesía del comercio')).toBe(courtesy)
+    }
+  )
+
+  it('venta sin snapshot de domicilio: no imprime bloque externo', () => {
+    const totals = computeSaleReceiptTotals(
+      { totalProductsPrice: 100000, netTotal: 100000, discountAmount: 0, valueDelivery: 0, tip: 0 },
+      [{ shoppingCartId: 'l1', cantProducts: 1, priceProduct: 100000, products: { ProPrice: 100000, dataExtra: [], dataOptional: [], discount: 0 } }],
+      null
+    )
+    expect(totals).toMatchObject({ externalDelivery: 0, customerTotal: null })
   })
 })

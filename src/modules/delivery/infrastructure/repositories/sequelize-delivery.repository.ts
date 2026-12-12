@@ -6,7 +6,8 @@ import { DeliveryError } from '../../domain/services/delivery-error'
 import { readMinor } from '../../domain/services/delivery-money'
 import { SequelizeDeliveryMethod } from '../db/sequelize/models/sequelize-delivery-method.model'
 import { SequelizeSaleDelivery } from '../db/sequelize/models/sequelize-sale-delivery.model'
-import SequelizeStatusOrderModel from '../../../status_order/infrastructure/db/sequelize/models/sequelize-status_orders.model'
+import { SaleHistoryReader } from '../../../status_order/infrastructure/persistence/sale-history.reader'
+import { sequelizeSqlPort } from '../../../../shared/infrastructure/persistence/partitioning'
 const minorString = (value: unknown) => readMinor(value).toString()
 const optionalMinor = (value: unknown) => value == null ? null : minorString(value)
 function mapMethod(row: SequelizeDeliveryMethod): DeliveryMethod {
@@ -43,9 +44,10 @@ export class SequelizeDeliveryRepository implements DeliveryRepository<Transacti
     return this.findMethod(id)
   }
   async findSaleHeader(saleId: string, transaction: Transaction): Promise<SaleHeader | null> {
-    const row = await SequelizeStatusOrderModel.schema(this.tenant).findOne({ where: { stPId: saleId, idStore: this.idStore }, attributes: ['stPId', 'idStore', 'pCodeRef', 'valueDelivery'], transaction })
-    if (!row?.stPId) return null
-    return { saleId: row.stPId, saleReference: row.pCodeRef, idStore: row.idStore ?? null, valueDelivery: row.valueDelivery }
+    // ADR-P10: the sale header lives in its partition; read inside the sale's own transaction.
+    const header = await new SaleHistoryReader(this.idStore).header(sequelizeSqlPort(this.idStore, transaction), { saleId })
+    if (!header?.stPId) return null
+    return { saleId: String(header.stPId), saleReference: String(header.pCodeRef), idStore: this.idStore, valueDelivery: header.valueDelivery as never }
   }
   async findSaleDelivery(reference: string, transaction?: Transaction) {
     const row = await this.deliveries.findOne({ where: { saleReference: reference, idStore: this.idStore }, transaction })

@@ -1,3 +1,6 @@
+import {
+  salePartitionKeys, salePartitionTables, unionPerPartition, type SalePartitionTables,
+  saleViewsForTenant, saleViewsForTenantInRange, saleViewsOf, type SaleHistoryViews, msOf } from '@modules/status_order/infrastructure/persistence/sale-history.views'
 /**
  * TAX-2.7: lectura del reporte fiscal desde sale_tax_lines (snapshot inmutable por tarifa).
  *
@@ -15,6 +18,7 @@
 import { QueryTypes, type Sequelize } from 'sequelize'
 
 import { models } from '@shared/infrastructure/db/sequelize/orm/models'
+import connect from '@shared/infrastructure/db/sequelize/sequelize.connect'
 import { getPeriodRange, toStoredUtcFormat } from '@shared/utils/period-range.utils'
 import { getTenantName } from '@shared/utils/tenant.utils'
 import { STATUS_ORDER_MODEL } from '@modules/status_order/infrastructure/db/sequelize/models/sequelize-status_orders.model'
@@ -56,6 +60,26 @@ export interface TaxReportTables {
   SALE_REFUND_ITEMS_MODEL: string
   /** R5.04: líneas vendidas (snapshot con eaId). Opcional: por defecto product_models_sold. */
   PRODUCT_SOLD_MODEL?: string
+  /** ADR-P10: proyecciones del historial ligero. Con ellas no se usan las tablas de venta anteriores. */
+  views?: Pick<SaleHistoryViews, 'orders' | 'sold' | 'taxLines'>
+}
+
+/** Tabla o proyección de cada fuente de venta (las pruebas pueden pasar tablas propias sin `views`). */
+const ordersOf = (t: string, m: TaxReportTables): string => m.views?.orders ??
+  `(SELECT *, ${msOf('"createdAt"')} AS "createdAtMs" FROM "${t}.${m.STATUS_ORDER_MODEL}")`
+const soldOf = (t: string, m: TaxReportTables): string => m.views?.sold ?? `"${t}.${m.PRODUCT_SOLD_MODEL ?? PRODUCT_MODEL_SOLD}"`
+const taxLinesOf = (t: string, m: TaxReportTables): string => m.views?.taxLines ?? `"${t}.${m.SALE_TAX_LINE_MODEL}"`
+
+/**
+ * Las tablas por defecto pasan a las proyecciones del comercio; unas tablas explícitas se respetan.
+ * Con `range` (ventas creadas en ese rango almacenado) solo se leen esos trimestres y cada brazo filtra por
+ * su índice de fecha: válido solo si cada venta de la consulta está acotada a ese mismo rango (ventas,
+ * actividad, domicilio, sin clasificar). Las devoluciones y el desfase de cobro leen ventas de otros periodos.
+ */
+const withViews = async (tenant: string, m: TaxReportTables, range?: { startAt: string, endAt: string }): Promise<TaxReportTables> => {
+  if (m !== TAX_REPORT_TABLES || m.views) return m
+  if (!range) return { ...m, views: await saleViewsForTenant(tenant) }
+  return { ...m, views: await saleViewsForTenantInRange(tenant, { fromMs: Date.parse(isoBound(range.startAt)), toMs: Date.parse(isoBound(range.endAt)) }) }
 }
 
 export const TAX_REPORT_TABLES: TaxReportTables = {
@@ -68,12 +92,12 @@ export const taxReportSalesSql = (t: string, m: TaxReportTables = TAX_REPORT_TAB
       SELECT stl."taxCode" AS "taxCode", stl."taxKind" AS "taxKind", stl."rate" AS "rate",
              stl."family" AS "family", stl."dianCode" AS "dianCode",
              SUM(stl."base") AS "base", SUM(stl."tax") AS "tax", COUNT(DISTINCT stl."saleId") AS "saleCount"
-      FROM "${t}.${m.SALE_TAX_LINE_MODEL}" stl
-      INNER JOIN "${t}.${m.STATUS_ORDER_MODEL}" o ON o."stPId" = stl."saleId"
+      FROM ${taxLinesOf(t, m)} stl
+      INNER JOIN ${ordersOf(t, m)} o ON o."stPId" = stl."saleId"
       INNER JOIN "${t}.${m.ORDER_STATUS_TYPE_MODEL}" ty ON o."idStatus" = ty."idStatus"
       WHERE stl."idStore" = :idStore
         AND ty."state" = :concluded
-        AND o."createdAt" >= :startAt AND o."createdAt" < :endAt
+        AND o."createdAtMs" >= ${msOf(':startAt')} AND o."createdAtMs" < ${msOf(':endAt')}
       GROUP BY stl."taxCode", stl."taxKind", stl."rate", stl."family", stl."dianCode"
       ORDER BY stl."taxCode", stl."rate";
       `
@@ -86,13 +110,13 @@ export const taxReportActivitySql = (t: string, m: TaxReportTables = TAX_REPORT_
       SELECT pms."eaId" AS "eaId", pms."taxCode" AS "taxCode", pms."taxKind" AS "taxKind", pms."taxRate" AS "rate",
              pms."taxFamily" AS "family", pms."taxDianCode" AS "dianCode",
              SUM(pms."taxBase") AS "base", SUM(pms."taxAmount") AS "tax", COUNT(DISTINCT o."stPId") AS "saleCount"
-      FROM "${t}.${m.PRODUCT_SOLD_MODEL ?? PRODUCT_MODEL_SOLD}" pms
-      INNER JOIN "${t}.${m.STATUS_ORDER_MODEL}" o ON o."pCodeRef" = pms."pCodeRef"
+      FROM ${soldOf(t, m)} pms
+      INNER JOIN ${ordersOf(t, m)} o ON o."pCodeRef" = pms."pCodeRef"
       INNER JOIN "${t}.${m.ORDER_STATUS_TYPE_MODEL}" ty ON o."idStatus" = ty."idStatus"
       WHERE o."idStore" = :idStore
         AND ty."state" = :concluded
         AND pms."taxKind" IS NOT NULL
-        AND o."createdAt" >= :startAt AND o."createdAt" < :endAt
+        AND o."createdAtMs" >= ${msOf(':startAt')} AND o."createdAtMs" < ${msOf(':endAt')}
       GROUP BY pms."eaId", pms."taxCode", pms."taxKind", pms."taxRate", pms."taxFamily", pms."taxDianCode";
       `
 
@@ -113,13 +137,13 @@ export const taxReportDeliverySql = (t: string, m: TaxReportTables = TAX_REPORT_
              stl."family" AS "family", stl."dianCode" AS "dianCode",
              SUM(stl."base" - COALESCE(mer."base", 0)) AS "base", SUM(stl."tax" - COALESCE(mer."tax", 0)) AS "tax",
              COUNT(DISTINCT stl."saleId") AS "saleCount"
-      FROM "${t}.${m.SALE_TAX_LINE_MODEL}" stl
-      INNER JOIN "${t}.${m.STATUS_ORDER_MODEL}" o ON o."stPId" = stl."saleId"
+      FROM ${taxLinesOf(t, m)} stl
+      INNER JOIN ${ordersOf(t, m)} o ON o."stPId" = stl."saleId"
       INNER JOIN "${t}.${m.ORDER_STATUS_TYPE_MODEL}" ty ON o."idStatus" = ty."idStatus"
       LEFT JOIN (
         SELECT pms."pCodeRef" AS "pCodeRef", pms."taxCode" AS "taxCode",
                SUM(pms."taxBase") AS "base", SUM(pms."taxAmount") AS "tax"
-        FROM "${t}.${m.PRODUCT_SOLD_MODEL ?? PRODUCT_MODEL_SOLD}" pms
+        FROM ${soldOf(t, m)} pms
         WHERE pms."taxKind" IS NOT NULL
         GROUP BY pms."pCodeRef", pms."taxCode"
       ) mer ON mer."pCodeRef" = o."pCodeRef" AND mer."taxCode" = stl."taxCode"
@@ -127,8 +151,48 @@ export const taxReportDeliverySql = (t: string, m: TaxReportTables = TAX_REPORT_
         AND ty."state" = :concluded
         AND o."taxDeliveryTotal" IS NOT NULL AND o."taxDeliveryTotal" <> 0
         AND stl."taxCode" = o."taxDeliveryCode"
-        AND o."createdAt" >= :startAt AND o."createdAt" < :endAt
+        AND o."createdAtMs" >= ${msOf(':startAt')} AND o."createdAtMs" < ${msOf(':endAt')}
       GROUP BY stl."taxCode", stl."taxKind", stl."rate", stl."family", stl."dianCode";
+      `
+
+/**
+ * Ventas por actividad y sin clasificar con las tablas por defecto: una rama por trimestre del rango que entra
+ * por sale_index (estado, trimestre, fecha) y une venta y líneas por saleNo (enteros, índices del trimestre).
+ * Unir las proyecciones de líneas y ventas por pCodeRef materializaba ambas uniones completas (8 s en frío
+ * con 416 mil ventas). Cada venta vive en un solo trimestre: sumas y COUNT(DISTINCT venta) por rama se suman.
+ */
+const partitionsOfRange = async (db: Pick<Sequelize, 'query'>, tenant: string, range: { startAt: string, endAt: string }) => {
+  const port = {
+    query: async (sql: string, params?: Record<string, unknown>) => await db.query(sql, { type: QueryTypes.SELECT, replacements: params ?? {} }) as never[],
+    table: (name: string) => `"${tenant}.${name}"`
+  }
+  const fromMs = Date.parse(isoBound(range.startAt))
+  const toMs = Date.parse(isoBound(range.endAt))
+  return { fromMs, toMs, parts: await salePartitionTables(port, await salePartitionKeys(port, { fromMs, toMs })) }
+}
+const concludedLinesSql = (t: string, p: SalePartitionTables, m: TaxReportTables, where: string): string => `
+        FROM ${p.index} i JOIN ${p.sale} s ON s."saleNo" = i."saleNo" JOIN ${p.line} l ON l."saleNo" = s."saleNo"
+        WHERE i."partitionKey" = '${p.key}' AND i."createdAtMs" >= :fromMs AND i."createdAtMs" < :toMs
+          AND i."idStatus" IN (SELECT ty."idStatus" FROM "${t}.${m.ORDER_STATUS_TYPE_MODEL}" ty WHERE ty."state" = :concluded)
+          AND ${where}`
+
+export const taxReportActivityPartitionedSql = (t: string, parts: readonly SalePartitionTables[], m: TaxReportTables = TAX_REPORT_TABLES): string => `
+      SELECT "eaId", "taxCode", "taxKind", "rate", "family", "dianCode", SUM("base") AS "base", SUM("tax") AS "tax", SUM("saleCount") AS "saleCount"
+      FROM (${unionPerPartition(parts, p => `
+        SELECT l."eaId" AS "eaId", l."taxCode" AS "taxCode", l."taxKind" AS "taxKind", l."taxRate" AS "rate", l."taxFamily" AS "family",
+               l."taxDianCode" AS "dianCode", SUM(l."taxBase") AS "base", SUM(l."taxAmount") AS "tax", COUNT(DISTINCT s."saleId") AS "saleCount"
+        ${concludedLinesSql(t, p, m, 'l."taxKind" IS NOT NULL')}
+        GROUP BY l."eaId", l."taxCode", l."taxKind", l."taxRate", l."taxFamily", l."taxDianCode"`,
+      'SELECT NULL AS "eaId", NULL AS "taxCode", NULL AS "taxKind", NULL AS "rate", NULL AS "family", NULL AS "dianCode", NULL AS "base", NULL AS "tax", NULL AS "saleCount" WHERE 1 = 0')}) x
+      GROUP BY "eaId", "taxCode", "taxKind", "rate", "family", "dianCode";
+      `
+
+export const taxReportUnclassifiedPartitionedSql = (t: string, parts: readonly SalePartitionTables[], m: TaxReportTables = TAX_REPORT_TABLES): string => `
+      SELECT SUM("base") AS "base", COALESCE(SUM("lineCount"), 0) AS "lineCount", COALESCE(SUM("saleCount"), 0) AS "saleCount"
+      FROM (${unionPerPartition(parts, p => `
+        SELECT SUM(l."taxBase") AS "base", COUNT(*) AS "lineCount", COUNT(DISTINCT s."saleId") AS "saleCount"
+        ${concludedLinesSql(t, p, m, 'l."taxSource" = \'UNCLASSIFIED\'')}`,
+      'SELECT NULL AS "base", 0 AS "lineCount", 0 AS "saleCount" WHERE 1 = 0')}) x;
       `
 
 export async function queryTaxReportByActivity (
@@ -141,9 +205,16 @@ export async function queryTaxReportByActivity (
   tables: TaxReportTables = TAX_REPORT_TABLES
 ): Promise<TaxActivityRow[]> {
   const range = taxReportRange(fromDate, toDate)
+  const partitioned = tables === TAX_REPORT_TABLES ? await partitionsOfRange(db, tenant, range) : null
+  const scoped = await withViews(tenant, tables, range)
+  tables = await withViews(tenant, tables)
   const replacements = { idStore, concluded: TAX_REPORT_CONCLUDED_STATE, ...range }
-  const rows = await db.query<TaxActivityAggregateRow>(taxReportActivitySql(tenant, tables), { type: QueryTypes.SELECT, replacements })
-  const delivery = await db.query<TaxAggregateRow>(taxReportDeliverySql(tenant, tables), { type: QueryTypes.SELECT, replacements })
+  const rows = partitioned
+    ? await db.query<TaxActivityAggregateRow>(taxReportActivityPartitionedSql(tenant, partitioned.parts), {
+      type: QueryTypes.SELECT, replacements: { ...replacements, fromMs: partitioned.fromMs, toMs: partitioned.toMs }
+    })
+    : await db.query<TaxActivityAggregateRow>(taxReportActivitySql(tenant, scoped), { type: QueryTypes.SELECT, replacements })
+  const delivery = await db.query<TaxAggregateRow>(taxReportDeliverySql(tenant, scoped), { type: QueryTypes.SELECT, replacements })
   // H3: mismas devoluciones (regla y periodo) que queryTaxReport.
   const refunds = await db.query<TaxAggregateRow>(taxReportRefundsSql(tenant, tables), {
     type: QueryTypes.SELECT,
@@ -159,13 +230,13 @@ export async function queryTaxReportByActivity (
  */
 export const taxReportUnclassifiedSql = (t: string, m: TaxReportTables = TAX_REPORT_TABLES): string => `
       SELECT SUM(pms."taxBase") AS "base", COUNT(*) AS "lineCount", COUNT(DISTINCT o."stPId") AS "saleCount"
-      FROM "${t}.${m.PRODUCT_SOLD_MODEL ?? PRODUCT_MODEL_SOLD}" pms
-      INNER JOIN "${t}.${m.STATUS_ORDER_MODEL}" o ON o."pCodeRef" = pms."pCodeRef"
+      FROM ${soldOf(t, m)} pms
+      INNER JOIN ${ordersOf(t, m)} o ON o."pCodeRef" = pms."pCodeRef"
       INNER JOIN "${t}.${m.ORDER_STATUS_TYPE_MODEL}" ty ON o."idStatus" = ty."idStatus"
       WHERE o."idStore" = :idStore
         AND ty."state" = :concluded
         AND pms."taxSource" = 'UNCLASSIFIED'
-        AND o."createdAt" >= :startAt AND o."createdAt" < :endAt;
+        AND o."createdAtMs" >= ${msOf(':startAt')} AND o."createdAtMs" < ${msOf(':endAt')};
       `
 
 export async function queryTaxReportUnclassified (
@@ -176,10 +247,13 @@ export async function queryTaxReportUnclassified (
   toDate: string,
   tables: TaxReportTables = TAX_REPORT_TABLES
 ): Promise<TaxUnclassifiedSummary> {
-  const [row] = await db.query<{ base: unknown, lineCount: unknown, saleCount: unknown }>(taxReportUnclassifiedSql(tenant, tables), {
-    type: QueryTypes.SELECT,
-    replacements: { idStore, concluded: TAX_REPORT_CONCLUDED_STATE, ...taxReportRange(fromDate, toDate) }
-  })
+  const range = taxReportRange(fromDate, toDate)
+  const partitioned = tables === TAX_REPORT_TABLES ? await partitionsOfRange(db, tenant, range) : null
+  const [row] = await db.query<{ base: unknown, lineCount: unknown, saleCount: unknown }>(
+    partitioned ? taxReportUnclassifiedPartitionedSql(tenant, partitioned.parts) : taxReportUnclassifiedSql(tenant, await withViews(tenant, tables, range)), {
+      type: QueryTypes.SELECT,
+      replacements: { idStore, concluded: TAX_REPORT_CONCLUDED_STATE, ...range, ...(partitioned ? { fromMs: partitioned.fromMs, toMs: partitioned.toMs } : {}) }
+    })
   return buildUnclassifiedSummary(row)
 }
 
@@ -202,11 +276,11 @@ export const taxReportRefundsSql = (t: string, m: TaxReportTables = TAX_REPORT_T
              SUM(i."taxBaseMinor") / 100.0 AS "base", SUM(i."taxAmountMinor") / 100.0 AS "tax"
       FROM "${t}.${m.SALE_REFUNDS_MODEL}" r
       INNER JOIN "${t}.${m.SALE_REFUND_ITEMS_MODEL}" i ON i."refundId" = r."id" AND i."idStore" = r."idStore"
-      INNER JOIN "${t}.${m.STATUS_ORDER_MODEL}" o ON o."stPId" = r."saleId"
+      INNER JOIN ${ordersOf(t, m)} o ON o."stPId" = r."saleId"
       INNER JOIN "${t}.${m.ORDER_STATUS_TYPE_MODEL}" ty ON o."idStatus" = ty."idStatus"
       LEFT JOIN (
         SELECT stl."saleId" AS "saleId", stl."taxCode" AS "taxCode", MAX(stl."family") AS "family", MAX(stl."dianCode") AS "dianCode"
-        FROM "${t}.${m.SALE_TAX_LINE_MODEL}" stl
+        FROM ${taxLinesOf(t, m)} stl
         GROUP BY stl."saleId", stl."taxCode"
       ) f ON f."saleId" = r."saleId" AND f."taxCode" = i."taxCode"
       WHERE r."idStore" = :idStore
@@ -239,10 +313,11 @@ export async function queryTaxReport (
   tables: TaxReportTables = TAX_REPORT_TABLES
 ): Promise<TaxReport> {
   const range = taxReportRange(fromDate, toDate)
-  const sales = await db.query<TaxAggregateRow>(taxReportSalesSql(tenant, tables), {
+  const sales = await db.query<TaxAggregateRow>(taxReportSalesSql(tenant, await withViews(tenant, tables, range)), {
     type: QueryTypes.SELECT,
     replacements: { idStore, concluded: TAX_REPORT_CONCLUDED_STATE, ...range }
   })
+  tables = await withViews(tenant, tables)
   const refundRows = await db.query<Omit<TaxAggregateRow, 'taxKind'>>(taxReportRefundsSql(tenant, tables), {
     type: QueryTypes.SELECT,
     replacements: { idStore, concluded: TAX_REPORT_CONCLUDED_STATE, refundStart: isoBound(range.startAt), refundEnd: isoBound(range.endAt) }
@@ -268,9 +343,9 @@ export async function readTaxLedgerMovements (tx: TransactionPort, idStore: stri
  */
 export const taxReportTimingSql = (tx: Pick<TransactionPort, 'table'>, m: TaxReportTables = TAX_REPORT_TABLES): string => `
       SELECT stl."taxCode" AS "taxCode", stl."family" AS "family", stl."dianCode" AS "dianCode",
-             SUM(CASE WHEN o."createdAt" >= :startAt AND o."createdAt" < :endAt THEN stl."tax" ELSE -stl."tax" END) AS "tax"
-      FROM ${tx.table(m.SALE_TAX_LINE_MODEL)} stl
-      INNER JOIN ${tx.table(m.STATUS_ORDER_MODEL)} o ON o."stPId" = stl."saleId"
+             SUM(CASE WHEN o."createdAtMs" >= ${msOf(':startAt')} AND o."createdAtMs" < ${msOf(':endAt')} THEN stl."tax" ELSE -stl."tax" END) AS "tax"
+      FROM ${m.views?.taxLines ?? tx.table(m.SALE_TAX_LINE_MODEL)} stl
+      INNER JOIN ${m.views?.orders ?? tx.table(m.STATUS_ORDER_MODEL)} o ON o."stPId" = stl."saleId"
       INNER JOIN ${tx.table(m.ORDER_STATUS_TYPE_MODEL)} ty ON o."idStatus" = ty."idStatus"
       INNER JOIN (
         SELECT p."saleId" AS "saleId", MIN(p."confirmedAt") AS "paidAt"
@@ -280,22 +355,22 @@ export const taxReportTimingSql = (tx: Pick<TransactionPort, 'table'>, m: TaxRep
       ) pay ON pay."saleId" = stl."saleId"
       WHERE stl."idStore" = :idStore
         AND ty."state" = :concluded
-        AND ((o."createdAt" >= :startAt AND o."createdAt" < :endAt) OR (pay."paidAt" >= :payStart AND pay."paidAt" < :payEnd))
-        AND NOT ((o."createdAt" >= :startAt AND o."createdAt" < :endAt) AND (pay."paidAt" >= :payStart AND pay."paidAt" < :payEnd))
+        AND ((o."createdAtMs" >= ${msOf(':startAt')} AND o."createdAtMs" < ${msOf(':endAt')}) OR (pay."paidAt" >= :payStart AND pay."paidAt" < :payEnd))
+        AND NOT ((o."createdAtMs" >= ${msOf(':startAt')} AND o."createdAtMs" < ${msOf(':endAt')}) AND (pay."paidAt" >= :payStart AND pay."paidAt" < :payEnd))
       GROUP BY stl."taxCode", stl."family", stl."dianCode";
       `
 
 export async function readTaxTimingRows (tx: TransactionPort, idStore: string, fromDate: string, toDate: string, tables: TaxReportTables = TAX_REPORT_TABLES): Promise<TaxTimingRow[]> {
   const range = taxReportRange(fromDate, toDate)
-  return await tx.query<TaxTimingRow>(taxReportTimingSql(tx, tables), {
+  const resolved = tables === TAX_REPORT_TABLES && !tables.views ? { ...tables, views: await saleViewsOf(tx) } : tables
+  return await tx.query<TaxTimingRow>(taxReportTimingSql(tx, resolved), {
     idStore, concluded: TAX_REPORT_CONCLUDED_STATE, ...range, payStart: isoBound(range.startAt), payEnd: isoBound(range.endAt)
   })
 }
 
 export async function loadTaxReport (idStore: string, from: Date, to: Date): Promise<TaxReport> {
   const { fromDate, toDate } = taxReportDays(from, to)
-  const sequelize = models.SaleTaxLine.sequelize
-  if (!sequelize) throw new Error('Sequelize instance is not available')
+  const sequelize = connect()
   const report = await queryTaxReport(sequelize, getTenantName(idStore), idStore, fromDate, toDate)
   // Igual que accounting.resolver: transacción con escritura solo porque la primera lectura puede crear el esquema.
   const { ledger, timing } = await new SequelizeCashRepository(idStore).transaction(async tx => ({

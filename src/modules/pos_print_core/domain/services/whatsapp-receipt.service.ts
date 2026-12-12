@@ -30,6 +30,10 @@ export interface WhatsappReceiptTotals {
   globalDiscountValue?: number
   delivery?: number
   tip?: number
+  /** Domicilio que el cliente paga directo al proveedor: informativo, fuera del total cobrado. */
+  externalDelivery?: number
+  deliveryCourtesy?: boolean
+  customerTotal?: number | null
   /** TAX-2.6: desglose persistido por tarifa (sale_tax_lines). */
   taxLines?: Array<{ label: string, base: number, tax: number }>
   pricesIncludeTax?: boolean
@@ -102,8 +106,13 @@ export const buildWhatsappReceiptText = (data: WhatsappReceiptData): string => {
   if (totals.taxAddedRows?.length) for (const row of totals.taxAddedRows) lines.push(`${row.label} ${formatReceiptMoney(row.amount)}`)
   else if (Number(totals.totalVat) > 0) lines.push(`Impuestos: ${formatReceiptMoney(totals.totalVat)}`)
   if (Number(totals.delivery) > 0) lines.push(`Domicilio: ${formatReceiptMoney(totals.delivery)}`)
+  else if (totals.deliveryCourtesy) lines.push('Domicilio: Cortesía del comercio')
   if (Number(totals.tip) > 0) lines.push(`Propina: ${formatReceiptMoney(totals.tip)}`)
   lines.push(`*Total: ${formatReceiptMoney(totals.total)}*`)
+  if (Number(totals.externalDelivery) > 0) {
+    lines.push(`Domicilio externo (pago directo al proveedor): ${formatReceiptMoney(totals.externalDelivery)}`)
+    if (totals.customerTotal != null) lines.push(`Costo total para el cliente: ${formatReceiptMoney(totals.customerTotal)}`)
+  }
   if (totals.taxLines && totals.taxLines.length > 0) {
     lines.push('')
     lines.push('_Impuestos_')

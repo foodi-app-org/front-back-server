@@ -24,14 +24,16 @@ const context = { restaurant: STORE, User: { id: cashier.id, restaurant: { idSto
 
 type Point = { name: string; target: () => [Record<string, any>, string]; when: 'before' | 'after' }
 const pricingProto = () => require('../infrastructure/repositories/sequelize-sale-pricing.repository').SequelizeSalePricingRepository.prototype
+/** ADR-P10: line taxes and the per-rate breakdown are written by the light-history writer. */
+const historyProto = () => require('../infrastructure/persistence/sale-history.writer').SaleHistoryWriter.prototype
 const POINTS: Point[] = [
   { name: 'bloqueo de catálogo', target: () => [pricingProto(), 'lockProducts'], when: 'before' },
   { name: 'inventario (reservado)', target: () => [require('../../stock/infrastructure/reservations/reservation-sql'), 'reservedQuantity'], when: 'before' },
   { name: 'inventario (outbox tras descontar)', target: () => [require('../../stock/infrastructure/reservations/reservation-sql'), 'enqueueAvailabilityChange'], when: 'after' },
-  { name: 'impuestos por línea', target: () => [pricingProto(), 'recordLineTaxes'], when: 'before' },
-  { name: 'impuestos por línea', target: () => [pricingProto(), 'recordLineTaxes'], when: 'after' },
-  { name: 'sale_tax_lines (tras cabecera)', target: () => [pricingProto(), 'recordSaleTaxLines'], when: 'before' },
-  { name: 'sale_tax_lines', target: () => [pricingProto(), 'recordSaleTaxLines'], when: 'after' },
+  { name: 'impuestos por línea', target: () => [historyProto(), 'recordLineTaxes'], when: 'before' },
+  { name: 'impuestos por línea', target: () => [historyProto(), 'recordLineTaxes'], when: 'after' },
+  { name: 'desglose fiscal (tras cabecera)', target: () => [historyProto(), 'recordSaleTaxLines'], when: 'before' },
+  { name: 'desglose fiscal', target: () => [historyProto(), 'recordSaleTaxLines'], when: 'after' },
   { name: 'pago', target: () => [require('../../payments/application/use-cases/register-sale-payment'), 'recordPayment'], when: 'before' },
   { name: 'asiento contable', target: () => [require('../../accounting/application/record-operations'), 'recordSaleCollection'], when: 'before' },
   { name: 'asiento contable (último paso antes del commit)', target: () => [require('../../accounting/application/record-operations'), 'recordSaleCollection'], when: 'after' },
@@ -40,18 +42,20 @@ const POINTS: Point[] = [
 ]
 
 describe('RT-05 fault injection — venta real con caja (SQLite)', () => {
+  // ADR-P10: sales are read through the light-history projections (same column names as before).
+  const v = () => (require('../infrastructure/persistence/sale-history.views') as typeof import('../infrastructure/persistence/sale-history.views')).saleViewsForTenant(t())
   let sessionId: string
   let cashMethodId: string
   let pId: string
   const t = () => sandbox.db.tenant
   const one = async (q: string, r: Record<string, unknown> = {}) => Number(Object.values((await sandbox.db.connect().query(q, { type: 'SELECT', replacements: r }) as any[])[0] ?? { n: 0 })[0] ?? 0)
   const snapshot = async (ref: string) => ({
-    orders: await one(`SELECT COUNT(*) FROM "${t()}.orders_statuses" WHERE "pCodeRef"=:ref`, { ref }),
-    payments: await one(`SELECT COUNT(*) FROM "${t()}.sale_payments" p JOIN "${t()}.orders_statuses" o ON o."stPId"=p."saleId" WHERE o."pCodeRef"=:ref`, { ref }),
+    orders: await one(`SELECT COUNT(*) FROM ${(await v()).orders} WHERE "pCodeRef"=:ref`, { ref }),
+    payments: await one(`SELECT COUNT(*) FROM "${t()}.sale_payments" p JOIN ${(await v()).orders} o ON o."stPId"=p."saleId" WHERE o."pCodeRef"=:ref`, { ref }),
     allPayments: await one(`SELECT COUNT(*) FROM "${t()}.sale_payments"`),
     cashMovements: await one(`SELECT COUNT(*) FROM "${t()}.cash_movements"`),
     journal: await one(`SELECT COUNT(*) FROM "${t()}.journal_entries"`),
-    taxLines: await one(`SELECT COUNT(*) FROM "${t()}.sale_tax_lines"`),
+    taxLines: await one(`SELECT COUNT(*) FROM ${(await v()).taxLines}`),
     stock: await one(`SELECT "stock" FROM "${t()}.product_models" WHERE "pId"=:pId`, { pId }),
     kardex: await one(`SELECT COALESCE(SUM("delta"),0) FROM "${t()}.stock_history" WHERE "pId"=:pId`, { pId }),
     reserved: await one(`SELECT COALESCE(SUM("quantity"-"consumedQty"-"releasedQty"),0) FROM "${t()}.inventory_reservations" WHERE "unitId"=:pId AND "status"='ACTIVE'`, { pId }),

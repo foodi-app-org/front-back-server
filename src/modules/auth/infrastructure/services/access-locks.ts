@@ -47,7 +47,7 @@ export const readAccessLocks = async (
   return [...byReason].map(([reason, retryAt]) => ({ reason, retryAt: new Date(retryAt) }))
 }
 
-/** A correct password: forget the failed attempts of that e-mail. */
+/** After a successful login, forget the password attempts for that account. */
 export const clearLoginAttempts = async (email: string, limiter: RateLimiter = authRateLimiter): Promise<void> => {
   const mail = email.trim().toLowerCase()
   if (mail) await limiter.clear([`${LOGIN_EMAIL_LIMIT.name}:${mail}`])

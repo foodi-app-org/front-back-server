@@ -103,9 +103,18 @@ const parseInputDate = (value: unknown): Date => {
     )
   }
 
-  const parsed = DateTime.fromISO(value.trim(), {
+  const trimmed = value.trim()
+
+  let parsed = DateTime.fromISO(trimmed, {
     zone: DATE_TIME_ZONE
   })
+
+  // The scalar's own output format must round-trip when a client echoes it back.
+  if (!parsed.isValid) {
+    parsed = DateTime.fromFormat(trimmed, DATE_TIME_FORMAT, {
+      zone: DATE_TIME_ZONE
+    })
+  }
 
   if (!parsed.isValid) {
     throw new TypeError(

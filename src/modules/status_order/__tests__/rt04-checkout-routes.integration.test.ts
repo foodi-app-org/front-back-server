@@ -33,6 +33,8 @@ const context = { restaurant: STORE, User: { id: cashier.id, restaurant: { idSto
 
 type Kind = 'CASH' | 'BANK_TRANSFER' | 'CARD'
 describe('RT-04 rutas de cobro con payload del hook (perfil dev)', () => {
+  // ADR-P10: sales are read through the light-history projections (same column names as before).
+  const v = () => (require('../infrastructure/persistence/sale-history.views') as typeof import('../infrastructure/persistence/sale-history.views')).saleViewsForTenant(t())
   let sessionId: string
   const pay: Record<Kind, string> = {} as never
   const prod: Record<string, string> = {}
@@ -91,7 +93,7 @@ describe('RT-04 rutas de cobro con payload del hook (perfil dev)', () => {
   }
   const log = (name: string, r: { success?: boolean; message?: string; code?: string; client?: boolean }) =>
     results.push(`${name}: ${r.success ? 'OK' : `FALLA ${r.client ? '[cliente] ' : ''}${r.code ?? ''} ${r.message ?? ''}`}`)
-  const payment = async (ref: string) => (await q(`SELECT p.* FROM "${t()}.sale_payments" p JOIN "${t()}.orders_statuses" o ON o."stPId"=p."saleId" WHERE o."pCodeRef"=:ref`, { ref }))
+  const payment = async (ref: string) => (await q(`SELECT p.* FROM "${t()}.sale_payments" p JOIN ${(await v()).orders} o ON o."stPId"=p."saleId" WHERE o."pCodeRef"=:ref`, { ref }))
 
   it('P0: rutas de cobro del POS con el perfil fiscal dev', async () => {
     const cases: Array<[string, Parameters<typeof hookSale>[1], boolean]> = [
@@ -101,7 +103,7 @@ describe('RT-04 rutas de cobro con payload del hook (perfil dev)', () => {
       ['efectivo 1899 sin redondeo (REJECT)', { lines: [['combo899', 1], ['combo1000', 1]], kind: 'CASH', net: 1899, received: 1900, change: 1 }, false],
       ['efectivo 1899 redondeo recibe 2000 cambio 150', { lines: [['combo899', 1], ['combo1000', 1]], kind: 'CASH', net: 1899, payable: 1850, received: 2000, change: 150 }, true],
       ['transferencia 1899 con referencia', { lines: [['combo899', 1], ['combo1000', 1]], kind: 'BANK_TRANSFER', net: 1899, authorizationReference: 'TRX-1' }, true],
-      ['transferencia 1899 sin referencia', { lines: [['combo899', 1], ['combo1000', 1]], kind: 'BANK_TRANSFER', net: 1899 }, false],
+      ['transferencia 1899 sin referencia (opcional, PAY-5)', { lines: [['combo899', 1], ['combo1000', 1]], kind: 'BANK_TRANSFER', net: 1899 }, true],
       ['tarjeta 2000 con referencia (no habilitada en sesión)', { lines: [['p2000', 1]], kind: 'CARD', net: 2000, authorizationReference: 'AUT-1' }, false],
       ['descuento 10% 1899→1709.10 redondeo 1700', { lines: [['combo899', 1], ['combo1000', 1]], kind: 'CASH', net: 1709.1, payable: 1700, received: 1700, discount: { type: 'PERCENT', value: 10 } }, true],
       ['descuento AMOUNT 99 → 1800', { lines: [['combo899', 1], ['combo1000', 1]], kind: 'CASH', net: 1800, received: 1800, discount: { type: 'AMOUNT', value: 99 } }, true],
@@ -165,13 +167,13 @@ describe('RT-04 rutas de cobro con payload del hook (perfil dev)', () => {
   })
 
   it('Idempotencia: doble envío, mismo pCodeRef con datos distintos', async () => {
-    const before = { o: await count('orders_statuses'), p: await count('sale_payments'), j: await count('journal_entries') }
+    const before = { o: await count('sale_index'), p: await count('sale_payments'), j: await count('journal_entries') }
     const a = await hookSale('T-IDEM', { lines: [['p2000', 1]], kind: 'CASH', net: 2000 })
     const b = await hookSale('T-IDEM', { lines: [['p2000', 1]], kind: 'CASH', net: 2000 })
     const c = await hookSale('T-IDEM-X', { lines: [['p2000', 2]], kind: 'CASH', net: 4000, pCodeRef: 'T-IDEM' })
     const d = await hookSale('T-IDEM-Y', { lines: [['p2000', 1]], kind: 'BANK_TRANSFER', net: 2000, pCodeRef: 'T-IDEM', authorizationReference: 'R' })
     log('idem 1er envío', a); log('idem reenvío idéntico', b); log('idem mismo pCodeRef 2 uds', c); log('idem mismo pCodeRef otro medio', d)
-    const after = { o: await count('orders_statuses'), p: await count('sale_payments'), j: await count('journal_entries') }
+    const after = { o: await count('sale_index'), p: await count('sale_payments'), j: await count('journal_entries') }
     results.push(`idem deltas: ventas ${after.o - before.o}, pagos ${after.p - before.p}, asientos ${after.j - before.j}`)
     expect(a.success).toBe(true)
     expect(after.o - before.o).toBe(1)

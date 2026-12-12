@@ -31,6 +31,8 @@ export class SequelizeStoreLegalProfileModel
   declare taxRegime: TaxRegime
   declare isFranchise: boolean
   declare incResponsible: boolean | null
+  declare vatResponsible: boolean | null
+  declare exemptProducer: boolean | null
   declare tradeName: string | null
   declare termsVersion: string
   declare acceptedTermsAt: Date
@@ -54,6 +56,10 @@ export const columnsStoreLegalProfile = {
   isFranchise: { type: BOOLEAN, allowNull: false, defaultValue: false },
   // D-11 (RT-03-01): responsable de INC; null = sin declarar (migración public 20261201141000).
   incResponsible: { type: BOOLEAN, allowNull: true },
+  // C1: responsable de IVA; null = sin declarar (migración public 20261205100000).
+  vatResponsible: { type: BOOLEAN, allowNull: true },
+  // C3: productor de bienes exentos; null = sin declarar (migración public 20261205110000).
+  exemptProducer: { type: BOOLEAN, allowNull: true },
   tradeName: { type: STRING(150), allowNull: true },
   termsVersion: { type: STRING(20), allowNull: false },
   acceptedTermsAt: { type: DataTypes.DATE, allowNull: false },

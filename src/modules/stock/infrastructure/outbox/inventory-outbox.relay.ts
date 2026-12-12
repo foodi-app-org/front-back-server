@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import type { PubSub } from 'graphql-subscriptions'
 import { QueryTypes } from 'sequelize'
 
+import { INVENTORY_OUTBOX_EVENT } from '../reservations/reservation-sql'
 import { SequelizeCashRepository } from '@modules/cash_management/infrastructure/repositories/sequelize-cash.repository'
 import type { DomainEvent, DomainSubscriber } from '@shared/domain/EventBus'
 import { eventBus } from '@shared/infrastructure/event-bus'
@@ -23,6 +24,11 @@ export interface InventoryAvailabilityPayload {
   /** Monotonic per store (ms): clients ignore anything older than what they have per unit. */
   version: number
   units: Array<InventoryUnitRef & Availability>
+  /**
+   * Absent = CHANGE. REMOVED = the units no longer exist in the catalog (deleted).
+   * UPDATED = catalog data other than stock changed (e.g. the cover image): clients refetch.
+   */
+  kind?: 'CHANGE' | 'REMOVED' | 'UPDATED'
 }
 
 interface InventoryAvailabilityEvent extends DomainEvent<InventoryAvailabilityPayload> {
@@ -73,7 +79,10 @@ async function flushBatch (storeId: string): Promise<number> {
     const cash = new SequelizeCashRepository(storeId)
     const pending = await cash.transaction(async tx => {
       const rows = await tx.query<{ eventId: string; payload: string }>(
-        `SELECT "eventId","payload" FROM ${tx.table('outbox_events')} WHERE "publishedAt" IS NULL ORDER BY "createdAt" LIMIT ${BATCH}`)
+        `SELECT "eventId","payload" FROM ${tx.table('outbox_events')} WHERE "publishedAt" IS NULL AND "type"=:type ORDER BY "createdAt" LIMIT ${BATCH}`,
+        // Solo eventos de inventario: la outbox es compartida (p. ej. SALE_CANCELLATION_CREDIT_NOTE_REQUIRED) y este
+        // relay marcaba como publicados eventos que no entiende.
+        { type: INVENTORY_OUTBOX_EVENT })
       if (rows.length === 0) return null
       const units = new Map<string, InventoryUnitRef>()
       for (const row of rows) {
@@ -101,6 +110,47 @@ async function flushBatch (storeId: string): Promise<number> {
     if (!missingTable(error)) console.error('[inventory-outbox] flush failed', error instanceof Error ? error.message : error)
 
     return 0
+  }
+}
+
+/**
+ * Tells every session of the store that catalog units were deleted, so they drop them
+ * from their caches at once (a cashier may be selling them right now).
+ * Best effort: a session that misses it resyncs on its next READY (reconnection).
+ * @param storeId - Store whose catalog changed.
+ * @param units - Deleted units.
+ */
+export const publishInventoryRemoval = (storeId: string, units: readonly InventoryUnitRef[]): void => {
+  if (!storeId || units.length === 0) return
+  const payload: InventoryAvailabilityPayload = {
+    eventId: randomUUID(),
+    storeId,
+    version: Date.now(),
+    kind: 'REMOVED',
+    units: units.map(unit => ({ ...unit, onHand: 0, reserved: 0, available: 0, shortage: 0, managed: false }))
+  }
+  try {
+    eventBus.publish({ name: INVENTORY_AVAILABILITY_EVENT, occurredOn: new Date(), payload } as InventoryAvailabilityEvent)
+  } catch (error) {
+    // The deletion is already committed: a failed notification must not fail the mutation.
+    LogDanger(`[inventory-outbox] removal notice failed for store ${storeId}: ${error instanceof Error ? error.message : String(error)}`)
+  }
+}
+
+/**
+ * Tells every session of the store that catalog data other than stock changed (e.g. a cover
+ * image), so they refresh their catalog. Carries no units: a client that does not know this
+ * kind applies nothing. Best effort, like `publishInventoryRemoval`.
+ * @param storeId - Store whose catalog changed.
+ */
+export const publishCatalogUpdated = (storeId: string): void => {
+  if (!storeId) return
+  const payload: InventoryAvailabilityPayload = { eventId: randomUUID(), storeId, version: Date.now(), kind: 'UPDATED', units: [] }
+  try {
+    eventBus.publish({ name: INVENTORY_AVAILABILITY_EVENT, occurredOn: new Date(), payload } as InventoryAvailabilityEvent)
+  } catch (error) {
+    // The change is already committed: a failed notification must not fail the mutation.
+    LogDanger(`[inventory-outbox] catalog update notice failed for store ${storeId}: ${error instanceof Error ? error.message : String(error)}`)
   }
 }
 
@@ -179,7 +229,8 @@ const quote = (storeId: string, tableName: string): string => {
 
 async function hasPending (storeId: string): Promise<boolean> {
   try {
-    const rows = await connect().query(`SELECT 1 AS "x" FROM ${quote(storeId, 'outbox_events')} WHERE "publishedAt" IS NULL LIMIT 1`, { type: QueryTypes.SELECT })
+    const rows = await connect().query(`SELECT 1 AS "x" FROM ${quote(storeId, 'outbox_events')} WHERE "publishedAt" IS NULL AND "type"=:type LIMIT 1`,
+      { type: QueryTypes.SELECT, replacements: { type: INVENTORY_OUTBOX_EVENT } })
 
     return rows.length > 0
   } catch {
@@ -190,8 +241,8 @@ async function hasPending (storeId: string): Promise<boolean> {
 /** Published rows are kept 7 days for diagnosis, then removed (the table never grows unbounded). */
 async function purgePublished (storeId: string): Promise<void> {
   try {
-    await connect().query(`DELETE FROM ${quote(storeId, 'outbox_events')} WHERE "publishedAt" IS NOT NULL AND "publishedAt" < :limit`,
-      { replacements: { limit: new Date(Date.now() - 7 * 24 * 3600_000).toISOString() } })
+    await connect().query(`DELETE FROM ${quote(storeId, 'outbox_events')} WHERE "publishedAt" IS NOT NULL AND "publishedAt" < :limit AND "type"=:type`,
+      { replacements: { limit: new Date(Date.now() - 7 * 24 * 3600_000).toISOString(), type: INVENTORY_OUTBOX_EVENT } })
   } catch {
     // Missing table (tenant not migrated yet): nothing to purge.
   }

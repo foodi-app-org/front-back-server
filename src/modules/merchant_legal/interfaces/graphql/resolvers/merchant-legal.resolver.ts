@@ -2,7 +2,7 @@ import { getAuthenticatedUserId } from '@modules/app_configurations/interfaces/g
 import { GraphQLContext } from '@shared/types/context'
 import { LogDanger } from '@shared/utils/logger.utils'
 
-import { StoreLegalProfileUpdateInput, StoreTaxProfileVersion } from '../../../domain/entities/store-legal-profile.entity'
+import { StoreLegalProfileUpdateInput, StoreLegalProfileView, StoreTaxProfileVersion, StoreTaxProfileVersionView } from '../../../domain/entities/store-legal-profile.entity'
 import { MerchantLegalServices } from '../../../infrastructure/services'
 
 interface EconomicActivitiesArgs {
@@ -24,7 +24,20 @@ const failureMessage = (error: unknown, operation: string, idStore: string | nul
 export const merchantLegalResolvers = {
   Query: {
     economicActivities: (_: unknown, { search }: EconomicActivitiesArgs) =>
-      MerchantLegalServices.getEconomicActivities.execute(search)
+      MerchantLegalServices.getEconomicActivities.execute(search),
+    /** Política OWNER en operation-policies; la tienda sale del contexto, nunca del cliente. */
+    storeLegalProfile: async (_: unknown, __: unknown, context: GraphQLContext) => {
+      if (!context.restaurant) return null
+      return MerchantLegalServices.getStoreLegalProfile.execute(context.restaurant)
+    }
+  },
+  StoreLegalProfileView: {
+    tradeName: (view: StoreLegalProfileView) => view.current.tradeName ?? null,
+    taxRegime: (view: StoreLegalProfileView) => view.current.taxRegime,
+    isFranchise: (view: StoreLegalProfileView) => view.current.isFranchise === true,
+    incResponsible: (view: StoreLegalProfileView) => typeof view.current.incResponsible === 'boolean' ? view.current.incResponsible : null,
+    vatResponsible: (view: StoreLegalProfileView) => typeof view.current.vatResponsible === 'boolean' ? view.current.vatResponsible : null,
+    exemptProducer: (view: StoreLegalProfileView) => typeof view.current.exemptProducer === 'boolean' ? view.current.exemptProducer : null
   },
   Mutation: {
     /** R4.02: política OWNER en operation-policies; la tienda sale del contexto, nunca del cliente. */
@@ -52,6 +65,10 @@ export const merchantLegalResolvers = {
     isFranchise: (version: StoreTaxProfileVersion) => version.snapshot.isFranchise === true,
     tradeName: (version: StoreTaxProfileVersion) => version.snapshot.tradeName ?? null,
     incResponsible: (version: StoreTaxProfileVersion) => typeof version.snapshot.incResponsible === 'boolean' ? version.snapshot.incResponsible : null,
-    previousTaxRegime: (version: StoreTaxProfileVersion) => version.previousSnapshot?.taxRegime ?? null
+    vatResponsible: (version: StoreTaxProfileVersion) => typeof version.snapshot.vatResponsible === 'boolean' ? version.snapshot.vatResponsible : null,
+    exemptProducer: (version: StoreTaxProfileVersion) => typeof version.snapshot.exemptProducer === 'boolean' ? version.snapshot.exemptProducer : null,
+    previousTaxRegime: (version: StoreTaxProfileVersion) => version.previousSnapshot?.taxRegime ?? null,
+    status: (version: Partial<StoreTaxProfileVersionView>) => version.status ?? null,
+    createdAt: (version: StoreTaxProfileVersion) => version.createdAt ? toDate(version.createdAt) : null
   }
 }

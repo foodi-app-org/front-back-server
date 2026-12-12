@@ -39,6 +39,8 @@ type PrinterDevice {
   state: String!
   "paper-out | paper-low | cover-open | jam | cutter-error | offline | paused | other"
   reasons: [String!]!
+  "Trabajos pendientes informados por la cola del sistema, si está disponible."
+  pendingJobs: Int
   isSystemDefault: Boolean!
   isConfiguredDefault: Boolean!
   "Compatible con tickets ESC/POS."

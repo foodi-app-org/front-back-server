@@ -41,7 +41,7 @@ const PENDING_NO_MODEL =
  * than hidden, matching the requirement to never present fictitious data.
  *
  * Implemented reports map to a data service in
- * {@link file://../../application/data/report-data.registry.ts}.
+ * {@link file://../../infrastructure/data/report-data.registry.ts}.
  */
 export const REPORT_DEFINITIONS: ReportDefinition[] = [
   // ----------------------------------------------------------------- SALES
@@ -268,6 +268,8 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
       { key: 'product', label: 'Producto', type: 'string' },
       { key: 'type', label: 'Tipo', type: 'string' },
       { key: 'delta', label: 'Cantidad', type: 'number' },
+      { key: 'unitCost', label: 'Costo unitario', type: 'currency' },
+      { key: 'value', label: 'Valor', type: 'currency' },
       { key: 'reference', label: 'Referencia', type: 'string' }
     ]
   },
@@ -293,17 +295,87 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
   },
 
   // -------------------------------------------------- PENDING (no models)
+  // Roadmap 07 F14: reportes de compras desde facturas, notas crédito y recepciones de proveedor.
   {
     id: 'purchases.list',
     name: 'Compras realizadas',
-    description: 'Compras a proveedores durante el periodo.',
+    description: 'Facturas de proveedor del periodo (fecha contable) con impuesto descontable y saldo por pagar.',
     category: 'PURCHASES',
-    enabled: false,
-    disabledReason: PENDING_NO_MODEL,
+    enabled: true,
     supportedFormats: BOTH_FORMATS,
     supportsMultipleSelection: true,
-    filters: [],
-    availableFields: []
+    filters: [{ key: 'thirdPartyId', label: 'Proveedor', type: 'PROVIDER', multiple: true }],
+    availableFields: [
+      { key: 'date', label: 'Fecha contable', type: 'date' },
+      { key: 'number', label: 'Consecutivo', type: 'number' },
+      { key: 'supplier', label: 'Proveedor', type: 'string' },
+      { key: 'document', label: 'Documento', type: 'string' },
+      { key: 'status', label: 'Estado', type: 'string' },
+      { key: 'dueDate', label: 'Vence', type: 'date' },
+      { key: 'subtotal', label: 'Subtotal', type: 'currency' },
+      { key: 'tax', label: 'Impuestos', type: 'currency' },
+      { key: 'deductible', label: 'IVA descontable', type: 'currency' },
+      { key: 'total', label: 'Total', type: 'currency' },
+      { key: 'balance', label: 'Saldo', type: 'currency' }
+    ]
+  },
+  {
+    id: 'purchases.payablesAging',
+    name: 'Cuentas por pagar por antigüedad',
+    description: 'Saldo por proveedor al cierre del periodo, por rango de vencimiento, conciliado con el libro (2205 y 1330).',
+    category: 'PURCHASES',
+    enabled: true,
+    supportedFormats: BOTH_FORMATS,
+    supportsMultipleSelection: true,
+    filters: [{ key: 'thirdPartyId', label: 'Proveedor', type: 'PROVIDER', multiple: true }],
+    availableFields: [
+      { key: 'supplier', label: 'Proveedor', type: 'string' },
+      { key: 'current', label: 'Por vencer', type: 'currency' },
+      { key: 'days1to30', label: '1-30 días', type: 'currency' },
+      { key: 'days31to60', label: '31-60 días', type: 'currency' },
+      { key: 'days61to90', label: '61-90 días', type: 'currency' },
+      { key: 'over90', label: 'Más de 90', type: 'currency' },
+      { key: 'openInvoices', label: 'Total facturas', type: 'currency' },
+      { key: 'advances', label: 'Anticipos', type: 'currency' },
+      { key: 'reconciled', label: 'Conciliado con libro', type: 'string' }
+    ]
+  },
+  {
+    id: 'purchases.vatDeductible',
+    name: 'IVA descontable en compras',
+    description: 'Base, impuesto, IVA descontable y no recuperable por tarifa y motivo, menos el revertido por notas crédito. [VALIDAR CONTADOR]',
+    category: 'PURCHASES',
+    enabled: true,
+    supportedFormats: BOTH_FORMATS,
+    supportsMultipleSelection: true,
+    filters: [{ key: 'thirdPartyId', label: 'Proveedor', type: 'PROVIDER', multiple: true }],
+    availableFields: [
+      { key: 'taxCode', label: 'Tarifa', type: 'string' },
+      { key: 'reason', label: 'Motivo', type: 'string' },
+      { key: 'base', label: 'Base', type: 'currency' },
+      { key: 'tax', label: 'Impuesto', type: 'currency' },
+      { key: 'deductible', label: 'Descontable', type: 'currency' },
+      { key: 'nonRecoverable', label: 'Mayor valor del costo', type: 'currency' }
+    ]
+  },
+  {
+    id: 'purchases.notInvoiced',
+    name: 'Recepciones sin factura',
+    description: 'Mercancía recibida aún no facturada ni devuelta (cuenta 220510), a la fecha actual.',
+    category: 'PURCHASES',
+    enabled: true,
+    supportedFormats: BOTH_FORMATS,
+    supportsMultipleSelection: true,
+    filters: [{ key: 'thirdPartyId', label: 'Proveedor', type: 'PROVIDER', multiple: true }],
+    availableFields: [
+      { key: 'date', label: 'Fecha recepción', type: 'date' },
+      { key: 'receipt', label: 'Recepción', type: 'number' },
+      { key: 'supplier', label: 'Proveedor', type: 'string' },
+      { key: 'product', label: 'Producto', type: 'string' },
+      { key: 'qty', label: 'Pendiente', type: 'number' },
+      { key: 'unitCost', label: 'Costo unitario', type: 'currency' },
+      { key: 'value', label: 'Valor', type: 'currency' }
+    ]
   },
   {
     id: 'cash.summary',
@@ -410,6 +482,27 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
     availableFields: [
       { key: 'line', label: 'Concepto', type: 'string' },
       { key: 'amount', label: 'Valor', type: 'currency' }
+    ]
+  },
+  {
+    // Roadmap 07 F12: margen por producto con el costo congelado de cada venta (sale_cost_lines).
+    id: 'financial.productMargin',
+    name: 'Margen por producto',
+    description: 'Ingreso neto, costo de ventas y margen bruto por producto y complemento en el periodo. El costo es el congelado al vender (promedio ponderado); sin apertura valorada el costo queda pendiente.',
+    category: 'FINANCIAL',
+    enabled: true,
+    supportedFormats: BOTH_FORMATS,
+    supportsMultipleSelection: true,
+    filters: [],
+    availableFields: [
+      { key: 'type', label: 'Tipo', type: 'string' },
+      { key: 'product', label: 'Producto', type: 'string' },
+      { key: 'units', label: 'Unidades', type: 'number' },
+      { key: 'revenue', label: 'Ingreso', type: 'currency' },
+      { key: 'cost', label: 'Costo', type: 'currency' },
+      { key: 'margin', label: 'Margen', type: 'currency' },
+      { key: 'marginPct', label: 'Margen %', type: 'string' },
+      { key: 'costStatus', label: 'Estado del costo', type: 'string' }
     ]
   }
 ]

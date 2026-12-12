@@ -100,9 +100,45 @@ describe('Bloqueo por reintentos de contraseña', () => {
     expect((await post('/password', { email: 'reset@x.co', password: 'Nueva-clave-9' })).status).toBe(200)
   })
 
-  it('los fallos de contraseña no bloquean el ingreso con Google', async () => {
+  it('Google verificado elimina el bloqueo de contraseña solo de la cuenta autenticada', async () => {
+    const { AuthServices } = require('../infrastructure/services')
+    const { readAccessLocks } = require('../infrastructure/services/access-locks')
+    const email = 'google-ok@x.co'
+    const otherEmail = 'otra-bloqueada@x.co'
+    const userId = await register(email)
+    for (const address of [email, otherEmail]) {
+      for (let i = 0; i < 8; i++) expect((await login(address)).status).toBe(401)
+    }
+    for (let i = 0; i < 4; i++) {
+      await authRateLimiter.consume(`recovery-send:email:${email}`, 4, 60 * 60_000)
+    }
+
+    // Stub the result of Google's external verification; exercise the real HTTP/session path.
+    const verifyGoogle = jest.spyOn(AuthServices.googleLogin, 'execute')
+      .mockRejectedValueOnce(new Error('Invalid credential'))
+      .mockResolvedValueOnce({ account: { id: userId, email, name: 'Bloq', password: null }, authVersion: 0 })
+    try {
+      expect((await post('/google', { idToken: 'invalid' })).status).toBe(401)
+      expect((await login(email)).status).toBe(429)
+
+      expect((await post('/google', { idToken: 'verified', email: otherEmail })).status).toBe(200)
+      expect((await readAccessLocks(email, null)).map((lock: { reason: string }) => lock.reason)).toEqual(['RECOVERY_CODES'])
+      expect((await login(otherEmail)).status).toBe(429)
+      expect((await post('/password', { email, password: 'Clave-segura-1' })).status).toBe(200)
+    } finally {
+      verifyGoogle.mockRestore()
+    }
+  })
+
+  it('el límite por IP no registra un bloqueo en la cuenta ni bloquea Google', async () => {
+    const { readAccessLocks } = require('../infrastructure/services/access-locks')
     for (let i = 0; i < 20; i++) await login(`spray${i}@x.co`)
-    expect((await login('spray-otro@x.co')).status).toBe(429)
+
+    const email = 'spray-otro@x.co'
+    const response = await login(email)
+    expect(response.status).toBe(429)
+    expect(await response.json()).toMatchObject({ limit: 'login:ip' })
+    expect(await readAccessLocks(email, null)).toEqual([])
     expect((await post('/google', { credential: 'x' })).status).not.toBe(429)
   })
 })

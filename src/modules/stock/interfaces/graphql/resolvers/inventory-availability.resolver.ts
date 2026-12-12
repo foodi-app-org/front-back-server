@@ -1,5 +1,6 @@
 import { GraphQLError } from 'graphql'
 
+import { requirePermission } from '@shared/infrastructure/authorization/authorize'
 import { handlesTab, handlesWaitlistOrder, releaseAnomaliesAccess, visibilityScopes } from '@shared/infrastructure/authorization/visibility-scope'
 
 import { SequelizeCashRepository } from '@modules/cash_management/infrastructure/repositories/sequelize-cash.repository'
@@ -8,12 +9,15 @@ import type { GraphQLContext } from '@shared/types/context'
 
 import { CommitmentLocatorError, LocateCommitmentsUseCase } from '../../../application/use-cases/locate-commitments.usecase'
 import { ReleaseAnomaliesError, ReleaseAnomalousCommitmentsUseCase, type ReleaseAnomaliesInput } from '../../../application/use-cases/release-anomalous-commitments.usecase'
+import { DisableProductError, DisableProductInventoryUseCase, type DisableProductInput } from '../../../application/use-cases/disable-product-inventory.usecase'
 import { AdjustInventoryUseCase, InventoryAdjustmentError, type AdjustInventoryInput } from '../../../application/use-cases/adjust-inventory.usecase'
 import type { InventoryUnitType } from '../../../domain/inventory-reservation'
-import { describeStockMovement, type StockMovementView } from '../../../domain/stock-movement'
-import { scheduleInventoryFlush } from '../../../infrastructure/outbox/inventory-outbox.relay'
+import { aggregateMovementsByMonth, describeStockMovement, type StockMovementView } from '../../../domain/stock-movement'
+import { publishInventoryRemoval, scheduleInventoryFlush } from '../../../infrastructure/outbox/inventory-outbox.relay'
 import { availabilityOf } from '../../../infrastructure/reservations/availability.loader'
 import { STOCK_RECONCILIATION_REPLACEMENTS, stockReconciliationQuery, toStockReconciliationRow, type StockReconciliationRow } from '../../../infrastructure/repositories/stock-reconciliation-sql'
+import { kardexMonthsOf, kardexMovementsBetween, recentKardexMovements } from '../../../infrastructure/repositories/stock-history.queries'
+import { hasKardexRollup } from '../../../infrastructure/persistence/kardex-rollup'
 
 type ProductParent = { pId?: string; stock?: unknown; manageStock?: unknown; dataValues?: { pId?: string; stock?: unknown; manageStock?: unknown } }
 type ExtraParent = { exPid?: string; stock?: unknown; manageStock?: unknown; dataValues?: { exPid?: string; stock?: unknown; manageStock?: unknown } }
@@ -65,6 +69,50 @@ export const inventoryAvailabilityResolvers = {
         throw error
       }
     },
+    disableProductWithInventory: async (_: unknown, args: { input: DisableProductInput }, context: GraphQLContext) => {
+      const actor = sessionActor(context)
+      const access = context.access
+      const canApprove = Boolean(access && access.idStore === actor.storeId &&
+        (access.isOwner || ((access.permissions as Record<string, string[]>)?.inventory ?? []).includes('approve')))
+      try {
+        // Dar de baja stock es una operación de inventario: exige su permiso además del de productos.
+        if (args.input?.inventory === 'WRITE_OFF') {
+          try {
+            requirePermission(context, 'inventory', 'update')
+          } catch {
+            return { success: false, message: 'Dar de baja inventario requiere permiso de inventario', code: 'INVENTORY_PERMISSION_DENIED', details: null }
+          }
+        }
+        const result = await new DisableProductInventoryUseCase(actor.storeId, new SequelizeCashRepository(actor.storeId))
+          .execute(args.input, { id: actor.id, canApprove })
+        scheduleInventoryFlush(actor.storeId)
+        // Los POS y la edición dejan de ofrecer el producto y sus extras al instante.
+        if (result.stateChanged) publishInventoryRemoval(actor.storeId, result.affected)
+        const writtenOffUnits = result.writtenOff.reduce((sum, unit) => sum + unit.units, 0)
+
+        const state = result.stateChanged ? 'Producto desactivado.' : 'El producto ya estaba desactivado.'
+        const committed = result.committedUnits > 0 ? ` Quedan ${result.committedUnits} unidades comprometidas en cuentas o pedidos.` : ''
+        const message = result.mode === 'WRITE_OFF'
+          ? writtenOffUnits > 0
+            ? `${state} Se dieron de baja ${writtenOffUnits} unidades (producto y complementos).${committed}`
+            : `${state} No había unidades libres para dar de baja.${committed}`
+          : result.stateChanged ? 'Producto desactivado. El inventario se conserva y vuelve al restaurarlo.' : 'El producto ya estaba desactivado.'
+
+        return {
+          success: true,
+          message,
+          code: null,
+          details: null,
+          pId: result.pId,
+          stateChanged: result.stateChanged,
+          writtenOffUnits,
+          keptUnits: result.keptUnits
+        }
+      } catch (error) {
+        if (error instanceof DisableProductError) return { success: false, message: error.message, code: error.code, details: error.details }
+        throw error
+      }
+    },
     releaseAnomalousCommitments: async (_: unknown, args: { input: ReleaseAnomaliesInput }, context: GraphQLContext) => {
       const actor = sessionActor(context)
       try {
@@ -85,21 +133,51 @@ export const inventoryAvailabilityResolvers = {
     }
   },
   Query: {
+    productDisableImpact: async (_: unknown, args: { pId: string }, context: GraphQLContext) => {
+      const { storeId } = sessionActor(context)
+      try {
+        return await new DisableProductInventoryUseCase(storeId, new SequelizeCashRepository(storeId)).impact(args.pId)
+      } catch (error) {
+        if (error instanceof DisableProductError) throw new GraphQLError(error.message, { extensions: { code: 'BAD_USER_INPUT', reason: error.code } })
+        throw error
+      }
+    },
     productStockMovements: async (_: unknown, args: { pId: string; limit?: number | null }, context: GraphQLContext) => {
       const { storeId } = sessionActor(context)
       const limit = Math.max(1, Math.min(50, Math.trunc(Number(args.limit ?? 8)) || 8))
       const cash = new SequelizeCashRepository(storeId)
-      const rows = await (cash.read ? cash.read.bind(cash) : cash.transaction.bind(cash))(tx => tx.query<Record<string, unknown>>(
-        `SELECT "id","type","delta","meta","createdAt" FROM ${tx.table('stock_history')}
-          WHERE "pId"=:pId ORDER BY "createdAt" DESC LIMIT ${limit + 10}`, { pId: String(args.pId) }))
+      const rows = await (cash.read ? cash.read.bind(cash) : cash.transaction.bind(cash))(tx => recentKardexMovements(tx, String(args.pId), limit + 10))
 
       return rows.map(row => describeStockMovement(row as never)).filter((movement): movement is StockMovementView => movement !== null).slice(0, limit)
+    },
+    productStockMovementsByMonth: async (_: unknown, args: { pId: string; year?: number | null; timezone?: string | null }, context: GraphQLContext) => {
+      const { storeId } = sessionActor(context)
+      const timezone = args.timezone || 'America/Bogota'
+      try { new Intl.DateTimeFormat('en-US', { timeZone: timezone }) } catch { throw new Error('Zona horaria inválida.') }
+      const current = Number(new Intl.DateTimeFormat('en-US', { timeZone: timezone, year: 'numeric' }).format(new Date()))
+      const year = args.year ?? current
+      if (!Number.isInteger(year) || year < 2000 || year > current + 1) throw new Error('Año inválido.')
+      // Margen de un día: el mes se decide en la zona del negocio, no en UTC.
+      const from = new Date(Date.UTC(year, 0, 1) - 36 * 3600 * 1000).toISOString()
+      const to = new Date(Date.UTC(year + 1, 0, 1) + 36 * 3600 * 1000).toISOString()
+      const cash = new SequelizeCashRepository(storeId)
+      const read = cash.read ? cash.read.bind(cash) : cash.transaction.bind(cash)
+      // Rollup per 15-minute slot (kardex-rollup.ts): constant time whatever the movements of the year.
+      const months = await read(tx => kardexMonthsOf(tx, String(args.pId), year, timezone))
+      if (months) return months
+      const rows = await read(tx => kardexMovementsBetween(tx, String(args.pId), from, to))
+
+      return aggregateMovementsByMonth(
+        rows.map(row => describeStockMovement(row as never)).filter((movement): movement is StockMovementView => movement !== null),
+        year,
+        timezone
+      )
     },
     stockReconciliation: async (_: unknown, _args: unknown, context: GraphQLContext): Promise<StockReconciliationRow[]> => {
       const { storeId } = sessionActor(context)
       const cash = new SequelizeCashRepository(storeId)
-      const rows = await (cash.read ? cash.read.bind(cash) : cash.transaction.bind(cash))(tx =>
-        tx.query<Record<string, unknown>>(stockReconciliationQuery(name => tx.table(name)), { ...STOCK_RECONCILIATION_REPLACEMENTS }))
+      const rows = await (cash.read ? cash.read.bind(cash) : cash.transaction.bind(cash))(async tx =>
+        await tx.query<Record<string, unknown>>(stockReconciliationQuery(name => tx.table(name), { rollup: await hasKardexRollup(tx) }), { ...STOCK_RECONCILIATION_REPLACEMENTS }))
 
       return rows.map(toStockReconciliationRow)
     },

@@ -53,7 +53,8 @@ describe('Sesiones de mesa — integración SQLite', () => {
   afterAll(() => sandbox.teardown())
 
   it('las migraciones crean las tablas de sesiones y las columnas de mesa de la venta', async () => {
-    const columns = await sql<{ name: string }>(`PRAGMA table_info(${table('orders_statuses')})`)
+    // ADR-P10: the table snapshot of a sale lives in its partition header (sale_p_<period>).
+    const columns = await sql<{ name: string }>(`PRAGMA table_info(${table('sale_p_all')})`)
     expect(columns.map(c => c.name)).toEqual(expect.arrayContaining(['tableNameSnapshot', 'tableSectionSnapshot', 'tableSessionId']))
     for (const name of ['table_sessions', 'table_session_items', 'table_session_events']) {
       expect(await sql(`SELECT * FROM ${table(name)} LIMIT 1`)).toEqual([])

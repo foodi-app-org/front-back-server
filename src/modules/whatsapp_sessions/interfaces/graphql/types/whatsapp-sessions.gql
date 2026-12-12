@@ -18,6 +18,43 @@ type WhatsappSender {
   qr: String
   canManage: Boolean!
   lastStatusAt: DateTime
+  "stopped | queued | starting | qr_required | authenticated | ready | reconnecting | reauth_required | error (null con versiones anteriores del servicio)."
+  phase: String
+  "Credenciales guardadas en este equipo (no requiere escanear de nuevo)."
+  linked: Boolean
+  "Aumenta con cada QR nuevo (solo para quien administra la sesión)."
+  qrGeneration: Int
+  "WhatsApp revocó o rechazó la vinculación: solo un nuevo escaneo la restablece."
+  reauthRequired: Boolean!
+  "Próximo intento automático de reconexión."
+  nextRetryAt: String
+  "Aviso del resultado de la última operación."
+  notice: String
+  "Mensajes recibidos por la sesión desde que arrancó el servicio (null con versiones anteriores)."
+  incomingMessages: Int
+  "Mensajes enviados por la sesión desde que arrancó el servicio (null con versiones anteriores)."
+  outgoingMessages: Int
+  "Causa del último fallo: LOGGED_OUT | AUTH_FAILURE | QR_TIMEOUT | LAUNCH_TIMEOUT | SYNC_TIMEOUT | PROFILE_LOCKED | BLOCKED | CONFLICT | BROWSER_CLOSED | TRANSIENT | PROFILE_MISSING (null si no hay)."
+  failureKind: String
+  "ok | degraded (navegador abierto pero WhatsApp sin conexión, p. ej. sin internet)."
+  health: String
+}
+
+"Resultado de un envío manual. code: SENDER_NOT_AVAILABLE | INVALID_INPUT | INVALID_PHONE | NUMBER_NOT_ON_WHATSAPP | SESSION_NOT_READY | SERVICE_UNAVAILABLE | UNCONFIRMED (no reenviar sin verificar) | RATE_LIMITED (límite por hora del comercio) | UNKNOWN."
+type WhatsappSendResult {
+  success: Boolean!
+  code: String
+  message: String!
+}
+
+"Resultado de crear una campaña (se envía en segundo plano). code: SENDER_NOT_AVAILABLE | INVALID_INPUT | CAMPAIGN_RUNNING | SESSION_NOT_READY | SERVICE_UNAVAILABLE | UNCONFIRMED | RATE_LIMITED (límite por hora del comercio) | UNKNOWN."
+type WhatsappCampaignResult {
+  success: Boolean!
+  code: String
+  message: String!
+  campaignId: Int
+  totalContacts: Int!
+  queued: Int!
 }
 
 type Query {
@@ -25,13 +62,87 @@ type Query {
   whatsappSenders: [WhatsappSender!]!
   "Estado (y QR, si corresponde) de una sesión."
   whatsappSession(id: ID!): WhatsappSender!
+  "Contactos guardados y chats individuales del WhatsApp del comercio, marcando cuáles ya son clientes (requiere whatsapp:update y clients:create). No se almacenan."
+  storeWhatsappContacts: WhatsappContactsResult!
+  "Destinatarios para enviar desde el WhatsApp del comercio: clientes (requiere clients:read) o contactos de la sesión. limit por defecto 200, máximo 1000. No se almacenan."
+  whatsappRecipients(source: WhatsappRecipientSource!, search: String, limit: Int): WhatsappRecipientsResult!
+}
+
+enum WhatsappRecipientSource {
+  "Clientes del comercio con número."
+  CLIENTS
+  "Contactos guardados y chats individuales del WhatsApp del comercio."
+  WHATSAPP
+}
+
+type WhatsappRecipient {
+  id: ID!
+  name: String
+  "Número como se lee (celulares de Colombia sin 57)."
+  displayPhone: String!
+  "Número para enviar (+57…); null si el servicio no puede entregarle (solo celulares de Colombia)."
+  phone: String
+  sendable: Boolean!
+  "Solo contactos de WhatsApp: guardado en la agenda (false: solo un chat)."
+  saved: Boolean
+}
+
+"code: SENDER_NOT_AVAILABLE | SESSION_NOT_READY | SERVICE_UNAVAILABLE | UNKNOWN (solo origen WHATSAPP)."
+type WhatsappRecipientsResult {
+  success: Boolean!
+  code: String
+  message: String!
+  recipients: [WhatsappRecipient!]!
+  "Hay más coincidencias que el límite: afina la búsqueda."
+  truncated: Boolean!
+}
+
+"Persona del WhatsApp del comercio que puede importarse como cliente."
+type WhatsappContact {
+  "Dígitos con indicativo, como lo identifica WhatsApp."
+  phone: String!
+  "Número como quedaría en clientes (celulares de Colombia sin 57; otros con +)."
+  displayPhone: String!
+  "Nombre guardado en la agenda del teléfono."
+  name: String
+  "Nombre que la persona puso en su perfil de WhatsApp."
+  pushname: String
+  "Guardado en la agenda (false: solo hay un chat)."
+  saved: Boolean!
+  alreadyClient: Boolean!
+}
+
+"code: SENDER_NOT_AVAILABLE | SESSION_NOT_READY | SERVICE_UNAVAILABLE | UNKNOWN."
+type WhatsappContactsResult {
+  success: Boolean!
+  code: String
+  message: String!
+  contacts: [WhatsappContact!]!
+}
+
+"Resultado de importar contactos. code: INVALID_INPUT | SENDER_NOT_AVAILABLE | SESSION_NOT_READY | SERVICE_UNAVAILABLE | SAVE_FAILED (no se creó ninguno) | UNKNOWN."
+type WhatsappContactImportResult {
+  success: Boolean!
+  code: String
+  message: String!
+  created: Int!
+  "Ya eran clientes del comercio: no se modificaron."
+  skipped: Int!
+  "No son números válidos o no están entre los contactos de la sesión."
+  invalid: Int!
 }
 
 type Mutation {
   "Crea o reutiliza la sesión del alcance indicado y genera el QR."
   linkWhatsappSession(scope: WhatsappSessionScope!): WhatsappSender!
-  "Cierra la sesión y elimina la vinculación del número."
+  "Desvincula el dispositivo: elimina las credenciales de este equipo y, si está conectado, también en WhatsApp."
   disconnectWhatsappSession(id: ID!): WhatsappSender!
   "Reinicia la sesión (nuevo QR si no hay credenciales guardadas)."
   reconnectWhatsappSession(id: ID!): WhatsappSender!
+  "Envía un mensaje desde el WhatsApp del comercio (requiere whatsapp:update). Con imagen (JPG, PNG o WebP, máx. 5 MB) el mensaje es su pie de foto: opcional y máx. 1024 caracteres."
+  sendStoreWhatsappMessage(phone: String!, message: String!, image: Upload): WhatsappSendResult!
+  "Crea una campaña desde el WhatsApp del comercio con números ya validados (máx. 1000; requiere whatsapp:update). La imagen opcional se envía a todos con el mensaje como pie de foto."
+  sendStoreWhatsappCampaign(phones: [String!]!, message: String!, name: String, image: Upload): WhatsappCampaignResult!
+  "Crea como clientes los contactos elegidos (máx. 2000). Solo números presentes en la sesión; los que ya son clientes no se tocan. Requiere whatsapp:update y clients:create."
+  importStoreWhatsappContacts(phones: [String!]!): WhatsappContactImportResult!
 }

@@ -39,6 +39,8 @@ export interface CommitmentRow {
   sessionOpenedBy: string | null
   sessionAssignedTo: string | null
   sessionOpenedAt: string | null
+  sessionUpdatedAt?: string | null
+  sessionCustomerName?: string | null
   /** pending_sales (WAITLIST); status null when the order row does not exist. */
   pendingCreatedBy: string | null
   pendingClaimedBy: string | null
@@ -46,6 +48,8 @@ export interface CommitmentRow {
   pendingCustomerName: string | null
   pendingReference: string | null
   pendingStatus: string | null
+  pendingCreatedAt?: string | null
+  pendingUpdatedAt?: string | null
 }
 
 export interface CommitmentViewer {
@@ -61,6 +65,9 @@ export interface CommitmentDetail {
   customerName: string | null
   reference: string | null
   status: string | null
+  createdAt: string | null
+  updatedAt: string | null
+  channel: 'POS' | null
   /** User ids that handle it (resolved to names by the use case). */
   handlerIds: string[]
 }
@@ -158,9 +165,12 @@ export const locateCommitments = (rows: readonly CommitmentRow[], viewer: Commit
             tableName: source === 'TABLE' ? first.tableName : null,
             sessionId: first.sessionId,
             ticket: source === 'WAITLIST' ? first.pendingTicket : null,
-            customerName: source === 'WAITLIST' ? first.pendingCustomerName : null,
+            customerName: source === 'WAITLIST' ? first.pendingCustomerName : first.sessionCustomerName ?? null,
             reference: source === 'WAITLIST' ? first.pendingReference : null,
             status: source === 'WAITLIST' ? first.pendingStatus : first.sessionStatus,
+            createdAt: (source === 'WAITLIST' ? first.pendingCreatedAt : first.sessionOpenedAt) ?? null,
+            updatedAt: (source === 'WAITLIST' ? first.pendingUpdatedAt : first.sessionUpdatedAt) ?? null,
+            channel: (source === 'WAITLIST' ? first.pendingStatus : first.sessionStatus) != null ? 'POS' : null,
             handlerIds: handlers
           }
     })

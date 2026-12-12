@@ -1,8 +1,9 @@
 import { Router } from 'express'
 
-import { bodyEmail, clientIp, rateLimit } from '../../../../../shared/infrastructure/security/rate-limiter'
+import { bodyEmail, clientIp, rateLimit, rateLimitServedOnly } from '../../../../../shared/infrastructure/security/rate-limiter'
 import { AuthController } from '../controllers/auth.controller'
 import { LOGIN_EMAIL_LIMIT } from '../../../infrastructure/services/access-locks'
+import { createIdentityBrokerStartRules } from './identity-broker-rate-limits'
 
 const router = Router()
 const authController = new AuthController()
@@ -17,7 +18,8 @@ const MINUTE = 60_000
 const googleLimits = rateLimit([
   { name: 'google:ip', limit: 30, windowMs: 15 * MINUTE, key: clientIp }
 ])
-const brokerStartLimits = rateLimit([{ name: 'identity-broker-start:ip', limit: 10, windowMs: 15 * MINUTE, key: clientIp }])
+const isDevelopment = process.env.NODE_ENV === 'development'
+const brokerStartLimits = rateLimitServedOnly(createIdentityBrokerStartRules({ development: isDevelopment }))
 const brokerPollLimits = rateLimit([{ name: 'identity-broker-poll:ip', limit: 300, windowMs: 15 * MINUTE, key: clientIp }])
 
 const loginLimits = rateLimit([
@@ -51,6 +53,10 @@ const registerLimits = rateLimit([
   { name: 'register:ip', limit: 10, windowMs: 60 * MINUTE, key: clientIp }
 ])
 
+const handoffLimits = rateLimit([
+  { name: 'handoff:ip', limit: 30, windowMs: 15 * MINUTE, key: clientIp }
+])
+
 router.post('/', (req, res) => authController.login(req, res))
 router.post('/google', googleLimits, (req, res) => authController.loginWithGoogle(req, res))
 router.post('/identity/start', brokerStartLimits, (req, res) => authController.identityStart(req, res))
@@ -81,6 +87,8 @@ router.post('/links/google', linkLimits, (req, res) => authController.linkWithGo
 router.post('/links/password', linkLimits, (req, res) => authController.linkWithPassword(req, res))
 router.post('/links/unlink', linkLimits, (req, res) => authController.unlinkAccount(req, res))
 router.post('/switch', switchLimits, (req, res) => authController.switchAccount(req, res))
+router.post('/handoff', handoffLimits, (req, res) => authController.issueDesktopHandoff(req, res))
+router.post('/handoff/redeem', handoffLimits, (req, res) => authController.redeemDesktopHandoff(req, res))
 router.post('/refresh', (req, res) => authController.refresh(req, res))
 router.post('/logout', (req, res) => authController.logout(req, res))
 

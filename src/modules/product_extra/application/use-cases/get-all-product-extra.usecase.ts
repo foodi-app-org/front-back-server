@@ -46,6 +46,30 @@ export class GetAllExtraProduct {
 }
 
 /**
+ * Use case: complementos eliminados (borrado lógico) de un producto, para consultarlos y restaurarlos.
+ */
+export class GetDeletedExtraProduct {
+    constructor(
+        private readonly repo: IProductExtraRepo
+    ) { }
+
+    async execute(id: string): Promise<UseCaseResponse> {
+        try {
+            const data = await this.repo.getDeletedByProductId(id)
+
+            return { success: true, message: 'Deleted product extras retrieved successfully', data: data ?? [] }
+        } catch (err) {
+            return {
+                success: false,
+                message: err instanceof Error ? err.message : 'Unexpected error',
+                errors: [{ message: err instanceof Error ? err.message : 'Unexpected error' }],
+                data: []
+            }
+        }
+    }
+}
+
+/**
  * Use case: lista todos los complementos (extras) de la tienda que se manejan
  * por inventario y tienen existencias (`manageStock = true`, `stock > 0`).
  * Alimenta la vista "Unidades en inventario" del panel.

@@ -151,4 +151,19 @@ describe('parent watchdog', () => {
     shutdown()
     expect(calls).toEqual(['cleanup', 'stop', 'exit'])
   })
+
+  it('sale aunque el drenaje nunca termine (sin servidores huérfanos)', async () => {
+    const calls: string[] = []
+    const shutdown = createShutdown({
+      cleanup: () => calls.push('cleanup'),
+      stop: () => new Promise(() => undefined),
+      exit: () => calls.push('exit'),
+      timeoutMs: 20,
+      onTimeout: () => calls.push('timeout')
+    })
+    shutdown()
+    expect(calls).toEqual(['cleanup'])
+    await new Promise((resolve) => setTimeout(resolve, 40))
+    expect(calls).toEqual(['cleanup', 'timeout', 'exit'])
+  })
 })

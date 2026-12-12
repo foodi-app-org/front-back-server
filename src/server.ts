@@ -42,9 +42,10 @@ import { createPushNotificationsModule } from '@modules/push_notifications'
 import morgan from 'morgan'
 import { context } from './shared/infrastructure/graphql/context'
 import { PubSub } from 'graphql-subscriptions'
+import { startWhatsappEventRelay, stopWhatsappEventRelay } from './modules/whatsapp_sessions/infrastructure/realtime/whatsapp-session-events'
 import fs from 'node:fs'
 import path from 'node:path'
-import { LogInfo } from '@shared/utils/logger.utils'
+import { LogInfo, LogWarning } from '@shared/utils/logger.utils'
 import { config } from 'configs/app.config'
 import type { Request, Response, NextFunction } from 'express'
 import { bodyToString } from '@shared/utils/body-to-string'
@@ -54,7 +55,18 @@ import { runPublicMigrations } from '@shared/infrastructure/db/sequelize/migrati
 import connect from '@shared/infrastructure/db/sequelize/sequelize.connect'
 import { bootstrapReportWorker } from '@modules/reports/main/report-worker.bootstrap'
 import { runTenantMigrations } from '@shared/infrastructure/db/sequelize/migrations/tenant-runner'
+import { backupIsDue, backupSqlite, startBackupSchedule } from '@shared/infrastructure/db/sequelize/sqlite-backup'
+import { startSqliteMaintenance, type SqliteMaintenance } from '@shared/infrastructure/db/sequelize/sqlite-maintenance'
+import { acquireInstanceLock, releaseInstanceLock } from '@shared/infrastructure/db/sequelize/sqlite-instance-lock'
+import { diagnoseSqliteSchema } from '@shared/infrastructure/db/sequelize/sqlite-schema-diagnostics'
+import { sqliteFiles } from '@shared/infrastructure/db/sequelize/sequelize.connect'
 import { bootstrapCancellationRecovery } from '@modules/sales_cancellations/main/cancellation-recovery.bootstrap'
+import { startRewardsReconciliation } from '@modules/rewards/infrastructure/reconcile-worker'
+import { startRewardsSync } from '@modules/rewards/infrastructure/sync/sync-worker'
+import { productImportProgressSubscriber, startProductImportProcessor } from '@modules/product_imports/infrastructure/processing/product-import-runner'
+import { startRewardsAchievements } from '@modules/rewards/infrastructure/achievements-worker'
+import { startRewardsCampaigns } from '@modules/rewards/infrastructure/campaigns-worker'
+import { startSaleMaintenance, type SaleMaintenance } from '@modules/sales/infrastructure/sale-maintenance-worker'
 
 import { bootstrapPrintManager, stopPrintManager } from './modules/pos_print_manager'
 
@@ -72,6 +84,17 @@ process.on('exit', cleanup)
 
 // Listeners closed on shutdown (the HTTP server and, when bound, its ::1 guard).
 const listeners: Array<{ close: () => unknown }> = []
+/** Above this size the start-up backup would delay the first sale: it is left to the background schedule. */
+const SQLITE_BLOCKING_BACKUP_MAX_BYTES = 256 * 1024 * 1024
+let stopRewardsReconciliation: (() => void) | undefined
+let stopRewardsSync: (() => void) | undefined
+let stopProductImports: (() => void) | undefined
+let stopRewardsAchievements: (() => void) | undefined
+let stopRewardsCampaigns: (() => void) | undefined
+let saleMaintenance: SaleMaintenance | undefined
+let stopSqliteMaintenance: (() => Promise<void>) | undefined
+let sqliteMaintenance: SqliteMaintenance | undefined
+let stopSqliteBackups: (() => void) | undefined
 
 // Print jobs are drained (max 3 s) so a ticket is not cut mid-transfer.
 const shutdown = createShutdown({
@@ -81,9 +104,18 @@ const shutdown = createShutdown({
   },
   stop: () => {
     for (const listener of listeners) listener.close()
-    return stopPrintManager()
+    stopWhatsappEventRelay()
+    stopRewardsReconciliation?.()
+    stopRewardsSync?.()
+    stopProductImports?.()
+    stopRewardsAchievements?.()
+    stopRewardsCampaigns?.()
+    stopSqliteBackups?.()
+    // Statistics are refreshed before the connections close; a failure never blocks the shutdown.
+    return Promise.all([stopPrintManager(), saleMaintenance?.stop().catch(() => undefined), stopSqliteMaintenance?.().catch(() => undefined)])
   },
-  exit: () => process.exit()
+  exit: () => process.exit(),
+  onTimeout: () => { console.error('⛔ Apagado forzado: el cierre no terminó a tiempo (consulta SQLite larga o tarea colgada)') }
 })
 
 process.on('SIGINT', shutdown)
@@ -131,6 +163,18 @@ const server = new ApolloServer({
   ]
 })
 ;(async () => {
+  // One server per SQLite file (sqlite-instance-lock.ts): before anything opens the database.
+  const lockedDatabase = sqliteFiles()?.database
+  if (lockedDatabase) {
+    const lock = acquireInstanceLock(lockedDatabase)
+    if (!lock.acquired) {
+      console.error(`⛔ Otro servidor (pid ${lock.owner?.pid ?? '?'}, desde ${lock.owner?.startedAt ?? '?'}) ya usa ${lockedDatabase}. ` +
+        'Detenlo antes de iniciar este: dos servidores sobre la misma base impiden reiniciar el WAL.')
+      process.exit(1)
+    }
+    if (lock.replaced) LogInfo(`SQLite: bloqueo de un servidor terminado (pid ${lock.replaced.pid}) reemplazado`)
+    process.on('exit', () => { releaseInstanceLock(lockedDatabase) })
+  }
   // Iniciar servidor de impresión en paralelo
   const printManagerReady = bootstrapPrintManager()
   // Exit with the desktop shell even if it crashes (no orphaned backend holding the port/DB).
@@ -140,6 +184,7 @@ const server = new ApolloServer({
   eventBus.subscribe(cashManagementChangedSubscriber(pubsub))
   eventBus.subscribe(tableActivitySubscriber(pubsub))
   eventBus.subscribe(inventoryAvailabilitySubscriber(pubsub))
+  eventBus.subscribe(productImportProgressSubscriber(pubsub))
   // Ensure the `public.*` tables and their seed data exist before serving
   // requests. Idempotent: only pending migrations are applied. A failure here
   // is logged but does not prevent the server from starting.
@@ -150,6 +195,19 @@ const server = new ApolloServer({
     await runPublicMigrations()
   } catch (error) {
     LogInfo('Public migrations failed on bootstrap: ' + (error as Error).message)
+  }
+  // SQLite only: a verified backup before tenant migrations touch the file (when none is recent and
+  // the file is small enough not to delay the start), then upkeep and daily backups in the background.
+  const sqlite = sqliteFiles()
+  const backupLog = (result: { file: string, bytes: number, durationMs: number } | Error): void =>
+    LogInfo(result instanceof Error ? `SQLite backup failed: ${result.message}` : `SQLite backup ${result.file} (${result.bytes} bytes, ${result.durationMs} ms)`)
+  if (sqlite) {
+    try {
+      const small = fs.existsSync(sqlite.database) && fs.statSync(sqlite.database).size <= SQLITE_BLOCKING_BACKUP_MAX_BYTES
+      if (small && backupIsDue(sqlite.backups, 24 * 60 * 60_000)) backupLog(await backupSqlite(sqlite.database, sqlite.backups))
+    } catch (error) {
+      backupLog(error instanceof Error ? error : new Error(String(error)))
+    }
   }
   // Existing stores get new tenant tables (e.g. the order workflow) without being recreated.
   try {
@@ -165,6 +223,8 @@ const server = new ApolloServer({
   // Recover paid cancellations stuck between "prepared" and "refund linked".
   bootstrapCancellationRecovery()
   await server.start()
+  // WhatsApp session changes (microservice → store topic) for the whatsappSessionChanged subscription.
+  startWhatsappEventRelay(pubsub)
   // Only the Electron LAN gateway can supply the remote address used by auth
   // limits and employee audits. Direct local requests keep the socket address.
   const lanProxyKey = process.env.POS_LAN_PROXY_KEY
@@ -230,6 +290,11 @@ const server = new ApolloServer({
   app.get('/api/runtime/health', (_req, res) => {
     res.setHeader('Cache-Control', 'no-store')
     res.json(runtimeHealth())
+  })
+  // SQLite health for diagnostics: last WAL reading (frames waiting, stuck since).
+  app.get('/api/runtime/sqlite', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store')
+    res.json({ wal: sqliteMaintenance?.wal() ?? null, saleTotals: saleMaintenance?.last() ?? null })
   })
   app.use('/api', express.json(), routes)
   // Web Push mini-hexagon. Mounted at the root because the frontend hook calls
@@ -472,6 +537,23 @@ const server = new ApolloServer({
 
   // Re-publishes inventory events left pending by a crash or a failed publish.
   startInventoryOutboxSweeper()
+  if (sqlite) {
+    // ADR-P9: schema size and connection cost, measured at every start; crossing a threshold is only reported.
+    void diagnoseSqliteSchema(sqlite.database)
+      .then(result => LogInfo(`SQLite schema: ${result.tables} tables, ${result.indexes} indexes, ${result.tenants} tenants, ${result.partitionTables} partitions, ${result.schemaBytes} bytes, open ${result.openMs} ms${result.warnings.length ? ` — ${result.warnings.join('; ')}` : ''}`))
+      .catch(error => LogInfo(`SQLite schema diagnostics failed: ${(error as Error).message}`))
+    sqliteMaintenance = startSqliteMaintenance(connect(), { onError: message => LogInfo(message), onWarning: message => LogWarning(message) })
+    stopSqliteMaintenance = sqliteMaintenance.stop
+    stopSqliteBackups = startBackupSchedule(sqlite.database, sqlite.backups, { onResult: backupLog })
+  }
+  stopRewardsReconciliation = startRewardsReconciliation()
+  stopRewardsSync = startRewardsSync()
+  // Product imports: resumes confirmed jobs left QUEUED or PROCESSING and processes new ones, one per store.
+  stopProductImports = startProductImportProcessor()
+  stopRewardsAchievements = startRewardsAchievements()
+  stopRewardsCampaigns = startRewardsCampaigns()
+  // Sale aggregates (rollup refresh, counter reconciliation): background only, never on a sale or a read.
+  if (sqlite) saleMaintenance = startSaleMaintenance()
   void printManagerReady.then((printManager) => {
     announceReady({
       service: 'backend',

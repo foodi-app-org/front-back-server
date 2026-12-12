@@ -1,0 +1,33 @@
+type OrderNote {
+  id: ID!
+  pCodeRef: String!
+  body: String!
+  "Who wrote it (name kept as it was when the note was written)."
+  authorId: ID!
+  authorName: String!
+  createdAt: String!
+}
+
+type OrderNotesPayload {
+  success: Boolean!
+  message: String
+  code: String
+  notes: [OrderNote!]!
+}
+
+type AddOrderNotePayload {
+  success: Boolean!
+  message: String
+  code: String
+  note: OrderNote
+}
+
+type Query {
+  "Notes of a sale, newest first."
+  getOrderNotes(pCodeRef: String!): OrderNotesPayload!
+}
+
+type Mutation {
+  "Appends a note to the sale. requestId (8-64 chars) makes a repeated submit idempotent."
+  addOrderNote(pCodeRef: String!, body: String!, requestId: String!): AddOrderNotePayload!
+}

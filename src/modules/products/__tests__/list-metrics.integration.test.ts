@@ -16,8 +16,8 @@ import {
 } from '../infrastructure/repositories/sequelize.controller.repository'
 import { models } from '../../../shared/infrastructure/db/sequelize/orm/models'
 import { requestedListMetrics } from '../interfaces/graphql/resolvers/products.resolver'
-import { SHOPPING_CART_MODEL } from '../../shopping/infrastructure/db/sequelize/models/sequelize-shopping-cart.model'
-import { STATUS_ORDER_MODEL } from '../../status_order/infrastructure/db/sequelize/models/sequelize-status_orders.model'
+import { insertSales, saleHistorySchema } from '../../status_order/__tests__/support/sale-history-fixture'
+import { salePartitionKeys, salePartitionTables } from '../../status_order/infrastructure/persistence/sale-history.views'
 import { ORDER_STATUS_TYPE_MODEL } from '../../status_order_types/infrastructure/db/sequelize/models/sequelize-status_orders_types.model'
 import { EXTRA_PRODUCT_MODEL } from '../../product_extra/infrastructure/db/sequelize/models/sequelize-product-extra.model/sequelize-product-extra.model'
 import { PRODUCT_OPTIONAL_EXTRA_MODEL } from '../../product_optional_extra/infrastructure/db/sequelize/models/sequelize-product-optional-extra.model'
@@ -35,8 +35,6 @@ beforeAll(async () => {
   db = new Sequelize({ dialect: 'sqlite', storage: ':memory:', logging: false })
   const ddl = [
     `CREATE TABLE ${tbl(ORDER_STATUS_TYPE_MODEL)} ("idStatus" TEXT PRIMARY KEY, "state" INTEGER)`,
-    `CREATE TABLE ${tbl(STATUS_ORDER_MODEL)} ("stPId" TEXT PRIMARY KEY, "idStatus" TEXT, "shoppingCartRefCode" TEXT)`,
-    `CREATE TABLE ${tbl(SHOPPING_CART_MODEL)} ("shoppingCartId" TEXT PRIMARY KEY, "pId" TEXT, "shoppingCartRefCode" TEXT, "cantProducts" INTEGER)`,
     `CREATE TABLE ${tbl('sale_refunds')} ("id" TEXT PRIMARY KEY, "saleId" TEXT, "status" TEXT)`,
     `CREATE TABLE ${tbl('sale_refund_items')} ("id" TEXT PRIMARY KEY, "refundId" TEXT, "shoppingCartId" TEXT, "quantity" INTEGER)`,
     `CREATE TABLE ${tbl(EXTRA_PRODUCT_MODEL)} ("exPid" TEXT PRIMARY KEY, "pId" TEXT, "exState" INTEGER)`,
@@ -46,10 +44,6 @@ beforeAll(async () => {
 
   const seed = [
     `INSERT INTO ${tbl(ORDER_STATUS_TYPE_MODEL)} VALUES ('st4', 4), ('st1', 1)`,
-    // o1 concluido (state 4), o2 no concluido.
-    `INSERT INTO ${tbl(STATUS_ORDER_MODEL)} VALUES ('o1', 'st4', 'ref1'), ('o2', 'st1', 'ref2')`,
-    `INSERT INTO ${tbl(SHOPPING_CART_MODEL)} VALUES
-      ('c1', 'p1', 'ref1', 3), ('c3', 'p3', 'ref1', 3), ('c4', 'p4', 'ref1', 3), ('c2', 'p2', 'ref2', 5)`,
     // Devolución COMPLETED de 1 ud de p3; PENDING de 2 uds de p4 (no descuenta).
     `INSERT INTO ${tbl('sale_refunds')} VALUES ('r1', 'o1', 'COMPLETED'), ('r2', 'o1', 'PENDING')`,
     `INSERT INTO ${tbl('sale_refund_items')} VALUES ('i1', 'r1', 'c3', 1), ('i2', 'r2', 'c4', 2)`,
@@ -57,6 +51,13 @@ beforeAll(async () => {
     `INSERT INTO ${tbl(PRODUCT_OPTIONAL_EXTRA_MODEL)} VALUES ('x1', 'p1', 1), ('x2', 'p2', 1), ('x3', 'p2', 0)`
   ]
   for (const sql of seed) await db.query(sql)
+  // Historial ligero (ADR-P10): o1 concluido (state 4) con p1, p3 y p4; o2 no concluido con p2.
+  await saleHistorySchema(db, T)
+  await insertSales(db, T, [
+    { id: 'o1', status: 'st4', createdAt: '2026-11-10 15:00:00.000 +00:00', netTotal: 0, lines: [
+      { lineId: 'c1', productId: 'p1', quantity: 3 }, { lineId: 'c3', productId: 'p3', quantity: 3 }, { lineId: 'c4', productId: 'p4', quantity: 3 }] },
+    { id: 'o2', status: 'st1', createdAt: '2026-11-11 15:00:00.000 +00:00', netTotal: 0, lines: [{ lineId: 'c2', productId: 'p2', quantity: 5 }] }
+  ])
 })
 
 afterAll(async () => {
@@ -65,7 +66,9 @@ afterAll(async () => {
 
 describe('getListMetrics SQL (SQLite)', () => {
   it('vendidas: concluidos − devoluciones COMPLETED; ignora no concluidos y PENDING', async () => {
-    const rows = await db.query<Record<string, unknown>>(listMetricsSoldSql(T), {
+    const port = { query: async (sql: string, params?: Record<string, unknown>) => await db.query(sql, { type: QueryTypes.SELECT, replacements: params ?? {} }) as never[], table: tbl }
+    const parts = await salePartitionTables(port, await salePartitionKeys(port, { all: true }))
+    const rows = await db.query<Record<string, unknown>>(listMetricsSoldSql(T, parts), {
       type: QueryTypes.SELECT,
       replacements: { concluded: LIST_METRICS_REPLACEMENTS.concluded, ids: IDS }
     })

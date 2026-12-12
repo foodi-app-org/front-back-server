@@ -99,5 +99,10 @@ export const credit = (concept: Concept, amount: bigint, extra: Omit<DraftLine, 
 export function businessDate (at: string | Date, timeZone = 'America/Bogota'): string {
   const date = typeof at === 'string' ? new Date(at) : at
   if (Number.isNaN(date.getTime())) fail('ACCOUNTING_INVALID_DATE', 'Fecha contable inválida')
-  return new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(date)
+  // ICU versions can display the same locale with different field order and separators.
+  const parts = new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(date)
+  const year = parts.find(part => part.type === 'year')!.value.padStart(4, '0')
+  const month = parts.find(part => part.type === 'month')!.value
+  const day = parts.find(part => part.type === 'day')!.value
+  return `${year}-${month}-${day}`
 }

@@ -129,9 +129,14 @@ export const getMembership = (
  * The public index narrows the search; each candidate is re-validated
  * against its tenant so a stale index never grants access.
  */
-export const listUserStores = async (
-  userId: string
-): Promise<Array<{ idStore: string, storeName: string, isOwner: boolean }>> => {
+interface UserStoreAccess {
+  idStore: string
+  storeName: string
+  isOwner: boolean
+  roleName: string | null
+}
+
+export const listUserStores = async (userId: string): Promise<UserStoreAccess[]> => {
   if (!userId) return []
 
   const owned = await models.Store.schema('public').findAll({
@@ -146,11 +151,11 @@ export const listUserStores = async (
     raw: true
   }).catch(() => []) as Array<{ idStore: string }>
 
-  const result = new Map<string, { idStore: string, storeName: string, isOwner: boolean }>()
+  const result = new Map<string, UserStoreAccess>()
 
   for (const store of owned) {
     if (isValidStoreId(store.idStore)) {
-      result.set(store.idStore, { idStore: store.idStore, storeName: store.storeName, isOwner: true })
+      result.set(store.idStore, { idStore: store.idStore, storeName: store.storeName, isOwner: true, roleName: null })
     }
   }
 
@@ -166,7 +171,12 @@ export const listUserStores = async (
       raw: true
     }) as { storeName: string } | null
 
-    result.set(idStore, { idStore, storeName: store?.storeName ?? idStore, isOwner: false })
+    result.set(idStore, {
+      idStore,
+      storeName: store?.storeName ?? idStore,
+      isOwner: membership.isOwner,
+      roleName: membership.isOwner ? null : membership.role?.name ?? null
+    })
   }
 
   return [...result.values()]

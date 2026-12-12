@@ -26,11 +26,16 @@ const isConcept = (value: string): value is Concept => (CONCEPTS as readonly str
  *   por defecto la cuenta 1345 (chart DEFAULT_MAPPINGS), que no puede pasar a un solo concepto.
  * - SALES_RETURNS: contra-ingreso del P&G (reports buildProfitAndLoss).
  * - CASH_ROUNDING: redondeo neto de la conciliación del turno (cuenta 5395).
+ * - INVENTORY: se concilia con la valoración del inventario.
+ * - TAX_RECEIVABLE_VAT: IVA descontable del auxiliar fiscal de compras.
+ * - GOODS_RECEIVED_NOT_INVOICED: recepciones pendientes de factura (debe cerrar en 0 al facturar).
+ * - WITHHOLDING_*_PAYABLE: retenciones practicadas, se declaran por su saldo.
  */
 export const PROTECTED_CONCEPTS: readonly Concept[] = [
   'TAX_PAYABLE_VAT', 'TAX_PAYABLE_INC', 'UNCLASSIFIED_CHARGES', 'TIPS_PAYABLE', 'THIRD_PARTY_PAYABLE',
   'COLLECTION_CASH', 'COLLECTION_CARD', 'COLLECTION_BANK_TRANSFER', 'COLLECTION_DIGITAL_WALLET', 'COLLECTION_OTHER',
-  'SALES_RETURNS', 'CASH_ROUNDING', 'INVENTORY'
+  'SALES_RETURNS', 'CASH_ROUNDING', 'INVENTORY', 'TAX_RECEIVABLE_VAT', 'GOODS_RECEIVED_NOT_INVOICED',
+  'WITHHOLDING_INCOME_PAYABLE', 'WITHHOLDING_VAT_PAYABLE', 'WITHHOLDING_ICA_PAYABLE'
 ]
 
 export async function updateAccountingMapping (tx: TransactionPort, store: string, actorId: string,

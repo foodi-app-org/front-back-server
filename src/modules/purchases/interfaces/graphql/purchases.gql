@@ -1,0 +1,173 @@
+"Línea de una orden de compra. Montos en pesos como texto decimal exacto."
+type PurchaseOrderLine {
+  id: ID!
+  lineNo: Int!
+  "PRODUCT | EXTRA"
+  unitType: String!
+  unitId: ID!
+  unitName: String
+  description: String
+  qtyOrdered: Int!
+  qtyReceived: Int!
+  qtyInvoiced: Int!
+  unitPrice: String!
+  taxCode: String
+  base: String!
+  "Impuesto estimado con el catálogo a la fecha de emisión; el real lo fija la factura."
+  tax: String!
+}
+
+"Orden de compra: compromiso con el proveedor; no mueve inventario, dinero ni contabilidad."
+type PurchaseOrder {
+  id: ID!
+  number: Int!
+  thirdPartyId: ID!
+  supplierName: String
+  "DRAFT | APPROVED | PARTIALLY_RECEIVED | RECEIVED | CLOSED | CANCELLED"
+  status: String!
+  issueDate: String!
+  expectedDate: String
+  notes: String
+  currency: String!
+  subtotal: String!
+  tax: String!
+  total: String!
+  createdBy: String!
+  approvedBy: String
+  approvedAt: String
+  closedBy: String
+  closedAt: String
+  closeReason: String
+  createdAt: String!
+  lines: [PurchaseOrderLine!]!
+}
+
+"Referencia de compra de un producto a un proveedor. lastCost es informativo, nunca costo contable."
+type SupplierProduct {
+  id: ID!
+  thirdPartyId: ID!
+  supplierName: String
+  unitType: String!
+  unitId: ID!
+  unitName: String
+  supplierSku: String
+  purchaseUnit: String
+  "Unidades de inventario por unidad de compra (entero)."
+  conversionFactor: Int!
+  lastCost: String
+  preferred: Boolean!
+  updatedAt: String!
+}
+
+type PurchaseOrderPayload {
+  success: Boolean!
+  message: String
+  code: String
+  order: PurchaseOrder
+}
+
+type PurchaseOrderPage {
+  success: Boolean!
+  message: String
+  code: String
+  items: [PurchaseOrder!]!
+  total: Int!
+}
+
+type SupplierProductPayload {
+  success: Boolean!
+  message: String
+  code: String
+  supplierProduct: SupplierProduct
+}
+
+type SupplierProductList {
+  success: Boolean!
+  message: String
+  code: String
+  items: [SupplierProduct!]!
+  total: Int!
+}
+
+enum SupplierProductSearchMode {
+  NAME
+  CODE
+}
+
+type SupplierProductCandidate {
+  id: ID!
+  name: String!
+  sku: String
+  barcode: String
+  linked: Boolean!
+}
+
+type SupplierProductCandidatePage {
+  success: Boolean!
+  message: String
+  code: String
+  items: [SupplierProductCandidate!]!
+  nextCursor: String
+}
+
+type PurchaseResult {
+  success: Boolean!
+  message: String
+  code: String
+}
+
+input PurchaseOrderLineInput {
+  unitType: String!
+  unitId: ID!
+  qty: Int!
+  "Precio unitario antes de impuestos, decimal en pesos (máximo 2 decimales)."
+  unitPrice: String!
+  taxCode: String
+  description: String
+}
+
+input PurchaseOrderInput {
+  thirdPartyId: ID!
+  expectedDate: String
+  notes: String
+  lines: [PurchaseOrderLineInput!]!
+}
+
+input SupplierProductInput {
+  thirdPartyId: ID!
+  unitType: String!
+  unitId: ID!
+  supplierSku: String
+  purchaseUnit: String
+  conversionFactor: Int
+  preferred: Boolean
+  "Rechaza una relación existente sin modificar sus datos."
+  createOnly: Boolean
+}
+
+type Query {
+  purchaseOrders(status: String, thirdPartyId: ID, limit: Int, offset: Int): PurchaseOrderPage!
+  purchaseOrder(id: ID!): PurchaseOrderPayload!
+  "Por proveedor, o por unidad (unitType + unitId) para ver a quién se le compra. Sin limit devuelve hasta 500 filas; total cuenta todas las coincidencias."
+  supplierProducts(thirdPartyId: ID, unitType: String, unitId: ID, unitIds: [ID!], search: String, limit: Int, offset: Int): SupplierProductList!
+  "Productos activos para asociar, paginados de 25 en 25."
+  supplierProductCandidates(thirdPartyId: ID!, search: String!, mode: SupplierProductSearchMode, after: String): SupplierProductCandidatePage!
+}
+
+type Mutation {
+  "Crea en borrador. idempotencyKey (8-100) hace seguro el reintento."
+  createPurchaseOrder(idempotencyKey: String!, input: PurchaseOrderInput!): PurchaseOrderPayload!
+  "Solo en borrador: reemplaza encabezado y líneas."
+  updatePurchaseOrder(id: ID!, input: PurchaseOrderInput!): PurchaseOrderPayload!
+  approvePurchaseOrder(id: ID!): PurchaseOrderPayload!
+  "Borrador o aprobada sin recepciones."
+  cancelPurchaseOrder(id: ID!, reason: String!): PurchaseOrderPayload!
+  "Cierra una orden recibida total o parcialmente (lo pendiente ya no se espera)."
+  closePurchaseOrder(id: ID!, reason: String!): PurchaseOrderPayload!
+  upsertSupplierProduct(input: SupplierProductInput!): SupplierProductPayload!
+  removeSupplierProduct(id: ID!): PurchaseResult!
+}
+
+type PurchaseTrendPoint { date: String!, purchases: String!, credits: String!, net: String! }
+type PurchaseTrendPayload { success: Boolean!, message: String, code: String, total: String!, items: [PurchaseTrendPoint!]! }
+extend type Query { purchaseTrend(from: String!, to: String!, thirdPartyId: ID): PurchaseTrendPayload! }

@@ -5,8 +5,8 @@
  *
  * No new dependency is introduced: sequelize + sqlite3 are already present. A
  * dedicated in-memory connection is created and seeded with the minimal columns
- * each query touches, under a `public.*` schema-qualified table naming that
- * mirrors production (SQLite has no real schemas, so `public.table` is a literal
+ * each query touches, under a tenant-qualified table naming (`"<tenant>.<table>"`) that
+ * mirrors production, with the sales in the partitioned light history (SQLite has no schemas, the name is a literal
  * table name here).
  *
  * Verifies, end to end on real SQL:
@@ -23,26 +23,19 @@ import {
   combineSalesByProductRows,
   reportSql,
   ReportSqlModels
-} from '../application/data/report-data.helpers'
+} from '../infrastructure/data/report-data.helpers'
 import { REPORT_DEFINITIONS } from '../domain/catalog/report-catalog'
+import { insertSales, saleHistorySchema } from '../../status_order/__tests__/support/sale-history-fixture'
 
-const T = 'public'
-const MODELS: ReportSqlModels = {
-  PRODUCT_MODEL: 'product_models',
-  PRODUCT_MODEL_SOLD: 'product_models_sold',
-  EXTRA_PRODUCT_MODEL: 'products_extras',
-  EXTRA_PRODUCT_MODEL_SOLD: 'products_extras_sold',
-  SHOPPING_CART_MODEL: 'shopping_carts',
-  STATUS_ORDER_MODEL: 'orders_statuses',
-  ORDER_STATUS_TYPE_MODEL: 'orders_statuses_types',
-  PAYMENT_METHOD_MODEL: 'payment_methods'
-}
+const T = 'tenant_reports'
+/** Sales live in the light history (ADR-P10): every partition of the tenant is passed to the builders. */
+let MODELS: ReportSqlModels
 
 const ACTIVE = 1
 const INACTIVE = 0
 const THRESHOLD = 5
 const CONCLUDED = 4
-const RANGE = { startAt: '2026-01-01 00:00:00', endAt: '2027-01-01 00:00:00' }
+const RANGE = { startAt: '2026-01-01 00:00:00.000 +00:00', endAt: '2027-01-01 00:00:00.000 +00:00' }
 // sale_refunds.confirmedAt is ISO text: the refund window is bound in that format.
 const REFUND_RANGE = { refundStart: '2026-01-01T00:00:00.000Z', refundEnd: '2027-01-01T00:00:00.000Z' }
 
@@ -61,24 +54,10 @@ beforeAll(async () => {
     "minStock" INTEGER DEFAULT 0, "maxStock" INTEGER
   );`)
   await db.query(`CREATE TABLE "${T}.products_extras" (
-    "exPid" TEXT PRIMARY KEY, "extraName" TEXT, "extraPrice" REAL,
+    "exPid" TEXT PRIMARY KEY, "pId" TEXT, "extraName" TEXT, "extraPrice" REAL,
     "stock" INTEGER, "manageStock" INTEGER, "exState" INTEGER
   );`)
-  await db.query(`CREATE TABLE "${T}.product_models_sold" (
-    "pId" TEXT PRIMARY KEY, "pName" TEXT, "pCodeRef" TEXT
-  );`)
-  await db.query(`CREATE TABLE "${T}.products_extras_sold" (
-    "exPid" TEXT PRIMARY KEY, "pId" TEXT, "extraName" TEXT, "extraPrice" REAL,
-    "quantity" INTEGER, "pCodeRef" TEXT
-  );`)
-  await db.query(`CREATE TABLE "${T}.shopping_carts" (
-    "shoppingCartId" TEXT PRIMARY KEY, "pId" TEXT, "shoppingCartRefCode" TEXT,
-    "priceProduct" REAL, "cantProducts" INTEGER
-  );`)
-  await db.query(`CREATE TABLE "${T}.orders_statuses" (
-    "pCodeRef" TEXT PRIMARY KEY, "idStatus" TEXT, "shoppingCartRefCode" TEXT,
-    "totalProductsPrice" REAL, "createdAt" TEXT, "stPId" TEXT
-  );`)
+  await saleHistorySchema(db, T)
   await db.query(`CREATE TABLE "${T}.sale_refunds" (
     "id" TEXT PRIMARY KEY, "saleId" TEXT, "status" TEXT, "confirmedAt" TEXT
   );`)
@@ -101,25 +80,27 @@ beforeAll(async () => {
   // tocineta: active, manageStock=true, stock=20 (not low)
   // salsa: active, manageStock=FALSE (not inventory)
   // aros: INACTIVE, manageStock=true, stock=1 (inactive -> excluded from current)
+  // e-hielo: extra ACTIVO con stock, pero de un producto DESACTIVADO (p-soda): no es inventario ni stock bajo.
   await db.query(`INSERT INTO "${T}.products_extras" VALUES
-    ('e-queso','Queso',3000,3,1,${ACTIVE}),
-    ('e-tocineta','Tocineta',2000,20,1,${ACTIVE}),
-    ('e-salsa','Salsa',1000,0,0,${ACTIVE}),
-    ('e-aros','Aros inactivos',1500,1,1,${INACTIVE});`)
+    ('e-queso','p-burger','Queso',3000,3,1,${ACTIVE}),
+    ('e-tocineta','p-burger','Tocineta',2000,20,1,${ACTIVE}),
+    ('e-salsa','p-burger','Salsa',1000,0,0,${ACTIVE}),
+    ('e-aros','p-burger','Aros inactivos',1500,1,1,${INACTIVE}),
+    ('e-hielo','p-soda','Hielo de producto desactivado',500,1,1,${ACTIVE});`)
 
   // ---- Sales history: one concluded order with 2 burgers + extras ----
   await db.query(`INSERT INTO "${T}.orders_statuses_types" VALUES ('st-done',${CONCLUDED}), ('st-pending',1);`)
   // Header consolidated total = base (2*10000) + extras (2*3000 + 1*2000) = 28000.
-  await db.query(`INSERT INTO "${T}.orders_statuses" VALUES
-    ('T-001','st-done','REF-1',28000,'2026-06-01 12:00:00','sale-1');`)
-  // Base product line: 2 burgers @ 10000 = 20000 (base price only, NO extras).
-  await db.query(`INSERT INTO "${T}.shopping_carts" VALUES
-    ('c1','p-burger','REF-1',10000,2);`)
-  await db.query(`INSERT INTO "${T}.product_models_sold" VALUES ('p-burger','Hamburguesa','T-001');`)
-  // Extras sold on that order: 2 queso @3000 + 1 tocineta @2000 = 8000.
-  await db.query(`INSERT INTO "${T}.products_extras_sold" VALUES
-    ('es1','p-burger','Queso',3000,2,'T-001'),
-    ('es2','p-burger','Tocineta',2000,1,'T-001');`)
+  // Base line c1: 2 burgers @ 10000 = 20000; extras on it: 2 queso @3000 + 1 tocineta @2000 = 8000.
+  await insertSales(db, T, [{
+    id: 'sale-1', ref: 'T-001', status: 'st-done', createdAt: '2026-06-01 12:00:00.000 +00:00', totalProductsPrice: 28000, netTotal: 28000,
+    lines: [{ lineId: 'c1', productId: 'p-burger', name: 'Hamburguesa', unitPrice: 10000, quantity: 2,
+      extras: [{ name: 'Queso', unitPrice: 3000, quantity: 2 }, { name: 'Tocineta', unitPrice: 2000, quantity: 1 }] }]
+  }])
+  const { salePartitionKeys, salePartitionTables } = require('../../status_order/infrastructure/persistence/sale-history.views') as typeof import('../../status_order/infrastructure/persistence/sale-history.views')
+  const port = { query: async (sql: string, params?: Record<string, unknown>) => await db.query(sql, { type: QueryTypes.SELECT, replacements: params ?? {} }) as never[], table: (name: string) => `"${T}.${name}"` }
+  const parts = await salePartitionTables(port, await salePartitionKeys(port, { all: true }))
+  MODELS = { PRODUCT_MODEL: 'product_models', EXTRA_PRODUCT_MODEL: 'products_extras', ORDER_STATUS_TYPE_MODEL: 'orders_statuses_types', PAYMENT_METHOD_MODEL: 'payment_methods', parts, refundParts: parts }
 })
 
 afterAll(async () => {
@@ -140,6 +121,7 @@ describe('inventory.current (REAL SQL): only active + manageStock=true', () => {
     expect(names).toEqual(expect.arrayContaining(['Queso', 'Tocineta']))
     expect(names).not.toContain('Salsa') // manageStock=false
     expect(names).not.toContain('Aros inactivos') // inactive
+    expect(names).not.toContain('Hielo de producto desactivado') // su producto está desactivado
   })
 })
 
@@ -182,6 +164,7 @@ describe('products.lowStock (REAL SQL): active + manageStock=true + stock<=thres
     expect(names).not.toContain('Tocineta')
     expect(names).not.toContain('Salsa') // manageStock=false
     expect(names).not.toContain('Aros inactivos') // inactive
+    expect(names).not.toContain('Hielo de producto desactivado') // su producto está desactivado
   })
 })
 

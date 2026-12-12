@@ -1,4 +1,4 @@
-import { buildKpiMetric, roundMoney } from './kpi.math'
+import { buildKpiMetric, revenueExcludingTaxMinor, roundMoney, toMinor } from './kpi.math'
 
 describe('kpi.math', () => {
   describe('buildKpiMetric', () => {
@@ -55,6 +55,22 @@ describe('kpi.math', () => {
     it('guards non-finite values', () => {
       expect(roundMoney(Number.NaN)).toBe(0)
       expect(roundMoney(Number.POSITIVE_INFINITY)).toBe(0)
+    })
+  })
+
+  describe('ingreso sin impuestos (ACC-1)', () => {
+    it('venta INC $899 sin otras ventas → ingreso 832,41', () => {
+      expect(revenueExcludingTaxMinor(89900n, 6659n)).toBe(83241n)
+    })
+
+    it('D3: el IVA del domicilio no se resta del ingreso de la mercancía', () => {
+      expect(revenueExcludingTaxMinor(1080000n, 80000n)).toBe(1000000n)
+    })
+
+    it('toMinor normaliza SUM de SQL', () => {
+      expect(toMinor(null)).toBe(0n)
+      expect(toMinor('174259')).toBe(174259n)
+      expect(toMinor(66)).toBe(66n)
     })
   })
 })

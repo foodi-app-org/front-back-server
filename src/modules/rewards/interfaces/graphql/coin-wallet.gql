@@ -1,0 +1,86 @@
+enum RewardsFulfillment {
+  MANUAL
+  EXTERNAL
+}
+
+type RewardsCatalogItem {
+  id: ID!
+  name: String!
+  cost: Int!
+  active: Boolean!
+  fulfillment: RewardsFulfillment!
+  providerSku: String
+}
+
+enum RewardsRedemptionStatus {
+  PENDING
+  FULFILLED
+  CANCELLED
+}
+
+enum RewardsRedemptionOutcome {
+  FULFILLED
+  CANCELLED
+}
+
+type RewardsRedemption {
+  id: ID!
+  rewardId: ID!
+  rewardName: String!
+  cost: Int!
+  status: RewardsRedemptionStatus!
+  actorId: ID!
+  createdAt: String!
+  resolvedBy: ID
+  resolvedAt: String
+  resolutionReference: String
+}
+
+type RewardsCoinEntry {
+  id: ID!
+  type: String!
+  sourceId: String!
+  delta: Int!
+  actorId: ID!
+  reason: String
+  createdAt: String!
+}
+
+type RewardsCoinGrant {
+  sourceId: String!
+  amount: Int!
+  reason: String!
+  requestedBy: ID!
+  requestedAt: String!
+  approvedBy: ID
+  approvedAt: String
+}
+
+type RewardsWalletAccess {
+  actorId: ID!
+  available: Boolean!
+  canOperate: Boolean!
+  "Platform operator of the active store: may author XP challenges. Does not need the central authority."
+  isPlatformOperator: Boolean!
+  canRedeem: Boolean!
+}
+
+extend type Query {
+  rewardsWalletAccess: RewardsWalletAccess!
+  rewardsCoinGrants: [RewardsCoinGrant!]!
+  rewardsCoinBalance: Int!
+  rewardsCoinHistory: [RewardsCoinEntry!]!
+  rewardsRedemptionCatalog: [RewardsCatalogItem!]!
+  rewardsRedemptions: [RewardsRedemption!]!
+}
+
+extend type Mutation {
+  """Requests a credit for a reviewed benefit identified by a unique business reference."""
+  requestRewardsCoinGrant(sourceId: String!, amount: Int!, reason: String!): RewardsCoinGrant!
+  """An operator different from the requester approves and posts the credit."""
+  approveRewardsCoinGrant(sourceId: String!): RewardsCoinGrant!
+  createRewardsCatalogItem(idempotencyKey: String!, name: String!, cost: Int!): RewardsCatalogItem!
+  deactivateRewardsCatalogItem(id: ID!): Boolean!
+  redeemRewardsCatalogItem(rewardId: ID!, idempotencyKey: String!): RewardsRedemption!
+  resolveRewardsRedemption(id: ID!, outcome: RewardsRedemptionOutcome!, reference: String!): RewardsRedemption!
+}

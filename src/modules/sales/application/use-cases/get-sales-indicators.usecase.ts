@@ -1,5 +1,5 @@
 import type { SaleFacts } from '../../domain/sale-settlement'
-import type { MoneyMovement, PeriodRefund, SalesIndicators } from '../../domain/sales-indicators'
+import type { MoneyMovement, PeriodRefund, SalesIndicators, SalesIndicatorsInput } from '../../domain/sales-indicators'
 import { computeSalesIndicators } from '../../domain/sales-indicators'
 
 export type IndicatorsRange = { startAt: string; endAt: string }
@@ -10,7 +10,7 @@ export interface SalesFactsPort {
   periodRefunds(range: IndicatorsRange): Promise<PeriodRefund[]>
   movements(range: IndicatorsRange): Promise<MoneyMovement[]>
   /** All three in one consistent read, when the adapter supports it. */
-  snapshot?(range: IndicatorsRange): Promise<{ cohort: SaleFacts[]; periodRefunds: PeriodRefund[]; movements: MoneyMovement[] }>
+  snapshot?(range: IndicatorsRange): Promise<{ cohort: SaleFacts[]; periodRefunds: PeriodRefund[]; movements: MoneyMovement[]; withoutRefunds?: SalesIndicatorsInput['withoutRefunds'] }>
 }
 
 /**
@@ -30,10 +30,10 @@ export class GetSalesIndicatorsUseCase {
     const cutoff = asOf === 'NOW'
       ? now
       : new Date(Math.min(Date.parse(range.endAt), Date.parse(now))).toISOString()
-    const { cohort, periodRefunds, movements } = this.facts.snapshot
+    const { cohort, periodRefunds, movements, withoutRefunds } = this.facts.snapshot
       ? await this.facts.snapshot(range)
       : { cohort: await this.facts.cohort(range), periodRefunds: await this.facts.periodRefunds(range), movements: await this.facts.movements(range) }
 
-    return { ...computeSalesIndicators({ cohort, periodRefunds, movements, cutoff }), cutoff }
+    return { ...computeSalesIndicators({ cohort, periodRefunds, movements, cutoff, withoutRefunds }), cutoff }
   }
 }

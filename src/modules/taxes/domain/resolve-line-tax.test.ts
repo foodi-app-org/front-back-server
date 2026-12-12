@@ -177,3 +177,94 @@ describe('D-13 (RT-03-04): origen del código (taxSource)', () => {
     expect(resolveLineTax({ product: {}, category: {}, store: store({ defaultTaxCode: null }), at })).toBeNull()
   })
 })
+
+describe('C1: responsable de IVA declarado (SIMPLE del numeral 1 del art. 908 ET)', () => {
+  const retail = { code: '4711', name: 'Tienda' }
+  const settings = { taxEnabled: true }
+
+  it('SIMPLE sin declarar conserva el comportamiento previo: comercio → IVA_19', () => {
+    const profile = buildTaxProfile(settings, 'REGIMEN_SIMPLE', retail)
+    expect(profile.vatResponsible).toBe(true)
+    expect(profile.defaultTaxCode).toBe('IVA_19')
+    expect(resolveLineTax({ product: { taxCode: null }, store: profile, at })?.code).toBe('IVA_19')
+  })
+
+  it('SIMPLE declarado no responsable: default NO_GRAVADO y los códigos IVA del producto no cobran', () => {
+    const profile = buildTaxProfile(settings, 'REGIMEN_SIMPLE', retail, false, null, false)
+    expect(profile.vatResponsible).toBe(false)
+    expect(profile.defaultTaxCode).toBe('NO_GRAVADO')
+    expect(resolveLineTax({ product: { taxCode: 'IVA_19' }, store: profile, at })).toMatchObject({ code: 'NO_GRAVADO', rate: 0 })
+    expect(resolveLineTax({ product: { taxCode: 'IVA_5' }, store: profile, at })?.code).toBe('NO_GRAVADO')
+  })
+
+  it('SIMPLE declarado responsable y RESPONSABLE_IVA: cobran IVA', () => {
+    expect(buildTaxProfile(settings, 'REGIMEN_SIMPLE', retail, false, null, true).defaultTaxCode).toBe('IVA_19')
+    expect(buildTaxProfile(settings, 'RESPONSABLE_IVA', retail).vatResponsible).toBe(true)
+  })
+
+  it('NO_RESPONSABLE_IVA sin declarar sigue derivando no responsable', () => {
+    const profile = buildTaxProfile(settings, 'NO_RESPONSABLE_IVA', retail)
+    expect(profile.vatResponsible).toBe(false)
+    expect(resolveLineTax({ product: { taxCode: 'IVA_19' }, store: profile, at })?.code).toBe('NO_GRAVADO')
+  })
+
+  it('restaurante SIMPLE no responsable de IVA mantiene INC 8 %; la franquicia queda NO_GRAVADO', () => {
+    const restaurant = { code: '5611', name: 'Restaurante' }
+    expect(buildTaxProfile(settings, 'REGIMEN_SIMPLE', restaurant, false, null, false).defaultTaxCode).toBe('INC_8')
+    expect(buildTaxProfile(settings, 'REGIMEN_SIMPLE', restaurant, true, null, false).defaultTaxCode).toBe('NO_GRAVADO')
+  })
+
+  it('categoría con CIIU de comercio en tienda no responsable: el default de actividad no cobra IVA', () => {
+    const profile = buildTaxProfile({ taxEnabled: true, taxDefaultCode: 'NO_GRAVADO' }, 'REGIMEN_SIMPLE', retail, false, null, false)
+    expect(resolveLineTax({ product: { taxCode: null }, category: { activityCode: '4711' }, store: profile, at })?.code).toBe('NO_GRAVADO')
+  })
+
+  it('perfil armado sin el campo (dobles de prueba) deriva del régimen', () => {
+    expect(resolveLineTax({ product: { taxCode: 'IVA_19' }, store: store({ regime: 'NO_RESPONSABLE_IVA' as never }), at })?.code).toBe('NO_GRAVADO')
+    expect(resolveLineTax({ product: { taxCode: 'IVA_19' }, store: store(), at })?.code).toBe('IVA_19')
+  })
+})
+
+describe('C6: el impuesto de bolsas solo lo recauda el responsable de IVA (art. 512-15 ET)', () => {
+  it('responsable de IVA: INC_BOLSA por unidad', () => {
+    expect(resolveLineTax({ product: { taxCode: 'INC_BOLSA' }, store: store(), at })).toMatchObject({ code: 'INC_BOLSA', kind: 'PER_UNIT', amountPerUnit: 73 })
+  })
+
+  it('no responsable de IVA (régimen o declarado en SIMPLE): la bolsa pasa a NO_GRAVADO', () => {
+    expect(resolveLineTax({ product: { taxCode: 'INC_BOLSA' }, store: store({ regime: 'NO_RESPONSABLE_IVA' as never }), at })).toMatchObject({ code: 'NO_GRAVADO', kind: 'PERCENT', rate: 0 })
+    expect(resolveLineTax({ product: { taxCode: 'INC_BOLSA' }, store: store({ regime: 'REGIMEN_SIMPLE' as never, vatResponsible: false }), at })?.code).toBe('NO_GRAVADO')
+  })
+
+  it('el INC del 8 % no depende de la responsabilidad de IVA', () => {
+    expect(resolveLineTax({ product: { taxCode: 'INC_8' }, store: store({ regime: 'NO_RESPONSABLE_IVA' as never }), at })?.code).toBe('INC_8')
+  })
+})
+
+describe('C3: bienes exentos solo para productores (arts. 439 y 477 ET)', () => {
+  const retail = { code: '4711', name: 'Tienda' }
+  const profile = (exemptProducer: boolean | null) => buildTaxProfile({ taxEnabled: true }, 'RESPONSABLE_IVA', retail, false, null, null, exemptProducer)
+
+  it('sin declarar o productor: IVA_EXENTO se conserva', () => {
+    expect(profile(null).exemptProducer).toBeNull()
+    expect(resolveLineTax({ product: { taxCode: 'IVA_EXENTO' }, store: profile(null), at })?.code).toBe('IVA_EXENTO')
+    expect(resolveLineTax({ product: { taxCode: 'IVA_EXENTO' }, store: profile(true), at })?.code).toBe('IVA_EXENTO')
+    expect(resolveLineTax({ product: { taxCode: 'IVA_EXENTO' }, store: store(), at })?.code).toBe('IVA_EXENTO')
+  })
+
+  it('declarado no productor: IVA_EXENTO se vende como IVA_EXCLUIDO (tasa 0, no descontable)', () => {
+    expect(resolveLineTax({ product: { taxCode: 'IVA_EXENTO' }, store: profile(false), at }))
+      .toEqual({ code: 'IVA_EXCLUIDO', kind: 'PERCENT', rate: 0, included: true, deductible: false, source: 'PRODUCT' })
+  })
+
+  it('no productor: el resto de códigos no cambia; el default exento de la tienda también se convierte', () => {
+    expect(resolveLineTax({ product: { taxCode: 'IVA_19' }, store: profile(false), at })?.code).toBe('IVA_19')
+    expect(resolveLineTax({ product: { taxCode: 'IVA_EXCLUIDO' }, store: profile(false), at })?.code).toBe('IVA_EXCLUIDO')
+    const exemptDefault = buildTaxProfile({ taxEnabled: true, taxDefaultCode: 'IVA_EXENTO' }, 'RESPONSABLE_IVA', retail, false, null, null, false)
+    expect(resolveLineTax({ product: { taxCode: null }, store: exemptDefault, at })).toMatchObject({ code: 'IVA_EXCLUIDO', source: 'STORE' })
+  })
+
+  it('no responsable de IVA: sigue pasando a NO_GRAVADO, sea o no productor', () => {
+    const notResponsible = buildTaxProfile({ taxEnabled: true }, 'NO_RESPONSABLE_IVA', retail, false, null, null, false)
+    expect(resolveLineTax({ product: { taxCode: 'IVA_EXENTO' }, store: notResponsible, at })?.code).toBe('NO_GRAVADO')
+  })
+})

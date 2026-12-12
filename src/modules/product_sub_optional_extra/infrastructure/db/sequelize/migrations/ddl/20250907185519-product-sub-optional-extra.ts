@@ -22,6 +22,8 @@ export const up = async (
         },
         {
             ...columnsProductSubOptionalExtra,
+            // Sin FK: las asociaciones de Sequelize pueden haber mutado este objeto con una referencia inválida.
+            exCodeOptionExtra: { type: STRING, allowNull: false },
             opExPid: {
                 type: STRING(36),
                 allowNull: true,

@@ -4,7 +4,7 @@ import { LogDanger, LogWarning } from '@shared/utils/logger.utils'
 import { activityFromCiiu, defaultItemType, isItemType, ItemType } from '../../../domain/activity-from-ciiu'
 
 import { CategoryTaxInput, legacyVatWarning, resolveLineTax, ResolvedLineTax } from '../../../domain/resolve-line-tax'
-import { getTaxCategory, rateAt, TAX_CODES } from '../../../domain/tax-catalog'
+import { getTaxCategory, rateAt, TAX_CODES, taxRateAlert } from '../../../domain/tax-catalog'
 import { TaxProfile } from '../../../domain/tax-profile'
 import { computeTaxPreview } from '../../../domain/tax-preview'
 import { loadCategoryTaxes } from '../../../infrastructure/load-category-taxes'
@@ -64,6 +64,8 @@ const categoryTaxesFor = (context: GraphQLContext, storeId: string): Promise<Map
 export const taxCategoriesAt = (at: Date) => TAX_CODES.map(code => {
   const category = getTaxCategory(code)
   const version = rateAt(code, at)
+  // C6 (R4.10): tarifa por vencer, vencida o con la certificación anual por renovar.
+  const alert = taxRateAlert(code, at)
   return {
     code,
     label: category.label,
@@ -72,7 +74,9 @@ export const taxCategoriesAt = (at: Date) => TAX_CODES.map(code => {
     dianCode: category.dianCode,
     deductible: category.deductible,
     rate: category.kind === 'PERCENT' ? (version?.rate ?? null) : null,
-    amountPerUnit: category.kind === 'PER_UNIT' ? (version?.amountPerUnit ?? null) : null
+    amountPerUnit: category.kind === 'PER_UNIT' ? (version?.amountPerUnit ?? null) : null,
+    alert: alert?.kind ?? null,
+    alertUntil: alert?.until ?? null
   }
 })
 

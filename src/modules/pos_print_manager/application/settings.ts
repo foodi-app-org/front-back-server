@@ -17,6 +17,7 @@ export interface PrinterDeviceView {
   model?: string
   state: string
   reasons: string[]
+  pendingJobs?: number
   isSystemDefault: boolean
   isConfiguredDefault: boolean
   eligible: boolean
@@ -45,7 +46,7 @@ export interface TestPrintResult { success: boolean; code?: string; message: str
 
 interface RawDetail {
   name: string; alias?: string; transport: string; description: string; protocol: Protocol; model?: string; isDefault: boolean
-  isConfiguredDefault: boolean; roles: Role[]; eligible: boolean; listed: boolean; state: string; reasons: string[]
+  isConfiguredDefault: boolean; roles: Role[]; eligible: boolean; listed: boolean; state: string; reasons: string[]; pendingJobs?: number
   profile: PrinterProfile; provenance: Partial<Record<ProfileKey, Provenance>>
 }
 
@@ -75,7 +76,7 @@ export class PrinterSettingsService {
     const configured = this.store.get().devices[d.name]?.profile ?? {}
     return {
       name: d.name, alias: d.alias, transport: d.transport, description: d.description, protocol: d.protocol, model: d.model,
-      state: d.state, reasons: d.reasons, isSystemDefault: d.isDefault, isConfiguredDefault: d.isConfiguredDefault,
+      state: d.state, reasons: d.reasons, pendingJobs: d.pendingJobs, isSystemDefault: d.isDefault, isConfiguredDefault: d.isConfiguredDefault,
       eligible: d.eligible, listed: d.listed, roles: d.roles, profile: d.profile,
       provenance: (Object.entries(d.provenance) as Array<[ProfileKey, Provenance]>).map(([key, source]) => ({ key, source })),
       configuredKeys: (Object.keys(configured) as ProfileKey[]).filter(k => EDITABLE_PROFILE_KEYS.includes(k))

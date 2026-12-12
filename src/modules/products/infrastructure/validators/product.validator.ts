@@ -2,6 +2,11 @@ import Joi from 'joi'
 
 import { TAX_CODES } from '@modules/taxes/domain/tax-catalog'
 
+/** Tope de los montos del producto (igual al `validate.max` del modelo para ProPrice). */
+export const PRODUCT_MONEY_MAX = 999999999999.99
+/** `pName` es STRING (255). */
+export const PRODUCT_NAME_MAX_LENGTH = 255
+
 /**
  * Joi schema for Product validation
  */
@@ -21,14 +26,14 @@ export const productSchema = Joi.object({
   stock: Joi.number().integer().min(0).default(0),
   manageStock: Joi.boolean().default(true),
   previousStock: Joi.number().integer().min(0).default(0),
-  valueDelivery: Joi.number().precision(2).min(0).default(0).allow(null, ''),
-  ValueDelivery: Joi.number().precision(2).min(0).default(0).allow(null, ''),
-  pName: Joi.string().allow('').optional(),
+  valueDelivery: Joi.number().precision(2).min(0).max(PRODUCT_MONEY_MAX).default(0).allow(null, ''),
+  ValueDelivery: Joi.number().precision(2).min(0).max(PRODUCT_MONEY_MAX).default(0).allow(null, ''),
+  pName: Joi.string().max(PRODUCT_NAME_MAX_LENGTH).allow('').optional(),
   tgId: Joi.string().allow(null, ''),
-  minStock: Joi.number().optional(),
-  maxStock: Joi.number().optional(),
+  minStock: Joi.number().integer().min(0).optional(),
+  maxStock: Joi.number().integer().min(0).allow(null).optional(),
   pCode: Joi.string().max(100).allow('').optional(),
-  ProPrice: Joi.number().precision(2).max(999999999999.99).default(0.0),
+  ProPrice: Joi.number().precision(2).min(0).max(PRODUCT_MONEY_MAX).default(0.0),
   vat: Joi.number().precision(2).min(0).max(100).default(0.0),
   // null → hereda el default de la tienda (modules/taxes). '' o blancos = null (igual que el cliente).
   taxCode: Joi.alternatives().conditional(Joi.string().trim().valid(''), {
@@ -37,7 +42,7 @@ export const productSchema = Joi.object({
   }).optional(),
   priceIncludesTax: Joi.boolean().allow(null).optional(),
   itemType: Joi.string().valid('BIEN', 'SERVICIO').allow(null).optional(),
-  ProDescuento: Joi.number().precision(2).allow(null, ''),
+  ProDescuento: Joi.number().precision(2).min(0).max(PRODUCT_MONEY_MAX).allow(null, ''),
   ProUniDisponibles: Joi.number().integer().allow(null, ''),
   ProDescription: Joi.string().allow(null, '').optional(),
   pState: Joi.number().valid(1, 0, -1).optional(),
@@ -59,3 +64,58 @@ export const productSchema = Joi.object({
   createdAt: Joi.date().default(Date.now),
   updatedAt: Joi.date().default(Date.now)
 })
+
+/**
+ * Edición: valida solo los campos que el usuario cambia desde el formulario.
+ * No aplica valores por defecto (un campo ausente no se toca), descarta los campos
+ * que el cliente no puede fijar y deja pasar el resto, que el caso de uso filtra.
+ */
+export const productEditSchema = Joi.object({
+  pName: Joi.string().trim().min(1).max(PRODUCT_NAME_MAX_LENGTH),
+  ProPrice: productSchema.extract('ProPrice'),
+  ProDescuento: productSchema.extract('ProDescuento'),
+  ValueDelivery: productSchema.extract('ValueDelivery'),
+  ProBarCode: productSchema.extract('ProBarCode'),
+  pCode: productSchema.extract('pCode'),
+  minStock: productSchema.extract('minStock'),
+  maxStock: productSchema.extract('maxStock'),
+  vat: productSchema.extract('vat'),
+  pState: productSchema.extract('pState'),
+  // Nunca editables desde el cliente: la tienda sale de la sesión y las fechas las pone el servidor.
+  idStore: Joi.any().strip(),
+  createdAt: Joi.any().strip(),
+  updatedAt: Joi.any().strip()
+}).unknown(true)
+
+const FIELD_LABELS: Record<string, string> = {
+  pName: 'El nombre',
+  ProPrice: 'El precio',
+  ProDescuento: 'El precio anterior',
+  ValueDelivery: 'El domicilio',
+  ProBarCode: 'El código de barras',
+  pCode: 'El SKU',
+  minStock: 'El stock mínimo',
+  maxStock: 'El stock máximo',
+  vat: 'El impuesto',
+  pState: 'El estado'
+}
+
+const reasonFor = (type: string): string => {
+  if (type.endsWith('.max')) return 'supera el máximo permitido'
+  if (type.endsWith('.min')) return 'es menor al mínimo permitido'
+  if (type.endsWith('.integer')) return 'debe ser un número entero'
+  if (type.endsWith('.empty')) return 'es obligatorio'
+  return 'no es válido'
+}
+
+/**
+ * Mensaje en español para el primer error de validación de una edición.
+ * @param error - Error de Joi.
+ * @returns Texto para el usuario.
+ */
+export const describeProductValidationError = (error: Joi.ValidationError): string => {
+  const detail = error.details[0]
+  const label = FIELD_LABELS[String(detail?.path?.[0] ?? '')]
+  if (!label) return 'Hay un dato del producto que no es válido.'
+  return `${label} ${reasonFor(detail.type)}.`
+}

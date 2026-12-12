@@ -1,4 +1,4 @@
-import { QueryInterface } from 'sequelize'
+import { Op, QueryInterface } from 'sequelize'
 
 import { DeviceColumns, USER_DEVICE_MODEL } from '../../models/sequelize-model'
 
@@ -20,6 +20,20 @@ export const up = async (
     },
     DeviceColumns
   )
+  // Sign-in looks a device up by fingerprint and user; the list reads the most recent ones.
+  await queryInterface.addIndex({ tableName: USER_DEVICE_MODEL, schema: schemaName }, ['deviceId', 'userId'], { name: `${schemaName}_user_devices_device_user` })
+  await queryInterface.addIndex({ tableName: USER_DEVICE_MODEL, schema: schemaName }, ['updatedAt'], { name: `${schemaName}_user_devices_updated` })
+  // Uniqueness per (deviceId, userId). NULL userId is not unique in SQL, so anonymous rows get their own partial index.
+  await queryInterface.addIndex({ tableName: USER_DEVICE_MODEL, schema: schemaName }, ['deviceId', 'userId'], {
+    name: `${schemaName}_user_devices_device_user_uq`,
+    unique: true,
+    where: { userId: { [Op.ne]: null } }
+  })
+  await queryInterface.addIndex({ tableName: USER_DEVICE_MODEL, schema: schemaName }, ['deviceId'], {
+    name: `${schemaName}_user_devices_device_anon_uq`,
+    unique: true,
+    where: { userId: null }
+  })
 }
 
 /**

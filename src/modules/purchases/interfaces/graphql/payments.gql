@@ -1,0 +1,89 @@
+type SupplierPaymentApplication {
+  id: ID!
+  invoiceId: ID!
+  invoiceNumber: Int
+  amount: String!
+  status: String!
+}
+
+"Pago a proveedor (banco o efectivo de caja). Lo no aplicado queda como anticipo (1330) del proveedor."
+type SupplierPayment {
+  id: ID!
+  number: Int!
+  thirdPartyId: ID!
+  supplierName: String
+  method: String!
+  amount: String!
+  applied: String!
+  unapplied: String!
+  accountingDate: String!
+  reference: String
+  status: String!
+  createdBy: String!
+  voidReason: String
+  applications: [SupplierPaymentApplication!]!
+}
+
+input PaymentApplicationInput {
+  invoiceId: ID!
+  amount: String!
+}
+
+input SupplierPaymentInput {
+  thirdPartyId: ID!
+  "CASH | BANK"
+  method: String!
+  amount: String!
+  sessionId: ID
+  reference: String
+  applications: [PaymentApplicationInput!]
+}
+
+type SupplierPaymentPayload {
+  success: Boolean!
+  message: String
+  code: String
+  payment: SupplierPayment
+}
+
+type SupplierPaymentsPayload {
+  success: Boolean!
+  message: String
+  code: String
+  items: [SupplierPayment!]!
+  total: Int!
+}
+
+"Antigüedad de saldos por proveedor y conciliación con el diario (2205 y 1330 por tercero)."
+type SupplierPayable {
+  thirdPartyId: ID!
+  supplierName: String
+  current: String!
+  days1to30: String!
+  days31to60: String!
+  days61to90: String!
+  over90: String!
+  openInvoices: String!
+  advances: String!
+  ledgerPayable: String!
+  ledgerAdvances: String!
+  reconciled: Boolean!
+}
+
+type SupplierPayablesPayload {
+  success: Boolean!
+  message: String
+  code: String
+  items: [SupplierPayable!]!
+}
+
+extend type Query {
+  supplierPayments(thirdPartyId: ID, limit: Int, offset: Int): SupplierPaymentsPayload!
+  supplierPayables(asOf: String): SupplierPayablesPayload!
+}
+
+extend type Mutation {
+  paySupplier(idempotencyKey: String!, input: SupplierPaymentInput!): SupplierPaymentPayload!
+  applySupplierAdvance(paymentId: ID!, idempotencyKey: String, applications: [PaymentApplicationInput!]!): SupplierPaymentPayload!
+  voidSupplierPayment(id: ID!, reason: String!): SupplierPaymentPayload!
+}

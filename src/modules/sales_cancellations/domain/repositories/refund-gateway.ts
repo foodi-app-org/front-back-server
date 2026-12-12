@@ -6,6 +6,8 @@ import type {
 export interface CancellationRefundGateway {
   list(reference: string): Promise<CancellationRefund[]>
   accounting(reference: string): Promise<CancellationAccount>
+  /** Impuesto contenido en lo que aún se puede devolver, por tarifa (solo presentación). */
+  remainingTaxes?(reference: string): Promise<NonNullable<CancellationAccount['confirmedTaxes']>>
   request(input: {
     saleReference: string
     scope: 'FULL_REMAINING' | 'SELECTED'
@@ -17,7 +19,7 @@ export interface CancellationRefundGateway {
   }): Promise<CancellationRefund>
   confirmExternal(input: {
     refundId: string
-    externalReference: string
+    externalReference: string | null
     externallyVerified: boolean
     idempotencyKey: string
   }): Promise<CancellationRefund>

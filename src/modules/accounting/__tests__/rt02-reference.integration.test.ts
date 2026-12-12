@@ -31,7 +31,7 @@ const lazy = () => ({
   orders: require('../../status_order/interfaces/graphql/resolvers/order.resolver').orderResolvers,
   reports: require('../../reports/interfaces/graphql/resolvers/reports.resolver').reportsResolvers,
   accounting: require('../interfaces/graphql/resolvers/accounting.resolver').accountingResolvers,
-  ReportDataService: require('../../reports/application/data/report-data.service').ReportDataService,
+  ReportDataService: require('../../reports/infrastructure/data/report-data.service').ReportDataService,
   taxReport: require('../../taxes/infrastructure/tax-report.query').loadTaxReport,
   ledger: require('../application/ledger'),
   mappings: require('../application/accounting-mappings'),
@@ -52,6 +52,8 @@ const PRODUCTS: Record<Key, { price: number, taxCode: string }> = {
 }
 
 describe('RT-02 — caso de referencia contable y P&G (SQLite, camino real)', () => {
+  // ADR-P10: sales are read through the light-history projections (same column names as before).
+  const v = () => (require('../../status_order/infrastructure/persistence/sale-history.views') as typeof import('../../status_order/infrastructure/persistence/sale-history.views')).saleViewsForTenant(t())
   let sessionId: string
   let cashMethodId: string
   let cardMethodId: string
@@ -79,8 +81,8 @@ describe('RT-02 — caso de referencia contable y P&G (SQLite, camino real)', ()
   }
   const entries = async () => q(`SELECT "id","number","sourceType","sourceId","accountingDate","requestHash","idStore","createdBy","reversalOf"
     FROM "${t()}.journal_entries" ORDER BY "number"`)
-  const header = async (ref: string) => (await q(`SELECT * FROM "${t()}.orders_statuses" WHERE "pCodeRef"=:ref`, { ref }))[0]
-  /** Asientos sintéticos sembrados a propósito (venta legacy con 2815): el reconciliador debe señalarlos. */
+  const header = async (ref: string) => (await q(`SELECT * FROM ${(await v()).orders} WHERE "pCodeRef"=:ref`, { ref }))[0]
+  /** Asientos sintéticos sembrados a propósito (venta legacy con 2895): el reconciliador debe señalarlos. */
   const seeded: { entriesWithoutSale: string[] } = { entriesWithoutSale: [] }
   const cleanReport = async () => expect(await reconcile(q, t(), STORE)).toEqual({ ...EMPTY_REPORT, ...seeded })
   const assertBalanced = async () => {
@@ -117,7 +119,7 @@ describe('RT-02 — caso de referencia contable y P&G (SQLite, camino real)', ()
   const collected = async (from = DAY, to = DAY) => {
     const sale = await ledgerByCode({ sourceType: 'SALE_PAYMENT', from, to })
     const refund = await ledgerByCode({ sourceType: 'REFUND_PAYMENT', from, to })
-    return (sale['1105'] ?? 0n) + (sale['1345'] ?? 0n) + (refund['1105'] ?? 0n) + (refund['1345'] ?? 0n)
+    return (sale['1105'] ?? 0n) + (sale['138095'] ?? 0n) + (refund['1105'] ?? 0n) + (refund['138095'] ?? 0n)
   }
 
   beforeAll(async () => {
@@ -147,8 +149,8 @@ describe('RT-02 — caso de referencia contable y P&G (SQLite, camino real)', ()
     await sandbox.teardown()
   })
 
-  it('apertura: 200.000 desde tesorería (Dr 1105 / Cr 110510), no es ingreso', async () => {
-    expect(await ledgerByCode()).toEqual({ '1105': 20000000n, '110510': -20000000n })
+  it('apertura: 200.000 desde tesorería (Dr 1105 / Cr 11050502), no es ingreso', async () => {
+    expect(await ledgerByCode()).toEqual({ '1105': 20000000n, '11050502': -20000000n })
   })
 
   it('ventas del caso: IVA19 119.000 (efectivo), INC8 108.000 (tarjeta), excluida 50.000 + propina 10.000 (efectivo, entrega 70.000)', async () => {
@@ -162,8 +164,8 @@ describe('RT-02 — caso de referencia contable y P&G (SQLite, camino real)', ()
 
     // Un asiento por venta, cuenta económica exacta. El cambio (10.000) no entra: solo 60.000 a caja.
     expect(await ledgerByCode({ saleId: saleIds['S-IVA'] })).toEqual({ '1105': 11900000n, '4135': -10000000n, '2408': -1900000n })
-    expect(await ledgerByCode({ saleId: saleIds['S-INC'] })).toEqual({ '1345': 10800000n, '4135': -10000000n, '2495': -800000n })
-    expect(await ledgerByCode({ saleId: saleIds['S-EXC'] })).toEqual({ '1105': 6000000n, '4135': -5000000n, '2380': -1000000n })
+    expect(await ledgerByCode({ saleId: saleIds['S-INC'] })).toEqual({ '138095': 10800000n, '4135': -10000000n, '2495': -800000n })
+    expect(await ledgerByCode({ saleId: saleIds['S-EXC'] })).toEqual({ '1105': 6000000n, '4135': -5000000n, '28150501': -1000000n })
 
     // Metadatos de cada asiento: tipo, origen = id del pago, fecha civil de Bogotá, tienda, autor.
     const pays = await q(`SELECT "id","saleId","amountAppliedMinor","settlementAmountMinor" FROM "${t()}.sale_payments" WHERE "direction"='COLLECTION' ORDER BY "createdAt"`)
@@ -182,8 +184,8 @@ describe('RT-02 — caso de referencia contable y P&G (SQLite, camino real)', ()
   it('cifras de referencia ANTES de la devolución: diario, caja, taxReport, exporte y GraphQL', async () => {
     // Balance de comprobación completo, escrito a mano.
     expect(await ledgerByCode()).toEqual({
-      '1105': 35900000n, '1345': 10800000n, '110510': -20000000n, '4135': -25000000n,
-      '2408': -1900000n, '2495': -800000n, '2380': -1000000n, '5195': 2000000n
+      '1105': 35900000n, '138095': 10800000n, '11050502': -20000000n, '4135': -25000000n,
+      '2408': -1900000n, '2495': -800000n, '28150501': -1000000n, '5195': 2000000n
     })
     await assertBalanced()
     // Ventas 277.000 = suma de netTotal de las ventas; recaudo 287.000 (incluye propina).
@@ -237,8 +239,8 @@ describe('RT-02 — caso de referencia contable y P&G (SQLite, camino real)', ()
 
   it('cifras de referencia DESPUÉS de la devolución', async () => {
     expect(await ledgerByCode()).toEqual({
-      '1105': 24000000n, '1345': 10800000n, '110510': -20000000n, '4135': -25000000n, '4175': 10000000n,
-      '2495': -800000n, '2380': -1000000n, '5195': 2000000n
+      '1105': 24000000n, '138095': 10800000n, '11050502': -20000000n, '4135': -25000000n, '4175': 10000000n,
+      '2495': -800000n, '28150501': -1000000n, '5195': 2000000n
     })
     await assertBalanced()
     expect(await collected()).toBe(16800000n)
@@ -378,7 +380,7 @@ describe('RT-02 — caso de referencia contable y P&G (SQLite, camino real)', ()
       await cleanReport()
     })
 
-    it('reclasificación 2815: mayor que el saldo, dos seguidas, replay con otro contenido', async () => {
+    it('reclasificación 2895: mayor que el saldo, dos seguidas, replay con otro contenido', async () => {
       // Venta legacy con cargo sin dueño (el camino actual no lo genera: se siembra en el diario).
       const legacy = await write(tx => lazy().ledger.postEntry(tx, STORE, { sourceType: 'SALE_PAYMENT', sourceId: 'rt02-legacy', accountingDate: NEXT, description: 'legacy', createdBy: 'u',
         lines: [{ concept: 'COLLECTION_CASH', debitMinor: 800000n, creditMinor: 0n }, { concept: 'SALES_REVENUE', debitMinor: 0n, creditMinor: 300000n },
@@ -400,7 +402,7 @@ describe('RT-02 — caso de referencia contable y P&G (SQLite, camino real)', ()
       await expect(rc('k1', 300001n)).rejects.toMatchObject({ code: 'ACCOUNTING_IDEMPOTENCY_CONFLICT' })
       await expect(rc('k1', 300000n, 'TIPS_PAYABLE')).rejects.toMatchObject({ code: 'ACCOUNTING_IDEMPOTENCY_CONFLICT' })
       expect((await entries()).length).toBe(n)
-      expect((await ledgerByCode({ from: NEXT }))['2815']).toBeUndefined()
+      expect((await ledgerByCode({ from: NEXT }))['2895']).toBeUndefined()
       await assertBalanced()
     })
 
@@ -467,14 +469,11 @@ describe('RT-02 — caso de referencia contable y P&G (SQLite, camino real)', ()
       await clone('rt02-orphan-pay', { saleId: 'venta-inexistente', direction: 'REFUND', originalPaymentId: pay, amountAppliedMinor: 0, settlementAmountMinor: 0, cashTenderedMinor: null, cashChangeMinor: null, payId: base.payId })
       await clone('rt02-refund-noentry', { direction: 'REFUND', originalPaymentId: pay, amountAppliedMinor: 100, settlementAmountMinor: 100, cashTenderedMinor: null, cashChangeMinor: null })
       // 7. venta rechazada con asiento vivo.
-      await exec(`UPDATE "${t()}.orders_statuses" SET "pSState"=5 WHERE "stPId"=:sale`, { sale: saleIds['S-EXC'] })
-      // 4b. snapshot de impuesto de una venta inexistente.
-      const taxRow = (await q(`SELECT * FROM "${t()}.sale_tax_lines" WHERE "saleId"=:sale`, { sale }))[0]
-      if (taxRow) {
-        const row = { ...taxRow, id: 'rt02-tax', saleId: 'venta-sin-doc' }
-        const cols = Object.keys(row).filter(c => row[c] !== undefined)
-        await exec(`INSERT INTO "${t()}.sale_tax_lines" (${cols.map(c => `"${c}"`).join(',')}) VALUES (${cols.map(c => `:${c}`).join(',')})`, row)
-      }
+      // The line state of a sale lives in sale_index (ADR-P3).
+      await exec(`UPDATE "${t()}.sale_index" SET "pSState"='5' WHERE "saleId"=:sale`, { sale: saleIds['S-EXC'] })
+      // 4b. Ya no se puede sembrar un desglose fiscal sin venta: en el historial ligero sale_tax referencia a su
+      // venta con clave foránea dentro de la partición (ADR-P10), así que esa anomalía es imposible por construcción.
+      const taxRow = null
       await exec('PRAGMA foreign_keys=ON')
 
       const r = await reconcile(q, t(), STORE)

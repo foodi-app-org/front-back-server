@@ -73,11 +73,12 @@ describe('RT-06 manipulación desde el cliente + consistencia POS/back — integ
     return sandbox.teardown()
   })
 
-  const m = () => sandbox.db.models
   const t = () => sandbox.db.tenant
   const san = (r: string) => r.replace(/[^a-zA-Z0-9_.:-]/g, '_')
-  const header = async (ref: string) => (await m().StatusOrder.schema(t()).findOne({ where: { pCodeRef: san(ref) }, raw: true })) as Record<string, unknown> | null
-  const headers = async (ref: string) => await m().StatusOrder.schema(t()).count({ where: { pCodeRef: san(ref) } })
+  // ADR-P10: sales are read through sale_index and the light-history projections.
+  const v = () => (require('../infrastructure/persistence/sale-history.views') as typeof import('../infrastructure/persistence/sale-history.views')).saleViewsForTenant(t())
+  const header = async (ref: string) => ((await sandbox.db.connect().query(`SELECT * FROM ${(await v()).orders} o WHERE "pCodeRef" = :ref`, { type: 'SELECT' as never, replacements: { ref: san(ref) } }) as Array<Record<string, unknown>>)[0] ?? null)
+  const headers = async (ref: string) => (await sandbox.db.connect().query(`SELECT 1 FROM "${t()}.sale_index" WHERE "pCodeRef" = :ref`, { type: 'SELECT' as never, replacements: { ref: san(ref) } }) as unknown[]).length
   type Line = { key: Key; qty?: unknown; free?: boolean; pId?: string; extras?: Array<{ i: number; quantity: number }>; ProPrice?: number }
   const sell = (rawRef: string, lines: Line[] | null, total: unknown, extra: Record<string, unknown> = {}, charge?: number, as: object = context) => {
     const ref = rawRef.replace(/[^a-zA-Z0-9_.:-]/g, '_')

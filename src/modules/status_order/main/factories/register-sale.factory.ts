@@ -1,3 +1,6 @@
+import { SequelizeRecipeRepository } from '@modules/recipes/infrastructure/recipe.repository'
+import { SaleCosting } from '@modules/inventory_valuation/application/sale-costing'
+import { bogotaDate } from '@modules/third_parties/domain/third-party'
 import type { Transaction } from 'sequelize'
 
 import { AuthorizeSalePaymentUseCase } from '@modules/cash_management/application/use-cases/session-payment-policy.use-cases'
@@ -9,9 +12,6 @@ import { ClientServicesTenantFactory } from '@modules/clients/main/factories/rol
 import { validateQuote } from '@modules/delivery/infrastructure/validators/delivery.validator'
 import { DeliveryServicesTenantFactory } from '@modules/delivery/main/factories/delivery-services.factory'
 import { ExtraStockServicesTenantFactory } from '@modules/product_extra/infrastructure/inventory/extra-stock.factory'
-import { ProductExtraServicesTenantFactory } from '@modules/product_extra/main/factories/product-extra-services.factory'
-import { ProductOptionalServicesTenantFactory } from '@modules/product_optional_extra/main/factories/product-optional-extra-services.factory'
-import { ShoppingServicesTenantFactory } from '@modules/shopping/infrastructure/services'
 import { StatusOrderTypesServicesTenantFactory } from '@modules/status_order_types/main/factories/status_order_types.factory'
 import { StockServicesTenantFactory } from '@modules/stock/main/factories/stock.factory'
 import { StoreServicesPublic } from '@modules/store/infrastructure/services'
@@ -32,6 +32,7 @@ import { SequelizeSalePricingRepository } from '../../infrastructure/repositorie
 import { shoppingCartItemSchema, statusOrderSchema } from '../../infrastructure/validators'
 import { SALE_DISCOUNT_FORBIDDEN, SaleValidationError } from '../../application/sale-pricing-policy'
 import { loadMaxDiscountPercent } from '../../infrastructure/max-discount-percent.reader'
+import { SaleHistoryWriter } from '../../infrastructure/persistence/sale-history.writer'
 
 type Details = Array<{ message: string; path: Array<string | number>; type: string; context?: unknown }>
 const toDetails = (details: Details) => details.map(({ message, path, type, context }) => ({ message, path, type, context }))
@@ -51,6 +52,8 @@ export function RegisterSaleFactory (options: {
   publish: (order: { id: string; idStore: string; pCodeRef: string }) => Promise<void>
   /** Post-commit table activity (never throws). */
   publishTableSale?: (event: TableSaleEvent) => Promise<void>
+  /** Post-commit sale notice (never throws). */
+  notifySale?: RegisterSaleDeps['notifySale']
   /** Closes table sessions inside the sale transaction (phase 2). */
   tableSessions?: (db: ReturnType<typeof connect>) => TableSessionSettlement
   /** Completes the charged POS waitlist order inside the sale transaction. */
@@ -61,9 +64,13 @@ export function RegisterSaleFactory (options: {
   const db = connect()
   const orders = StatusOrderServicesTenantFactory(idStore)
   const pricing = new SequelizeSalePricingRepository(idStore)
-  const shopping = ShoppingServicesTenantFactory(idStore)
-  const extras = ProductExtraServicesTenantFactory(idStore)
-  const optionals = ProductOptionalServicesTenantFactory(idStore)
+  const history = new SaleHistoryWriter(idStore, async (pId, transaction) => {
+    const product = await models.Product.schema(getTenantName(idStore)).findOne({
+      where: { pId }, transaction, raw: true,
+      attributes: ['pName', 'pCode', 'ProPrice', 'carProId', 'ProBarCode', 'itemType', 'vat', 'taxCode', 'priceIncludesTax']
+    })
+    return product as never
+  })
   const extraStock = ExtraStockServicesTenantFactory(idStore, options.pubsub as never)
   const parentStock = StockServicesTenantFactory(idStore, options.pubsub as never)
   const delivery = DeliveryServicesTenantFactory(idStore)
@@ -89,7 +96,8 @@ export function RegisterSaleFactory (options: {
     }),
     orders: {
       findByReference: ref => orders.getOneByCodeRef.execute(ref) as never,
-      create: (sale, tx) => orders.create.execute(sale as never, asTx(tx)) as never
+      // ADR-P10: header + sale_index in the light history, same transaction as the lines.
+      create: (sale, tx) => history.createHeader(sale as never, asTx(tx)) as never
     },
     lookups: {
       concludedStatusId: async () => (await StatusOrderTypesServicesTenantFactory(idStore).findByName.execute(StatusTypeOrder.CONCLUDES))?.idStatus,
@@ -100,7 +108,7 @@ export function RegisterSaleFactory (options: {
       lockExtras: (exPids, tx) => pricing.lockExtras(exPids, asTx(tx)),
       getProduct: (pId, tx) => pricing.getProduct(pId, asTx(tx)),
       getExtras: (pId, selections, tx) => pricing.getExtras(pId, selections, asTx(tx)),
-      readSoldRows: (cartRef, pCodeRef, tx) => pricing.readSoldRows(cartRef, pCodeRef, asTx(tx)),
+      readSoldRows: (cartRef, pCodeRef, tx) => history.readSoldRows(cartRef, pCodeRef, asTx(tx)),
       getOptionalRules: async (pId, tx) => {
         const tenant = getTenantName(idStore)
         const groups = await models.ProductOptionalExtra.schema(tenant).findAll({
@@ -129,17 +137,27 @@ export function RegisterSaleFactory (options: {
     taxes: {
       loadProfile: (at) => loadTaxProfile(idStore, undefined, at),
       resolveLineTax,
-      recordLineTaxes: (lines, tx) => pricing.recordLineTaxes(lines, asTx(tx)),
-      recordSaleTaxLines: (input, tx) => pricing.recordSaleTaxLines(input, asTx(tx))
+      recordLineTaxes: (lines, tx) => history.recordLineTaxes(lines, asTx(tx)),
+      recordSaleTaxLines: (input, tx) => history.recordSaleTaxLines(input, asTx(tx))
+    },
+    recipes: {
+      ingredientsOf: async (productIds, tx) => await new SequelizeRecipeRepository(idStore).ingredientsOf(productIds, asTx(tx)),
+      explode: async (productId, quantity, tx) => await new SequelizeRecipeRepository(idStore).explode(productId, quantity, asTx(tx))
+    },
+    costing: {
+      issue: async (unit, quantity, saleRef, tx, recipe) => { await new SaleCosting(idStore, asTx(tx)).issue(unit, quantity, saleRef, recipe) },
+      post: async (input, tx) => {
+        await new SaleCosting(idStore, asTx(tx)).post(new SequelizeCashRepository(idStore).bind(asTx(tx)), { ...input, accountingDate: bogotaDate() })
+      }
     },
     stock: {
-      decrementProduct: async (pId, quantity, tx) => { await parentStock.decrement(pId, quantity, idStore, asTx(tx)) },
-      decrementExtra: async (exPid, quantity, tx) => { await extraStock.decrement(exPid, quantity, idStore, asTx(tx)) }
+      decrementProduct: async (pId, quantity, tx, source) => { await parentStock.decrement(pId, quantity, idStore, asTx(tx), { source }) },
+      decrementExtra: async (exPid, quantity, tx, source) => { await extraStock.decrement(exPid, quantity, idStore, asTx(tx), { source }) }
     },
     cart: {
-      createLine: (line, tx) => shopping.create.execute(line as never, asTx(tx)) as never,
-      createSoldExtras: (rows, tx) => extras.bulkCreateExtraSold.execute(rows as never, asTx(tx)) as never,
-      createSoldOptionals: (rows, tx) => optionals.bulkCreateProductOptionalAndSubOptional.execute(rows as never, asTx(tx)) as never
+      createLine: (line, tx) => history.createLine(line as never, asTx(tx)) as never,
+      createSoldExtras: (rows, tx) => history.createSoldExtras(rows as never, asTx(tx)) as never,
+      createSoldOptionals: (rows, tx) => history.createSoldOptionals(rows as never, asTx(tx)) as never
     },
     tables: {
       findActive: async (tableId, tx) => {
@@ -175,7 +193,8 @@ export function RegisterSaleFactory (options: {
       }
     },
     publishSale: options.publish,
-    ...(options.publishTableSale ? { publishTableSale: options.publishTableSale } : {})
+    ...(options.publishTableSale ? { publishTableSale: options.publishTableSale } : {}),
+    ...(options.notifySale ? { notifySale: options.notifySale } : {})
   }
 
   const useCase = new RegisterSaleUseCase(deps)

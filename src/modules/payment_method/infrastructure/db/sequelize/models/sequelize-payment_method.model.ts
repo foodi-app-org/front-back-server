@@ -77,6 +77,10 @@ export const PaymentMethodColumns = {
     type: DataTypes.ENUM('static', 'dynamic'),
     allowNull: false
   },
+  description: {
+    type: DataTypes.STRING(255),
+    allowNull: true
+  },
   paymentPriority: {
     type: DataTypes.INTEGER,
     allowNull: false

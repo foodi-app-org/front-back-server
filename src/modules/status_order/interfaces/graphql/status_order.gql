@@ -61,6 +61,7 @@ type SaleCalculatedExact {
 }
 
 type SaleCalculatedExtra {
+  tax: SaleLineTax
   id: ID!
   quantity: Float!
   gross: Float!
@@ -128,6 +129,11 @@ type SaleCalculatedLine {
 }
 
 type SaleCalculatedTotals {
+  taxIncluded: Float
+  taxAdded: Float
+  taxTotal: Float
+  taxBase: Float
+  taxBorneByMerchant: Float
   subtotal: Float!
   totalExtras: Float!
   """Impuesto sumado encima del precio (con snapshot fiscal = taxAdded). No incluye el impuesto incluido."""
@@ -175,6 +181,30 @@ type SaleFinancials {
   calculated: SaleCalculatedTotals
   summary: [SaleSummaryRow!]!
   tax: SaleTaxTotals
+  """Reparto del cobro de la venta (domicilio, propina, terceros). null si el desglose no se pudo reconstruir."""
+  settlement: SaleFinancialSettlement
+  """El domicilio quedó verificado contra el snapshot de la venta."""
+  deliveryVerified: Boolean
+  deliveryIssues: [String!]
+}
+
+"""Reparto financiero de una venta calculado por exact-cart-totals. Los importes son decimales exactos como texto."""
+type SaleFinancialSettlement {
+  classification: String!
+  mode: String
+  currency: String!
+  policyVersion: Int
+  merchandiseNet: String!
+  tip: String!
+  posCharge: String!
+  checkoutTotal: String!
+  customerFee: String
+  customerTotal: String
+  externalCharge: String
+  deliveryRevenue: String
+  merchantRevenue: String
+  thirdPartyPayable: String
+  merchantCost: String
 }
 
 # Stores
@@ -185,6 +215,14 @@ type SaleTable {
   section: String
 }
 
+"""Employee assigned to the settled table account."""
+type SaleAttendant {
+  """Present only when the reader may open the employee profile (employees.read) and it is still active."""
+  employeeId: ID
+  name: String
+  role: SalePaymentActorRole
+}
+
 type StoreOrders {
   pdpId: ID
   id: ID
@@ -192,6 +230,7 @@ type StoreOrders {
   """Table session (open tab) this sale settled, if any."""
   tableSessionId: ID
   table: SaleTable
+  saleAttendant: SaleAttendant
   idStore: ID
   ppState: Int
   channel: Int
@@ -266,5 +305,45 @@ type ResponseSalesStore {
 }
 type Query {
   getOneSalesStore(pCodeRef: String): ResponseSalesStore
-  getAllSalesStore(idStore: ID, pId: ID, cId: ID, dId: ID, ctId: ID, search: String, min: Int, max: Int, fromDate: String, toDate: String, channel: Int, tableId: ID): [StoreOrders]
+  """
+  Sales of the session's store in a date range (today when no range is given).
+  Keyset paging: `first` (1–1000) rows, `after` = pCodeRef of the last row already received.
+  Without `first` at most 1000 rows are returned (never the whole history); the board uses getSalesStoreBoard.
+  """
+  getAllSalesStore(idStore: ID, pId: ID, cId: ID, dId: ID, ctId: ID, search: String, min: Int, max: Int, fromDate: String, toDate: String, channel: Int, tableId: ID, first: Int, after: String): [StoreOrders]
+  """
+  Orders board paged in SQL, global across the quarterly partitions. `counts` are exact for the
+  filters (per board column, plus `unclassified`); each entry of `pages` returns one page over a set
+  of columns (one column per board column; several or none = every column, for the list).
+  The range is required and is taken from the start of the first day to the end of the last one in the
+  store's zone. pageSize 1–100 (default 20), at most 32 pages per request.
+  """
+  getSalesStoreBoard(fromDate: String!, toDate: String!, search: String, channel: Int, tableId: ID, sort: SalesBoardSort, pageSize: Int, pages: [SalesBoardPageInput!]!): SalesBoard
+}
+
+enum SalesBoardSort { NEWEST OLDEST AMOUNT_DESC AMOUNT_ASC }
+
+input SalesBoardPageInput {
+  "Board column ids (status ids, REFUNDED, __unclassified__); empty = every column in board order."
+  columnIds: [ID!]
+  page: Int
+}
+
+type SalesBoardCount {
+  columnId: ID!
+  count: Int!
+  "Sales of the column with a refund requested and not yet confirmed."
+  refundPending: Int!
+}
+
+type SalesBoardPage {
+  columnIds: [ID!]!
+  pagination: Pagination!
+  data: [StoreOrders!]!
+}
+
+type SalesBoard {
+  counts: [SalesBoardCount!]!
+  unclassified: SalesBoardCount!
+  pages: [SalesBoardPage!]!
 }

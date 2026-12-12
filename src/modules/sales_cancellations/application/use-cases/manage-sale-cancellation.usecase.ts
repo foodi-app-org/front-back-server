@@ -1,17 +1,29 @@
+import {isSuperAdmin} from '@modules/cash_management/application/use-cases/cash-operations'
 import { createHash } from 'node:crypto'
 import type { CancellationReadRepository } from '../../domain/repositories/cancellation.repository'
 import type { CancellationOperationRepository } from '../../domain/repositories/cancellation-operation.repository'
 import type { CancellationRefundGateway } from '../../domain/repositories/refund-gateway'
 import type { CancellationOperation } from '../../domain/cancellation-operation'
-import { canonicalLineDispositions, phaseAfterRefund, requestFingerprint } from '../../domain/cancellation-operation'
+import { canonicalLineDispositions, decideTransition, phaseAfterRefund, requestFingerprint } from '../../domain/cancellation-operation'
 import type {
   CancelSaleInput, CompleteExternalCancellationInput, WithdrawSaleCancellationInput,
-  SaleCancellationView, CancellationRefund
+  SaleCancellationView, CancellationRefund, VerifyProviderSettlementInput, RegisterCreditNoteInput, CancellationFollowUp
 } from '../../domain/cancellation.types'
 import {
-  CancellationError, assertCancellation, mandatoryText,
+  CancellationError, assertCancellation, assertRetainedChargesAcknowledged, mandatoryText, optionalText, minorUnits,
   projectCancellation, validateCancelablePayment
 } from '../../domain/cancellation.policy'
+
+/** ISO 8601 válido y no futuro (con 5 min de tolerancia de reloj). */
+function pastInstant(raw:unknown,label:string):string {
+  const text=mandatoryText(raw,label,40)
+  const when=new Date(text)
+  assertCancellation(!Number.isNaN(when.getTime()) && /^\d{4}-\d{2}-\d{2}/.test(text),'CANCELLATION_INVALID_INPUT',`${label}: fecha inválida`)
+  assertCancellation(when.getTime()<=Date.now()+5*60_000,'CANCELLATION_INVALID_INPUT',`${label}: la fecha no puede ser futura`)
+  return when.toISOString()
+}
+const NEXT_ACTION:Record<string,string>={PREPARED:'RECOVER',RECOVERY_REQUIRED:'RECOVER',NEEDS_REVIEW:'MANUAL_REVIEW',
+  PENDING_EXTERNAL:'CONFIRM_EXTERNAL',OPERATOR_CONFIRMED:'VERIFY_PROVIDER'}
 
 export interface CancelUnpaidOrderInput {saleReference:string; reason:string; idempotencyKey:string}
 export interface CancellationManualReviewInput extends CancelUnpaidOrderInput {details:string}
@@ -27,7 +39,7 @@ export class ManageSaleCancellationUseCase {
     private readonly repo:CancellationReadRepository,
     private readonly refunds:CancellationRefundGateway,
     private readonly operations:CancellationOperationRepository,
-    private readonly actor:{id:string;storeId:string}
+    private readonly actor:{id:string;storeId:string;rbac?:{isOwner:boolean}}
   ) {
     assertCancellation(Boolean(actor.id) && repo.storeId===actor.storeId && operations.storeId===actor.storeId,
       'CANCELLATION_FORBIDDEN','Operador o comercio inválido')
@@ -44,11 +56,24 @@ export class ManageSaleCancellationUseCase {
     ]):[[],null,[],[]] as const
     const projected=projectCancellation({snapshot,refunds,accounting,proofs,settlements,
       cancellationRefundIds:[...verifiedIds]})
+    // Desglose fiscal de lo que se devuelve: solo informa; si no se puede leer, la cancelación no se ve afectada.
+    projected.confirmedTaxes=accounting?.confirmedTaxes??[]
+    projected.remainingTaxes=await (snapshot.historicalState===4&&this.refunds.remainingTaxes
+      ? this.refunds.remainingTaxes(saleReference).catch(()=>[])
+      : Promise.resolve([]))
     const op=operations.at(-1)
     if (op) {
       projected.operationId=op.id
       projected.operationPhase=op.phase
       projected.fiscalStatus=op.fiscalStatus
+      projected.fiscalDocumentReference=op.fiscalDocumentReference
+      projected.fiscalIssuedAt=op.fiscalIssuedAt
+      projected.providerReference=op.providerReference
+      projected.providerAmountMinor=op.providerAmountMinor
+      projected.providerSettledAt=op.providerSettledAt
+      projected.providerVerifiedAt=op.providerVerifiedAt
+      // Liquidación conciliada contra el proveedor por una segunda persona (verifyProviderSettlement).
+      if (op.phase==='PROVIDER_VERIFIED') projected.providerVerified=op.providerVerified
       // A successful internal card/transfer booking is NOT provider settlement.
       if (op.phase==='OPERATOR_CONFIRMED' && !op.providerVerified) {
         projected.cancellationStatus='RECONCILIATION_REQUIRED'
@@ -82,9 +107,15 @@ export class ManageSaleCancellationUseCase {
     }
     return projected
   }
-  private verifyReplay(op:CancellationOperation,refund:CancellationRefund,saleReference:string) {
+  /**
+   * El reembolso es el de esta operación (clave interna, venta y referencia). `sameRequester` solo aplica al
+   * reintento de la solicitud: la confirmación externa la hace OTRA persona (regla de dos personas del motor),
+   * así que exigir que el confirmador sea el solicitante bloqueaba toda cancelación con tarjeta/transferencia.
+   */
+  private verifyReplay(op:CancellationOperation,refund:CancellationRefund,saleReference:string,sameRequester=true) {
     assertCancellation(op.refundKey===refund.idempotencyKey && op.saleId===refund.saleId &&
-      op.saleReference===saleReference && refund.requestedBy===this.actor.id,
+      op.saleReference===saleReference && refund.requestedBy===op.requestedBy &&
+      (!sameRequester || refund.requestedBy===this.actor.id),
       'CANCELLATION_REFUND_IDENTITY_CONFLICT','Reembolso y operación no corresponden')
   }
   async request(input:CancelSaleInput):Promise<SaleCancellationView> {
@@ -108,6 +139,7 @@ export class ManageSaleCancellationUseCase {
     } else {
       const snapshot=await this.repo.inspectSale(saleReference)
       const payment=validateCancelablePayment(snapshot)
+      assertRetainedChargesAcknowledged(payment.excludedChargesMinor,input.retainedChargesMinor)
       if(payment.paymentKind==='CASH')mandatoryText(input.cashSessionId,'Sesión de caja',100)
       else assertCancellation(!input.cashSessionId,'CANCELLATION_CASH_SESSION_INVALID',
         'Una devolución no efectiva no lleva sesión de caja')
@@ -128,6 +160,8 @@ export class ManageSaleCancellationUseCase {
     if (!refund) {
       const snapshot=await this.repo.inspectSale(saleReference)
       const payment=validateCancelablePayment(snapshot)
+      // Revalidación al ejecutar: si los cargos cambiaron desde que el operador confirmó, no se mueve dinero.
+      assertRetainedChargesAcknowledged(payment.excludedChargesMinor,input.retainedChargesMinor)
       const snapshotView=await this.get(saleReference)
       const common={saleReference,reason:'Cancelación total: '+reason,idempotencyKey:op.refundKey,
         cashSessionId:payment.paymentKind==='CASH' ? input.cashSessionId : null,
@@ -154,7 +188,8 @@ export class ManageSaleCancellationUseCase {
   }
   async confirmExternal(input:CompleteExternalCancellationInput):Promise<SaleCancellationView> {
     const refundId=mandatoryText(input.refundId,'Reembolso',100)
-    const externalReference=mandatoryText(input.externalReference,'Comprobante',200)
+    // Opcional: no toda transferencia o datáfono entrega comprobante (vacío → null).
+    const externalReference=optionalText(input.externalReference,'Comprobante',200)
     const idempotencyKey=mandatoryText(input.idempotencyKey,'Idempotencia',100)
     assertCancellation(input.externallyVerified===true,'CANCELLATION_EXTERNAL_UNCONFIRMED',
       'Debe confirmar expresamente el operador responsable')
@@ -162,8 +197,8 @@ export class ManageSaleCancellationUseCase {
     assertCancellation(op?.kind==='PAID_REFUND' && op.phase!=='WITHDRAWN',
       'CANCELLATION_REFUND_NOT_REGISTERED','Reembolso sin operación registrada')
     const result=await this.refunds.confirmExternal({refundId,externalReference,idempotencyKey,externallyVerified:true})
-    this.verifyReplay(op,result,result.saleReference)
-    try {await this.operations.updatePhase(op.id,'OPERATOR_CONFIRMED',this.actor.id,
+    this.verifyReplay(op,result,result.saleReference,false)
+    try {await this.operations.advance(op.id,['PENDING_EXTERNAL'],'OPERATOR_CONFIRMED',this.actor.id,
       'Confirmación del operador; no acredita proveedor',externalReference)}
     catch {return this.afterCommit(result,'CANCELLATION_OPERATION_LINK_FAILED')}
     return this.afterCommit(result)
@@ -174,11 +209,13 @@ export class ManageSaleCancellationUseCase {
     const idempotencyKey=mandatoryText(input.idempotencyKey,'Idempotencia',100)
     const op=await this.operations.byRefundId(refundId)
     assertCancellation(op?.kind==='PAID_REFUND','CANCELLATION_REFUND_NOT_REGISTERED','Reembolso sin operación registrada')
+    assertCancellation(decideTransition(op.phase,'WITHDRAWN')!=='CONFLICT','CANCELLATION_PHASE_CONFLICT',
+      `La cancelación está en ${op.phase} y no puede retirarse`)
     const refund=await this.refunds.getById(refundId)
     assertCancellation(refund?.status!=='COMPLETED','CANCELLATION_ALREADY_PAID',
       'Una devolución pagada no puede deshacerse')
     const result=await this.refunds.withdraw({refundId,reason,idempotencyKey})
-    try {await this.operations.updatePhase(op.id,'WITHDRAWN',this.actor.id,reason)}
+    try {await this.operations.advance(op.id,['PENDING_EXTERNAL'],'WITHDRAWN',this.actor.id,reason)}
     catch{return this.afterCommit(result,'CANCELLATION_OPERATION_LINK_FAILED')}
     return this.afterCommit(result)
   }
@@ -211,6 +248,44 @@ export class ManageSaleCancellationUseCase {
     return {...await this.get(saleReference),operationId:op.id,operationPhase:'NEEDS_REVIEW',
       cancellationStatus:'RECONCILIATION_REQUIRED',canRequest:false}
   }
+  /**
+   * Conciliación con el proveedor (tarjeta/transferencia/billetera): una segunda persona, distinta de quien
+   * confirmó, registra la evidencia del extracto. El importe debe ser exactamente el de la devolución.
+   * No mueve dinero: cierra la operación (PROVIDER_VERIFIED) y genera la obligación de nota crédito.
+   */
+  async verifyProviderSettlement(input:VerifyProviderSettlementInput):Promise<SaleCancellationView> {
+    const operationId=mandatoryText(input.operationId,'Operación',100)
+    const reference=mandatoryText(input.providerReference,'Referencia del proveedor',200)
+    const amountMinor=minorUnits(input.settledAmountMinor,'Importe liquidado').toString()
+    const settledAt=pastInstant(input.settledAt,'Fecha de liquidación')
+    const op=await this.operations.byId(operationId)
+    assertCancellation(op?.kind==='PAID_REFUND' && !!op.refundId,'CANCELLATION_REFUND_NOT_REGISTERED','Operación sin reembolso enlazado')
+    const refund=await this.refunds.getById(op.refundId)
+    assertCancellation(refund?.status==='COMPLETED','CANCELLATION_PROVIDER_NOT_CONFIRMED',
+      'Solo se verifica una devolución ya confirmada por el operador')
+    assertCancellation(refund.amountMinor===amountMinor,'CANCELLATION_PROVIDER_AMOUNT_MISMATCH',
+      'El importe liquidado por el proveedor no coincide con la devolución')
+    await this.operations.verifyProviderSettlement(op.id,{reference,amountMinor,settledAt},this.actor.id,isSuperAdmin(this.actor))
+    return this.get(op.saleReference)
+  }
+  /** Registra la nota crédito emitida para una cancelación cerrada (CREDIT_NOTE_PENDING → CREDIT_NOTE_ISSUED). */
+  async registerCreditNote(input:RegisterCreditNoteInput):Promise<SaleCancellationView> {
+    const operationId=mandatoryText(input.operationId,'Operación',100)
+    const reference=mandatoryText(input.documentReference,'Número de la nota crédito',200)
+    const issuedAt=pastInstant(input.issuedAt,'Fecha de emisión')
+    const op=await this.operations.byId(operationId)
+    assertCancellation(op!==null,'CANCELLATION_NOT_FOUND','Operación no encontrada')
+    await this.operations.registerCreditNote(op.id,{reference,issuedAt},this.actor.id)
+    return this.get(op.saleReference)
+  }
+  /** Bandeja: operaciones que requieren a una persona, con la siguiente acción. */
+  async followUps(limit=100):Promise<CancellationFollowUp[]> {
+    const rows=await this.operations.followUps(Math.min(Math.max(Math.trunc(limit)||1,1),200))
+    return rows.map(op=>({operationId:op.id,saleReference:op.saleReference,kind:op.kind,phase:op.phase,
+      fiscalStatus:op.fiscalStatus,providerVerified:op.providerVerified,refundId:op.refundId,
+      requestedAt:op.requestedAt,updatedAt:op.updatedAt,
+      nextAction:NEXT_ACTION[op.phase] ?? (op.fiscalStatus==='CREDIT_NOTE_PENDING' ? 'ISSUE_CREDIT_NOTE' : 'MANUAL_REVIEW')}))
+  }
   /** Never returns a new financial instruction after a committed refund. */
   private async afterCommit(refund:CancellationRefund,extraIssue?:string):Promise<SaleCancellationView> {
     try {
@@ -227,7 +302,7 @@ export class ManageSaleCancellationUseCase {
         excludedChargesMinor:null,confirmedRefundMinor:null,pendingRefundMinor:null,effectiveMerchandiseMinor:null,
         verified:false,kardexVerified:false,cashVerified:false,providerVerified:false,
         issues:['CANCELLATION_POST_COMMIT_READ_FAILED','REFUND_ID:'+refund.id,...(extraIssue?[extraIssue]:[])],
-        latestCancellationRefund:refund,lines:[]}
+        charges:null,blockers:[],latestCancellationRefund:refund,lines:[]}
     }
   }
 }

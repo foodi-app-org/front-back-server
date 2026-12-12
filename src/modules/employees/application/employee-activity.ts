@@ -33,19 +33,23 @@ export interface EmployeeActivityItem {
 
 /**
  * Employee activity of ONE store (always the caller's active store: the
- * resolver never accepts another id). Optionally only one employee.
+ * resolver never accepts another id). Filter by subject or verified actor.
  * Newest first, paginated.
  */
 export const listEmployeeActivity = async (
   idStore: string,
-  options: { eId?: string | null, page?: number | null, max?: number | null } = {}
+  options: { eId?: string | null, actorId?: string, page?: number | null, max?: number | null } = {}
 ): Promise<{ data: EmployeeActivityItem[], total: number }> => {
   const max = Math.min(100, Math.max(1, Math.floor(Number(options.max ?? 20)) || 20))
   const page = Math.max(1, Math.floor(Number(options.page ?? 1)) || 1)
 
   const rows = await SequelizeSecurityEventModel.schema('public').findAll({
-    where: { idStore, type: { [Op.in]: [...EMPLOYEE_ACTIVITY_TYPES] } },
-    order: [['createdAt', 'DESC']],
+    where: {
+      idStore,
+      type: { [Op.in]: [...EMPLOYEE_ACTIVITY_TYPES] },
+      ...(options.actorId ? { actorId: options.actorId } : {})
+    },
+    order: [['createdAt', 'DESC'], ['id', 'DESC']],
     limit: SCAN_LIMIT,
     raw: true
   }) as Array<{ id: string, type: string, userId: string | null, actorId: string | null, metadata: unknown, createdAt: Date }>

@@ -19,12 +19,14 @@ export const up = async (
     queryInterface: QueryInterface,
     schemaName: string
 ): Promise<void> => {
+    const generator = queryInterface.queryGenerator as { quoteTable: (table: { tableName: string, schema: string }) => string }
+    const table = (tableName: string) => generator.quoteTable({ tableName, schema: schemaName })
     const allPermissions = ['create', 'read', 'update', 'delete']
     // Submodules carry their own view (e.g. refunds, finance): without them the
     // navigation filter hides those entries even from the SUPERADMIN.
     const [modules] = await queryInterface.sequelize.query(
-        `SELECT "view" FROM "${schemaName}.${models_names.Module}"
-         UNION SELECT "view" FROM "${schemaName}.${SUB_MODULES_MODEL}"`
+        `SELECT "view" FROM ${table(models_names.Module)}
+         UNION SELECT "view" FROM ${table(SUB_MODULES_MODEL)}`
     )
     const typedModules = modules as { view: string }[]
     const permissions = typedModules.reduce((acc: Record<string, string[]>, module) => {
@@ -35,7 +37,7 @@ export const up = async (
 
     // check if SUPERADMIN already exists
     const [results] = await queryInterface.sequelize.query(
-        `SELECT "idRole" FROM "${schemaName}.${ROLE_MODEL}" WHERE "name" = '${TAG}'`
+        `SELECT "idRole" FROM ${table(ROLE_MODEL)} WHERE "name" = '${TAG}'`
     )
 
     if ((results as Record<string, unknown>[]).length === 0) {

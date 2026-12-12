@@ -28,3 +28,9 @@ describe('orden de migraciones: por timestamp del basename, no por readdir', () 
     expect(sortMigrationPaths(['/z/x/1-a.ts', '/a/x/1-a.ts'])).toEqual(['/a/x/1-a.ts', '/z/x/1-a.ts'])
   })
 })
+
+ it('crea el snapshot vendido antes del carrito que lo referencia sin renombrar migraciones', () => {
+   const sold = '/products/20250921030525-products-store-sold.ts'
+   const cart = '/shopping/20250811234105-shopping-cart-store.ts'
+   expect(sortMigrationPaths([cart, sold])).toEqual([sold, cart])
+ })

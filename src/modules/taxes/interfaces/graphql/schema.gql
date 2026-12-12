@@ -15,6 +15,11 @@ type TaxCategory {
   rate: Float
   # Valor fijo por unidad en COP (PER_UNIT)
   amountPerUnit: Float
+  # C6 (R4.10): EXPIRED (sin tarifa vigente) | EXPIRING (termina pronto y no hay otra cargada) |
+  # STALE (certificación vencida: se cobra la tarifa anterior) | RENEWAL_DUE (certificación por vencer); null = al día
+  alert: String
+  # Fecha civil YYYY-MM-DD del fin de vigencia o de certificación que origina el aviso
+  alertUntil: String
 }
 
 type StoreTaxProfile {
@@ -36,6 +41,10 @@ type StoreTaxProfile {
   deliveryTaxable: Boolean!
   # D-11 (RT-03-01): responsable de INC efectivo (perfil legal; sin declarar → false solo con taxDefaultCode NO_GRAVADO)
   incResponsible: Boolean
+  # C1: responsable de IVA efectivo (perfil legal; sin declarar → derivado del régimen)
+  vatResponsible: Boolean
+  # C3: productor de bienes exentos declarado (null = sin declarar; false = lo exento se vende como excluido)
+  exemptProducer: Boolean
 }
 
 # Vista previa base/impuesto del ProPrice (informativa: no es lo cobrado).

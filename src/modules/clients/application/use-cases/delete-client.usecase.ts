@@ -1,0 +1,34 @@
+import { CLIENT_STATUS } from '../../domain/entities/clients.entity'
+import { ClientsRepository } from '../../domain/repositories/clients.repository'
+import { ClientResult, fail, ok } from './client-result'
+
+/**
+ * Eliminación lógica (clState = DELETED). Solo se permite si el cliente no tiene ventas,
+ * devoluciones ni documentos asociados: ventas y finanzas nunca se borran en cascada.
+ * Con historial, el sistema ofrece desactivar en su lugar.
+ */
+export class DeleteClientUseCase {
+  constructor(private readonly clientsRepository: ClientsRepository) {}
+
+  async execute(idStore: string, cliId: string): Promise<ClientResult> {
+    if (!cliId) return fail('VALIDATION', 'Identificador de cliente requerido')
+
+    const current = await this.clientsRepository.findAnyById(cliId)
+    if (!current || current.idStore !== idStore || current.clState === CLIENT_STATUS.DELETED) {
+      return fail('NOT_FOUND', 'Cliente no encontrado')
+    }
+
+    const salesCount = await this.clientsRepository.countSalesReferencing(cliId)
+    if (salesCount > 0) {
+      return fail(
+        'HAS_HISTORY',
+        'El cliente tiene ventas asociadas y no puede eliminarse. Desactívalo para conservar su historial.'
+      )
+    }
+
+    const changed = await this.clientsRepository.setStatus(cliId, idStore, CLIENT_STATUS.DELETED)
+    if (!changed) return fail('NOT_FOUND', 'Cliente no encontrado')
+
+    return ok('Cliente eliminado con éxito', undefined)
+  }
+}

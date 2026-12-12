@@ -11,7 +11,7 @@ import { type InventoryAvailabilityPayload, inventoryTopic } from '../../../infr
 
 interface Context { pubsub: PubSub; connectionParams?: Record<string, unknown> }
 
-type Signal = InventoryAvailabilityPayload & { kind: 'READY' | 'CHANGE' }
+type Signal = Omit<InventoryAvailabilityPayload, 'kind'> & { kind: 'READY' | 'CHANGE' | 'REMOVED' | 'UPDATED' }
 
 const unitType = new GraphQLObjectType({
   name: 'InventoryUnitAvailability',
@@ -30,7 +30,7 @@ const eventType = new GraphQLObjectType({
   name: 'InventoryAvailabilityEvent',
   fields: {
     eventId: { type: new GraphQLNonNull(GraphQLString) },
-    /** READY (resync after (re)connection) or CHANGE. */
+    /** READY (resync after (re)connection), CHANGE, REMOVED (units deleted from the catalog) or UPDATED (catalog data changed: refetch). */
     kind: { type: new GraphQLNonNull(GraphQLString) },
     storeId: { type: new GraphQLNonNull(GraphQLString) },
     version: { type: new GraphQLNonNull(GraphQLFloat) },

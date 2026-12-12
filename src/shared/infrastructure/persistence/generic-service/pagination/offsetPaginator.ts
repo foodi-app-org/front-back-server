@@ -17,12 +17,21 @@ const buildOrder = (orderFields: OrderField[], primaryKey: string) =>
 /**
  * Validate that pageSize and page are safe numbers.
  */
-const normalizeOffsetParams = (page?: number, max?: number) => {
+export const normalizeOffsetParams = (page?: number, max?: number) => {
   const pageSize = Math.max(1, Math.floor(max ?? 300))
   const currentPage = Math.max(1, Math.floor(page ?? 1))
   const offset = (currentPage - 1) * pageSize
   return { pageSize, currentPage, offset }
 }
+
+/** Offset metadata for a page of `pageSize` rows out of `totalRecords` (shared by SQL paginators). */
+export const offsetPageMeta = (totalRecords: number, pageSize: number, currentPage: number): PaginationMeta => ({
+  totalRecords,
+  totalPages: Math.max(0, Math.ceil(totalRecords / pageSize)),
+  currentPage,
+  pageSize,
+  mode: 'offset'
+})
 
 /**
  * Fetch a page using offset pagination
@@ -71,13 +80,7 @@ export const fetchOffsetPage = async <T>(
     order
   } as FindOptions)
 
-  const meta: PaginationMeta = {
-    totalRecords,
-    totalPages: Math.max(0, Math.ceil(totalRecords / pageSize)),
-    currentPage,
-    pageSize,
-    mode: 'offset'
-  }
+  const meta = offsetPageMeta(totalRecords, pageSize, currentPage)
 
   return {
     success: true,

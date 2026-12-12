@@ -1,6 +1,6 @@
 import type { TransactionPort } from '../../cash_management/domain/repositories/cash.repository'
 import { removeTenantPrefix } from '@shared/utils/tenant.utils'
-import { BASE_CONCEPTS, DEFAULT_ACCOUNTS, DEFAULT_MAPPINGS, VALUATION_CONCEPTS, normalSide } from '../domain/chart'
+import { BASE_CONCEPTS, DEFAULT_ACCOUNTS, DEFAULT_MAPPINGS, PURCHASE_CONCEPTS, VALUATION_CONCEPTS, normalSide, type Concept } from '../domain/chart'
 import { AccountingError } from '../domain/journal'
 
 export type Dialect = 'sqlite' | 'postgres'
@@ -15,7 +15,6 @@ const q = (name: string) => `"${name}"`
  */
 export function accountingDDL (d: Dialect, schema: string, t: (name: string) => string): string[] {
   const date = d === 'postgres' ? 'TIMESTAMPTZ' : 'TEXT'
-  const idx = (name: string) => q(d === 'sqlite' ? `${schema}.${name}` : name)
   const amount = (name: string) =>
     `${q(name)} BIGINT NOT NULL CHECK (${d === 'sqlite' ? `typeof(${q(name)})='integer' AND ` : ''}${q(name)} BETWEEN 0 AND ${MAX})`
   const accounts = t('accounting_accounts')
@@ -68,10 +67,26 @@ export function accountingDDL (d: Dialect, schema: string, t: (name: string) => 
       "previousAccountId" VARCHAR(36) REFERENCES ${accounts}("id") ON DELETE RESTRICT,
       "nextAccountId" VARCHAR(36) NOT NULL REFERENCES ${accounts}("id") ON DELETE RESTRICT,
       "actorId" VARCHAR(100) NOT NULL, "reason" VARCHAR(500) NOT NULL, "createdAt" ${date} NOT NULL)`,
+    ...accountingLookupIndexes(d, schema, t),
+    ...immutability(d, schema, entries, lines)
+  ]
+}
+
+/**
+ * Lookup indexes of the journal (idempotent). Also applied to existing tenants by
+ * `maintenance:read-rollups`: the DDL above only runs when the tables are created.
+ */
+export function accountingLookupIndexes (d: Dialect, schema: string, t: (name: string) => string): string[] {
+  const idx = (name: string) => q(d === 'sqlite' ? `${schema}.${name}` : name)
+  const entries = t('journal_entries')
+  const lines = t('journal_entry_lines')
+  return [
     `CREATE INDEX IF NOT EXISTS ${idx('journal_entries_date')} ON ${entries}("idStore","accountingDate","number")`,
     `CREATE INDEX IF NOT EXISTS ${idx('journal_lines_account')} ON ${lines}("accountId","entryId")`,
     `CREATE INDEX IF NOT EXISTS ${idx('journal_lines_session')} ON ${lines}("sessionId")`,
-    ...immutability(d, schema, entries, lines)
+    // Journal of one sale (saleReference) and of one source document (sourceId without its type).
+    `CREATE INDEX IF NOT EXISTS ${idx('journal_lines_sale')} ON ${lines}("saleId")`,
+    `CREATE INDEX IF NOT EXISTS ${idx('journal_entries_source')} ON ${entries}("idStore","sourceId")`
   ]
 }
 
@@ -164,11 +179,20 @@ async function seed (tx: TransactionPort, schema: string, newId: () => string): 
 
 /** Leave default accounts with existing or historical owners available to those owners only. */
 export async function seedValuationMappings (tx: TransactionPort, store: string): Promise<void> {
+  await seedOwnedMappings(tx, store, VALUATION_CONCEPTS)
+}
+
+/**
+ * Maps each concept to its default account only when neither the concept nor the account is mapped, now or in
+ * the mapping history, to something else: an existing store keeps its chart, and an account never ends up
+ * carrying two concepts. A concept left unmapped fails where it is posted, never silently.
+ */
+async function seedOwnedMappings (tx: TransactionPort, store: string, concepts: readonly Concept[]): Promise<void> {
   const accounts = tx.table('accounting_accounts')
   const mappings = tx.table('accounting_mappings')
   const changes = tx.table('accounting_mapping_changes')
   const at = new Date().toISOString()
-  for (const concept of VALUATION_CONCEPTS) {
+  for (const concept of concepts) {
     await tx.exec(
       `INSERT INTO ${mappings} ("idStore","concept","accountId","updatedAt")
        SELECT :store,:concept,a."id",:at FROM ${accounts} a
@@ -212,4 +236,12 @@ export async function ensureAccountingSchema (tx: TransactionPort, d: Dialect, s
     { store, concepts: [...BASE_CONCEPTS] })
   if (Number(mapped[0]?.n ?? 0) < BASE_CONCEPTS.length) await seed(tx, schema, newId)
   if (createTables && options.seedValuation !== false) await seedValuationMappings(tx, store)
+  // Compras (roadmap 07 F1): también en comercios existentes. One indexed count when already seeded.
+  const purchases = await tx.query<{ n: number }>(
+    `SELECT COUNT(*) AS "n" FROM ${tx.table('accounting_mappings')} WHERE "idStore"=:store AND "concept" IN (:concepts)`,
+    { store, concepts: [...PURCHASE_CONCEPTS] })
+  if (Number(purchases[0]?.n ?? 0) < PURCHASE_CONCEPTS.length) {
+    await seed(tx, schema, newId)
+    await seedOwnedMappings(tx, store, PURCHASE_CONCEPTS)
+  }
 }

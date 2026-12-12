@@ -37,6 +37,8 @@ const day = () => {
 }
 
 describe('Indicadores de ventas — integración SQLite', () => {
+  // ADR-P10: sales are read through the light-history projections (same column names as before).
+  const v = () => (require('../../status_order/infrastructure/persistence/sale-history.views') as typeof import('../../status_order/infrastructure/persistence/sale-history.views')).saleViewsForTenant(sandbox.db.tenant)
   let sessionId: string
   let cashId: string
   let cardId: string
@@ -94,9 +96,78 @@ describe('Indicadores de ventas — integración SQLite', () => {
     expect(await settlement('A-2')).toMatchObject({ state: 'FULLY_REFUNDED', originalMinor: '1000000', netMinor: '0' })
     expect(await settlement('A-1')).toMatchObject({ state: 'PAID', netMinor: '2000000' })
     // The operational status is untouched: still CONCLUIDA.
-    const order = await sandbox.db.connect().query(`SELECT t."name" FROM "${sandbox.db.tenant}.orders_statuses" o
+    const order = await sandbox.db.connect().query(`SELECT t."name" FROM ${(await v()).orders} o
       JOIN "${sandbox.db.tenant}.order_status_types" t ON t."idStatus" = o."idStatus" WHERE o."pCodeRef" = 'A-2'`, { type: 'SELECT', plain: true })
     expect(order).toEqual({ name: 'CONCLUIDA' })
+  })
+
+  it('atribuye ventas concluidas por el cobro y separa productos, pagos y motivos de devolución', async () => {
+    const { employeeSalesAnalytics } = require('../infrastructure/queries/employee-sales-analytics')
+    const input = { storeId: STORE, actorId: cashier.id, days: 7, timezone: day().timezone, includeRefunds: true }
+    const result = await employeeSalesAnalytics(input)
+    expect(result).toMatchObject({
+      available: true, count: 2, merchandiseMinor: '3000000', averageMinor: '1500000',
+      products: [{ label: 'Arepa', count: 3 }],
+      paymentMethods: [expect.objectContaining({ count: 2, amountMinor: '3000000' })],
+      refunds: { count: 1, sales: 1, amountMinor: '1000000', reasons: [{ label: 'Cancelación total: Error', count: 1, amountMinor: '1000000' }] }
+    })
+    expect(result.byDay).toHaveLength(7)
+    expect(result.byDay.at(-1)).toMatchObject({ count: 2, amountMinor: '3000000' })
+    expect(result.byHour.reduce((total: number, item: { count: number }) => total + item.count, 0)).toBe(2)
+    await expect(employeeSalesAnalytics({ ...input, actorId: supervisor.id })).resolves.toMatchObject({ count: 0 })
+    await expect(employeeSalesAnalytics({ ...input, actorId: null })).resolves.toMatchObject({ available: false, count: 0 })
+    await expect(employeeSalesAnalytics({ ...input, includeRefunds: false })).resolves.toMatchObject({ refunds: null })
+  })
+
+  it('traza cobros, productos, arqueos y reembolsos del empleado dentro de un turno', async () => {
+    const { employeeCashSessions, employeeCashSessionActivity } = require('../infrastructure/queries/employee-cash-sessions')
+    const scope = { storeId: STORE, employeeId: cashier.id }
+    expect(await employeeCashSessions(scope, 1)).toMatchObject({
+      sessions: [{ id: sessionId, registerName: 'Caja', openedByEmployee: true, closedByEmployee: false }],
+      hasMore: false
+    })
+    const detail = await employeeCashSessionActivity({
+      ...scope, sessionId, viewerId: supervisor.id, page: 1, includeRefundReasons: true
+    })
+    expect(detail).toMatchObject({
+      traceAvailable: true,
+      summary: { count: 2, merchandiseMinor: '3000000', collectedMinor: '3000000', refundedMinor: '1000000' },
+      products: [{ label: 'Arepa', count: 3 }],
+      events: expect.arrayContaining([
+        expect.objectContaining({ kind: 'OPEN' }),
+        expect.objectContaining({ kind: 'COUNT_OPENING' }),
+        expect.objectContaining({ kind: 'COLLECTION', direction: 'IN', reference: 'A-1', amountMinor: '2000000' }),
+        expect.objectContaining({ kind: 'REFUND', direction: 'OUT', reference: 'A-2', amountMinor: '1000000' }),
+        expect.objectContaining({ kind: 'REFUND_CASH', direction: 'OUT' })
+      ])
+    })
+    const nonParticipant = { ...scope, employeeId: supervisor.id }
+    expect(await employeeCashSessions(nonParticipant, 1)).toEqual({ sessions: [], hasMore: false })
+    await expect(employeeCashSessionActivity({
+      ...nonParticipant, sessionId, viewerId: supervisor.id, page: 1, includeRefundReasons: true
+    })).resolves.toBeNull()
+  })
+
+  it('respeta el arqueo ciego para el titular del turno al mostrar la trazabilidad personal', async () => {
+    const { employeeCashSessionActivity } = require('../infrastructure/queries/employee-cash-sessions')
+    const register = await lazy().cash.operations.saveRegister({
+      code: 'CAJA-CIEGA', name: 'Caja ciega', defaultFloat: '100000.00', minimumFloat: '50000.00',
+      closingTolerance: '0.00', blindCountRequired: true, active: true
+    })
+    const session = await lazy().cash.operations.open({
+      registerId: register.id, details: [{ denominationMinor: '5000000', quantity: 2 }], source: 'TREASURY',
+      reference: 'Fondo', idempotencyKey: 'open-blind', selectedPaymentMethodIds: [cashId]
+    })
+    const input = {
+      storeId: STORE, employeeId: cashier.id, sessionId: session.id,
+      viewerId: cashier.id, page: 1, includeRefundReasons: false
+    }
+    await expect(employeeCashSessionActivity(input)).resolves.toMatchObject({
+      traceAvailable: false, summary: null, products: [], events: []
+    })
+    await expect(employeeCashSessionActivity({ ...input, viewerId: supervisor.id })).resolves.toMatchObject({
+      traceAvailable: true, events: expect.arrayContaining([expect.objectContaining({ kind: 'OPEN' })])
+    })
   })
 
   it('itemsCount: unidades vendidas de cada orden, del mismo lote que settlement', async () => {
@@ -152,8 +223,11 @@ describe('Indicadores de ventas — integración SQLite', () => {
     const range = day()
     const yesterday = new Date(Date.parse(range.startAt) - 6 * 3_600_000)
     // Test fixture only: move the sale to yesterday. The refund happens now, as in production.
-    await sandbox.db.connect().query(`UPDATE "${sandbox.db.tenant}.orders_statuses" SET "createdAt" = :at WHERE "pCodeRef" = 'Y-1'`,
-      { replacements: { at: yesterday.toISOString().replace('T', ' ').replace('Z', ' +00:00') } })
+    // ADR-P10: the sale instant lives in its partition header and in sale_index (copy for listings).
+    const header = await (require('../../status_order/__tests__/support/seed-sale') as typeof import('../../status_order/__tests__/support/seed-sale')).salePartitionOf(sandbox.db.tenant, 'Y-1')
+    for (const table of [header, `${sandbox.db.tenant}.sale_index`]) {
+      await sandbox.db.connect().query(`UPDATE "${table}" SET "createdAtMs" = :at WHERE "pCodeRef" = 'Y-1'`, { replacements: { at: yesterday.getTime() } })
+    }
     const before = await indicators()
     await lazy().refunds().request({ saleReference: 'Y-1', scope: 'FULL_REMAINING', defaultDisposition: 'RESTOCK', cashSessionId: sessionId, reason: 'Ayer', idempotencyKey: 'y1' })
     const after = await indicators()
@@ -244,12 +318,59 @@ describe('Indicadores de ventas — integración SQLite', () => {
     expect(pointsCents).toBe(Math.round(trend.totalRevenue * 100))
   })
 
+  it('cada serie de la tendencia suma su total y cuadra con el motor de indicadores', async () => {
+    const { SequelizeDashboardCommercialRepository } = require('../../dashboard_commercial/infrastructure/repositories/sequelize.dashboard.repository')
+    const repository = new SequelizeDashboardCommercialRepository(sandbox.db.tenant)
+    const trend = await repository.getSalesTrend({ ...day() })
+    const engine = await indicators()
+    type Point = Record<string, number | string>
+    const cents = (field: string): number =>
+      trend.points.reduce((sum: number, p: Point) => sum + Math.round(Number(p[field]) * 100), 0)
+    const count = (field: string): number =>
+      trend.points.reduce((sum: number, p: Point) => sum + Number(p[field]), 0)
+
+    // Additive money series: Σ intervals = period total = engine (exact cents).
+    expect(BigInt(cents('grossRevenue'))).toBe(BigInt(engine.grossSalesAmountMinor))
+    expect(BigInt(cents('refunds'))).toBe(BigInt(engine.refundAmountMinor))
+    expect(BigInt(cents('revenue'))).toBe(BigInt(engine.netSalesAmountMinor))
+    expect(cents('discounts')).toBe(Math.round(trend.totalDiscounts * 100))
+    expect(cents('tips')).toBe(Math.round(trend.totalTips * 100))
+    expect(cents('delivery')).toBe(Math.round(trend.totalDelivery * 100))
+    // Taxes: one source, counted once (same figure as the ACC-1 KPI).
+    expect(BigInt(cents('taxes'))).toBe(await repository.taxCollectedMinor(day().startAt, day().endAt))
+    expect(cents('taxes')).toBe(Math.round(trend.totalTaxes * 100))
+    // Counts.
+    expect(count('orders')).toBe(engine.grossSalesCount)
+    expect(count('orders')).toBe(trend.totalGrossOrders)
+    expect(count('refundCount')).toBe(engine.refundCount)
+    expect(count('unitsSold')).toBe(trend.totalUnitsSold)
+    expect(trend.totalOrders).toBe(engine.effectiveSalesCount)
+    // The ticket is total ÷ count of the cohort, never an average of interval averages.
+    expect(Math.round(trend.averageTicket * 100)).toBe(Number(engine.averageTicketMinor))
+    // Net = gross − refunds on every interval; a pending refund never reduces it.
+    for (const p of trend.points as Point[]) {
+      expect(Math.round(Number(p.revenue) * 100)).toBe(Math.round(Number(p.grossRevenue) * 100) - Math.round(Number(p.refunds) * 100))
+    }
+    expect(Math.round(trend.pendingRefunds * 100)).toBe(Number(engine.pendingRefundAmountMinor))
+    // Comparison series: same granularity, aligned by index, read as it closed.
+    expect(trend.previousPoints).toHaveLength(trend.points.length)
+    expect(trend.previousRange.endAt).toBe(trend.range.startAt)
+    expect(trend.previousPoints.every((p: Point) => p.status === 'closed')).toBe(true)
+    // Today is an open period: no interval after "now" is reported as closed.
+    expect(trend.isPartial).toBe(true)
+    expect(trend.points.filter((p: Point) => p.status === 'open')).toHaveLength(1)
+    const firstFuture = trend.points.findIndex((p: Point) => p.status === 'future')
+    if (firstFuture >= 0) {
+      expect(trend.points.slice(firstFuture).every((p: Point) => p.status === 'future' && Number(p.orders) === 0)).toBe(true)
+    }
+  })
+
   it('una devolución de una venta que dejó de estar concluida no resta del neto', async () => {
     await sell('NC-1', 1)
     await lazy().refunds().request({ saleReference: 'NC-1', scope: 'FULL_REMAINING', defaultDisposition: 'RESTOCK', cashSessionId: sessionId, reason: 'NC', idempotencyKey: 'nc1' })
     const before = await indicators()
     // Fixture: a legacy status change moves the order out of CONCLUIDA.
-    await sandbox.db.connect().query(`UPDATE "${sandbox.db.tenant}.orders_statuses" SET "idStatus" =
+    await sandbox.db.connect().query(`UPDATE "${sandbox.db.tenant}.sale_index" SET "idStatus" =
       (SELECT "idStatus" FROM "${sandbox.db.tenant}.order_status_types" WHERE "state" = 5) WHERE "pCodeRef" = 'NC-1'`)
     const after = await indicators()
     // The sale leaves the gross and its refund leaves the refunds: the net does not move.
@@ -276,13 +397,13 @@ describe('Indicadores de ventas — integración SQLite', () => {
     const arepa = top.find((p: { productName: string }) => p.productName === 'Arepa')
     expect(arepa.revenue).toBe(net)
     // Units: sold today minus units refunded today (all on the same product).
-    const sold = await sandbox.db.connect().query(`SELECT COALESCE(SUM(sc."cantProducts"),0) AS "u" FROM "${sandbox.db.tenant}.shopping_carts" sc
-      JOIN "${sandbox.db.tenant}.orders_statuses" o ON o."shoppingCartRefCode" = sc."shoppingCartRefCode"
+    const sold = await sandbox.db.connect().query(`SELECT COALESCE(SUM(sc."cantProducts"),0) AS "u" FROM ${(await v()).carts} sc
+      JOIN ${(await v()).orders} o ON o."shoppingCartRefCode" = sc."shoppingCartRefCode"
       JOIN "${sandbox.db.tenant}.order_status_types" t ON t."idStatus" = o."idStatus"
       WHERE t."state" = 4 AND o."createdAt" >= :s`, { replacements: { s: day().startAt.replace('T', ' ').replace('Z', ' +00:00') }, type: 'SELECT', plain: true }) as { u: number }
     const returned = await sandbox.db.connect().query(`SELECT COALESCE(SUM(i."quantity"),0) AS "u" FROM "${sandbox.db.tenant}.sale_refund_items" i
       JOIN "${sandbox.db.tenant}.sale_refunds" r ON r."id" = i."refundId"
-      JOIN "${sandbox.db.tenant}.orders_statuses" o ON o."stPId" = r."saleId"
+      JOIN ${(await v()).orders} o ON o."stPId" = r."saleId"
       JOIN "${sandbox.db.tenant}.order_status_types" t ON t."idStatus" = o."idStatus"
       WHERE r."status" = 'COMPLETED' AND t."state" = 4 AND r."confirmedAt" >= :s`, { replacements: { s: day().startAt }, type: 'SELECT', plain: true }) as { u: number }
     expect(arepa.unitsSold).toBe(Number(sold.u) - Number(returned.u))

@@ -100,7 +100,7 @@ describe('RT-05 modelo de estados + stress — SQLite', () => {
       out[`stock:${p.pId}`] = Number(r.s); out[`kardex:${p.pId}`] = Number(r.k); out[`reserved:${p.pId}`] = Number(r.r)
     }
     for (const c of ops) out[`cash:${c.id}`] = String((await cashOf(c).operations.getSession(session[c.id + store])).expectedBalanceMinor)
-    const [o] = await q(`SELECT COUNT(*) AS n, COUNT(DISTINCT "pCodeRef") AS d, COALESCE(SUM("taxIncludedTotal"),0) AS tax FROM "${tenant}.orders_statuses"`)
+    const [o] = await q(`SELECT COUNT(*) AS n, COUNT(DISTINCT "pCodeRef") AS d, COALESCE(SUM("taxIncludedTotal"),0) AS tax FROM ${(await (require('../infrastructure/persistence/sale-history.views') as typeof import('../infrastructure/persistence/sale-history.views')).saleViewsForTenant(tenant)).orders} o`)
     const [p] = await q(`SELECT COUNT(*) AS n FROM "${tenant}.sale_payments" WHERE "direction"='COLLECTION' AND "status"='CONFIRMED'`)
     out.orders = Number(o.n); out.distinctRefs = Number(o.d); out.collections = Number(p.n); out.taxCents = Math.round(Number(o.tax) * 100)
     return out
@@ -287,6 +287,12 @@ describe('RT-05 modelo de estados + stress — SQLite', () => {
           const rec = await require('../../stock/interfaces/graphql/resolvers/inventory-availability.resolver').inventoryAvailabilityResolvers.Query.stockReconciliation(undefined, {}, ctx)
           const a = await actual(store, ops.filter(o => o.storeId === store))
           if (rec.length) issues[`recon:${store}`] = rec
+          // Contadores transaccionales de ventas (sale-totals.ts): exactos frente a las filas y las cabeceras.
+          const sqlPort = require('@shared/infrastructure/persistence/partitioning').sequelizeSqlPort(store, undefined, db())
+          const totalsDiff = await require('../../sales/infrastructure/persistence/sale-totals').compareSaleTotals(sqlPort)
+          if (totalsDiff.length) issues[`totals:${store}`] = totalsDiff
+          const amountsDiff = await require('../infrastructure/persistence/sale-index-amounts').compareSaleIndexAmounts(sqlPort)
+          if (amountsDiff.length) issues[`indexAmounts:${store}`] = amountsDiff
           if (a.orders !== a.distinctRefs) issues[`dupRefs:${store}`] = [a.orders, a.distinctRefs]
           for (const p of products.filter(x => x.managed)) {
             const exp = before[store][`stock:${p.pId}`] + (expectStock[`${store}:${p.pId}`] ?? 0)
@@ -307,6 +313,33 @@ describe('RT-05 modelo de estados + stress — SQLite', () => {
       reconciliations: recon.length, reconIssues: recon.filter(x => Object.keys(x.issues as object).length).slice(0, 3) }
     console.log(`RT05STRESS ${JSON.stringify(metrics)}`)
     expect({ failed, reconIssues: metrics.reconIssues }).toEqual({ failed: 0, reconIssues: [] })
+  })
+
+  it('venta de 3 000 líneas por el camino real: registro, lectura, devolución y agregados en tiempo acotado', async () => {
+    const c = cashiers[0]
+    const LINES = 3000
+    const timing: Record<string, number> = {}
+    const time = async (name: string, fn: () => Promise<any>): Promise<any> => { const t = Date.now(); const v = await fn(); timing[name] = Date.now() - t; return v }
+    const lines = Array.from({ length: LINES }, (_, i) => ({ p: products[i % 3], qty: 1 }))
+    const s = await time('register', () => sell(c, lines))
+    expect(s.res.success).toBe(true)
+    const detail = await time('getOneSalesStore', () => orders().Query.getOneSalesStore(null, { pCodeRef: s.ref }, ctxOf(c)))
+    expect(detail).toBeTruthy()
+    const preview = await time('refundPreview', () => refunds(c).preview(s.ref))
+    expect(preview.lines.length).toBeGreaterThanOrEqual(LINES)
+    const line = preview.lines.find((l: unknown) => JSON.stringify(l).includes('m-iva'))
+    const rf = await time('refundOneLine', () => refunds(c).request({ saleReference: s.ref, scope: 'SELECTED', cashSessionId: session[c.id + c.storeId], items: [{ shoppingCartId: line.shoppingCartId, quantity: 1, disposition: 'RESTOCK' }], reason: 'prueba', idempotencyKey: `rf-big-${s.ref}` }))
+    expect(rf.status).toBe('COMPLETED')
+    const store = c.storeId
+    const rollup = require('../../sales/infrastructure/persistence/sale-rollup')
+    await time('rollupSync', () => rollup.syncSaleRollup(db(), store))
+    const totals = require('../../sales/infrastructure/persistence/sale-totals')
+    const port = require('@shared/infrastructure/persistence/partitioning').sequelizeSqlPort(store, undefined, db())
+    expect(await totals.compareSaleTotals(port)).toEqual([])
+    const dash = new (require('../../dashboard_commercial/infrastructure/repositories/sequelize.dashboard.repository').SequelizeDashboardCommercialRepository)(t())
+    const year = Number(new Intl.DateTimeFormat('en-US', { timeZone: 'America/Bogota', year: 'numeric' }).format(new Date()))
+    await time('productSalesByMonth', () => dash.getProductSalesByMonth('m-iva', year, 'America/Bogota'))
+    console.log(`BIG_SALE ${JSON.stringify(timing)}`)
   })
 
   it('sonda: venta tras alternar el impuesto del producto (IVA_19 ↔ IVA_EXCLUIDO) en caliente', async () => {

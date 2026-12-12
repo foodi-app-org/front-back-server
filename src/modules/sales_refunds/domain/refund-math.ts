@@ -1,15 +1,16 @@
+import { MAX_SALE_LINES } from '../../status_order/domain/sale-limits'
 /** Deterministic centavo allocation. All monetary values are BIGINT minor units (centésimas COP). */
 export type RefundableLine = { lineId: string; soldQuantity: number; grossMinor: bigint }
 export type AllocatedLine = RefundableLine & { netMinor: bigint }
 
 export class RefundError extends Error {
-  constructor(public readonly code: string, message: string) {
+  constructor(public readonly code: string, message: string, public readonly details?: Readonly<Record<string, unknown>>) {
     super(message)
     this.name = 'RefundError'
   }
 }
-export function ensure(condition: unknown, code: string, message: string): asserts condition {
-  if (!condition) throw new RefundError(code, message)
+export function ensure(condition: unknown, code: string, message: string, details?: Readonly<Record<string, unknown>>): asserts condition {
+  if (!condition) throw new RefundError(code, message, details)
 }
 export function qty(value: unknown, label = 'Cantidad'): number {
   ensure(typeof value === 'number' && Number.isSafeInteger(value) && value > 0 && value <= 1000000,
@@ -19,7 +20,7 @@ export function qty(value: unknown, label = 'Cantidad'): number {
 
 /** Largest-remainder allocation: sum(line.netMinor) == merchandiseNet, with stable ID tie breaking. */
 export function allocateMerchandise(lines: readonly RefundableLine[], merchandiseNet: bigint): AllocatedLine[] {
-  ensure(lines.length > 0 && lines.length <= 1000, 'REFUND_LINES', 'La venta no tiene un detalle válido')
+  ensure(lines.length > 0 && lines.length <= MAX_SALE_LINES, 'REFUND_LINES', 'La venta no tiene un detalle válido')
   ensure(merchandiseNet >= 0n, 'REFUND_INVALID_TOTAL', 'Importe original inválido')
   const used = new Set<string>()
   const gross = lines.reduce((total, line) => {

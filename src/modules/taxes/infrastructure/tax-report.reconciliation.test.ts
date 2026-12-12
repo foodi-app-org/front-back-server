@@ -11,7 +11,7 @@ import type { TransactionPort } from '@modules/cash_management/domain/repositori
 import { ensureAccountingSchema } from '@modules/accounting/infrastructure/accounting-schema'
 import { conceptMovementsMinor } from '@modules/accounting/application/accounting-queries'
 import { TAX_PAYABLE_FAMILIES, TAX_RECONCILIATION_EXPLANATION, TAX_RECONCILIATION_SHARED_ACCOUNT_WARNING, buildTaxReport, reconcileTaxReport, type TaxLedgerMovement, type TaxPayableConcept } from '../domain/tax-report'
-import { queryTaxReport, readTaxLedgerMovements, readTaxTimingRows } from './tax-report.query'
+import { TAX_REPORT_TABLES, queryTaxReport, readTaxLedgerMovements, readTaxTimingRows } from './tax-report.query'
 
 // Conexión sqlite real en memoria: los modelos que importa tax-report.query necesitan define().
 jest.mock('@shared/infrastructure/db/sequelize/sequelize.connect', () => {
@@ -21,6 +21,11 @@ jest.mock('@shared/infrastructure/db/sequelize/sequelize.connect', () => {
 })
 
 const T = 'tenant_store1'
+// This fixture keeps the former table shapes: the projections are those tables themselves (ADR-P10).
+const TABLES = {
+  ...TAX_REPORT_TABLES,
+  views: { orders: `(SELECT *, CAST(round((julianday("createdAt") - 2440587.5) * 86400000) AS INTEGER) AS "createdAtMs" FROM "${T}.orders_statuses")`, sold: `"${T}.product_models_sold"`, taxLines: `"${T}.sale_tax_lines"` }
+}
 const STORE = 'store1'
 
 const sales = [
@@ -162,8 +167,8 @@ describe('H6 venta y pago en periodos distintos / C4 cuenta compartida (SQLite r
   afterAll(async () => { await db.close() })
 
   const reconcile = async (from: string, to: string) => {
-    const report = await queryTaxReport(db, T, STORE, from, to)
-    return reconcileTaxReport(report, await readTaxLedgerMovements(tx, STORE, from, to), await readTaxTimingRows(tx, STORE, from, to))
+    const report = await queryTaxReport(db, T, STORE, from, to, TABLES)
+    return reconcileTaxReport(report, await readTaxLedgerMovements(tx, STORE, from, to), await readTaxTimingRows(tx, STORE, from, to, TABLES))
   }
 
   it('octubre: reporte 1.900 / diario 0 explicado por el cobro en noviembre', async () => {
@@ -203,7 +208,7 @@ describe('H6 venta y pago en periodos distintos / C4 cuenta compartida (SQLite r
         "description","currency","status","createdBy","createdAt","postedAt") VALUES (?,?,?,'TEST',?,?,'2026-12-10','t','COP','POSTED','u','x','x')`, [id, STORE, n, id, 'h'.repeat(64)])
       await q(`INSERT INTO "${T}.journal_entry_lines" ("id","idStore","entryId","lineNo","accountId","debitMinor","creditMinor") VALUES (?,?,?,1,?,?,?)`, [`${id}-1`, STORE, id, vat, debit, credit])
     }
-    const report = await queryTaxReport(db, T, STORE, '2026-12-01', '2026-12-31')
+    const report = await queryTaxReport(db, T, STORE, '2026-12-01', '2026-12-31', TABLES)
     expect(report.rows).toEqual([])
     expect(report.totals.netTax).toBe(0)
     const result = await reconcile('2026-12-01', '2026-12-31')

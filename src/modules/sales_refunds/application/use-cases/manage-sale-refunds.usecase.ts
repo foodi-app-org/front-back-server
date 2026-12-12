@@ -1,18 +1,53 @@
+import { isSuperAdmin } from '../../../cash_management/application/use-cases/cash-operations'
+import { MAX_SALE_LINES } from '../../../status_order/domain/sale-limits'
 import { createHash, randomUUID } from 'node:crypto'
-import type { SaleRefundsRepository, RefundSaleSnapshot, StoredRefund } from '../../domain/repositories/sale-refunds.repository'
+import type { SaleRefundsRepository, RefundSaleSnapshot, RefundWork, RestockBlock, RestockUnit, SoldRefundLine, StoredRefund } from '../../domain/repositories/sale-refunds.repository'
 import type { RequestSaleRefundInput, ConfirmExternalSaleRefundInput, CancelSaleRefundInput, SaleRefund, SaleRefundItem, RefundLineRequest } from '../../domain/refund.entity'
-import { allocateMerchandise, ensure, qty, refundDelta, refundTaxDelta, roundedCashRefund } from '../../domain/refund-math'
+import { refundCashIneligibility, revealRefundCashBalance, type RefundCashIneligibleReason } from '../../domain/refund-cash-eligibility'
+import { allocateMerchandise, ensure, extraDelta, qty, refundDelta, refundTaxDelta, roundedCashRefund } from '../../domain/refund-math'
 
-export type RefundActor = { id: string; storeId: string }
+export type RefundActor = { id: string; storeId: string; rbac?: { isOwner: boolean } }
+export type RefundCashOption = {
+  sessionId: string; registerId: string; registerName: string | null; eligible: boolean
+  reason: RefundCashIneligibleReason | null; cashMinor: string; sufficient: boolean | null
+  expectedBalanceMinor: string | null; balanceAfterMinor: string | null
+}
 const now = () => new Date().toISOString()
 const HASH_MAX = 9007199254740991n
 function hash(value: unknown): string {
   return createHash('sha256').update(JSON.stringify(value)).digest('hex')
 }
+/** Claves ordenadas en todos los niveles: el orden en que llegan los campos no cambia el hash. */
+function canonical(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonical)
+  if (value === null || typeof value !== 'object') return value
+  const record = value as Record<string, unknown>
+  return Object.fromEntries(Object.keys(record).sort()
+    .filter(key => record[key] !== undefined).map(key => [key, canonical(record[key])]))
+}
+/**
+ * Identidad canónica de una solicitud: opcionales ausentes ≡ null, líneas por shoppingCartId.
+ * Una lista vacía equivale a ninguna (resolveItems las trata igual).
+ */
+function requestIdentity(identity: Omit<RequestSaleRefundInput, 'expectedCashMinor'>): unknown {
+  const items = identity.items?.length
+    ? identity.items.map(canonical).sort((a, b) => {
+      const [x, y] = [JSON.stringify(a), JSON.stringify(b)]
+      const [ka, kb] = [String((a as RefundLineRequest).shoppingCartId), String((b as RefundLineRequest).shoppingCartId)]
+      return ka < kb ? -1 : ka > kb ? 1 : x < y ? -1 : x > y ? 1 : 0
+    })
+    : null
+  return canonical({ ...identity, items, defaultDisposition: identity.defaultDisposition ?? null, cashSessionId: identity.cashSessionId ?? null })
+}
 function token(value: unknown, name: string, max = 100): string {
   ensure(typeof value === 'string' && value.trim().length > 0 && value.trim().length <= max,
     'REFUND_INVALID_INPUT', `${name} requerido o demasiado largo`)
   return value.trim()
+}
+/** Texto opcional: vacío o ausente → null; si viene, se valida la longitud. */
+function optionalToken(value: unknown, name: string, max = 100): string | null {
+  if (value === null || value === undefined || (typeof value === 'string' && value.trim().length === 0)) return null
+  return token(value, name, max)
 }
 function summarize(refunds: readonly StoredRefund[]): Map<string, number> {
   const totals = new Map<string, number>()
@@ -23,12 +58,24 @@ function summarize(refunds: readonly StoredRefund[]): Map<string, number> {
   }
   return totals
 }
+/** Unidades por línea de las devoluciones en un estado (preview: devueltas vs. pendientes). */
+function quantitiesIn(refunds: readonly StoredRefund[], status: StoredRefund['status']): Map<string, number> {
+  return summarize(refunds.filter(r => r.status === status))
+}
+export type SaleRefundLineBlockReason = 'NO_REMAINING' | 'PENDING_REFUND'
 function validateSale(snapshot: RefundSaleSnapshot): void {
-  ensure(snapshot.lines.length > 0 && snapshot.lines.length <= 1000,
+  ensure(snapshot.lines.length > 0 && snapshot.lines.length <= MAX_SALE_LINES,
     'REFUND_SALE_INVALID', 'La venta no tiene detalles verificables')
   const gross = snapshot.lines.reduce((sum, l) => sum + l.grossMinor, 0n)
+  // Los importes viajan en el error: sin ellos un descuadre no se puede diagnosticar desde la pantalla.
   ensure(gross === snapshot.grossMinor, 'REFUND_FINANCIAL_MISMATCH',
-    'El bruto de la venta y sus líneas históricas no coinciden. Requiere conciliación antes de devolver')
+    'El bruto de la venta y sus líneas históricas no coinciden. Requiere conciliación antes de devolver', {
+      reference: snapshot.reference,
+      headerGrossMinor: snapshot.grossMinor.toString(),
+      linesGrossMinor: gross.toString(),
+      differenceMinor: (snapshot.grossMinor - gross).toString(),
+      lines: snapshot.lines.map(l => ({ lineId: l.lineId, soldQuantity: l.soldQuantity, grossMinor: l.grossMinor.toString(), extras: l.extras.length }))
+    })
   // TAX-2.5: el neto de una venta con impuesto excluido supera al bruto exactamente en ese impuesto.
   ensure(snapshot.netMinor >= 0n && snapshot.netMinor - addedTax(snapshot) <= snapshot.grossMinor,
     'REFUND_FINANCIAL_MISMATCH', 'El neto de la venta original no es verificable')
@@ -108,7 +155,7 @@ function resolveItems(input: RequestSaleRefundInput, snapshot: RefundSaleSnapsho
       return remain > 0 ? [{ shoppingCartId: line.lineId, quantity: remain, disposition: input.defaultDisposition ?? 'RESTOCK' }] : []
     })
   }
-  ensure(Array.isArray(input.items) && input.items.length > 0 && input.items.length <= 1000,
+  ensure(Array.isArray(input.items) && input.items.length > 0 && input.items.length <= MAX_SALE_LINES,
     'REFUND_LINES', 'Selecciona al menos un producto')
   return input.items.map(line => ({
     shoppingCartId: token(line.shoppingCartId, 'Línea'),
@@ -119,6 +166,20 @@ function resolveItems(input: RequestSaleRefundInput, snapshot: RefundSaleSnapsho
 
 type LineTaxSplit = { taxCode: string, rate: string, baseMinor: bigint, taxMinor: bigint }
 type PlannedLine = { lineId: string, quantity: number, amountMinor: bigint, disposition: RefundLineRequest['disposition'], tax: LineTaxSplit | null }
+/** Base e impuesto de lo devuelto agrupados por código y tarifa (presentación: IVA/INC por tarifa). Vacío sin snapshot fiscal. */
+export type RefundTaxPortion = { taxCode: string, rate: string, baseMinor: string, taxMinor: string }
+function taxPortions(splits: ReadonlyArray<LineTaxSplit | null>): RefundTaxPortion[] {
+  const groups = new Map<string, { taxCode: string, rate: string, baseMinor: bigint, taxMinor: bigint }>()
+  for (const split of splits) {
+    if (!split) continue
+    const key = `${split.taxCode}|${split.rate}`
+    const group = groups.get(key) ?? { taxCode: split.taxCode, rate: split.rate, baseMinor: 0n, taxMinor: 0n }
+    group.baseMinor += split.baseMinor
+    group.taxMinor += split.taxMinor
+    groups.set(key, group)
+  }
+  return [...groups.values()].map(g => ({ taxCode: g.taxCode, rate: g.rate, baseMinor: g.baseMinor.toString(), taxMinor: g.taxMinor.toString() }))
+}
 /**
  * Líneas e importe comercial de una devolución. Única fuente para request y quoteCash:
  * lo que se cotiza es exactamente lo que se registra.
@@ -158,12 +219,58 @@ function planRefund(input: RequestSaleRefundInput, sale: RefundSaleSnapshot, exi
   ensure(total <= refundableBase(sale) && total <= HASH_MAX, 'REFUND_AMOUNT', 'Importe de devolución inválido')
   return { lines, total, byId, previousByLine }
 }
+export type SaleRefundRestockBlockReason = 'STOCK_MISSING' | 'STOCK_UNMANAGED'
+type RestockEntry = { sold: SoldRefundLine, quantity?: number, previous?: number }
+/** Catálogo que tocaría el reintegro: el producto y los complementos con unidades a reintegrar (todos si no hay cantidad). */
+function restockUnits(entry: RestockEntry): RestockUnit[] {
+  const { sold, quantity, previous } = entry
+  const extras = sold.extras.filter(extra => extra.catalogExtraId &&
+    (quantity === undefined || extraDelta(extra.soldQuantity, sold.soldQuantity, previous ?? 0, quantity) > 0))
+  return [{ kind: 'PRODUCT', id: sold.catalogProductId }, ...extras.map(extra => ({ kind: 'EXTRA' as const, id: extra.catalogExtraId }))]
+}
+function blockOf(entry: RestockEntry, blocks: readonly RestockBlock[]): RestockBlock | undefined {
+  for (const unit of restockUnits(entry)) {
+    const block = blocks.find(b => b.kind === unit.kind && b.id === unit.id)
+    if (block) return block
+  }
+  return undefined
+}
+function restockReason(block: RestockBlock | undefined): SaleRefundRestockBlockReason | null {
+  return !block ? null : block.reason === 'UNMANAGED' ? 'STOCK_UNMANAGED' : 'STOCK_MISSING'
+}
+/**
+ * Valida TODAS las líneas a reintegrar antes de mover stock y las reporta juntas, con el motivo de cada una.
+ * Mismos códigos que restoreStock (REFUND_STOCK_MISSING / REFUND_STOCK_UNMANAGED); la transacción revierte todo.
+ */
+async function assertRestockable(work: RefundWork, entries: readonly RestockEntry[]): Promise<void> {
+  if (!entries.length) return
+  const blocks = await work.restockBlocks(entries.flatMap(restockUnits))
+  const lines = entries.flatMap(entry => {
+    const block = blockOf(entry, blocks)
+    return block ? [{ shoppingCartId: entry.sold.lineId, productName: entry.sold.productName, catalogProductId: entry.sold.catalogProductId,
+      ...(block.kind === 'EXTRA' ? { catalogExtraId: block.id } : {}), reason: block.reason }] : []
+  })
+  if (!lines.length) return
+  const sentence = (line: typeof lines[number]) => {
+    const subject = 'catalogExtraId' in line ? `Un complemento de «${line.productName}»` : `El producto «${line.productName}»`
+    return line.reason === 'UNMANAGED' ? `${subject} no controla inventario en este comercio`
+      : `${subject} no está en el inventario de este comercio (${line.reason === 'OTHER_STORE' ? 'pertenece a otro comercio' : 'fue eliminado'})`
+  }
+  const message = `${lines.map(sentence).join('. ')}. Elige «Sin reintegrar» para ${lines.length > 1 ? 'esas líneas' : 'esa línea'} o corrige el catálogo.`
+  ensure(lines.every(line => line.reason === 'UNMANAGED'), 'REFUND_STOCK_MISSING', message, { lines })
+  ensure(false, 'REFUND_STOCK_UNMANAGED', message, { lines })
+}
 /** Efectivo a entregar según la unidad del turno; undefined = el importe (venta sin redondeo). */
 function physicalCash(sale: RefundSaleSnapshot, existing: readonly StoredRefund[], total: bigint): ((unit: bigint) => bigint) | undefined {
   if (!cashRounded(sale)) return undefined
   const before = existing.filter(r => r.status !== 'CANCELLED').reduce((sum, r) => sum + BigInt(r.amountMinor), 0n)
   return (unit: bigint) => roundedCashRefund({ netMinor: sale.netMinor, physicalNetMinor: physicalNet(sale), unitMinor: unit,
     refundedBeforeMinor: before, amountMinor: total })
+}
+
+/** Devolución externa en curso que bloquea toda nueva solicitud de la venta (una sola definición para preview y request). */
+function blockingPendingRefund(refunds: readonly StoredRefund[]): StoredRefund | undefined {
+  return refunds.find(r => r.status === 'PENDING_EXTERNAL')
 }
 
 export class ManageSaleRefundsUseCase {
@@ -177,22 +284,73 @@ export class ManageSaleRefundsUseCase {
       validateSale(sale)
       const refunds = await work.listSaleRefunds(sale.id)
       const used = summarize(refunds)
+      const returned = quantitiesIn(refunds, 'COMPLETED')
+      const pending = quantitiesIn(refunds, 'PENDING_EXTERNAL')
       const alloc = allocateLines(sale)
+      // Lo que aún se puede devolver, con la misma resta de acumulados que usa la solicitud («todo lo restante»).
+      const remainingOf = (l: { lineId: string, soldQuantity: number, netMinor: bigint }): bigint => {
+        const left = l.soldQuantity - (used.get(l.lineId) ?? 0)
+        return left > 0 ? refundDelta(l.netMinor, l.soldQuantity, used.get(l.lineId) ?? 0, left) : 0n
+      }
+      const remainingRefundable = alloc.reduce((sum, l) => sum + remainingOf(l), 0n)
+      // Impuesto que contiene lo que aún se puede devolver: la misma regla de reparto que la solicitud («todo lo restante»).
+      const remainingTaxes = taxPortions(!taxVersioned(sale) ? [] : alloc.map(l => {
+        const sold = sale.lines.find(x => x.lineId === l.lineId)
+        const left = l.soldQuantity - (used.get(l.lineId) ?? 0)
+        if (!sold?.tax || left <= 0) return null
+        const value = remainingOf(l)
+        const taxMinor = l.netMinor === 0n && sold.grossMinor === 0n ? 0n
+          : refundTaxDelta(l.netMinor, sold.tax.taxMinor, l.soldQuantity, used.get(l.lineId) ?? 0, left, sold.tax.perUnit === true)
+        return { taxCode: sold.tax.taxCode, rate: sold.tax.rate, baseMinor: value - taxMinor, taxMinor }
+      }))
+      // Solo informa: una línea no reintegrable se puede devolver con otro destino; el front deshabilita «A inventario».
+      const entries = sale.lines.map(sold => ({ sold }))
+      const blocks = await work.restockBlocks(entries.flatMap(restockUnits))
+      const restockBlock = new Map(entries.map(entry => [entry.sold.lineId, blockOf(entry, blocks)]))
       return {
         saleReference: sale.reference,
         saleId: sale.id,
         paymentKind: sale.payment.paymentKind,
         merchandiseNetMinor: sale.netMinor.toString(),
         refundableMerchandiseMinor: refundableBase(sale).toString(),
-        lines: alloc.map(l => ({
-          shoppingCartId: l.lineId,
-          productName: sale.lines.find(x => x.lineId === l.lineId)?.productName ?? 'Producto',
-          soldQuantity: l.soldQuantity,
-          alreadyReservedQuantity: used.get(l.lineId) ?? 0,
-          remainingQuantity: l.soldQuantity - (used.get(l.lineId) ?? 0),
-          allocatedMinor: l.netMinor.toString()
-        }))
+        remainingRefundableMinor: remainingRefundable.toString(),
+        remainingTaxes,
+        // D8: la misma regla que rechaza request con REFUND_PENDING_EXISTS; bloquea toda la venta, no solo líneas agotadas.
+        pendingRefundId: blockingPendingRefund(refunds)?.id ?? null,
+        lines: alloc.map(l => {
+          const remainingQuantity = l.soldQuantity - (used.get(l.lineId) ?? 0)
+          const pendingQuantity = pending.get(l.lineId) ?? 0
+          const blockedReason: SaleRefundLineBlockReason | null = remainingQuantity > 0 ? null
+            : pendingQuantity > 0 ? 'PENDING_REFUND' : 'NO_REMAINING'
+          return {
+            shoppingCartId: l.lineId,
+            productName: sale.lines.find(x => x.lineId === l.lineId)?.productName ?? 'Producto',
+            soldQuantity: l.soldQuantity,
+            alreadyReservedQuantity: used.get(l.lineId) ?? 0,
+            returnedQuantity: returned.get(l.lineId) ?? 0,
+            pendingQuantity,
+            remainingQuantity,
+            blockedReason,
+            restockBlockedReason: restockReason(restockBlock.get(l.lineId)),
+            allocatedMinor: l.netMinor.toString(),
+            remainingMinor: remainingOf(l).toString()
+          }
+        })
       }
+    })
+  }
+
+  /**
+   * Cotiza sin escribir nada lo que devolvería la selección en cualquier medio (tarjeta, transferencia o efectivo):
+   * el importe comercial y su base/impuesto. Misma planificación que request; no mueve caja ni stock.
+   */
+  async quote(input: Pick<RequestSaleRefundInput, 'saleReference' | 'scope' | 'items' | 'defaultDisposition'>) {
+    return this.repository.read(async work => {
+      const sale = await work.loadSale(token(input.saleReference, 'Referencia de venta'))
+      validateSale(sale)
+      const existing = await work.listSaleRefunds(sale.id)
+      const plan = planRefund(input as RequestSaleRefundInput, sale, existing)
+      return { amountMinor: plan.total.toString(), taxes: taxPortions(plan.lines.map(line => line.tax)) }
     })
   }
 
@@ -211,7 +369,55 @@ export class ManageSaleRefundsUseCase {
       const physicalOf = physicalCash(sale, existing, plan.total)
       const cash = physicalOf ? physicalOf(unit) : plan.total
       return { amountMinor: plan.total.toString(), cashMinor: cash.toString(), roundingMinor: (cash - plan.total).toString(),
-        representable: cash % unit === 0n }
+        representable: cash % unit === 0n, taxes: taxPortions(plan.lines.map(line => line.tax)) }
+    })
+  }
+
+  /**
+   * Cajas no cerradas del comercio para entregar el efectivo de esta devolución, con la misma planificación
+   * que quoteCash y la misma regla que settleCash (refundCashIneligibility). El saldo solo se expone al
+   * operador de la caja fuera de conteo ciego; si no, solo `sufficient` (y nada en cajas ajenas).
+   */
+  async cashOptions(input: Pick<RequestSaleRefundInput, 'saleReference' | 'scope' | 'items' | 'defaultDisposition'>,
+    enforceBlindCount: boolean): Promise<RefundCashOption[]> {
+    return this.repository.read(async work => {
+      const sale = await work.loadSale(token(input.saleReference, 'Referencia de venta'))
+      validateSale(sale)
+      ensure(sale.payment.paymentKind === 'CASH', 'REFUND_WRONG_METHOD', 'La venta original no se cobró en efectivo')
+      const existing = await work.listSaleRefunds(sale.id)
+      const plan = planRefund(input as RequestSaleRefundInput, sale, existing)
+      const physicalOf = physicalCash(sale, existing, plan.total)
+      return (await work.listActiveCashSessions()).map(session => {
+        const cash = physicalOf ? physicalOf(session.unitMinor) : plan.total
+        const owner = session.openedBy === this.actor.id
+        const reason = refundCashIneligibility(session, this.actor.id,
+          { amountMinor: cash, unitMinor: session.unitMinor, expectedBalanceMinor: session.expectedBalanceMinor })
+        const known = session.status === 'OPEN' && owner
+        const reveal = known && revealRefundCashBalance(owner, session.blindCountRequired, enforceBlindCount)
+        return {
+          sessionId: session.id, registerId: session.registerId, registerName: session.registerName,
+          eligible: reason === null, reason, cashMinor: cash.toString(),
+          sufficient: known ? cash <= session.expectedBalanceMinor : null,
+          expectedBalanceMinor: reveal ? session.expectedBalanceMinor.toString() : null,
+          balanceAfterMinor: reveal ? (session.expectedBalanceMinor - cash).toString() : null
+        }
+      })
+    })
+  }
+
+  /**
+   * Estado de una devolución por su llave: solo para quien la pidió o quien puede aprobar devoluciones.
+   * R2: transacción de escritura con lockSale (el mismo candado que request) ANTES de leer: si un request de
+   * esa venta sigue en curso, se espera a que confirme o revierta; una lectura sin candado devolvería null y el
+   * operador reenviaría con llave nueva (devolución duplicada). La devolución debe ser de esa venta; si no, null.
+   */
+  async findByKey(idempotencyKey: string, saleReference: string, canApprove: boolean): Promise<StoredRefund | null> {
+    const key = token(idempotencyKey, 'Clave de idempotencia')
+    const reference = token(saleReference, 'Referencia de venta')
+    return this.repository.transaction(async work => {
+      await work.lockSale(reference)
+      const refund = await work.findByKey(key)
+      return refund && refund.saleReference === reference && (refund.requestedBy === this.actor.id || canApprove) ? refund : null
     })
   }
 
@@ -231,20 +437,23 @@ export class ManageSaleRefundsUseCase {
     const expectedText = expectedCashMinor == null ? null : token(expectedCashMinor, 'Efectivo cotizado', 20)
     ensure(expectedText === null || /^(0|[1-9]\d{0,15})$/.test(expectedText), 'REFUND_INVALID_INPUT', 'Efectivo cotizado inválido')
     const expected = expectedText === null ? null : BigInt(expectedText)
-    const hashValue = hash({ input: { ...identity, saleReference: reference, reason, idempotencyKey: key }, actor: this.actor.id })
+    const fields = { ...identity, saleReference: reference, reason, idempotencyKey: key }
+    // Se guarda el canónico; el legado (JSON.stringify tal cual llegó) sigue valiendo para llaves ya persistidas.
+    const hashValue = hash({ input: requestIdentity(fields), actor: this.actor.id })
+    const legacyHash = hash({ input: fields, actor: this.actor.id })
     return this.repository.transaction(async work => {
       // Locks the order header before reading refund totals, serializing competing refunds.
       await work.lockSale(reference)
       const previous = await work.findByKey(key)
       if (previous) {
-        ensure(previous.requestHash === hashValue, 'REFUND_IDEMPOTENCY_CONFLICT', 'Esta clave corresponde a otra devolución')
+        ensure(previous.requestHash === hashValue || previous.requestHash === legacyHash, 'REFUND_IDEMPOTENCY_CONFLICT', 'Esta clave corresponde a otra devolución')
         return previous
       }
       const sale = await work.loadSale(reference)
       validateSale(sale)
       const existing = await work.listSaleRefunds(sale.id)
       // Only one in-flight external refund per sale; prevents unstable extra restock ordering.
-      ensure(!existing.some(r => r.status === 'PENDING_EXTERNAL'), 'REFUND_PENDING_EXISTS',
+      ensure(!blockingPendingRefund(existing), 'REFUND_PENDING_EXISTS',
         'Confirma o cancela la devolución externa pendiente antes de iniciar otra')
       const plan = planRefund(input, sale, existing)
       const at = now()
@@ -275,11 +484,17 @@ export class ManageSaleRefundsUseCase {
         // Cash leaves this active session exactly once, as a REFUND_CASH movement.
         // Lo entregado debe ser lo que el cajero vio en la cotización (otra devolución o un cambio de turno lo alteran).
         const physicalOf = physicalCash(sale, existing, total)
+        // D7: inventario ANTES que la caja, el mismo orden de la venta (productos → sesión). Al revés, cobrar y
+        // devolver el mismo producto en la misma caja se esperan en cruz (40P01 en PostgreSQL).
+        const restocked = items.filter(item => item.disposition === 'RESTOCK')
+        await work.lockInventory(restocked.map(item => byId.get(item.shoppingCartId)!))
         const paymentId = await work.settleCash(refund, sale.payment, this.actor.id, (unit: bigint) => {
           const cash = physicalOf ? physicalOf(unit) : total
           ensure(expected === null || cash === expected, 'REFUND_CASH_CHANGED', 'El efectivo a entregar cambió desde la revisión. Vuelve a revisar la devolución')
           return cash
         })
+        await assertRestockable(work, restocked.map(item => ({ sold: byId.get(item.shoppingCartId)!,
+          quantity: item.quantity, previous: previousByLine.get(item.shoppingCartId)! })))
         for (const item of items) {
           if (item.disposition !== 'RESTOCK') continue
           await work.restoreStock(refund, byId.get(item.shoppingCartId)!, item, previousByLine.get(item.shoppingCartId)!)
@@ -294,7 +509,8 @@ export class ManageSaleRefundsUseCase {
   async confirmExternal(input: ConfirmExternalSaleRefundInput): Promise<StoredRefund> {
     const refundId = token(input.refundId, 'Devolución')
     const key = token(input.idempotencyKey, 'Clave de confirmación')
-    const externalReference = token(input.externalReference, 'Comprobante externo', 200)
+    // Opcional: no toda transferencia o datáfono entrega comprobante; vacío se guarda null.
+    const externalReference = optionalToken(input.externalReference, 'Comprobante externo', 200)
     ensure(input.externallyVerified === true, 'REFUND_NOT_VERIFIED', 'Verifica primero el reembolso en el proveedor')
     const hashed = hash({ refundId, externalReference, key, actorId: this.actor.id })
     return this.repository.transaction(async work => {
@@ -310,26 +526,31 @@ export class ManageSaleRefundsUseCase {
         return refund
       }
       ensure(refund.status === 'PENDING_EXTERNAL', 'REFUND_INVALID_STATE', 'La devolución ya no está pendiente')
-      // Explicit two-person rule, disabled only by an opt-in development flag at the GraphQL boundary.
-      ensure(refund.requestedBy !== this.actor.id ||
+      // Explicit two-person rule; SUPERADMIN (store owner) is exempt, and an opt-in development flag disables it.
+      ensure(refund.requestedBy !== this.actor.id || isSuperAdmin(this.actor) ||
         (process.env.NODE_ENV !== 'production' && process.env.VENTY_REFUNDS_ALLOW_SELF_CONFIRMATION === 'true'),
         'REFUND_SECOND_APPROVER_REQUIRED', 'Otro supervisor debe confirmar el desembolso externo')
       const sale = await work.loadSale(refund.saleReference)
       validateSale(sale)
       ensure(sale.payment.paymentKind !== 'CASH', 'REFUND_INVALID_STATE', 'El efectivo se confirma al entregar el dinero')
-      const paymentId = await work.settleExternal(refund, sale.payment, this.actor.id, externalReference)
       // Prior reserved qty excludes this refund so the extra-restock proportion is stable.
       const all = await work.listSaleRefunds(sale.id)
       const earlier = summarize(all.filter(r => r.id !== refundId))
       const byId = new Map(sale.lines.map(line => [line.lineId, line]))
-      for (const item of refund.items) {
-        if (item.disposition !== 'RESTOCK') continue
+      const restock = refund.items.filter(item => item.disposition === 'RESTOCK').map(item => {
         const sold = byId.get(item.shoppingCartId)
         ensure(sold, 'REFUND_LINE_NOT_FOUND', 'La línea vendida desapareció')
-        await work.restoreStock(refund, sold, item, earlier.get(sold.lineId) ?? 0)
-      }
+        return { item, sold }
+      })
+      // D7: mismo orden que request y la venta: inventario antes de registrar el pago.
+      await work.lockInventory(restock.map(entry => entry.sold))
+      const paymentId = await work.settleExternal(refund, sale.payment, this.actor.id, externalReference)
+      await assertRestockable(work, restock.map(({ item, sold }) => ({ sold, quantity: item.quantity, previous: earlier.get(sold.lineId) ?? 0 })))
+      for (const { item, sold } of restock) await work.restoreStock(refund, sold, item, earlier.get(sold.lineId) ?? 0)
       await work.markCompleted(refund.id, { paymentId, confirmedBy: this.actor.id, confirmedAt: now(),
         externalReference, confirmationKey: key, confirmationHash: hashed })
+      // Como settleCash: el reintegro cambia inventario y el front debe refrescar el catálogo.
+      if (refund.items.some(item => item.disposition === 'RESTOCK')) work.markCatalogChanged()
       return (await work.getRefund(refund.id))!
     })
   }

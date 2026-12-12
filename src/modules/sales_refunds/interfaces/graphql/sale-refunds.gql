@@ -19,7 +19,7 @@ input RequestSaleRefundInput {
 }
 input ConfirmExternalSaleRefundInput {
   refundId: ID!
-  externalReference: String!
+  externalReference: String
   externallyVerified: Boolean!
   idempotencyKey: String!
 }
@@ -34,6 +34,13 @@ type SaleRefundItemView {
   quantity: Int!
   amountMinor: String!
   disposition: SaleRefundDisposition!
+  "N1: categoría fiscal de la línea al vender; null en ventas sin desglose fiscal"
+  taxCode: String
+  taxRate: String
+  "Base devuelta en unidades menores (amountMinor = taxBaseMinor + taxAmountMinor)"
+  taxBaseMinor: String
+  "Impuesto revertido en unidades menores"
+  taxAmountMinor: String
 }
 type SaleRefundView {
   id: ID!
@@ -46,8 +53,16 @@ type SaleRefundView {
   amountMinor: String!
   reason: String!
   requestedBy: ID!
+  "Nombre de quien solicitó (solo el nombre; null si no está registrado)."
+  requestedByName: String
+  "Empleado de quien solicitó en este comercio (para abrir su ficha); null si es el dueño o no tiene ficha."
+  requestedByEmployeeId: ID
   requestedAt: String!
   confirmedBy: ID
+  "Nombre de quien confirmó el abono o entregó el efectivo."
+  confirmedByName: String
+  "Empleado de quien confirmó en este comercio; null si es el dueño o no tiene ficha."
+  confirmedByEmployeeId: ID
   confirmedAt: String
   paymentId: ID
   externalReference: String
@@ -56,13 +71,48 @@ type SaleRefundView {
   cancelledAt: String
   items: [SaleRefundItemView!]!
 }
+"""Base e impuesto de un importe devuelto, por código y tarifa. Vacío en ventas sin snapshot fiscal."""
+type SaleRefundTaxPortion {
+  taxCode: String!
+  rate: String!
+  baseMinor: String!
+  taxMinor: String!
+}
 type SaleRefundPreviewLine {
   shoppingCartId: ID!
   productName: String!
   soldQuantity: Int!
   alreadyReservedQuantity: Int!
+  "Unidades ya devueltas (devoluciones COMPLETED)."
+  returnedQuantity: Int!
+  "Unidades en devoluciones externas pendientes (PENDING_EXTERNAL)."
+  pendingQuantity: Int!
   remainingQuantity: Int!
+  "Por qué la línea no admite más devolución; null si quedan unidades."
+  blockedReason: SaleRefundLineBlockReason
+  "Por qué la línea no admite «A inventario» (el producto o un complemento no es reintegrable en este comercio); null si sí. No bloquea la devolución."
+  restockBlockedReason: SaleRefundRestockBlockReason
   allocatedMinor: String!
+  """Importe que aún se puede devolver de las unidades restantes de la línea (0 si no quedan)."""
+  remainingMinor: String!
+}
+enum SaleRefundLineBlockReason { NO_REMAINING PENDING_REFUND }
+enum SaleRefundRestockBlockReason { STOCK_MISSING STOCK_UNMANAGED }
+enum RefundCashIneligibleReason { NOT_OWNER NOT_OPEN INSUFFICIENT NOT_REPRESENTABLE }
+"Caja no cerrada del comercio candidata a entregar el efectivo de una devolución."
+type RefundCashOption {
+  sessionId: ID!
+  registerId: ID!
+  registerName: String
+  eligible: Boolean!
+  reason: RefundCashIneligibleReason
+  "Efectivo exacto a entregar con la unidad de esta caja."
+  cashMinor: String!
+  "Si el saldo esperado alcanza; null en cajas ajenas o no abiertas."
+  sufficient: Boolean
+  "Solo para el operador de la caja y fuera de conteo ciego."
+  expectedBalanceMinor: String
+  balanceAfterMinor: String
 }
 type SaleRefundPreview {
   saleReference: String!
@@ -70,6 +120,12 @@ type SaleRefundPreview {
   paymentKind: FinancialPaymentKind!
   merchandiseNetMinor: String!
   refundableMerchandiseMinor: String!
+  """Suma de lo que aún se puede devolver; no es la base original de la venta."""
+  remainingRefundableMinor: String!
+  "Devolución externa pendiente (PENDING_EXTERNAL) que bloquea toda nueva solicitud de la venta; null si no hay. Misma regla que REFUND_PENDING_EXISTS."
+  pendingRefundId: ID
+  "Impuesto contenido en lo que aún se puede devolver, por tarifa."
+  remainingTaxes: [SaleRefundTaxPortion!]!
   lines: [SaleRefundPreviewLine!]!
 }
 input SaleRefundCashQuoteInput {
@@ -88,11 +144,28 @@ type SaleRefundCashQuote {
   "cashMinor − amountMinor; distinto de 0 solo al revertir un cobro redondeado."
   roundingMinor: String!
   representable: Boolean!
+  "Base e impuesto de la mercancía devuelta, por tarifa."
+  taxes: [SaleRefundTaxPortion!]!
+}
+input SaleRefundQuoteInput {
+  saleReference: String!
+  scope: SaleRefundScope!
+  defaultDisposition: SaleRefundDisposition
+  items: [SaleRefundLineInput!]
+}
+"Importe comercial y desglose fiscal de lo que devolvería una selección, en cualquier medio de pago (sin escribir)."
+type SaleRefundQuote {
+  amountMinor: String!
+  taxes: [SaleRefundTaxPortion!]!
 }
 extend type Query {
   getSaleRefundPreview(saleReference: String!): SaleRefundPreview!
+  quoteSaleRefund(input: SaleRefundQuoteInput!): SaleRefundQuote!
   quoteSaleRefundCash(input: SaleRefundCashQuoteInput!): SaleRefundCashQuote!
   getSaleRefunds(saleReference: String!): [SaleRefundView!]!
+  getRefundCashOptions(saleReference: String!, scope: SaleRefundScope!, items: [SaleRefundLineInput!], defaultDisposition: SaleRefundDisposition): [RefundCashOption!]!
+  "Devolución creada con esta llave de idempotencia en esa venta; null si no existe, es de otra venta o no es visible para el actor. Espera al request en curso de la venta (mismo candado) antes de responder."
+  getSaleRefundByKey(idempotencyKey: String!, saleReference: String!): SaleRefundView
 }
 extend type Mutation {
   requestSaleRefund(input: RequestSaleRefundInput!): SaleRefundView!
@@ -147,6 +220,8 @@ type SaleRefundAccounting {
   pendingRefundMinor: String!
   cancelledRefundMinor: String!
   effectiveMerchandiseMinor: String!
+  "Base e impuesto de las devoluciones confirmadas, por tarifa."
+  confirmedTaxes: [SaleRefundTaxPortion!]!
   confirmedRefundCount: Int!
   pendingRefundCount: Int!
   cancelledRefundCount: Int!

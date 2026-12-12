@@ -23,6 +23,8 @@ input DashboardFilterInput {
   sortBy: String
   "ASC | DESC"
   sortDirection: String
+  "auto | hour | day | week | month. Solo tendencia; se ignora si excede el rango admitido."
+  granularity: String
 }
 
 type DashboardKpiMetric {
@@ -63,20 +65,144 @@ type DashboardSummary {
   range: DashboardRange!
 }
 
+"""
+Punto de la tendencia. Las cifras de venta (grossRevenue, discounts, tips,
+delivery, orders, unitsSold) pertenecen al intervalo en que se creó la venta;
+las devoluciones, al intervalo en que se CONFIRMARON. revenue y taxes son el
+flujo del intervalo y pueden ser negativos.
+"""
 type DashboardTrendPoint {
   bucket: String!
+  "Ventas netas: grossRevenue − refunds."
   revenue: Float!
+  "Ventas concluidas creadas en el intervalo."
   orders: Int!
+  "Ventas concluidas después de descuento y antes de devoluciones."
+  grossRevenue: Float!
+  "Devoluciones completadas confirmadas en el intervalo (magnitud positiva)."
+  refunds: Float!
+  refundCount: Int!
+  discounts: Float!
+  "Impuesto recaudado sobre mercancía menos el impuesto devuelto en el intervalo."
+  taxes: Float!
+  "Propinas recaudadas (pasivo con el personal, no ingreso)."
+  tips: Float!
+  "Domicilios cobrados (no forman parte de la mercancía)."
+  delivery: Float!
+  unitsSold: Int!
+  "grossRevenue / orders del intervalo."
+  averageTicket: Float!
+  "closed | open | future"
+  status: String!
+  "Solo las métricas pedidas (argumento `metrics`), en el orden pedido. Vacío si no se pidió ninguna; null = no determinable."
+  metrics: [DashboardMetricValue!]!
 }
 
 type DashboardSalesTrend {
-  "hour | day | week"
+  "hour | day | week | month"
   granularity: String!
   points: [DashboardTrendPoint!]!
+  "Periodo anterior de igual duración, tal como cerró, alineado por índice con points."
+  previousPoints: [DashboardTrendPoint!]!
+  range: DashboardRange!
+  previousRange: DashboardRange!
+  "true mientras el periodo no ha terminado."
+  isPartial: Boolean!
+  asOf: String!
   totalRevenue: Float!
   totalGrossRevenue: Float!
   totalRefunds: Float!
+  "Ventas efectivas (concluidas y no devueltas por completo)."
   totalOrders: Int!
+  "Ventas concluidas creadas en el periodo (= suma de points.orders)."
+  totalGrossOrders: Int!
+  "Neto de las ventas efectivas dividido por su cantidad."
+  averageTicket: Float!
+  totalDiscounts: Float!
+  totalTaxes: Float!
+  totalTips: Float!
+  totalDelivery: Float!
+  totalUnitsSold: Int!
+  totalRefundCount: Int!
+  "Devoluciones solicitadas sin confirmar: no reducen el neto."
+  pendingRefunds: Float!
+  cancelledOrders: Int!
+  partiallyRefundedOrders: Int!
+  fullyRefundedOrders: Int!
+  "Totales del periodo y del anterior de las métricas pedidas, en el orden pedido."
+  metrics: [DashboardMetricTotal!]!
+  "Cobertura del costo de ventas; null si no se pidió ninguna métrica que use costo."
+  coverage: DashboardMetricCoverage
+  "Notas en español sobre métricas no calculables (p. ej. costo incompleto)."
+  notes: [String!]!
+}
+
+enum DashboardMetricGroup { SALES PROFITABILITY COSTS LOSSES PURCHASES TAXES }
+enum DashboardMetricUnit { MONEY COUNT PERCENT }
+enum DashboardChartKind { LINE BAR AREA }
+
+type DashboardMetricDefinition {
+  "Identificador estable de la métrica (se valida contra el registro del servidor)."
+  id: String!
+  group: DashboardMetricGroup!
+  unit: DashboardMetricUnit!
+  label: String!
+  description: String!
+  "true si la suma de los intervalos es el total del periodo."
+  additive: Boolean!
+  chart: DashboardChartKind!
+  "true si un valor negativo es una mala noticia (se pinta como pérdida)"
+  negativeIsBad: Boolean!
+}
+
+type DashboardMetricValue {
+  id: String!
+  "null = no determinable con los datos disponibles"
+  value: Float
+}
+
+type DashboardMetricTotal {
+  id: String!
+  value: Float
+  previous: Float
+  changeAbs: Float
+  "null si el anterior es 0 o no determinable; las métricas en porcentaje no lo llevan (changeAbs va en puntos)."
+  changePct: Float
+}
+
+type DashboardMetricCoverage {
+  "ventas (unidades) con costo conocido / vendidas, 0–100"
+  unitsPct: Float
+  "importe de venta con costo conocido / importe vendido, 0–100. null en la tendencia (ver notes); en rentabilidad es por producto/categoría completa."
+  amountPct: Float
+  soldUnits: Int!
+  unknownCostUnits: Int!
+}
+
+type DashboardProfitabilityRow {
+  "PRODUCT | CATEGORY"
+  dimension: String!
+  id: String
+  name: String
+  "Unidades vendidas menos devueltas en el periodo."
+  units: Int!
+  revenueExTax: Float
+  "Costo de ventas neto (ventas − devoluciones); null si hay unidades sin costo."
+  cost: Float
+  profit: Float
+  marginPct: Float
+  markupPct: Float
+  "participación en la utilidad total, 0–100"
+  profitSharePct: Float
+  unknownCostUnits: Int!
+  belowCost: Boolean!
+}
+
+type DashboardProfitability {
+  rows: [DashboardProfitabilityRow!]!
+  total: Int!
+  coverage: DashboardMetricCoverage
+  notes: [String!]!
 }
 
 type DashboardCategorySlice {
@@ -124,9 +250,32 @@ type DashboardRecentOrdersPage {
   pageSize: Int!
 }
 
+type ProductSalesMonth {
+  month: Int!
+  unitsSold: Int!
+  grossRevenue: Float!
+  discountedRevenue: Float!
+  soldRevenue: Float!
+  refundedUnits: Int!
+}
+
+"Ventas de un producto del catálogo, mes a mes, de un año calendario del negocio."
+type ProductSalesByMonth {
+  productId: ID!
+  year: Int!
+  timezone: String!
+  isPartial: Boolean!
+  months: [ProductSalesMonth!]!
+}
+
 type Query {
+  getProductSalesByMonth(productId: ID!, year: Int, timezone: String): ProductSalesByMonth!
   getDashboardSummary(filter: DashboardFilterInput): DashboardSummary!
-  getDashboardSalesTrend(filter: DashboardFilterInput): DashboardSalesTrend!
+  "metrics ausente o vacío = comportamiento anterior (points[].metrics = [] y metrics = [])."
+  getDashboardSalesTrend(filter: DashboardFilterInput, metrics: [String!]): DashboardSalesTrend!
+  getDashboardMetricCatalog: [DashboardMetricDefinition!]!
+  "dimension PRODUCT | CATEGORY; order PROFIT_DESC (por defecto) | PROFIT_ASC | MARGIN_ASC | MARGIN_DESC; limit 1–200 (50)."
+  getDashboardProfitability(filter: DashboardFilterInput, dimension: String!, order: String, limit: Int, offset: Int): DashboardProfitability!
   getDashboardSalesByCategory(filter: DashboardFilterInput): DashboardSalesByCategory!
   getDashboardTopProducts(filter: DashboardFilterInput): [DashboardTopProduct!]!
   getDashboardRecentOrders(filter: DashboardFilterInput): DashboardRecentOrdersPage!

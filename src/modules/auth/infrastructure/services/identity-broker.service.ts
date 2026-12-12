@@ -7,9 +7,11 @@ const TX_TTL_MS = 10 * 60_000
 const SECRET = /^[A-Za-z0-9_-]{40,100}$/
 
 interface PendingIdentity {
-  sessionId: string
+  sessionFamilyId: string | null
   installationId: string
-  purpose: 'LOGIN' | 'INVITATION'
+  purpose: 'LOGIN' | 'INVITATION' | 'ACCOUNT_SWITCH' | 'ACCOUNT_LINK'
+  actorUserId: string | null
+  targetUserId: string | null
   storeId: string | null
   invitationRef: string | null
   expectedEmail: string | null
@@ -19,12 +21,14 @@ interface PendingIdentity {
 }
 
 export interface ClaimedIdentityContext {
-  purpose: 'LOGIN' | 'INVITATION'
+  purpose: 'LOGIN' | 'INVITATION' | 'ACCOUNT_SWITCH' | 'ACCOUNT_LINK'
+  actorUserId: string | null
+  targetUserId: string | null
   storeId: string | null
   invitationRef: string | null
   expectedEmail: string | null
   invitationToken: string | null
-  sessionId: string
+  sessionFamilyId: string | null
   installationId: string
   oidcNonce: string
 }
@@ -34,6 +38,15 @@ interface BrokerReply {
   authorizationUrl?: string
   expiresAt?: string
   error?: string
+}
+
+export class IdentityBrokerUnavailableError extends Error {
+  readonly status = 502
+
+  constructor (message = 'No fue posible conectar con el servicio de identidad.') {
+    super(message)
+    this.name = 'IdentityBrokerUnavailableError'
+  }
 }
 
 const requestJson = async <T>(url: string, body: unknown): Promise<{ status: number, body: T }> => {
@@ -74,7 +87,10 @@ export class IdentityBrokerService {
     : randomUUID()
 
   async start(input: {
-    purpose: 'LOGIN' | 'INVITATION'
+    purpose: 'LOGIN' | 'INVITATION' | 'ACCOUNT_SWITCH' | 'ACCOUNT_LINK'
+    actorUserId?: string | null
+    sessionFamilyId?: string | null
+    targetUserId?: string | null
     storeId?: string | null
     invitationRef?: string | null
     expectedEmail?: string | null
@@ -89,29 +105,50 @@ export class IdentityBrokerService {
       throw new Error('No se pudo preparar el retorno seguro al escritorio.')
     }
     const transactionId = randomUUID()
-    const sessionId = randomUUID()
     const oidcNonce = randomBytes(32).toString('base64url')
     const brokerUrl = (process.env.AUTH_BROKER_URL || DEFAULT_AUTH_BROKER_URL).replace(/\/+$/, '')
-    const response = await requestJson<BrokerReply>(`${brokerUrl}/api/v1/transactions`, {
-      transactionId,
-      installationId: this.installationId,
-      nonce: oidcNonce,
-      returnOrigin: input.returnOrigin,
-      ...(input.callbackUrl ? { callbackUrl: input.callbackUrl, callbackSecret: input.callbackSecret } : {})
-    })
+    let response: { status: number, body: BrokerReply }
+    try {
+      response = await requestJson<BrokerReply>(`${brokerUrl}/api/v1/transactions`, {
+        transactionId,
+        installationId: this.installationId,
+        nonce: oidcNonce,
+        returnOrigin: input.returnOrigin,
+        ...(input.callbackUrl ? { callbackUrl: input.callbackUrl, callbackSecret: input.callbackSecret } : {})
+      })
+    } catch {
+      throw new IdentityBrokerUnavailableError()
+    }
     if (response.status !== 201 || response.body.transactionId !== transactionId || !response.body.authorizationUrl) {
       const code = response.body.error
-      throw new Error(code ? `El servicio de identidad rechazó el inicio (${code}).` : 'No fue posible iniciar la autenticación segura.')
+      throw new IdentityBrokerUnavailableError(code ? `El servicio de identidad rechazó el inicio (${code}).` : 'No fue posible iniciar la autenticación segura.')
     }
-    const authUrl = new URL(response.body.authorizationUrl)
+    let authUrl: URL
+    try {
+      authUrl = new URL(response.body.authorizationUrl)
+    } catch {
+      throw new IdentityBrokerUnavailableError('El servicio de identidad devolvió una dirección inválida.')
+    }
     const localDev = ['localhost', '127.0.0.1'].includes(authUrl.hostname)
-    if (authUrl.origin !== new URL(brokerUrl).origin || (authUrl.protocol !== 'https:' && !localDev) ||
-        !/^\/authorize\/[0-9a-f-]{36}$/i.test(authUrl.pathname) || !authUrl.searchParams.has('state') || authUrl.searchParams.size !== 1) {
-      throw new Error('El broker devolvió una dirección de autenticación no permitida.')
+    let brokerOrigin: string
+    try {
+      brokerOrigin = new URL(brokerUrl).origin
+    } catch {
+      throw new IdentityBrokerUnavailableError('La dirección del servicio de identidad no es válida.')
+    }
+    // The packaged Node 16 backend supports iteration but has no URLSearchParams.size.
+    const params = Array.from(authUrl.searchParams)
+    const state = authUrl.searchParams.get('state')
+    if (authUrl.origin !== brokerOrigin || (authUrl.protocol !== 'https:' && !localDev) ||
+        authUrl.username || authUrl.password || authUrl.hash ||
+        authUrl.pathname !== `/authorize/${transactionId}` ||
+        params.length !== 1 || !state || state.length > 4096) {
+      throw new IdentityBrokerUnavailableError('El broker devolvió una dirección de autenticación no permitida.')
     }
     this.pending.set(transactionId, {
-      sessionId, installationId: this.installationId,
-      purpose: input.purpose, storeId: input.storeId ?? null, invitationRef: input.invitationRef ?? null,
+      sessionFamilyId: input.sessionFamilyId ?? null, installationId: this.installationId,
+      purpose: input.purpose, actorUserId: input.actorUserId ?? null, targetUserId: input.targetUserId ?? null,
+      storeId: input.storeId ?? null, invitationRef: input.invitationRef ?? null,
       expectedEmail: input.expectedEmail ?? null, invitationToken: input.invitationToken ?? null,
       oidcNonce,
       expiresAt: Date.now() + TX_TTL_MS
@@ -125,9 +162,9 @@ export class IdentityBrokerService {
     if (typeof transactionId !== 'string') return null
     const pending = this.pending.get(transactionId)
     if (!pending) return null
-    const { purpose, storeId, invitationRef, expectedEmail, invitationToken, sessionId, installationId, oidcNonce } = pending
+    const { purpose, actorUserId, targetUserId, storeId, invitationRef, expectedEmail, invitationToken, sessionFamilyId, installationId, oidcNonce } = pending
     return {
-      purpose, storeId, invitationRef, expectedEmail, invitationToken, sessionId, installationId, oidcNonce
+      purpose, actorUserId, targetUserId, storeId, invitationRef, expectedEmail, invitationToken, sessionFamilyId, installationId, oidcNonce
     }
   }
 

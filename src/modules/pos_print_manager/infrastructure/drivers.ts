@@ -15,8 +15,20 @@ export class CupsDriver implements Driver {
     // lpstat exits 1 with a (possibly localized) "no destinations" message; any other exit 1 (scheduler down) is an error.
     const names = parseCupsNames(await this.runner('/usr/bin/lpstat', ['-e'], undefined, 12000, NO_DESTINATIONS))
     if (!names.length) return []
-    const defaultName = parseCupsDefault(await this.runner('/usr/bin/lpstat', ['-d']).catch(() => ''))
-    return Promise.all(names.map(async name => cupsDevice(name, parseLpoptions(await this.runner('/usr/bin/lpoptions', ['-p', name]).catch(() => '')), this.profile, defaultName)))
+    const [defaultOutput, jobsOutput] = await Promise.all([
+      this.runner('/usr/bin/lpstat', ['-d']).catch(() => ''),
+      this.runner('/usr/bin/lpstat', ['-W', 'not-completed', '-o'], undefined, 3000).catch(() => null)
+    ])
+    const defaultName = parseCupsDefault(defaultOutput)
+    const jobs = new Map(names.map(name => [name, 0]))
+    for (const line of jobsOutput?.split('\n') ?? []) {
+      const name = /^\s*(\S+)-\d+\s/.exec(line)?.[1]
+      if (name && jobs.has(name)) jobs.set(name, (jobs.get(name) ?? 0) + 1)
+    }
+    return Promise.all(names.map(async name => ({
+      ...cupsDevice(name, parseLpoptions(await this.runner('/usr/bin/lpoptions', ['-p', name]).catch(() => '')), this.profile, defaultName),
+      pendingJobs: jobsOutput === null ? undefined : jobs.get(name)
+    })))
   }
   async submit(device: Device, data: Buffer, jobId: string): Promise<SubmitResult> {
     // Arguments are passed as an array (no shell); the job title is a UUID, the queue name comes from discovery.

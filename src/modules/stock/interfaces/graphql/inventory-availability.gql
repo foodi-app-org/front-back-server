@@ -39,6 +39,9 @@ type InventoryCommitmentLocationDetail {
   customerName: String
   reference: String
   status: String
+  createdAt: DateTime
+  updatedAt: DateTime
+  channel: String
   handlers: [InventoryCommitmentHandler!]!
 }
 
@@ -75,7 +78,29 @@ type InventoryCommitmentLocator {
   entries: [InventoryCommitmentLocation!]!
 }
 
+type ProductDisableImpactUnit {
+  unitType: String!
+  unitId: ID!
+  name: String!
+  stock: Int!
+  """Units committed in open tabs / waitlist orders."""
+  reserved: Int!
+}
+
+"""What disabling a product touches: the product and its active extras that control stock. Options and sub-options carry no stock."""
+type ProductDisableImpact {
+  pId: ID!
+  name: String!
+  """1 active, 0 disabled, -1 archived."""
+  state: Int!
+  units: [ProductDisableImpactUnit!]!
+  totalUnits: Int!
+  totalReserved: Int!
+}
+
 extend type Query {
+  """Preview for the disable-product dialog: units in stock (product + extras) and units committed. Read-only."""
+  productDisableImpact(pId: ID!): ProductDisableImpact!
   """Who commits a unit: open table tabs and their outstanding quantities."""
   inventoryCommitments(unitType: String!, unitId: ID!): [InventoryCommitment!]!
   """Where the committed units are: detail of what the viewer handles (or all with read_all / owner), summary of the rest."""
@@ -106,6 +131,8 @@ type AdjustInventoryStockResult {
 }
 
 extend type Mutation {
+  """Disables a product and, in the same transaction, optionally writes off the stock of the product and its extras. Needs inventory.approve when units are committed in open tabs."""
+  disableProductWithInventory(input: DisableProductInventoryInput!): DisableProductInventoryResult!
   """Physical count / waste. Below committed units requires inventory.approve; always audited."""
   adjustInventoryStock(input: AdjustInventoryStockInput!): AdjustInventoryStockResult!
   """
@@ -113,6 +140,25 @@ extend type Mutation {
   owner). Requires full scope on tables and orders. dryRun (default true) only reports. Audited in the kardex.
   """
   releaseAnomalousCommitments(input: ReleaseAnomalousCommitmentsInput!): ReleaseAnomalousCommitmentsResult!
+}
+
+input DisableProductInventoryInput {
+  pId: ID!
+  """KEEP (default): stock untouched, restored with the product. WRITE_OFF: product and extras written off with audited ADJUST movements."""
+  inventory: String
+  """Required with WRITE_OFF (waste, damage, return to supplier...)."""
+  reason: String
+}
+
+type DisableProductInventoryResult {
+  success: Boolean!
+  message: String!
+  code: String
+  details: JSON
+  pId: ID
+  stateChanged: Boolean
+  writtenOffUnits: Int
+  keptUnits: Int
 }
 
 input ReleaseAnomalousCommitmentsInput {
@@ -147,6 +193,15 @@ type StockReconciliationRow {
 }
 
 """Inventory movement of a product (kardex), described for people."""
+type ProductStockMovementsMonth {
+  month: Int!
+  entries: Int!
+  sales: Int!
+  refunds: Int!
+  adjustments: Int!
+  net: Int!
+}
+
 type ProductStockMovement {
   id: ID!
   """ENTRY | SALE | REFUND | ADJUST | OTHER"""
@@ -160,6 +215,8 @@ type ProductStockMovement {
 extend type Query {
   """Latest inventory movements of a product (1–50, default 8), newest first."""
   productStockMovements(pId: ID!, limit: Int): [ProductStockMovement!]!
+  "Movimientos del kardex del producto agregados por mes de un año (zona del negocio)."
+  productStockMovementsByMonth(pId: ID!, year: Int, timezone: String): [ProductStockMovementsMonth!]!
   "R7.01: productos cuyo stock no cuadra con la suma de su kardex (stock ≠ Σ delta)."
   stockReconciliation: [StockReconciliationRow!]!
 }

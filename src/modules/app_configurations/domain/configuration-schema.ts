@@ -1,3 +1,4 @@
+import { assertFinancialPolicyProposal } from '@modules/accounting/domain/financial-policy'
 import { TAX_CODES } from '@modules/taxes/domain/tax-catalog'
 import { effectiveTaxActivity, TAX_ACTIVITIES } from '@modules/taxes/domain/tax-profile'
 
@@ -43,6 +44,8 @@ export const CONFIGURATION_SCHEMAS: Record<string, { scope: ConfigurationScope, 
       taxDefaultCode: oneOf(...TAX_CODES),
       deliveryTaxable: bool,
       requireClientOnSale: bool,
+      // Aviso de cada venta (código y total) al WhatsApp del comercio. Ausente = apagado.
+      whatsappSaleNotice: bool,
       maxDiscountPercent: num(0, 100),
       suggestedTipPercent: num(0, 30),
       autoAcceptOrders: bool,
@@ -137,6 +140,19 @@ export const assertValidConfigurationValue = (input: {
   }
   if (Buffer.byteLength(serialized, 'utf8') > MAX_SERIALIZED_VALUE_BYTES) {
     throw new Error('El valor de configuración es demasiado grande')
+  }
+
+  if (input.componentName === 'FinancialPolicies') {
+    if (input.scope !== ConfigurationScope.STORE || input.key !== 'proposal') throw new Error('La propuesta financiera solo admite alcance STORE y llave proposal')
+    assertFinancialPolicyProposal(input.value)
+    return
+  }
+
+  if (input.componentName === 'QuickShortcuts') {
+    if (input.scope !== ConfigurationScope.USER || !/^shortcut_[A-Za-z0-9_-]{1,108}$/.test(input.key) || input.value !== true) {
+      throw new Error('El acceso rápido debe guardarse como una preferencia personal válida')
+    }
+    return
   }
 
   const schema = CONFIGURATION_SCHEMAS[input.componentName]

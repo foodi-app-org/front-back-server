@@ -10,7 +10,11 @@ describe('GraphQL schema', () => {
     const query = schema.getQueryType()!.getFields()
     expect(Object.keys(query)).toEqual(expect.arrayContaining(['getTodaySales', 'getSalesIndicators', 'getFinancialActivity']))
     const storeOrders = schema.getType('StoreOrders') as unknown as { getFields(): Record<string, unknown> }
-    expect(Object.keys(storeOrders.getFields())).toEqual(expect.arrayContaining(['settlement', 'cancellationSummary', 'refundSummary']))
+    expect(Object.keys(storeOrders.getFields())).toEqual(expect.arrayContaining(['settlement', 'cancellationSummary', 'refundSummary', 'saleAttendant']))
+    const evidence = schema.getType('SalePaymentEvidence') as unknown as { getFields(): Record<string, { resolve?: unknown }> }
+    for (const field of ['actorEmployeeId', 'actorEmployeeName', 'actorRole']) {
+      expect(typeof evidence.getFields()[field]?.resolve).toBe('function')
+    }
   })
 
   it('registra los resolvers de campo de impuestos en el mapa central (no solo en el módulo)', () => {

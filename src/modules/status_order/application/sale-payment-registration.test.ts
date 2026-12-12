@@ -25,7 +25,14 @@ function fixture() {
   const tx: TransactionPort = {
     table: name => name,
     query: async <T>() => [] as T[],
-    exec: async () => undefined
+    exec: async () => undefined,
+    // The sale header now comes from the sale-records port; it delegates to the mocked lookup.
+    sales: {
+      headerByReference: async (_tx: unknown, store: string, reference: string) => {
+        const row = await (find as jest.Mock)(_tx, 'sale_index', store, 'pCodeRef', reference) as { stPId: string, pCodeRef: string } | null
+        return row ? { stPId: row.stPId, pCodeRef: row.pCodeRef, netTotal: null, totalProductsPrice: null, shoppingCartRefCode: '' } : null
+      }
+    } as never
   }
   const transaction = { token: 'existing-sequelize-transaction' }
   const repository: CashRepository = {
@@ -142,7 +149,7 @@ describe('SalePaymentRegistration', () => {
     ;(find as jest.Mock).mockResolvedValue(identity)
     ;(assertSaleReplay as jest.Mock).mockResolvedValue(evidence)
     await expect(flow.findVerifiedReplay()).resolves.toEqual(identity)
-    expect(find).toHaveBeenCalledWith(tx, 'orders_statuses', actor.storeId, 'pCodeRef', request.pCodeRef)
+    expect(find).toHaveBeenCalledWith(tx, 'sale_index', actor.storeId, 'pCodeRef', request.pCodeRef)
     expect(assertSaleReplay).toHaveBeenCalledWith(tx, actor, identity.stPId, request, request.paymentInput)
     expect(recordPayment).not.toHaveBeenCalled()
   })

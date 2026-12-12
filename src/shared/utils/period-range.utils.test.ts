@@ -1,6 +1,7 @@
 import {
   enumerateBuckets,
   getBucketKey,
+  getBucketStatus,
   getPeriodRange,
   getPreviousPeriodRange,
   isValidTimezone,
@@ -129,6 +130,33 @@ describe('period-range.utils', () => {
       expect(previous.startAt).toBe('2026-02-14T05:00:00.000Z')
     })
 
+    it('compares whole calendar months with the calendar months before them', () => {
+      const december = getPeriodRange({ preset: 'month', referenceDate: '2026-12-10', timezone: BOGOTA })
+      // December (31 days) against November (30 days), not against Oct 31 – Nov 30.
+      expect(getPreviousPeriodRange(december, BOGOTA)).toEqual({
+        startAt: '2026-11-01T05:00:00.000Z',
+        endAt: '2026-12-01T05:00:00.000Z'
+      })
+      const year = getPeriodRange({ preset: 'custom', from: '2026-01-01', to: '2026-12-31', timezone: BOGOTA })
+      expect(getPreviousPeriodRange(year, BOGOTA)).toEqual({
+        startAt: '2025-01-01T05:00:00.000Z',
+        endAt: '2026-01-01T05:00:00.000Z'
+      })
+      // March after a leap-year February.
+      const march = getPeriodRange({ preset: 'month', referenceDate: '2028-03-15', timezone: BOGOTA })
+      expect(getPreviousPeriodRange(march, BOGOTA).startAt).toBe('2028-02-01T05:00:00.000Z')
+    })
+
+    it('keeps the equal-duration rule for ranges that are not whole months', () => {
+      const days = getPeriodRange({ preset: '15-days', referenceDate: '2026-02-15', timezone: BOGOTA })
+      const previous = getPreviousPeriodRange(days, BOGOTA)
+      expect(previous.endAt).toBe(days.startAt)
+      expect(Date.parse(previous.endAt) - Date.parse(previous.startAt)).toBe(Date.parse(days.endAt) - Date.parse(days.startAt))
+      // Month boundaries are read in the business timezone, not in UTC.
+      const utcMonth = { startAt: '2026-12-01T00:00:00.000Z', endAt: '2027-01-01T00:00:00.000Z' }
+      expect(getPreviousPeriodRange(utcMonth, BOGOTA).startAt).toBe('2026-10-31T00:00:00.000Z')
+    })
+
     it('mirrors month duration correctly', () => {
       const current = getPeriodRange({ preset: 'month', referenceDate: '2026-03-10', timezone: BOGOTA })
       const previous = getPreviousPeriodRange(current)
@@ -148,6 +176,44 @@ describe('period-range.utils', () => {
     it('week for a long custom range', () => {
       const r = getPeriodRange({ preset: 'custom', from: '2026-01-01', to: '2026-04-01', timezone: BOGOTA })
       expect(resolveGranularity(r)).toBe('week')
+    })
+    it('month for a full year', () => {
+      const r = getPeriodRange({ preset: 'custom', from: '2026-01-01', to: '2026-12-31', timezone: BOGOTA })
+      expect(resolveGranularity(r)).toBe('month')
+      expect(enumerateBuckets(r, 'month', BOGOTA)).toEqual([
+        '2026-01', '2026-02', '2026-03', '2026-04', '2026-05', '2026-06',
+        '2026-07', '2026-08', '2026-09', '2026-10', '2026-11', '2026-12'
+      ])
+      // A sale at 23:30 local on Jan 31 belongs to January in the business timezone.
+      expect(getBucketKey('2026-02-01T04:30:00.000Z', 'month', BOGOTA)).toBe('2026-01')
+    })
+    it('honours an explicit granularity only inside its range cap', () => {
+      const month = getPeriodRange({ preset: 'month', referenceDate: '2026-03-10', timezone: BOGOTA })
+      expect(resolveGranularity(month, 'week')).toBe('week')
+      // 31 days by hour would be 744 buckets: falls back to the automatic rule.
+      expect(resolveGranularity(month, 'hour')).toBe('day')
+    })
+  })
+
+  describe('getBucketStatus', () => {
+    const now = new Date('2026-02-15T20:30:00.000Z') // 15:30 in Bogota
+
+    it('separates closed, open and future hours of the current day', () => {
+      expect(getBucketStatus('2026-02-15T14:00', 'hour', BOGOTA, now)).toBe('closed')
+      expect(getBucketStatus('2026-02-15T15:00', 'hour', BOGOTA, now)).toBe('open')
+      expect(getBucketStatus('2026-02-15T16:00', 'hour', BOGOTA, now)).toBe('future')
+    })
+    it('classifies days and months in the business timezone', () => {
+      expect(getBucketStatus('2026-02-14', 'day', BOGOTA, now)).toBe('closed')
+      expect(getBucketStatus('2026-02-15', 'day', BOGOTA, now)).toBe('open')
+      expect(getBucketStatus('2026-02-16', 'day', BOGOTA, now)).toBe('future')
+      expect(getBucketStatus('2026-01', 'month', BOGOTA, now)).toBe('closed')
+      expect(getBucketStatus('2026-02', 'month', BOGOTA, now)).toBe('open')
+      expect(getBucketStatus('2026-03', 'month', BOGOTA, now)).toBe('future')
+    })
+    it('uses the business day, not the UTC day', () => {
+      // 2026-02-16T02:00Z is still Feb 15 (21:00) in Bogota.
+      expect(getBucketStatus('2026-02-16', 'day', BOGOTA, new Date('2026-02-16T02:00:00.000Z'))).toBe('future')
     })
   })
 

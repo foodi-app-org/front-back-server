@@ -1,0 +1,102 @@
+/**
+ * Tipos del registro de métricas de la tendencia financiera. Todo importe es `bigint` en centavos; el
+ * paso a Float para GraphQL ocurre una sola vez (metric-format.ts).
+ */
+export type MetricGroup = 'SALES' | 'PROFITABILITY' | 'COSTS' | 'LOSSES' | 'PURCHASES' | 'TAXES'
+export type MetricUnit = 'MONEY' | 'COUNT' | 'PERCENT'
+export type ChartKind = 'LINE' | 'BAR' | 'AREA'
+
+/** Fuentes de datos (cada una detrás de un puerto): la consulta solo toca las que piden las métricas. */
+export type MetricSourceId = 'sales' | 'cost' | 'purchases' | 'writeOffs'
+
+/** Ventas del intervalo: venta por fecha de creación, devolución por fecha de confirmación. */
+export interface SalesAcc {
+  gross: bigint
+  refunds: bigint
+  discounts: bigint
+  /** Impuesto recaudado sobre mercancía menos el impuesto devuelto en el intervalo. */
+  tax: bigint
+  orders: number
+  units: number
+}
+
+/** Costo congelado del intervalo: SALE en la fecha de la venta, RETURN en la de reconocimiento. `*Cost` solo cubre la parte con costo conocido. */
+export interface CostAcc {
+  saleQty: number
+  saleUnknownQty: number
+  saleCost: bigint
+  returnQty: number
+  returnUnknownQty: number
+  returnCost: bigint
+}
+
+/** Compras del intervalo, por fecha contable. */
+export interface PurchaseAcc {
+  invoiceTotal: bigint
+  invoiceTax: bigint
+  invoiceDeductible: bigint
+  creditTotal: bigint
+  creditTax: bigint
+  creditDeductible: bigint
+  received: bigint
+  paid: bigint
+  paidApplied: bigint
+}
+
+export interface Accumulators {
+  sales?: SalesAcc
+  cost?: CostAcc
+  purchases?: PurchaseAcc
+  /** Σ asiento 519530 (débito − crédito) por fecha contable. */
+  writeOffs?: bigint
+}
+
+/** Valor crudo: MONEY = centavos (bigint), COUNT = entero, PERCENT = porcentaje con 2 decimales. null = no determinable. */
+export type RawValue = bigint | number | null
+
+export interface MetricDefinition {
+  id: string
+  group: MetricGroup
+  unit: MetricUnit
+  label: string
+  description: string
+  /** Σ intervalos = total del periodo. */
+  additive: boolean
+  chart: ChartKind
+  /** Un valor negativo es una mala noticia (se pinta como pérdida). */
+  negativeIsBad: boolean
+  requires: readonly MetricSourceId[]
+  compute: (acc: Accumulators) => RawValue
+}
+
+/** Métrica conocida pero no calculable con los datos de hoy: se rechaza con el motivo. */
+export interface UnavailableMetric {
+  id: string
+  reason: string
+}
+
+export const emptySales = (): SalesAcc => ({ gross: 0n, refunds: 0n, discounts: 0n, tax: 0n, orders: 0, units: 0 })
+export const emptyCost = (): CostAcc => ({ saleQty: 0, saleUnknownQty: 0, saleCost: 0n, returnQty: 0, returnUnknownQty: 0, returnCost: 0n })
+export const emptyPurchases = (): PurchaseAcc => ({
+  invoiceTotal: 0n, invoiceTax: 0n, invoiceDeductible: 0n, creditTotal: 0n, creditTax: 0n, creditDeductible: 0n, received: 0n, paid: 0n, paidApplied: 0n
+})
+
+export const addSales = (a: SalesAcc, b: SalesAcc): SalesAcc => ({
+  gross: a.gross + b.gross, refunds: a.refunds + b.refunds, discounts: a.discounts + b.discounts, tax: a.tax + b.tax,
+  orders: a.orders + b.orders, units: a.units + b.units
+})
+export const addCost = (a: CostAcc, b: CostAcc): CostAcc => ({
+  saleQty: a.saleQty + b.saleQty, saleUnknownQty: a.saleUnknownQty + b.saleUnknownQty, saleCost: a.saleCost + b.saleCost,
+  returnQty: a.returnQty + b.returnQty, returnUnknownQty: a.returnUnknownQty + b.returnUnknownQty, returnCost: a.returnCost + b.returnCost
+})
+export const addPurchases = (a: PurchaseAcc, b: PurchaseAcc): PurchaseAcc => ({
+  invoiceTotal: a.invoiceTotal + b.invoiceTotal, invoiceTax: a.invoiceTax + b.invoiceTax, invoiceDeductible: a.invoiceDeductible + b.invoiceDeductible,
+  creditTotal: a.creditTotal + b.creditTotal, creditTax: a.creditTax + b.creditTax, creditDeductible: a.creditDeductible + b.creditDeductible,
+  received: a.received + b.received, paid: a.paid + b.paid, paidApplied: a.paidApplied + b.paidApplied
+})
+export const addAccumulators = (a: Accumulators, b: Accumulators): Accumulators => ({
+  ...(a.sales || b.sales ? { sales: addSales(a.sales ?? emptySales(), b.sales ?? emptySales()) } : {}),
+  ...(a.cost || b.cost ? { cost: addCost(a.cost ?? emptyCost(), b.cost ?? emptyCost()) } : {}),
+  ...(a.purchases || b.purchases ? { purchases: addPurchases(a.purchases ?? emptyPurchases(), b.purchases ?? emptyPurchases()) } : {}),
+  ...(a.writeOffs !== undefined || b.writeOffs !== undefined ? { writeOffs: (a.writeOffs ?? 0n) + (b.writeOffs ?? 0n) } : {})
+})

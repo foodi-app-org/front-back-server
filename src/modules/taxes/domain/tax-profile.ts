@@ -32,6 +32,24 @@ export interface TaxProfile {
    * categoría) solo aplica si es true. Ausente = true (compatibilidad con perfiles armados sin él).
    */
   incResponsible?: boolean
+  /**
+   * Valor DECLARADO en el perfil legal (null = sin declarar). `incResponsible` es el efectivo, ya derivado;
+   * la simulación de cambios (`profileAfterChange`) reutiliza este para derivar igual que el cobro.
+   */
+  incResponsibleDeclared?: boolean | null
+  /**
+   * C1: responsable de IVA efectivo. Declarado en el perfil legal o, sin declarar, derivado del régimen
+   * (solo NO_RESPONSABLE_IVA → false). Un contribuyente del SIMPLE que solo desarrolla actividades del
+   * numeral 1 del art. 908 ET no es responsable (art. 437 par. 4): lo declara con false.
+   * Ausente = derivado del régimen (compatibilidad con perfiles armados sin él).
+   */
+  vatResponsible?: boolean
+  /**
+   * C3: productor de bienes exentos (art. 477 ET). Solo el productor es responsable con derecho a devolución;
+   * el comercializador no lo es por esas ventas (art. 439). false = minorista: un producto `IVA_EXENTO` se vende
+   * como `IVA_EXCLUIDO`. null/ausente = sin declarar: se conserva el comportamiento previo (se permite exento).
+   */
+  exemptProducer?: boolean | null
   /** Categoría que hereda el producto sin `taxCode`; null = sin impuesto. */
   defaultTaxCode: TaxCode | null
   pricesIncludeTax: boolean | null
@@ -39,20 +57,33 @@ export interface TaxProfile {
   deliveryTaxable: boolean
 }
 
+/** C1: sin declaración, solo el régimen NO_RESPONSABLE_IVA deja de responder por IVA (comportamiento previo). */
+export const vatResponsibleFromRegime = (regime: TaxRegime | null | undefined): boolean => regime !== TaxRegime.NO_RESPONSABLE_IVA
+
+/** C1: responsable de IVA efectivo de un perfil (declarado ?? derivado del régimen). */
+export const isVatResponsible = (profile: Pick<TaxProfile, 'regime' | 'vatResponsible'>): boolean =>
+  typeof profile.vatResponsible === 'boolean' ? profile.vatResponsible : vatResponsibleFromRegime(profile.regime)
+
 /**
  * Categoría por defecto según actividad, régimen y franquicia.
- * NO_RESPONSABLE_IVA no cobra IVA, sea cual sea la actividad.
+ * Quien no responde por IVA no lo cobra, sea cual sea la actividad.
  */
-export const defaultTaxCodeFor = (activity: TaxActivity | null, regime: TaxRegime | null, isFranchise = false, incResponsible = true): TaxCode | null => {
+export const defaultTaxCodeFor = (
+  activity: TaxActivity | null,
+  regime: TaxRegime | null,
+  isFranchise = false,
+  incResponsible = true,
+  vatResponsible: boolean = vatResponsibleFromRegime(regime)
+): TaxCode | null => {
   // R4.06 (ONB-8): el restaurante que opera como franquicia causa IVA y no INC (art. 426 par. E.T.);
   // si no es responsable de IVA no lo cobra.
-  if (activity === 'RESTAURANT_INC' && isFranchise) return regime === TaxRegime.NO_RESPONSABLE_IVA ? 'NO_GRAVADO' : 'IVA_19'
+  if (activity === 'RESTAURANT_INC' && isFranchise) return vatResponsible ? 'IVA_19' : 'NO_GRAVADO'
   // La no responsabilidad es de IVA, no de INC (art. 512-13 ET: las personas jurídicas siempre responden
   // por INC). Un restaurante no responsable de IVA sigue con INC 8%; quien tampoco responda por INC lo
   // configura explícitamente con NO_GRAVADO.
   // D-11 (RT-03-01): el restaurante que no responde por INC no lo cobra.
   if (activity === 'RESTAURANT_INC') return incResponsible ? 'INC_8' : 'NO_GRAVADO'
-  if (regime === TaxRegime.NO_RESPONSABLE_IVA) return 'NO_GRAVADO'
+  if (!vatResponsible) return 'NO_GRAVADO'
   if (activity === 'RETAIL_IVA') return 'IVA_19'
   return null
 }
@@ -84,13 +115,17 @@ export const buildTaxProfile = (
   regime: unknown,
   primaryActivity: PrimaryEconomicActivity | null = null,
   isFranchise: unknown = false,
-  incResponsible: unknown = null
+  incResponsible: unknown = null,
+  vatResponsible: unknown = null,
+  exemptProducer: unknown = null
 ): TaxProfile => {
   const { activity, source } = effectiveTaxActivity(settings.taxActivity, primaryActivity?.code)
   const safeRegime = isRegime(regime) ? regime : null
   const franchise = isFranchise === true
   // D-11: declarado en el perfil legal; null (legacy) → false solo con NO_GRAVADO explícito de la tienda.
   const incResp = asBool(incResponsible) ?? settings.taxDefaultCode !== 'NO_GRAVADO'
+  // C1: declarado en el perfil legal; null (sin declarar) → derivado del régimen, como antes.
+  const vatResp = asBool(vatResponsible) ?? vatResponsibleFromRegime(safeRegime)
   return {
     taxEnabled: asBool(settings.taxEnabled) ?? false,
     activity,
@@ -99,7 +134,10 @@ export const buildTaxProfile = (
     regime: safeRegime,
     isFranchise: franchise,
     incResponsible: incResp,
-    defaultTaxCode: isTaxCode(settings.taxDefaultCode) ? settings.taxDefaultCode : defaultTaxCodeFor(activity, safeRegime, franchise, incResp),
+    incResponsibleDeclared: asBool(incResponsible),
+    vatResponsible: vatResp,
+    exemptProducer: asBool(exemptProducer),
+    defaultTaxCode: isTaxCode(settings.taxDefaultCode) ? settings.taxDefaultCode : defaultTaxCodeFor(activity, safeRegime, franchise, incResp, vatResp),
     pricesIncludeTax: asBool(settings.pricesIncludeTax),
     deliveryTaxable: asBool(settings.deliveryTaxable) ?? true
   }

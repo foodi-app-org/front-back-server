@@ -1,0 +1,118 @@
+"Recepción de mercancía: único documento de compras que mueve inventario (Dr Inventario / Cr Recepciones por facturar)."
+type GoodsReceiptLine {
+  id: ID!
+  lineNo: Int!
+  purchaseOrderLineId: ID
+  unitType: String!
+  unitId: ID!
+  unitName: String
+  qty: Int!
+  "Costo unitario antes de impuestos descontables; provisional hasta la factura."
+  unitCost: String!
+  cost: String!
+  qtyInvoiced: Int!
+  qtyReturned: Int!
+  lotCode: String
+  expiresAt: String
+}
+
+type GoodsReceipt {
+  id: ID!
+  number: Int!
+  thirdPartyId: ID!
+  supplierName: String
+  purchaseOrderId: ID
+  status: String!
+  receivedAt: String!
+  accountingDate: String!
+  notes: String
+  cost: String!
+  createdBy: String!
+  reversedBy: String
+  reversedAt: String
+  reverseReason: String
+  lines: [GoodsReceiptLine!]!
+}
+
+input GoodsReceiptLineInput {
+  purchaseOrderLineId: ID
+  unitType: String!
+  unitId: ID!
+  qty: Int!
+  unitCost: String
+  lotCode: String
+  expiresAt: String
+}
+
+input GoodsReceiptInput {
+  thirdPartyId: ID!
+  purchaseOrderId: ID
+  notes: String
+  lines: [GoodsReceiptLineInput!]!
+}
+
+type GoodsReceiptPayload {
+  success: Boolean!
+  message: String
+  code: String
+  receipt: GoodsReceipt
+}
+
+type GoodsReceiptsPayload {
+  success: Boolean!
+  message: String
+  code: String
+  items: [GoodsReceipt!]!
+  total: Int!
+}
+
+type InventoryValuation {
+  unitType: String!
+  unitId: ID!
+  qtyOnHand: Int!
+  value: String
+  averageCost: String
+  "VALUED | PROVISIONAL (incluye recepciones sin factura)."
+  costSource: String!
+  "false = existencias sin costo: requieren apertura valorada."
+  opened: Boolean!
+}
+
+type InventoryValuationsPayload {
+  success: Boolean!
+  message: String
+  code: String
+  items: [InventoryValuation!]!
+}
+
+input InventoryUnitInput {
+  unitType: String!
+  unitId: ID!
+}
+
+input InventoryOpeningLineInput {
+  unitType: String!
+  unitId: ID!
+  unitCost: String!
+}
+
+type InventoryOpeningPayload {
+  success: Boolean!
+  message: String
+  code: String
+  value: String
+  units: Int
+  replayed: Boolean
+}
+
+extend type Query {
+  goodsReceipts(status: String, thirdPartyId: ID, purchaseOrderId: ID, limit: Int, offset: Int): GoodsReceiptsPayload!
+  goodsReceipt(id: ID!): GoodsReceiptPayload!
+  inventoryValuations(units: [InventoryUnitInput!]!): InventoryValuationsPayload!
+}
+
+extend type Mutation {
+  receiveGoods(idempotencyKey: String!, input: GoodsReceiptInput!): GoodsReceiptPayload!
+  reverseGoodsReceipt(id: ID!, reason: String!): GoodsReceiptPayload!
+  openInventoryValuation(idempotencyKey: String!, lines: [InventoryOpeningLineInput!]!): InventoryOpeningPayload!
+}

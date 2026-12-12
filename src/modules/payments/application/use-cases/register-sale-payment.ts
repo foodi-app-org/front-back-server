@@ -8,9 +8,8 @@ import {asMinor,cashPayment,decimalMinor,id,nonnegative,requireRule,ZERO,text} f
 import type {CashSession} from '../../../cash_management/domain/entities/cash.entity'
 import type {TransactionPort} from '../../../cash_management/domain/repositories/cash.repository'
 import {PAYMENT_KINDS,type SalePayment,type SalePaymentInput,type PaymentKind} from '../../domain/entities/sale-payment.entity'
-export type PreparedPayment={session:CashSession;input:SalePaymentInput;method:{payId:string;name:string;financialKind:PaymentKind};actor:Actor;hash:string;/** PAY-5: referencia de autorización del datáfono o de la transferencia. */reference?:string|null}
-/** PAY-5: medios que solo se confirman con la referencia del datáfono o de la transferencia. */
-export const REFERENCE_REQUIRED_KINDS:readonly PaymentKind[]=['CARD','BANK_TRANSFER']
+import { salesOf } from '../../../status_order/domain/ports/sale-records.port'
+export type PreparedPayment={session:CashSession;input:SalePaymentInput;method:{payId:string;name:string;financialKind:PaymentKind};actor:Actor;hash:string;/** PAY-5: referencia de autorización del datáfono o de la transferencia (opcional: vacía se guarda null). */reference?:string|null}
 export async function assertSaleReplay(tx:TransactionPort,actor:Actor,saleId:string,request:unknown,input?:SalePaymentInput|null){
  requireRule(input,'PAYMENT_EVIDENCE_REQUIRED','La venta anterior no se puede confirmar sin evidencia de pago');const p=await find<SalePayment>(tx,'sale_payments',actor.storeId,'idempotencyKey',id(input.idempotencyKey));requireRule(p&&p.saleId===saleId&&p.status==='CONFIRMED','IDEMPOTENCY_CONFLICT','La referencia ya existe con otro pago');eqRequest(p,fingerprint({request,actor:actor.id}));return normalize(p)
 }
@@ -20,8 +19,8 @@ export async function preparePayment(tx:TransactionPort,actor:Actor,sessionId:un
  const previous=await find<SalePayment>(tx,'sale_payments',actor.storeId,'idempotencyKey',input.idempotencyKey);requireRule(!previous,'IDEMPOTENCY_CONFLICT','El pago ya se encuentra registrado; consulta la referencia original')
  await tx.exec(`UPDATE ${tx.table('payment_methods')} SET "financialKind"="financialKind" WHERE "payId"=:pay`,{pay:id(methodId)})
  const method=(await tx.query<PreparedPayment['method']>(`SELECT "payId","name","financialKind" FROM ${tx.table('payment_methods')} WHERE "payId"=:pay AND "state"='active'`,{pay:id(methodId)}))[0];requireRule(method&&PAYMENT_KINDS.includes(method.financialKind)&&method.financialKind!=='UNKNOWN','PAYMENT_KIND_UNKNOWN','Clasifica el medio de pago antes de cobrar');
+ // PAY-5: opcional en todos los medios (no toda transferencia trae referencia); vacía se guarda null.
  const reference=typeof input.authorizationReference==='string'&&input.authorizationReference.trim()?text(input.authorizationReference,100):null
- requireRule(reference||!REFERENCE_REQUIRED_KINDS.includes(method.financialKind)||decimalMinor(input.amountApplied)===ZERO,'PAYMENT_REFERENCE_REQUIRED','Ingresa la referencia de autorización del datáfono o de la transferencia')
  return {session,input,method,actor,hash:fingerprint({request,actor:actor.id}),reference}
 }
 export async function recordPayment(tx:TransactionPort,prepared:PreparedPayment,saleId:string,checkoutTotal:unknown,headerChange:unknown,settlement:SaleSettlement){
@@ -58,4 +57,20 @@ async function insertPayment(tx:TransactionPort,prepared:PreparedPayment,saleId:
  if(cash&&nonnegative(p.settlementAmountMinor)>ZERO)await postMovement(tx,session,actor,{type:'SALE_CASH',direction:'IN',amountMinor:p.settlementAmountMinor,paymentId:p.id,idempotencyKey:`payment:${p.id}`,reason:'Cobro de venta confirmado',reference:saleId},hash)
  return p
 }
-export async function listPaymentEvidence(tx:TransactionPort,store:string,reference:string){const sale=(await tx.query<{stPId:string}>(`SELECT "stPId" FROM ${tx.table('orders_statuses')} WHERE "pCodeRef"=:reference AND "idStore"=:store`,{reference,store}))[0];if(!sale)return [];return (await tx.query<SalePayment>(`SELECT * FROM ${tx.table('sale_payments')} WHERE "saleId"=:sale AND "idStore"=:store ORDER BY "createdAt","id" LIMIT 101`,{sale:sale.stPId,store})).map(normalize)}
+export async function listPaymentEvidence(tx: TransactionPort, store: string, reference: string) {
+  const saleId = await salesOf(tx).saleIdByReference(tx, store, reference)
+  if (!saleId) return []
+  const payments = await tx.query<SalePayment & {
+    registerId: string | null
+    registerName: string | null
+    sessionOpenedAt: string | null
+  }>(
+    `SELECT p.*, s."registerId", s."openedAt" AS "sessionOpenedAt", r."name" AS "registerName"
+     FROM ${tx.table('sale_payments')} p
+     LEFT JOIN ${tx.table('cash_sessions')} s ON s."id"=p."sessionId" AND s."idStore"=p."idStore"
+     LEFT JOIN ${tx.table('cash_registers')} r ON r."id"=s."registerId" AND r."idStore"=p."idStore"
+     WHERE p."saleId"=:sale AND p."idStore"=:store ORDER BY p."createdAt", p."id" LIMIT 101`,
+    { sale: saleId, store }
+  )
+  return payments.map(normalize)
+}

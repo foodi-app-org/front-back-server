@@ -1,6 +1,10 @@
 # types
 type ProductFood {
   pId: ID
+  """Id del producto original del catálogo cuando esta fila es la copia vendida (pId es el de la copia)."""
+  catalogProductId: ID
+  """Estado actual del producto original: 1 activo, 0 desactivado, -1 archivado; null si ya no existe."""
+  catalogState: Int
   carProId: ID #Categorías de productFoodos
   sizeId: ID #Talla
   colorId: ID #Color

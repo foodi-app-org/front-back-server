@@ -194,9 +194,20 @@ export interface RegisterSaleDeps {
     /** R5.04: `eaId` por fila = actividad común a las líneas de esa tarifa (null = mixta o sin actividad). */
     recordSaleTaxLines(input: { saleId: string; pCodeRef: string; idStore: string; rows: ReadonlyArray<TaxSummaryRow & { eaId?: string | null }> }, tx: Tx): Promise<void>
   }
+  /** F13: recetas versionadas. Un plato con receta no controla stock: se descuentan y costean sus insumos. */
+  recipes?: {
+    ingredientsOf(productIds: readonly string[], tx: Tx): Promise<string[]>
+    explode(productId: string, quantity: number, tx: Tx): Promise<Array<{ ingredientId: string; ingredientName: string; qty: number; recipeId: string }> | null>
+  }
+  /** F11: costo de ventas (valoración al promedio y asiento SALE_COST) en la transacción de la venta. */
+  costing?: {
+    issue(unit: { unitType: 'PRODUCT' | 'EXTRA'; unitId: string }, quantity: number, saleRef: string, tx: Tx, recipe?: { productId: string; recipeId: string }): Promise<void>
+    post(input: { saleRef: string; saleId: string; actorId: string }, tx: Tx): Promise<void>
+  }
   stock: {
-    decrementProduct(pId: string, quantity: number, tx: Tx): Promise<void>
-    decrementExtra(exPid: string, quantity: number, tx: Tx): Promise<void>
+    /** `source`: documento de origen para el kardex (2.4): la referencia de la venta. */
+    decrementProduct(pId: string, quantity: number, tx: Tx, source?: { type: string; id: string }): Promise<void>
+    decrementExtra(exPid: string, quantity: number, tx: Tx, source?: { type: string; id: string }): Promise<void>
   }
   cart: {
     createLine(line: Record<string, unknown>, tx: Tx): Promise<ServiceResult<{ pId?: string; shoppingCartId?: string | number }>>
@@ -226,4 +237,6 @@ export interface RegisterSaleDeps {
   publishSale(order: { id: string; idStore: string; pCodeRef: string }): Promise<void>
   /** Called only after commit, for sales registered on a table. Must never throw. */
   publishTableSale?(event: TableSaleEvent): Promise<void>
+  /** Called only after commit of a new sale (never on a replay). Must not throw nor block. */
+  notifySale?(sale: { idStore: string; pCodeRef: string; total: string }): void
 }

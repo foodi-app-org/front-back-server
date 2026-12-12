@@ -5,7 +5,7 @@ import { formatMinor } from '@modules/accounting/application/accounting-queries'
 import { DEFAULT_ACCOUNTS, DEFAULT_MAPPINGS, type Concept } from '@modules/accounting/domain/chart'
 import { credit, debit, normalizeDraft, type EntryDraft } from '@modules/accounting/domain/journal'
 import { refundEntry, saleCollectionEntry, type PaymentFacts } from '@modules/accounting/domain/posting-rules'
-import { buildProfitAndLoss as build, PL_REVENUE_CONCEPTS, profitAndLossRows, type LedgerAccountTotals, type PlRevenueConcept } from '../application/data/report-data.helpers'
+import { buildProfitAndLoss as build, PL_REVENUE_CONCEPTS, profitAndLossRows, type LedgerAccountTotals, type PlRevenueConcept } from '../infrastructure/data/report-data.helpers'
 
 jest.mock('@shared/infrastructure/db/sequelize/sequelize.connect', () => ({ __esModule: true, default: jest.fn() }))
 
@@ -73,7 +73,7 @@ describe('financial.profit — P&G desde el diario (R3.04)', () => {
     expect(buildProfitAndLoss(trial(sale, refund))).toMatchObject({ operatingRevenueMinor: 83241n, salesReturnsMinor: 83241n, netRevenueMinor: 0n, netProfitMinor: 0n, grossMarginBasisPoints: null })
   })
 
-  it('redondeo 5395 es gasto, propina 2380 no es ingreso, domicilio 4235 es ingreso operacional; utilidad = Σ ingreso − Σ costo − Σ gasto', () => {
+  it('redondeo 5395 es gasto, propina 28150501 no es ingreso, domicilio 41359501 es ingreso operacional; utilidad = Σ ingreso − Σ costo − Σ gasto', () => {
     const extra: EntryDraft = {
       sourceType: 'CASH_MOVEMENT', sourceId: 'x', accountingDate: '2026-11-20', description: 'x', createdBy: 'u1',
       lines: [debit('COLLECTION_CASH', 15000n), debit('CASH_ROUNDING', 31n),
@@ -87,14 +87,14 @@ describe('financial.profit — P&G desde el diario (R3.04)', () => {
   it('domicilio de $5.000 dentro de ingresos operacionales, sobre la utilidad operacional', () => {
     const pl = buildProfitAndLoss([
       { code: '4135', type: 'INCOME', debit: '0.00', credit: '10000.00' },
-      { code: '4235', type: 'INCOME', debit: '0.00', credit: '5000.00' },
+      { code: '41359501', type: 'INCOME', debit: '0.00', credit: '5000.00' },
       { code: '4295', type: 'INCOME', debit: '0.00', credit: '700.00' }
     ])
     expect(pl).toMatchObject({ operatingRevenueMinor: 1500000n, netRevenueMinor: 1500000n, operatingProfitMinor: 1500000n, otherIncomeMinor: 70000n, netProfitMinor: 1570000n })
   })
 
   it('cuentas remapeadas fuera de 41 conservan su concepto: devoluciones en 4296 siguen restando', () => {
-    const remapped = new Map<string, PlRevenueConcept>([['4120', 'SALES_REVENUE'], ['4296', 'SALES_RETURNS'], ['4235', 'DELIVERY_REVENUE']])
+    const remapped = new Map<string, PlRevenueConcept>([['4120', 'SALES_REVENUE'], ['4296', 'SALES_RETURNS'], ['41359501', 'DELIVERY_REVENUE']])
     const pl = build([
       { code: '4120', type: 'INCOME', debit: '0.00', credit: '10000.00' },
       { code: '4296', type: 'INCOME', debit: '1200.00', credit: '0.00' },

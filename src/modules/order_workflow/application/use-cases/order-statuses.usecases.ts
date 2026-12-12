@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import type { TransactionPort } from '@modules/cash_management/domain/repositories/cash.repository'
 
 import { statusCategory, WorkflowError } from '../../domain/workflow'
+import { salesOf } from '../../../status_order/domain/ports/sale-records.port'
 
 /** State given to statuses created by the store: internal "in progress" (never 4/5). */
 export const CUSTOM_STATUS_STATE = 2
@@ -142,9 +143,7 @@ export class ManageOrderStatusesUseCase {
       if (this.isSystem(current.name) || statusCategory(current.state) === 'FINANCIAL') {
         throw new WorkflowError('WORKFLOW_SYSTEM_STATUS', `${current.name} es un estado del sistema y no se puede eliminar.`)
       }
-      const [inUse] = await tx.query<{ n: number | string }>(`SELECT COUNT(*) AS "n" FROM ${tx.table('orders_statuses')}
-        WHERE "idStore"=:store AND ("idStatus"=:id OR "boardStatusId"=:id)`, { store: this.storeId, id: idStatus })
-      if (Number(inUse?.n ?? 0) > 0) {
+      if (await salesOf(tx).countInStatus(tx, this.storeId, idStatus) > 0) {
         throw new WorkflowError('WORKFLOW_STATUS_IN_USE', `${current.name} tiene órdenes. Muévelas a otro estado antes de eliminarlo.`)
       }
       await tx.exec(`UPDATE ${tx.table('order_status_types')} SET "active"=:inactive,"updatedAt"=:now WHERE "idStatus"=:id`,

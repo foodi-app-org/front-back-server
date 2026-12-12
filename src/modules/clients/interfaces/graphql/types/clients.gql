@@ -39,26 +39,46 @@ type ResponseClient {
     data: Clients
 }
 
+"Conteo de clientes visibles por estado (no incluye eliminados)"
+type ClientStatusCounts {
+    active: Int
+    inactive: Int
+}
+
 "Respuesta de la petición de los clientes"
 type ResponseClients {
     success: Boolean
     message: String
     errors: [errors]
     data: [Clients]
-    pagination: Pagination 
+    pagination: Pagination
+    counts: ClientStatusCounts
+}
+
+"Respuesta de mutaciones de cliente con código estable de resultado"
+type ClientMutationResponse {
+    success: Boolean
+    message: String
+    code: String
+    data: Clients
 }
 
 # Queries
 type Query {
-    "Consulta todos los países"
+    "Consulta un cliente por id en cualquier estado (activo o inactivo)"
     getOneClients(cliId: ID): Clients
-    getAllClients(idStore: ID, cId: ID, dId: ID, ctId: ID, search: String, min: Int, fromDate: DateTime, toDate: DateTime, max: Int, page: Int): ResponseClients
+    "Listado paginado de clientes. status: active | inactive. sort: newest | oldest | name"
+    getAllClients(idStore: ID, cId: ID, dId: ID, ctId: ID, search: String, status: String, sort: String, withCounts: Boolean, min: Int, fromDate: DateTime, toDate: DateTime, max: Int, page: Int): ResponseClients
 }
 
 # Mutations
 type Mutation {
     "Registra un cliente"
     createClients(input: IClients): ResponseClient
-    editOneClient(input: IClients): Response
-    deleteClient(cliId: ID, clState: Int!): Response
+    "Edita el perfil del cliente. updateAt actúa como versión para detectar conflictos."
+    editOneClient(input: IClients): ClientMutationResponse
+    "Activa (1) o desactiva (0) un cliente"
+    setClientStatus(cliId: ID!, clState: Int!): ClientMutationResponse
+    "Eliminación lógica (clState -1). Rechazada si el cliente tiene ventas asociadas."
+    deleteClient(cliId: ID, clState: Int!): ClientMutationResponse
 }

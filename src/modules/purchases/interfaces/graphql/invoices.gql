@@ -1,0 +1,142 @@
+"Línea de factura de proveedor: factura unidades de una recepción; resuelve IVA descontable y ajusta el costo provisional."
+type SupplierInvoiceLine {
+  id: ID!
+  lineNo: Int!
+  receiptLineId: ID!
+  unitType: String!
+  unitId: ID!
+  unitName: String
+  qty: Int!
+  unitPrice: String!
+  base: String!
+  taxCode: String
+  destination: String!
+  tax: String!
+  deductible: String!
+  nonRecoverable: String!
+  "DEDUCTIBLE | NO_TAX | DOC_NOT_SUPPORTING | NOT_VAT_FAMILY | BUYER_NOT_VAT_RESPONSIBLE | RESTAURANT_INC | EXCLUDED_DESTINATION"
+  deductReason: String!
+  provisional: String!
+  "Ajuste de costo al inventario (con signo)."
+  costAdjustment: String!
+  "Ajuste de costo de unidades ya vendidas, al costo de ventas (con signo)."
+  soldAdjustment: String!
+}
+
+type SupplierInvoice {
+  id: ID!
+  number: Int!
+  thirdPartyId: ID!
+  supplierName: String
+  docKind: String!
+  docPrefix: String!
+  docNumber: String!
+  cufe: String
+  issueDate: String!
+  dueDate: String!
+  accountingDate: String!
+  status: String!
+  subtotal: String!
+  tax: String!
+  deductible: String!
+  nonRecoverable: String!
+  total: String!
+  paid: String!
+  credited: String!
+  balance: String!
+  notes: String
+  createdBy: String!
+  voidedBy: String
+  voidedAt: String
+  voidReason: String
+  lines: [SupplierInvoiceLine!]!
+}
+
+input SupplierInvoiceLineInput {
+  receiptLineId: ID!
+  qty: Int!
+  unitPrice: String!
+  taxCode: String
+  taxAmount: String
+  destination: String
+}
+
+input SupplierInvoiceInput {
+  thirdPartyId: ID!
+  docKind: String!
+  docPrefix: String
+  docNumber: String!
+  cufe: String
+  issueDate: String!
+  dueDate: String
+  notes: String
+  lines: [SupplierInvoiceLineInput!]!
+}
+
+type SupplierInvoicePayload {
+  success: Boolean!
+  message: String
+  code: String
+  invoice: SupplierInvoice
+}
+
+type SupplierInvoicesPayload {
+  success: Boolean!
+  message: String
+  code: String
+  items: [SupplierInvoice!]!
+  total: Int!
+}
+
+type PendingReceiptLine {
+  receiptId: ID!
+  receiptNumber: Int!
+  receiptLineId: ID!
+  unitType: String!
+  unitId: ID!
+  unitName: String
+  pending: Int!
+  unitCost: String!
+}
+
+type PendingReceiptLinesPayload {
+  success: Boolean!
+  message: String
+  code: String
+  items: [PendingReceiptLine!]!
+}
+
+extend type Query {
+  supplierInvoices(status: String, thirdPartyId: ID, onlyOpen: Boolean, limit: Int, offset: Int): SupplierInvoicesPayload!
+  supplierInvoice(id: ID!): SupplierInvoicePayload!
+  pendingReceiptLines(thirdPartyId: ID!): PendingReceiptLinesPayload!
+}
+
+extend type Mutation {
+  registerSupplierInvoice(idempotencyKey: String!, input: SupplierInvoiceInput!): SupplierInvoicePayload!
+  voidSupplierInvoice(id: ID!, reason: String!): SupplierInvoicePayload!
+}
+
+input DirectPurchaseLineInput {
+  unitType: String!
+  unitId: ID!
+  qty: Int!
+  unitPrice: String!
+  taxCode: String
+  taxAmount: String
+  destination: String
+}
+input DirectPurchaseInput {
+  thirdPartyId: ID!
+  docKind: String!
+  docPrefix: String
+  docNumber: String!
+  cufe: String
+  issueDate: String!
+  dueDate: String
+  notes: String
+  lines: [DirectPurchaseLineInput!]!
+}
+extend type Mutation {
+  registerDirectPurchase(idempotencyKey: String!, input: DirectPurchaseInput!): SupplierInvoicePayload!
+}

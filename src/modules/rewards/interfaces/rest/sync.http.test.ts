@@ -1,0 +1,76 @@
+/** @jest-environment node */
+import { insertSales, saleHistorySchema } from '../../../status_order/__tests__/support/sale-history-fixture'
+import type { AddressInfo } from 'node:net'
+import express from 'express'
+import { QueryTypes, Sequelize, Transaction } from 'sequelize'
+import type { CashRepository, Row, TransactionPort } from '../../../cash_management/domain/repositories/cash.repository'
+import { SequelizeSalesFactsRepository } from '../../../sales/infrastructure/repositories/sequelize-sales-facts.repository'
+import { RewardsSyncInbox } from '../../application/sync-inbox'
+import { up as migrateJobs } from '../../infrastructure/db/sequelize/migrations/ddl/20261204150000-rewards-reconcile-jobs'
+import { up as migrateSync } from '../../infrastructure/db/sequelize/migrations/ddl/20261205150000-rewards-sync'
+import { HttpSyncTransport, syncOnce } from '../../infrastructure/sync/sync-client'
+import { RewardsSyncOutbox } from '../../infrastructure/sync/sync-outbox'
+
+jest.mock('@shared/infrastructure/db/sequelize/store-ids', () => ({ listStoreIds: jest.fn() }))
+jest.mock('@shared/infrastructure/db/sequelize/migrations/tenant-runner', () => ({ isTenantSchemaOutdated: () => false }))
+jest.mock('@shared/infrastructure/db/sequelize/sequelize.connect', () => ({ __esModule: true, default: jest.fn() }))
+
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { syncBatchHandler } = require('./sync.routes') as typeof import('./sync.routes')
+
+const repo = (connection: Sequelize, idStore: string): CashRepository => {
+  const bind = (transaction: unknown): TransactionPort => ({
+    table: name => `"tenant_store-a.${name}"`,
+    query: async <T = Row>(sql: string, params: Row = {}) => await connection.query(sql, { replacements: params as never, transaction: transaction as Transaction, type: QueryTypes.SELECT }) as T[],
+    exec: async (sql: string, params: Row = {}) => { await connection.query(sql, { replacements: params as never, transaction: transaction as Transaction }) }
+  })
+  return { idStore, bind, transaction: async fn => connection.transaction({ type: Transaction.TYPES.IMMEDIATE }, tx => fn(bind(tx))) }
+}
+
+it('delivers captured sales over loopback HTTP and acknowledges only after the central commit', async () => {
+  const now = new Date('2027-01-01T06:00:00.000Z')
+  const local = new Sequelize({ dialect: 'sqlite', storage: ':memory:', logging: false })
+  const central = new Sequelize({ dialect: 'sqlite', storage: ':memory:', logging: false })
+  for (const db of [local, central]) {
+    await migrateJobs(db.getQueryInterface(), 'tenant_store-a')
+    await migrateSync(db.getQueryInterface(), 'tenant_store-a')
+  }
+  for (const statement of [
+    'CREATE TABLE "tenant_store-a.order_status_types" ("idStatus" TEXT, "state" INTEGER)',
+    'CREATE TABLE "tenant_store-a.sale_refunds" ("id" TEXT, "saleId" TEXT, "idStore" TEXT, "status" TEXT, "amountMinor" INTEGER, "confirmedAt" TEXT, "cancelledAt" TEXT, "requestedAt" TEXT)',
+    'CREATE TABLE "tenant_store-a.sale_refund_items" ("refundId" TEXT, "quantity" INTEGER)',
+    `INSERT INTO "tenant_store-a.order_status_types" VALUES ('concluded',4)`,
+  ]) await local.query(statement)
+  await saleHistorySchema(local, 'tenant_store-a')
+  await insertSales(local, 'tenant_store-a', [{ id: 'sale-a', ref: 'A', status: 'concluded', createdAt: '2026-12-02 05:00:00.000 +00:00', netTotal: 12345.67, units: 3 }])
+
+  const inbox = new RewardsSyncInbox(repo(central, 'store-a'), () => now)
+  const credential = await inbox.register('operator', 'Caja HTTP')
+  const app = express()
+  app.post('/api/rewards/sync/v1/batches', express.json(), syncBatchHandler({
+    available: () => true, storeExists: async id => id === 'store-a', inbox: () => inbox
+  }))
+  const server = app.listen(0, '127.0.0.1')
+  await new Promise(resolve => server.once('listening', resolve))
+  try {
+    const { port } = server.address() as AddressInfo
+    const localRepo = repo(local, 'store-a')
+    const outbox = new RewardsSyncOutbox(localRepo, new SequelizeSalesFactsRepository('store-a', localRepo), { installationId: credential.installationId, clock: () => now })
+    const transport = new HttpSyncTransport(`http://127.0.0.1:${port}`)
+    const link = { storeId: 'store-a', ...credential }
+
+    expect(await syncOnce(outbox, transport, { ...link, token: 'w'.repeat(43) })).toEqual({ captured: 1, acknowledged: 0 })
+    const [failed] = await local.query<{ lastError: string }>('SELECT "lastError" FROM "tenant_store-a.rewards_sync_outbox"', { type: QueryTypes.SELECT })
+    expect(failed.lastError).toBe('HTTP_401')
+
+    await local.query('UPDATE "tenant_store-a.rewards_sync_outbox" SET "nextAttemptAt"=:now', { replacements: { now: now.toISOString() } })
+    expect(await syncOnce(outbox, transport, link)).toEqual({ captured: 0, acknowledged: 1 })
+    const [sale] = await central.query<{ factsJson: string }>('SELECT "factsJson" FROM "tenant_store-a.rewards_synced_sales"', { type: QueryTypes.SELECT })
+    expect(JSON.parse(sale.factsJson)).toMatchObject({ saleId: 'sale-a', originalMinor: '1234567', soldUnits: 3, refunds: [] })
+    expect((await inbox.installations())[0].watermark).toBe('2027-01-01T05:58:00.000Z')
+  } finally {
+    await new Promise(resolve => server.close(resolve))
+    await local.close()
+    await central.close()
+  }
+})

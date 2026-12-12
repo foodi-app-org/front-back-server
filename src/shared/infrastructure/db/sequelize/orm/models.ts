@@ -8,24 +8,24 @@ import { MODULES_MODEL, SequelizeModuleModel } from '../../../../../modules/modu
 import { SequelizeSubmoduleModel, SUB_MODULES_MODEL } from '../../../../../modules/modules/infrastructure/db/sequelize/models/sequelize-sub-modules.model'
 import { EXTRA_PRODUCT_MODEL, SequelizeProductExtra } from '../../../../../modules/product_extra/infrastructure/db/sequelize/models/sequelize-product-extra.model/sequelize-product-extra.model'
 import { PRODUCT_OPTIONAL_EXTRA_MODEL, SequelizeProductOptionalExtra } from '../../../../../modules/product_optional_extra/infrastructure/db/sequelize/models/sequelize-product-optional-extra.model'
-import { PRODUCT_OPTIONAL_EXTRA_SOLD_MODEL, SequelizeProductOptionalExtraSold } from '../../../../../modules/product_optional_extra/infrastructure/db/sequelize/models/sequelize-product-optional-extra-sold.model'
+import { PRODUCT_OPTIONAL_EXTRA_SOLD_MODEL } from '../../../../../modules/product_optional_extra/infrastructure/db/sequelize/models/sequelize-product-optional-extra-sold.model'
 import { PRODUCT_SUB_OPTIONAL_EXTRA, SequelizeProductSubOptionalExtra } from '../../../../../modules/product_sub_optional_extra/infrastructure/db/sequelize/models/sequelize-product-sub-optional-extra.model'
-import { PRODUCT_SUB_OPTIONAL_EXTRA_SOLD_MODEL, SequelizeProductSubOptionalExtraSold } from '../../../../../modules/product_sub_optional_extra/infrastructure/db/sequelize/models/sequelize-product-sub-optional-extra-sold.model'
+import { PRODUCT_SUB_OPTIONAL_EXTRA_SOLD_MODEL } from '../../../../../modules/product_sub_optional_extra/infrastructure/db/sequelize/models/sequelize-product-sub-optional-extra-sold.model'
 import { PRODUCT_AVAILABLE, SequelizeProductAvailableModel } from '../../../../../modules/products/infrastructure/db/sequelize/models/sequelize-available-product.model'
 import { PRODUCT_MODEL, SequelizeProductModel } from '../../../../../modules/products/infrastructure/db/sequelize/models/sequelize-product.model'
-import { PRODUCT_MODEL_SOLD, SequelizeProductSold } from '../../../../../modules/products/infrastructure/db/sequelize/models/sequelize-product-sold.model'
+import { PRODUCT_MODEL_SOLD } from '../../../../../modules/products/infrastructure/db/sequelize/models/sequelize-product-sold.model'
 import { ROLE_MODEL, SequelizeRoleModel } from '../../../../../modules/roles/infrastructure/db/sequelize/models/sequelize-roles.model'
 import { SCHEDULE_MODEL, SequelizeScheduleStoreModel } from '../../../../../modules/schedule_store/infrastructure/db/sequelize/models/sequelize-schedule-store.model'
-import { SequelizeShoppingOrderModel, SHOPPING_CART_MODEL } from '../../../../../modules/shopping/infrastructure/db/sequelize/models/sequelize-shopping-cart.model'
-import { SALE_TAX_LINE_MODEL, SequelizeSaleTaxLineModel } from '../../../../../modules/status_order/infrastructure/db/sequelize/models/sequelize-sale-tax-line.model'
-import { SequelizeStatusOrderModel, STATUS_ORDER_MODEL } from '../../../../../modules/status_order/infrastructure/db/sequelize/models/sequelize-status_orders.model'
+import { SHOPPING_CART_MODEL } from '../../../../../modules/shopping/infrastructure/db/sequelize/models/sequelize-shopping-cart.model'
+import { SALE_TAX_LINE_MODEL } from '../../../../../modules/status_order/infrastructure/db/sequelize/models/sequelize-sale-tax-line.model'
+import { STATUS_ORDER_MODEL } from '../../../../../modules/status_order/infrastructure/db/sequelize/models/sequelize-status_orders.model'
 import { ORDER_STATUS_TYPE_MODEL, SequelizeStatusOrderTypesModel } from '../../../../../modules/status_order_types/infrastructure/db/sequelize/models/sequelize-status_orders_types.model'
 import { SequelizeStockMovementModel, STOCK_MOVEMENT_NAME } from '../../../../../modules/stock/infrastructure/db/sequelize/models/sequelize-stock.model'
 import { SequelizeStoreModel, STORE_MODEL } from '../../../../../modules/store/infrastructure/db/sequelize/models/sequelize-model'
 import { SequelizeTableModel, STORE_TABLES } from '../../../../../modules/tables/infrastructure/db/sequelize/models/sequelize-table.model'
 import { SequelizeTagProductModel, TAGS_PRODUCT_MODEL_NAME } from '../../../../../modules/tags/infrastructure/db/sequelize/models/sequelize-tags.model'
 import { SequelizeUserModel, USER_MODEL } from '../../../../../modules/user/infrastructure/db/sequelize/models/sequelize-user.model'
-import { SequelizeProductExtraSold, EXTRA_PRODUCT_MODEL_SOLD } from '../../../../../modules/product_extra/infrastructure/db/sequelize/models/sequelize-product-extra.model/sequelize-product-extra-sold.model'
+import { EXTRA_PRODUCT_MODEL_SOLD } from '../../../../../modules/product_extra/infrastructure/db/sequelize/models/sequelize-product-extra.model/sequelize-product-extra-sold.model'
 import SequelizePaymentMethod from '@modules/payment_method/infrastructure/db/sequelize/models/sequelize-payment_method.model'
 import SequelizeStockHistory from '@modules/stock/infrastructure/db/sequelize/models/sequelize-stock-history.model'
 import { SequelizeCitiesModel } from '@modules/geolocations/infrastructure/db/sequelize/models/sequelize-cities.model'
@@ -47,6 +47,16 @@ import { SequelizePasswordResetModel, SequelizeUserIdentityModel, SequelizeUserS
 import { SequelizeStoreMembershipModel } from '@modules/employees/infrastructure/db/sequelize/models/sequelize-store-membership.model'
 import  SequelizeSessionPaymentPolicyModel, { MODEL_SESSION_PAYMENT_POLICY_NAME } from '@modules/cash_management/infrastructure/db/sequelize/models/cash_session_payment_policy'
 
+import { SequelizeRecipeLineModel, SequelizeRecipeModel } from '@modules/recipes/infrastructure/recipe.models'
+import { SequelizeCostLayerModel } from '@modules/inventory_valuation/infrastructure/db/sequelize/models/sequelize-cost-layer.model'
+import { SequelizeGoodsReceiptLineModel, SequelizeGoodsReceiptModel, SequelizeInventoryOpeningModel } from '@modules/purchases/infrastructure/db/sequelize/models/sequelize-goods-receipt.models'
+import { SequelizePurchaseReturnModel, SequelizeSupplierCreditNoteLineModel, SequelizeSupplierCreditNoteModel } from '@modules/purchases/infrastructure/db/sequelize/models/sequelize-supplier-credit-note.models'
+import { SequelizePaymentApplicationModel, SequelizeSupplierPaymentModel } from '@modules/purchases/infrastructure/db/sequelize/models/sequelize-supplier-payment.models'
+import { SequelizeSupplierInvoiceLineModel, SequelizeSupplierInvoiceModel } from '@modules/purchases/infrastructure/db/sequelize/models/sequelize-supplier-invoice.models'
+import { SequelizePurchaseCounterModel, SequelizePurchaseOrderLineModel, SequelizePurchaseOrderModel, SequelizeSupplierProductModel } from '@modules/purchases/infrastructure/db/sequelize/models/sequelize-purchase-order.models'
+import { SequelizeThirdPartyModel, SequelizeThirdPartyTaxProfileModel } from '@modules/third_parties/infrastructure/db/sequelize/models/sequelize-third-party.model'
+import { SequelizeProductImportJobModel, SequelizeProductImportRowModel } from '@modules/product_imports/infrastructure/db/sequelize/models/sequelize-product-import.models'
+
 export const models = {
   User: SequelizeUserModel,
   Store: SequelizeStoreModel,
@@ -54,9 +64,6 @@ export const models = {
   CategoryProduct: SequelizeCategoryProductModel,
   ScheduleStore: SequelizeScheduleStoreModel,
   StatusOrderTypes: SequelizeStatusOrderTypesModel,
-  StatusOrder: SequelizeStatusOrderModel,
-  SaleTaxLine: SequelizeSaleTaxLineModel,
-  ShoppingCart: SequelizeShoppingOrderModel,
   Product: SequelizeProductModel,
   Device: SequelizeDeviceModel,
   Module: SequelizeModuleModel,
@@ -72,10 +79,6 @@ export const models = {
   ProductExtra: SequelizeProductExtra,
   AvailableProduct: SequelizeProductAvailableModel,
   // SOLD MODELS
-  ProductOptionalExtraSold: SequelizeProductOptionalExtraSold,
-  ProductSubOptionalExtraSold: SequelizeProductSubOptionalExtraSold,
-  ProductExtraSold: SequelizeProductExtraSold,
-  ProductSold: SequelizeProductSold,
 
   // PaymentMethod
   PaymentMethod: SequelizePaymentMethod,
@@ -118,7 +121,31 @@ export const models = {
   PasswordReset: SequelizePasswordResetModel,
   TemporarySession: SequelizeTemporarySessionModel,
   SecurityEvent: SequelizeSecurityEventModel,
-  EmployeeAccessCode: SequelizeEmployeeAccessCodeModel
+  EmployeeAccessCode: SequelizeEmployeeAccessCodeModel,
+  // Terceros (proveedores)
+  ThirdParty: SequelizeThirdPartyModel,
+  ThirdPartyTaxProfile: SequelizeThirdPartyTaxProfileModel,
+  // Compras
+  SupplierProduct: SequelizeSupplierProductModel,
+  PurchaseOrder: SequelizePurchaseOrderModel,
+  PurchaseOrderLine: SequelizePurchaseOrderLineModel,
+  PurchaseCounter: SequelizePurchaseCounterModel,
+  GoodsReceipt: SequelizeGoodsReceiptModel,
+  GoodsReceiptLine: SequelizeGoodsReceiptLineModel,
+  InventoryOpening: SequelizeInventoryOpeningModel,
+  InventoryCostLayer: SequelizeCostLayerModel,
+  ProductRecipe: SequelizeRecipeModel,
+  ProductRecipeLine: SequelizeRecipeLineModel,
+  SupplierInvoice: SequelizeSupplierInvoiceModel,
+  SupplierInvoiceLine: SequelizeSupplierInvoiceLineModel,
+  SupplierPayment: SequelizeSupplierPaymentModel,
+  SupplierPaymentApplication: SequelizePaymentApplicationModel,
+  SupplierCreditNote: SequelizeSupplierCreditNoteModel,
+  SupplierCreditNoteLine: SequelizeSupplierCreditNoteLineModel,
+  PurchaseReturn: SequelizePurchaseReturnModel,
+  // Importación masiva de productos
+  ProductImportJob: SequelizeProductImportJobModel,
+  ProductImportRow: SequelizeProductImportRowModel
 }
 
 export const models_names = {

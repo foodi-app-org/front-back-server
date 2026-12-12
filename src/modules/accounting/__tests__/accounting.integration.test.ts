@@ -114,9 +114,9 @@ describe('Contabilidad de partida doble — integración SQLite', () => {
     const cashBefore = await conceptBalance('COLLECTION_CASH')
     expect(await sell('S-CARD', 1, cardId)).toMatchObject({ success: true })
     expect(await conceptBalance('COLLECTION_CASH')).toBe(cashBefore)
-    // H15: COLLECTION_CARD comparte 1345 con los demás medios: su "saldo de concepto" no existe; se lee la cuenta.
+    // H15: COLLECTION_CARD comparte 138095 con los demás medios: su "saldo de concepto" no existe; se lee la cuenta.
     await expect(conceptBalance('COLLECTION_CARD')).rejects.toMatchObject({ code: 'ACCOUNTING_CONCEPT_SHARED_ACCOUNT' })
-    expect((await books()).rows.find((r: { code: string }) => r.code === '1345').debitBalance).toBe('25000.00')
+    expect((await books()).rows.find((r: { code: string }) => r.code === '138095').debitBalance).toBe('25000.00')
     expect(await conceptBalance('SALES_REVENUE')).toBe(-7500000n)
     await assertBooks()
   })
@@ -168,6 +168,57 @@ describe('Contabilidad de partida doble — integración SQLite', () => {
     expect(await conceptBalance('SALES_RETURNS')).toBe(2500000n)
     // Gross revenue is untouched: returns are recorded separately.
     expect(await conceptBalance('SALES_REVENUE')).toBe(-7500000n)
+    expect(await conceptBalance('COLLECTION_CASH')).toBe(await expectedCash())
+    await assertBooks()
+  })
+
+  it('los asientos de UNA venta se consultan por su referencia: cobro y devolución, sin mezclar otras ventas', async () => {
+    const entries = await read(tx => m.queries.listEntries(tx, STORE, { saleReference: 'S-1', limit: 100 }))
+    const kinds = entries.map((entry: { sourceType: string }) => entry.sourceType)
+    expect(kinds).toEqual(expect.arrayContaining(['SALE_PAYMENT', 'REFUND_PAYMENT']))
+    // Todo asiento devuelto pertenece a la venta (alguna de sus líneas) o revierte a uno que sí.
+    const saleIds = new Set(entries.flatMap((entry: { lines: Array<{ saleId: string | null }> }) => entry.lines.map(line => line.saleId).filter(Boolean)))
+    expect(saleIds.size).toBe(1)
+    // Otra venta no trae los asientos de S-1, y una referencia inexistente devuelve lista vacía.
+    const other = await read(tx => m.queries.listEntries(tx, STORE, { saleReference: 'S-TIP', limit: 100 }))
+    const otherIds = new Set(other.flatMap((entry: { lines: Array<{ saleId: string | null }> }) => entry.lines.map(line => line.saleId).filter(Boolean)))
+    expect([...otherIds].filter(id => saleIds.has(id as string))).toEqual([])
+    expect(await read(tx => m.queries.listEntries(tx, STORE, { saleReference: 'NO-EXISTE', limit: 100 }))).toEqual([])
+  })
+
+  it('pago de propinas (TIP_PAYOUT): baja 28150501 contra caja, nunca más de lo cobrado', async () => {
+    const ops = m.cash().operations
+    const tipsBefore = await conceptBalance('TIPS_PAYABLE')
+    const total = (PRICE + 5000).toFixed(2)
+    expect(await m.orders.Mutation.registerSalesStore(null, {
+      input: [{ pId: productId, shoppingCartRefCode: 'CART-TIP', refCodePid: 'REF-TIP', cantProducts: 1, comments: '', dataExtra: [], dataOptional: [] }],
+      pCodeRef: 'S-TIP', shoppingCartRefCode: 'CART-TIP', payId: cashId, cashSessionId: sessionId,
+      change: 0, tip: 5000, valueDelivery: 0, totalProductsPrice: PRICE,
+      paymentInput: { methodId: cashId, amountApplied: total, idempotencyKey: 'pay-S-TIP', confirmed: true, cashTendered: total, expectedChange: '0.00' }
+    }, context)).toMatchObject({ success: true })
+    expect(await conceptBalance('TIPS_PAYABLE')).toBe(tipsBefore - 500000n)
+    const cashBefore = await expectedCash()
+    const entriesBefore = await entryCount()
+    // Más de lo que hay en 28150501: se rechaza sin asiento ni movimiento.
+    await expect(ops.move({ sessionId, type: 'TIP_PAYOUT', amount: '5050.00', reason: 'Propinas turno', reference: 'Planilla 1', idempotencyKey: 'tip-x' }))
+      .rejects.toMatchObject({ code: 'TIP_PAYOUT_EXCEEDS_PAYABLE' })
+    await expect(ops.move({ sessionId, type: 'TIP_PAYOUT', amount: '3000.00', reason: 'Propinas turno', idempotencyKey: 'tip-noref' }))
+      .rejects.toMatchObject({ code: 'REFERENCE_REQUIRED' })
+    expect(await entryCount()).toBe(entriesBefore)
+    const paid = await ops.move({ sessionId, type: 'TIP_PAYOUT', amount: '3000.00', reason: 'Propinas turno', reference: 'Planilla 1', idempotencyKey: 'tip-1' })
+    expect(paid).toMatchObject({ type: 'TIP_PAYOUT', direction: 'OUT', amountMinor: '300000' })
+    // Reintento idempotente: mismo movimiento, sin segundo asiento.
+    expect(await ops.move({ sessionId, type: 'TIP_PAYOUT', amount: '3000.00', reason: 'Propinas turno', reference: 'Planilla 1', idempotencyKey: 'tip-1' })).toMatchObject({ id: paid.id })
+    expect(await entryCount()).toBe(entriesBefore + 1)
+    expect(await conceptBalance('TIPS_PAYABLE')).toBe(tipsBefore - 200000n)
+    expect(await expectedCash()).toBe(cashBefore - 300000n)
+    // Ni gasto ni traslado.
+    const expensesBefore = await conceptBalance('OPERATING_EXPENSES')
+    await expect(ops.move({ sessionId, type: 'TIP_PAYOUT', amount: '2050.00', reason: 'Resto', reference: 'Planilla 2', idempotencyKey: 'tip-2' }))
+      .rejects.toMatchObject({ code: 'TIP_PAYOUT_EXCEEDS_PAYABLE' })
+    await ops.move({ sessionId, type: 'TIP_PAYOUT', amount: '2000.00', reason: 'Resto', reference: 'Planilla 2', idempotencyKey: 'tip-3' })
+    expect(await conceptBalance('TIPS_PAYABLE')).toBe(tipsBefore)
+    expect(await conceptBalance('OPERATING_EXPENSES')).toBe(expensesBefore)
     expect(await conceptBalance('COLLECTION_CASH')).toBe(await expectedCash())
     await assertBooks()
   })
@@ -294,7 +345,7 @@ describe('Contabilidad de partida doble — integración SQLite', () => {
     // Devolución total: se entrega exactamente lo cobrado y el redondeo de la venta vuelve a cero.
     const rounding = await conceptBalance('CASH_ROUNDING')
     const quote = await m.refunds.quoteCash({ saleReference: 'S-DISC', scope: 'FULL_REMAINING', cashSessionId: sessionId })
-    expect(quote).toEqual({ amountMinor: '88102', cashMinor: '85000', roundingMinor: '-3102', representable: true })
+    expect(quote).toEqual({ amountMinor: '88102', cashMinor: '85000', roundingMinor: '-3102', representable: true, taxes: [] })
     await m.refunds.request({ saleReference: 'S-DISC', scope: 'FULL_REMAINING', cashSessionId: sessionId, reason: 'Total', idempotencyKey: 'ref-disc', expectedCashMinor: '85000' })
     expect(await conceptBalance('CASH_ROUNDING')).toBe(rounding - 3102n)
     expect(await conceptBalance('COLLECTION_CASH')).toBe(await expectedCash())
@@ -314,7 +365,7 @@ describe('Contabilidad de partida doble — integración SQLite', () => {
 
     // La cotización (lo que ve el cajero antes de entregar) es exactamente lo que se registra.
     expect(await m.refunds.quoteCash({ saleReference: 'S-PART', scope: 'SELECTED', items: [{ shoppingCartId: line, quantity: 1, disposition: 'RESTOCK' }], cashSessionId: sessionId }))
-      .toEqual({ amountMinor: '1002000', cashMinor: '1000000', roundingMinor: '-2000', representable: true })
+      .toEqual({ amountMinor: '1002000', cashMinor: '1000000', roundingMinor: '-2000', representable: true, taxes: [] })
     // Si lo que se entregaría ya no es lo cotizado, se rechaza sin mover dinero.
     await expect(m.refunds.request({ saleReference: 'S-PART', scope: 'SELECTED', items: [{ shoppingCartId: line, quantity: 1, disposition: 'RESTOCK' }], cashSessionId: sessionId, reason: 'Parcial', idempotencyKey: 'ref-part-x', expectedCashMinor: '1005000' }))
       .rejects.toMatchObject({ code: 'REFUND_CASH_CHANGED' })
@@ -341,7 +392,7 @@ describe('Contabilidad de partida doble — integración SQLite', () => {
 
     const { verifyPayments } = require('../../payments/domain/services/payment-verification')
     const { normalize } = require('../../cash_management/application/use-cases/cash-operations')
-    const payments = (await read(tx => tx.query(`SELECT p.* FROM ${tx.table('sale_payments')} p JOIN ${tx.table('orders_statuses')} o ON o."stPId"=p."saleId" WHERE o."pCodeRef"='S-PART'`, {}))).map(normalize)
+    const payments = (await read(tx => tx.query(`SELECT p.* FROM ${tx.table('sale_payments')} p JOIN ${tx.table('sale_index')} o ON o."saleId"=p."saleId" WHERE o."pCodeRef"='S-PART'`, {}))).map(normalize)
     const movements = (await read(tx => tx.query(`SELECT * FROM ${tx.table('cash_movements')} WHERE "paymentId" IN (:ids)`, { ids: payments.map((p: { id: string }) => p.id) }))).map(normalize)
     // Redondeo neto de la venta tras devolverla completa: cero, igual que su efecto en 5395.
     expect(verifyPayments('2004000', payments, movements)).toMatchObject({ paymentVerification: 'MATCHED', cashPostingVerification: 'MATCHED', refundMinor: '2004000', refundPhysicalMinor: '2000000', roundingMinor: '0' })
@@ -387,6 +438,27 @@ describe('Contabilidad de partida doble — integración SQLite', () => {
     await assertBooks()
   })
 
+  it('el libro diario por fechas y cursor devuelve lo mismo leyendo el rango entero o recorriendo por número', async () => {
+    const ids = (rows: Array<{ id: string }>) => rows.map(row => row.id)
+    // Independent oracle: every entry of the store in the range, newest number first.
+    const oracle = (from: string, to: string, before: number, limit: number) => read(async tx => ids(await tx.query(
+      `SELECT "id" FROM ${tx.table('journal_entries')} WHERE "idStore"=:store AND "accountingDate" BETWEEN :from AND :to AND "number" < :before
+       ORDER BY "number" DESC LIMIT ${limit}`, { store: STORE, from, to, before })))
+    const [{ accountingDate: today, number: top }] = await read(tx => m.queries.listEntries(tx, STORE, { limit: 1 }))
+    expect(top).toBeGreaterThan(3)
+    const cases: Array<[string, string, number | null, number]> = [
+      [today, today, null, 2], [today, today, top, 3], [today, today, 3, 50], ['2000-01-01', today, null, 200], ['2000-01-01', '2000-01-02', null, 10]
+    ]
+    for (const smallRange of [5000, 0]) {
+      m.queries.journalTuning.smallRange = smallRange
+      for (const [from, to, before, limit] of cases) {
+        const got = await read(tx => m.queries.listEntries(tx, STORE, { from, to, before, limit }))
+        expect(ids(got)).toEqual(await oracle(from, to, before ?? 2147483647, limit))
+      }
+    }
+    m.queries.journalTuning.smallRange = 5000
+  })
+
   it('los asientos son inmutables a nivel de base de datos', async () => {
     const [entry] = await read(tx => m.queries.listEntries(tx, STORE, { limit: 1 }))
     await expect(m.repo.transaction((tx: { exec: (sql: string, p: unknown) => Promise<void>, table: (n: string) => string }) =>
@@ -416,7 +488,7 @@ describe('Contabilidad de partida doble — integración SQLite', () => {
     expect(ledger.movements.length).toBeGreaterThan(5)
   })
 
-  it('R7.10: cambiar un mapeo afecta solo asientos futuros (replay con el mismo hash) y queda auditado; 2815 se reclasifica con ajuste', async () => {
+  it('R7.10: cambiar un mapeo afecta solo asientos futuros (replay con el mismo hash) y queda auditado; 2895 se reclasifica con ajuste', async () => {
     const ledger = require('../application/ledger')
     const mappings = require('../application/accounting-mappings')
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -452,7 +524,7 @@ describe('Contabilidad de partida doble — integración SQLite', () => {
       await tx.exec(`UPDATE ${tx.table('accounting_mappings')} SET "accountId"=:a WHERE "idStore"=:s AND "concept"='TIPS_PAYABLE'`, { a: advances.id, s: STORE })
       await tx.exec(`INSERT INTO ${tx.table('accounting_mapping_changes')} ("id","idStore","concept","previousAccountId","nextAccountId","actorId","reason","createdAt")
         VALUES ('legacy-chg',:s,'TIPS_PAYABLE',:p,:a,'old','legacy','2026-11-01T00:00:00.000Z')`, { s: STORE, p: tips.id, a: advances.id })
-      // Antes de la protección, otro concepto llegó a usar 2380 (historia): la vuelta a la cuenta sembrada no se bloquea.
+      // Antes de la protección, otro concepto llegó a usar 28150501 (historia): la vuelta a la cuenta sembrada no se bloquea.
       await tx.exec(`INSERT INTO ${tx.table('accounting_mapping_changes')} ("id","idStore","concept","previousAccountId","nextAccountId","actorId","reason","createdAt")
         VALUES ('legacy-ap',:s,'ACCOUNTS_PAYABLE',:p,:a,'old','legacy','2026-11-02T00:00:00.000Z')`, { s: STORE, p: tips.id, a: advances.id })
     })
@@ -463,7 +535,7 @@ describe('Contabilidad de partida doble — integración SQLite', () => {
       FROM ${tx.table('accounting_mappings')} m WHERE m."idStore"=:s AND m."concept"='TIPS_PAYABLE'`, { s: STORE }))
     expect(restored).toEqual([{ accountId: tips.id, n: 2 }])
     // H2: remapeo a mitad de periodo; saldos, movimientos y P&G no cambian por el remapeo.
-    const pnl = () => require('../../reports/application/data/profit-and-loss').loadProfitAndLoss(STORE, '2026-01-01', '2026-12-31')
+    const pnl = () => require('../../reports/infrastructure/data/profit-and-loss').loadProfitAndLoss(STORE, '2026-01-01', '2026-12-31')
     const movements = () => read(tx => m.queries.conceptMovementsMinor(tx, STORE, ['SALES_REVENUE'], { from: '2026-01-01', to: '2026-12-31' }))
     const snapshot = async () => ({ balance: await conceptBalance('SALES_REVENUE'), pnl: await pnl(), net: (await movements())[0].netCreditMinor })
     const beforeRemap = await snapshot()
@@ -487,7 +559,7 @@ describe('Contabilidad de partida doble — integración SQLite', () => {
     await expect(write(tx => mappings.updateAccountingMapping(tx, STORE, 'owner', { concept: 'DELIVERY_REVENUE', accountId: other.id, reason: 'x' })))
       .rejects.toMatchObject({ code: 'ACCOUNTING_ACCOUNT_IN_USE' })
 
-    // Reclasificación de 2815: ajuste nuevo, idempotente, limitado al saldo.
+    // Reclasificación de 2895: ajuste nuevo, idempotente, limitado al saldo.
     expect(await conceptBalance('UNCLASSIFIED_CHARGES')).toBe(-1000000n)
     const input = { target: 'DELIVERY_REVENUE', amountMinor: 600000n, reason: 'Domicilio propio', idempotencyKey: 'rc-1' }
     const deliveryBefore = await conceptBalance('DELIVERY_REVENUE')
@@ -510,7 +582,7 @@ describe('Contabilidad de partida doble — integración SQLite', () => {
     await assertBooks()
   })
 
-  it('N24/H4: todo asiento toma el lock del mapeo antes del contador (orden único; un débito a 2815 espera la reclasificación)', async () => {
+  it('N24/H4: todo asiento toma el lock del mapeo antes del contador (orden único; un débito a 2895 espera la reclasificación)', async () => {
     const ledger = require('../application/ledger')
     const sqls: string[] = []
     // eslint-disable-next-line @typescript-eslint/no-explicit-any

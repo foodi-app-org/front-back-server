@@ -7,6 +7,7 @@ import {
   type MovementFacts, type PaymentFacts, type TaxFacts
 } from '../domain/posting-rules'
 import { postEntry, reverseEntry, type PostedEntry } from './ledger'
+import { salesOf } from '../../status_order/domain/ports/sale-records.port'
 
 /**
  * Entry points used by the operational modules. Each one runs inside the
@@ -48,22 +49,14 @@ const version = (raw: unknown): number | null => {
  * ordering, exact decimals. Sales without engine version never read sale_tax_lines.
  */
 export async function loadSaleTaxFacts (tx: TransactionPort, store: string, saleId: string): Promise<TaxFacts | null> {
-  const header = (await tx.query<{ taxEngineVersion: unknown, taxDeliveryTotal: unknown, taxDeliveryCode: unknown }>(
-    `SELECT "taxEngineVersion","taxDeliveryTotal","taxDeliveryCode" FROM ${tx.table('orders_statuses')} WHERE "stPId"=:saleId AND "idStore"=:store`,
-    { saleId, store }))[0]
+  const sales = salesOf(tx)
+  const header = await sales.taxHeader(tx, store, saleId)
   const engineVersion = version(header?.taxEngineVersion)
   if (engineVersion == null || engineVersion < 1) return null
-  const rows = await tx.query<{ taxCode: string | null, tax: unknown }>(
-    `SELECT "taxCode","tax" FROM ${tx.table('sale_tax_lines')} WHERE "saleId"=:saleId AND "idStore"=:store
-     ORDER BY "taxCode","taxKind","rate"`, { saleId, store })
+  const rows = await sales.taxBreakdown(tx, store, saleId)
   const deliveryMinor = header?.taxDeliveryTotal == null ? 0n : decimalMinor(String(header.taxDeliveryTotal))
-  // D-14: impuesto fijo por unidad de las líneas en cortesía (snapshot de product_models_sold), a cargo del comercio.
-  const courtesy = await tx.query<{ taxCode: string | null, taxAmount: unknown }>(
-    `SELECT p."taxCode",p."taxAmount" FROM ${tx.table('orders_statuses')} o
-     JOIN ${tx.table('shopping_carts')} c ON c."shoppingCartRefCode"=o."shoppingCartRefCode" AND c."idStore"=o."idStore"
-     JOIN ${tx.table('product_models_sold')} p ON p."pId"=c."pId" AND p."pCodeRef"=o."pCodeRef" AND p."idStore"=o."idStore"
-     WHERE o."stPId"=:saleId AND o."idStore"=:store AND c."free"=true AND p."taxKind"='PER_UNIT' AND p."taxAmount"<>0
-     ORDER BY c."shoppingCartId"`, { saleId, store })
+  // D-14: impuesto fijo por unidad de las líneas en cortesía (snapshot de la línea vendida), a cargo del comercio.
+  const courtesy = await sales.courtesyPerUnitTaxes(tx, store, saleId)
   return {
     engineVersion,
     lines: rows.map(row => ({ taxCode: snapshotCode(row.taxCode, row.tax), taxMinor: decimalMinor(String(row.tax)) })),

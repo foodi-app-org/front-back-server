@@ -4,6 +4,8 @@ import { getTenantName } from '@shared/utils/tenant.utils'
 import connect from '@shared/infrastructure/db/sequelize/sequelize.connect'
 import { AccountingError } from '../domain/journal'
 import { ensureAccountingSchema } from '../infrastructure/accounting-schema'
+import { lockStoreMappings } from './ledger'
+import { salesOf } from '../../status_order/domain/ports/sale-records.port'
 
 /**
  * Read side of the ledger. Every figure is computed here, in exact integer
@@ -135,6 +137,19 @@ export async function conceptBalanceMinor (tx: TransactionPort, store: string, c
 }
 
 /**
+ * Propinas por pagar (2380) disponibles para pagar a los trabajadores, en unidades mínimas.
+ * Toma el candado por tienda que todo asiento toma antes del consecutivo (lockStoreMappings, orden
+ * mapeo → contador): dos pagos concurrentes desde cajas distintas se serializan y el segundo ve el
+ * saldo ya rebajado. Debe llamarse dentro de la transacción que registra el pago.
+ */
+export async function lockedTipsPayableMinor (tx: TransactionPort, store: string): Promise<bigint> {
+  await ensure(tx, store)
+  await lockStoreMappings(tx, store)
+  // Pasivo: saldo acreedor. conceptBalanceMinor devuelve débitos - créditos.
+  return -(await conceptBalanceMinor(tx, store, 'TIPS_PAYABLE'))
+}
+
+/**
  * R3.03 (RPT-11): movimiento neto (crédito − débito, centavos) de la cuenta mapeada a cada concepto
  * en el rango de `accountingDate` (días civiles de Colombia, journal.ts businessDate). Solo lectura,
  * para conciliar el reporte de impuestos; un concepto sin movimientos devuelve 0.
@@ -146,17 +161,28 @@ Promise<Array<{ concept: string, accountCode: string, netCreditMinor: bigint }>>
   if (concepts.length === 0) return []
   // H15: aquí una cuenta compartida NO se rechaza: cada fila trae su accountCode y el llamador (conciliación
   // fiscal, tax-report C4) detecta la cuenta compartida y advierte en vez de sumar dos veces.
-  const rows = await tx.query<{ concept: string, accountCode: string, net: unknown }>(
-    `SELECT m."concept", a."code" AS "accountCode",
-            (SELECT COALESCE(SUM(l."creditMinor"),0) - COALESCE(SUM(l."debitMinor"),0)
-             FROM ${tx.table('journal_entry_lines')} l
-             JOIN ${tx.table('journal_entries')} e ON e."id"=l."entryId"
-             WHERE l."accountId" IN (SELECT ca."accountId" FROM (${conceptAccountsSql(tx)}) ca WHERE ca."concept"=m."concept")
-               AND e."idStore"=:store AND e."accountingDate" BETWEEN :from AND :to) AS "net"
+  const mapped = await tx.query<{ concept: string, accountCode: string }>(
+    `SELECT m."concept", a."code" AS "accountCode"
      FROM ${tx.table('accounting_mappings')} m
      JOIN ${tx.table('accounting_accounts')} a ON a."id"=m."accountId"
      WHERE m."idStore"=:store AND m."concept" IN (:concepts)
-     ORDER BY m."concept"`, { store, from, to, concepts: [...concepts] })
+     ORDER BY m."concept"`, { store, concepts: [...concepts] })
+  // Accounts of each concept (current and previous) resolved once. Then each sum enters by the lines'
+  // account index and checks its entry's date by primary key: driving from the entries of the period
+  // re-evaluated the concept's accounts for every entry (12 s on 416k entries, with no tax line at all).
+  const accounts = await tx.query<{ concept: string, accountId: string }>(
+    `SELECT ca."concept", ca."accountId" FROM (${conceptAccountsSql(tx)}) ca WHERE ca."concept" IN (:concepts)`, { store, concepts: [...concepts] })
+  const rows: Array<{ concept: string, accountCode: string, net: unknown }> = []
+  for (const row of mapped) {
+    const ids = accounts.filter(account => account.concept === row.concept).map(account => account.accountId)
+    const [sum] = ids.length ? await tx.query<{ net: unknown }>(
+      `SELECT COALESCE(SUM(l."creditMinor"),0) - COALESCE(SUM(l."debitMinor"),0) AS "net"
+       FROM ${tx.table('journal_entry_lines')} l
+       WHERE l."accountId" IN (:ids)
+         AND (SELECT e."accountingDate" FROM ${tx.table('journal_entries')} e WHERE e."id" = l."entryId" AND e."idStore" = :store) BETWEEN :from AND :to`,
+      { store, ids, from, to }) : []
+    rows.push({ ...row, net: sum?.net ?? 0 })
+  }
   return rows.map(row => ({ concept: row.concept, accountCode: String(row.accountCode), netCreditMinor: toBig(row.net) }))
 }
 
@@ -165,11 +191,16 @@ export interface EntryView { id: string, number: number, sourceType: string, sou
 
 interface EntryLines { lines: EntryLineView[], debit: bigint, credit: bigint }
 
+/** Explicit columns of an entry as toView reads them (never `SELECT *`). */
+const ENTRY_COLUMNS = ['id', 'number', 'sourceType', 'sourceId', 'accountingDate', 'description', 'currency', 'status', 'reversalOf', 'createdBy', 'postedAt']
+  .map(column => `e."${column}"`).join(', ')
+
 async function linesOf (tx: TransactionPort, entryIds: readonly string[]): Promise<Map<string, EntryLines>> {
   const byEntry = new Map<string, EntryLines>()
   if (!entryIds.length) return byEntry
   const rows = await tx.query<Record<string, unknown>>(
-    `SELECT l.*, a."code" AS "accountCode", a."name" AS "accountName"
+    `SELECT l."entryId", l."lineNo", l."accountId", l."debitMinor", l."creditMinor", l."memo", l."sessionId", l."paymentId",
+       l."movementId", l."saleId", a."code" AS "accountCode", a."name" AS "accountName"
      FROM ${tx.table('journal_entry_lines')} l JOIN ${tx.table('accounting_accounts')} a ON a."id"=l."accountId"
      WHERE l."entryId" IN (:ids) ORDER BY l."entryId", l."lineNo"`, { ids: entryIds as string[] })
   for (const row of rows) {
@@ -199,19 +230,63 @@ function toView (row: Record<string, unknown>, entry: EntryLines, reversedBy: st
   }
 }
 
+/** Entries in a date range read whole and sorted (up to this many) instead of walking the number index. */
+export const journalTuning = { smallRange: 5000 }
+
 /** Journal (libro diario), newest first, paginated by entry number. */
-export async function listEntries (tx: TransactionPort, store: string, input: { from?: string | null, to?: string | null, before?: number | null, limit?: number | null, sourceId?: string | null } = {}): Promise<EntryView[]> {
+export async function listEntries (tx: TransactionPort, store: string, input: { from?: string | null, to?: string | null, before?: number | null, limit?: number | null, sourceId?: string | null, saleReference?: string | null } = {}): Promise<EntryView[]> {
   await ensure(tx, store)
   const { from, to } = range(input.from, input.to)
   const limit = Math.min(Math.max(Number(input.limit ?? 50), 1), PAGE_MAX)
   const before = input.before == null ? 2147483647 : Number(input.before)
   if (!Number.isSafeInteger(before)) throw new AccountingError('ACCOUNTING_INVALID_CURSOR', 'Cursor inválido')
-  const rows = await tx.query<Record<string, unknown>>(
-    `SELECT e.*, r."id" AS "reversedBy" FROM ${tx.table('journal_entries')} e
-     LEFT JOIN ${tx.table('journal_entries')} r ON r."reversalOf"=e."id"
-     WHERE e."idStore"=:store AND e."accountingDate" BETWEEN :from AND :to AND e."number" < :before
+  // Asientos de UNA venta (por su referencia T-…): los que tienen una línea de esa venta y los que los revierten.
+  // Se resuelven primero por el índice de líneas por venta (sin CAST sobre la columna, que lo anulaba y
+  // recorría todas las líneas) y el de reversos; luego se leen por id.
+  let entryIds: string[] | null = null
+  if (input.saleReference) {
+    const saleId = await salesOf(tx).saleIdByReference(tx, store, input.saleReference)
+    if (!saleId) return []
+    const direct = (await tx.query<{ entryId: string }>(
+      `SELECT DISTINCT l."entryId" FROM ${tx.table('journal_entry_lines')} l WHERE l."saleId" = CAST(:saleId AS VARCHAR(36))`,
+      { saleId: String(saleId) })).map(row => String(row.entryId))
+    const reversals = direct.length ? (await tx.query<{ id: string }>(
+      `SELECT r."id" FROM ${tx.table('journal_entries')} r WHERE r."reversalOf" IN (:direct)`, { direct })).map(row => String(row.id)) : []
+    entryIds = [...new Set([...direct, ...reversals])]
+    if (!entryIds.length) return []
+  }
+  // Without dates the default range covers everything: left out, so it never steers the planner to the date index.
+  const dated = Boolean(input.from || input.to)
+  const filters = `e."idStore"=:store ${dated ? 'AND e."accountingDate" BETWEEN :from AND :to' : ''} AND e."number" < :before
        ${input.sourceId ? 'AND e."sourceId"=:sourceId' : ''}
-     ORDER BY e."number" DESC LIMIT ${limit}`, { store, from, to, before, sourceId: input.sourceId ?? null })
+       ${entryIds ? 'AND e."id" IN (:entryIds)' : ''}`
+  const params = { store, from, to, before, sourceId: input.sourceId ?? null, entryIds }
+  // With a date range and no narrower filter, SQLite walks the ("idStore","number") index backwards and
+  // filters dates: fast when the range holds the newest entries, a whole-journal walk otherwise (one day
+  // whose entries include numbers 1–3: 2,4 s on 416k entries). The range's size and top number come
+  // from the date index; a small range is read whole (materialized) and sorted, a large one is walked
+  // from its top number down.
+  // One sale or one source document: a handful of entries, read through their own index and sorted.
+  let walkFrom = before
+  let materialize = Boolean(entryIds || input.sourceId)
+  if (dated && !materialize) {
+    const [scope] = await tx.query<{ n: number | string, hi: number | string | null }>(
+      `SELECT COUNT(*) AS "n", MAX(e."number") AS "hi" FROM ${tx.table('journal_entries')} e
+       WHERE e."idStore"=:store AND e."accountingDate" BETWEEN :from AND :to AND e."number" < :before`, params)
+    if (Number(scope?.n ?? 0) === 0) return []
+    materialize = Number(scope.n) <= journalTuning.smallRange
+    walkFrom = Math.min(before, Number(scope.hi) + 1)
+  }
+  const rows = await tx.query<Record<string, unknown>>(materialize
+    ? `WITH picked AS MATERIALIZED (SELECT e."id" FROM ${tx.table('journal_entries')} e WHERE ${filters})
+       SELECT ${ENTRY_COLUMNS}, r."id" AS "reversedBy" FROM picked p
+       JOIN ${tx.table('journal_entries')} e ON e."id" = p."id"
+       LEFT JOIN ${tx.table('journal_entries')} r ON r."reversalOf"=e."id"
+       ORDER BY e."number" DESC LIMIT ${limit}`
+    : `SELECT ${ENTRY_COLUMNS}, r."id" AS "reversedBy" FROM ${tx.table('journal_entries')} e
+       LEFT JOIN ${tx.table('journal_entries')} r ON r."reversalOf"=e."id"
+       WHERE ${filters} AND e."number" < :walkFrom
+       ORDER BY e."number" DESC LIMIT ${limit}`, { ...params, walkFrom })
   const lines = await linesOf(tx, rows.map(row => String(row.id)))
   return rows.map(row => toView(row, lines.get(String(row.id)) ?? NO_LINES, (row.reversedBy as string | null) ?? null))
 }
@@ -219,7 +294,7 @@ export async function listEntries (tx: TransactionPort, store: string, input: { 
 export async function getEntry (tx: TransactionPort, store: string, id: string): Promise<EntryView | null> {
   await ensure(tx, store)
   const row = (await tx.query<Record<string, unknown>>(
-    `SELECT e.*, r."id" AS "reversedBy" FROM ${tx.table('journal_entries')} e
+    `SELECT ${ENTRY_COLUMNS}, r."id" AS "reversedBy" FROM ${tx.table('journal_entries')} e
      LEFT JOIN ${tx.table('journal_entries')} r ON r."reversalOf"=e."id"
      WHERE e."idStore"=:store AND e."id"=:id`, { store, id }))[0]
   if (!row) return null

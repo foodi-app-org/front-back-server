@@ -33,11 +33,18 @@ export enum MigrationType {
  * dependería del sistema de archivos. No cambia nada en tenants existentes: Umzug ya registra por nombre lo
  * aplicado y solo corre lo pendiente (ahora en orden).
  */
-export const sortMigrationPaths = (paths: readonly string[]): string[] =>
-  [...paths].sort((a, b) => {
+export const sortMigrationPaths = (paths: readonly string[]): string[] => {
+  const sorted = [...paths].sort((a, b) => {
     const byName = path.basename(a).localeCompare(path.basename(b), 'en')
     return byName !== 0 ? byName : a.localeCompare(b, 'en')
   })
+  // La FK del carrito apunta al snapshot vendido, cuya DDL histórica tiene fecha posterior.
+  // PostgreSQL exige crear el destino primero. Se conservan los nombres registrados por Umzug.
+  const cart = sorted.findIndex(file => /^20250811234105-shopping-cart-store\./.test(path.basename(file)))
+  const sold = sorted.findIndex(file => /^20250921030525-products-store-sold\./.test(path.basename(file)))
+  if (cart >= 0 && sold > cart) sorted.splice(cart, 0, sorted.splice(sold, 1)[0])
+  return sorted
+}
 
 /**
  * Get migration paths for all modules by type (ddl or dml).

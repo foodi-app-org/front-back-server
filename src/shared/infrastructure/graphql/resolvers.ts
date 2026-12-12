@@ -15,6 +15,11 @@ import { productSubOptionalExtraResolvers } from '../../../modules/product_sub_o
 import { productResolvers } from '../../../modules/products/interfaces/graphql/resolvers/products.resolver'
 import { productAvailableResolvers } from '../../../modules/products/interfaces/graphql/resolvers/products-available.resolver'
 import { salesResolvers } from '../../../modules/sales/interfaces/graphql/resolvers/sales.resolver'
+import { orderNotesResolvers } from '../../../modules/order_notes/interfaces/graphql/resolvers/order-notes.resolver'
+import { purchasesResolvers } from '../../../modules/purchases/interfaces/graphql/resolvers/purchases.resolver'
+import { productImportsResolvers } from '../../../modules/product_imports/interfaces/graphql/resolvers/product-imports.resolver'
+import { recipesResolvers } from '../../../modules/recipes/interfaces/graphql/resolvers/recipes.resolver'
+import { thirdPartiesResolvers } from '../../../modules/third_parties/interfaces/graphql/resolvers/third-parties.resolver'
 import { orderWorkflowResolvers } from '../../../modules/order_workflow/interfaces/graphql/resolvers/order-workflow.resolver'
 import { tableSessionsResolvers } from '../../../modules/tables/interfaces/graphql/resolvers/table-sessions.resolver'
 import { pendingSalesResolvers } from '../../../modules/pending_sales/interfaces/graphql/resolvers/pending-sales.resolver'
@@ -45,6 +50,8 @@ import {  salesReconciliationResolvers } from '@modules/sales_reconciliation/int
 import { cashManagementResolvers } from '@modules/cash_management/interfaces/graphql/resolvers/cash.resolver'
 import { accountingResolvers } from '@modules/accounting/interfaces/graphql/resolvers/accounting.resolver'
 import { paymentsResolvers } from '@modules/payments/interfaces/graphql/resolvers/payments.resolver'
+import { paymentActorResolvers } from '@modules/payments/interfaces/graphql/resolvers/payment-actor.resolver'
+import { orderBoardHistoryResolvers } from '@modules/status_order/interfaces/graphql/resolvers/order-board-history.resolver'
 import { sessionPaymentPolicyResolvers } from '@modules/cash_management/interfaces/graphql/resolvers/session-payment-policy.resolver'
 import { saleRefundResolvers } from '@modules/sales_refunds/interfaces/graphql/resolvers/sale-refunds.resolver'
 import { saleCancellationResolvers } from '@modules/sales_cancellations/interfaces/graphql/resolvers/sale-cancellations.resolver'
@@ -52,6 +59,12 @@ import { rolesResolvers } from '@modules/roles/interfaces/graphql/resolvers/role
 import { employeesResolvers } from '@modules/employees/interfaces/graphql/resolvers/employees.resolver'
 import { whatsappSessionsResolvers } from '@modules/whatsapp_sessions/interfaces/graphql/resolvers/whatsapp-sessions.resolver'
 import { taxesResolvers } from '@modules/taxes/interfaces/graphql/resolvers/taxes.resolver'
+import { rewardsResolvers } from '@modules/rewards/interfaces/graphql/rewards.resolver'
+import { registerFeatureAccessChecker } from '@shared/infrastructure/authorization/feature-gates'
+import { rewardsFeatureAccessChecker } from '@modules/rewards/infrastructure/feature-access'
+
+// Commercial availability (Rewards entitlements) is checked after RBAC for the operations in FEATURE_GATES.
+registerFeatureAccessChecker(rewardsFeatureAccessChecker)
 
 
 const pubsub = new PubSub() // create a PubSub instance with correct type
@@ -72,6 +85,8 @@ export default {
     ...deliveryResolvers.Type,
     // StoreOrders gets fields from several modules: merge them instead of letting
     // the last spread win (cancellationSummary was silently dropped before).
+    SalePaymentEvidence: paymentActorResolvers,
+    OrderBoardHistoryItem: orderBoardHistoryResolvers,
     StoreOrders: {
         ...orderResolvers.Type.StoreOrders,
         ...saleCancellationResolvers.Type.StoreOrders,
@@ -83,6 +98,7 @@ export default {
         ...taxesResolvers.ProductFood
     },
     ExtProductFood: inventoryAvailabilityResolvers.ExtProductFood,
+    SaleRefundView: saleRefundResolvers.SaleRefundView,
     StoreTaxProfile: taxesResolvers.StoreTaxProfile,
     StoreTaxProfileVersion: merchantLegalResolvers.StoreTaxProfileVersion,
     TableSessionItem: tableSessionsResolvers.TableSessionItem,
@@ -103,6 +119,11 @@ export default {
         ...tableResolvers.Query,
         ...salesResolvers.Query,
         ...orderWorkflowResolvers.Query,
+        ...orderNotesResolvers.Query,
+        ...thirdPartiesResolvers.Query,
+        ...purchasesResolvers.Query,
+        ...productImportsResolvers.Query,
+        ...recipesResolvers.Query,
         ...tableSessionsResolvers.Query,
         ...pendingSalesResolvers.Query,
         ...inventoryAvailabilityResolvers.Query,
@@ -136,6 +157,7 @@ export default {
         ...employeesResolvers.Query,
         ...whatsappSessionsResolvers.Query,
         ...taxesResolvers.Query,
+        ...rewardsResolvers.Query,
         // eslint-disable-next-line
         currentNumber: async () => {
             setTimeout(incrementNumber, 1000)
@@ -145,6 +167,7 @@ export default {
 
     },
     Mutation: {
+        ...rewardsResolvers.Mutation,
         ...userResolvers.Mutation,
         ...authResolvers.Mutation,
         ...storeResolvers.Mutation,
@@ -160,6 +183,11 @@ export default {
         ...tableResolvers.Mutation,
         ...salesResolvers.Mutation,
         ...orderWorkflowResolvers.Mutation,
+        ...orderNotesResolvers.Mutation,
+        ...thirdPartiesResolvers.Mutation,
+        ...purchasesResolvers.Mutation,
+        ...productImportsResolvers.Mutation,
+        ...recipesResolvers.Mutation,
         ...tableSessionsResolvers.Mutation,
         ...pendingSalesResolvers.Mutation,
         ...inventoryAvailabilityResolvers.Mutation,
@@ -196,7 +224,8 @@ export default {
     Subscription: {
      numberIncremented: {
         subscribe: () => (pubsub as any).asyncIterator(['NUMBER_INCREMENTED'])
-    }
+    },
+     ...productImportsResolvers.Subscription
     },
     DateTime: dateTimeScalar,
     Money: moneyScalar,

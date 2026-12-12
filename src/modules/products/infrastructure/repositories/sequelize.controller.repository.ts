@@ -1,4 +1,5 @@
-import { fn, col, Op, QueryTypes } from 'sequelize'
+import { removeTenantPrefix } from '@shared/utils/tenant.utils'
+import { fn, col, literal, Op, QueryTypes, where as sqlWhere } from 'sequelize'
 import { v4 as uuidv4 } from 'uuid'
 
 import { DuplicateBarcodeError } from '../../domain/errors/duplicate-barcode.error'
@@ -22,8 +23,8 @@ import {
 import { normalizeBarcode } from '../../domain/services/barcode.service'
 import { parseSkuSequence } from '../../domain/services/sku.service'
 import { StateProductAvailable } from '../db/sequelize/models/sequelize-available-product.model'
-import { SHOPPING_CART_MODEL } from '../../../shopping/infrastructure/db/sequelize/models/sequelize-shopping-cart.model'
-import { STATUS_ORDER_MODEL } from '../../../status_order/infrastructure/db/sequelize/models/sequelize-status_orders.model'
+import { type SaleHistoryViews, type SalePartitionTables, saleHistoryViewsFor, salePartitionKeys, salePartitionTables, unionPerPartition } from '../../../status_order/infrastructure/persistence/sale-history.views'
+import { hasRollup as hasSaleRollup, rollupProductUnits, SALE_ROLLUP } from '../../../sales/infrastructure/persistence/sale-rollup'
 import { ORDER_STATUS_TYPE_MODEL } from '../../../status_order_types/infrastructure/db/sequelize/models/sequelize-status_orders_types.model'
 import { EXTRA_PRODUCT_MODEL } from '../../../product_extra/infrastructure/db/sequelize/models/sequelize-product-extra.model/sequelize-product-extra.model'
 import { PRODUCT_OPTIONAL_EXTRA_MODEL } from '../../../product_optional_extra/infrastructure/db/sequelize/models/sequelize-product-optional-extra.model'
@@ -42,27 +43,55 @@ const EXTRA_STATE_ACTIVE = 1
 const tenantTable = (tenant: string, table: string) => `"${tenant}.${table}"`
 
 /**
- * SQL de unidades vendidas netas por `pId` (pedidos concluidos − devoluciones
- * completadas). Replacements: `concluded`, `ids`. Exportado para test de integración.
+ * SQL de unidades vendidas netas por producto del catálogo (pedidos concluidos − devoluciones
+ * completadas) sobre el historial ligero (ADR-P10), partición por partición: las líneas del producto
+ * por su índice (productId) y el estado de su venta en sale_index. Replacements: `concluded`, `ids`.
+ * Exportado para test de integración.
  */
-export const listMetricsSoldSql = (tenant: string): string => {
+export const listMetricsSoldSql = (tenant: string, parts: readonly SalePartitionTables[]): string => {
   const t = (table: string) => tenantTable(tenant, table)
   return `
         SELECT "pId", SUM("units") AS "units"
         FROM (
-          SELECT sc."pId" AS "pId", sc."cantProducts" AS "units"
-          FROM ${t(STATUS_ORDER_MODEL)} o
-          INNER JOIN ${t(ORDER_STATUS_TYPE_MODEL)} ty ON ty."idStatus" = o."idStatus"
-          INNER JOIN ${t(SHOPPING_CART_MODEL)} sc ON sc."shoppingCartRefCode" = o."shoppingCartRefCode"
-          WHERE ty."state" = :concluded AND sc."pId" IN (:ids)
+          ${unionPerPartition(parts, p => `
+          SELECT l."productId" AS "pId", l."quantity" AS "units"
+          FROM ${p.line} l
+          INNER JOIN ${p.index} i ON i."partitionKey" = '${p.key}' AND i."saleNo" = l."saleNo"
+          INNER JOIN ${t(ORDER_STATUS_TYPE_MODEL)} ty ON ty."idStatus" = i."idStatus"
+          WHERE ty."state" = :concluded AND l."productId" IN (:ids)
           UNION ALL
-          SELECT sc."pId" AS "pId", -i."quantity" AS "units"
+          SELECT l."productId" AS "pId", -ri."quantity" AS "units"
           FROM ${t('sale_refunds')} r
-          INNER JOIN ${t('sale_refund_items')} i ON i."refundId" = r."id"
-          INNER JOIN ${t(STATUS_ORDER_MODEL)} o ON o."stPId" = r."saleId"
+          INNER JOIN ${t('sale_refund_items')} ri ON ri."refundId" = r."id"
+          INNER JOIN ${p.index} o ON o."saleId" = r."saleId" AND o."partitionKey" = '${p.key}'
           INNER JOIN ${t(ORDER_STATUS_TYPE_MODEL)} ty ON ty."idStatus" = o."idStatus"
-          INNER JOIN ${t(SHOPPING_CART_MODEL)} sc ON sc."shoppingCartId" = i."shoppingCartId"
-          WHERE r."status" = 'COMPLETED' AND ty."state" = :concluded AND sc."pId" IN (:ids)
+          INNER JOIN ${p.line} l ON l."lineId" = ri."shoppingCartId"
+          WHERE r."status" = 'COMPLETED' AND ty."state" = :concluded AND l."productId" IN (:ids)`,
+          'SELECT NULL AS "pId", 0 AS "units" WHERE 1 = 0')}
+        ) lines
+        GROUP BY "pId";
+        `
+}
+
+/**
+ * Units of COMPLETED refunds of concluded sales per product (negative), the refund half of
+ * `listMetricsSoldSql`: it starts from the refunds, so it does not grow with the sale history.
+ * Replacements: `concluded`, `ids`.
+ */
+export const listMetricsRefundedSql = (tenant: string, parts: readonly SalePartitionTables[]): string => {
+  const t = (table: string) => tenantTable(tenant, table)
+  return `
+        SELECT "pId", SUM("units") AS "units"
+        FROM (
+          ${unionPerPartition(parts, p => `
+          SELECT l."productId" AS "pId", -ri."quantity" AS "units"
+          FROM ${t('sale_refunds')} r
+          INNER JOIN ${t('sale_refund_items')} ri ON ri."refundId" = r."id"
+          INNER JOIN ${p.index} o ON o."saleId" = r."saleId" AND o."partitionKey" = '${p.key}'
+          INNER JOIN ${t(ORDER_STATUS_TYPE_MODEL)} ty ON ty."idStatus" = o."idStatus"
+          INNER JOIN ${p.line} l ON l."lineId" = ri."shoppingCartId"
+          WHERE r."status" = 'COMPLETED' AND ty."state" = :concluded AND l."productId" IN (:ids)`,
+          'SELECT NULL AS "pId", 0 AS "units" WHERE 1 = 0')}
         ) lines
         GROUP BY "pId";
         `
@@ -359,8 +388,10 @@ export class SequelizeProductRepository implements ProductRepository {
         idStore,
         ...(orderFields.length > 0 ? { orderFields } : {}),
         where: {
-          // Default: only active/positive-state products, unless a filter overrides pState
-          pState: { [Op.gt]: 0 },
+          // Default: only active/positive-state products, unless a filter overrides pState. The unary `+`
+          // keeps the planner off the (pState, pName) index for this range: through it a text search reads
+          // the whole index plus each row (1 M bench: p95 88 ms vs 17 ms scanning the table).
+          ...('pState' in filterWhere ? {} : { [Op.and]: [sqlWhere(literal('+"pState"'), Op.gt, 0)] }),
           ...(search ? { search: String(search) } : {}),
           ...filterWhere
         }
@@ -612,12 +643,7 @@ export class SequelizeProductRepository implements ProductRepository {
     if (idStore) availabilityWhere.idStore = idStore
 
     const [soldRows, extraRows, availability] = await Promise.all([
-      selection.sold
-        ? sequelize.query<{ pId: string; units: number | string | null }>(
-          listMetricsSoldSql(this.tenant),
-          { type: QueryTypes.SELECT, replacements: { concluded: LIST_METRICS_REPLACEMENTS.concluded, ids } }
-        )
-        : Promise.resolve([]),
+      selection.sold ? this.soldUnits(ids) : Promise.resolve([]),
       selection.extras
         ? sequelize.query<{ pId: string; total: number | string | null }>(
           listMetricsExtrasSql(this.tenant),
@@ -837,24 +863,63 @@ export class SequelizeProductRepository implements ProductRepository {
     }
   }
 
+  /**
+   * Vendidas por producto (concluidas − devoluciones COMPLETED). Las concluidas salen del rollup
+   * por producto (sale-rollup.ts: franjas guardadas + sucias en vivo), sin recorrer el historial;
+   * sin rollup (Postgres, comercio sin migrar) se usa `listMetricsSoldSql`, misma semántica.
+   */
+  private async soldUnits (ids: string[]): Promise<Array<{ pId: string, units: number | string | null }>> {
+    const sequelize = models.Product.sequelize!
+    const port = {
+      query: async <R = Record<string, unknown>>(sql: string, params?: Record<string, unknown>): Promise<R[]> =>
+        await sequelize.query(sql, { type: QueryTypes.SELECT, replacements: params ?? {} }) as R[],
+      table: (name: string) => tenantTable(this.tenant, name)
+    }
+    const replacements = { concluded: LIST_METRICS_REPLACEMENTS.concluded, ids }
+    if (!await hasSaleRollup(port, SALE_ROLLUP.product)) {
+      return await port.query(listMetricsSoldSql(this.tenant, await this.salePartitions()), replacements)
+    }
+    const statusIds = (await port.query<{ idStatus: string }>(
+      `SELECT "idStatus" FROM ${port.table(ORDER_STATUS_TYPE_MODEL)} WHERE "state" = :concluded`, replacements)).map(row => String(row.idStatus))
+    const units = await rollupProductUnits(port, { productIds: ids, statusIds })
+    for (const row of await port.query<{ pId: string, units: number | string | null }>(listMetricsRefundedSql(this.tenant, await this.salePartitions()), replacements)) {
+      units.set(row.pId, (units.get(row.pId) ?? 0) + Number(row.units ?? 0))
+    }
+    return [...units].map(([pId, total]) => ({ pId, units: total }))
+  }
+
+  /** Proyecciones del historial ligero de ventas de este comercio (ADR-P10). */
+  /** Every partition of the light sale history of this tenant (whole-history reads). */
+  private async salePartitions (): Promise<SalePartitionTables[]> {
+    const sequelize = models.Product.sequelize!
+    const port = {
+      query: async (sql: string, params?: Record<string, unknown>) =>
+        await sequelize.query(sql, { type: QueryTypes.SELECT, replacements: params ?? {} }) as never[],
+      table: (name: string) => tenantTable(this.tenant, name)
+    }
+    return await salePartitionTables(port, await salePartitionKeys(port, { all: true }))
+  }
+
+  private async saleViews(): Promise<SaleHistoryViews> {
+    const sequelize = models.Product.sequelize!
+    return saleHistoryViewsFor(removeTenantPrefix(this.tenant),
+      (sql, params) => sequelize.query(sql, { type: QueryTypes.SELECT, replacements: params ?? {} }) as never,
+      name => tenantTable(this.tenant, name))
+  }
+
   /** Consultar productos vendidos */
-  private async fetchProducts(pCodeRef: string) {
-    return models.ProductSold.schema(this.tenant).findAll({
-      where: { pCodeRef },
-      raw: true
-    });
+  private async fetchProducts(pCodeRef: string): Promise<any[]> {
+    const views = await this.saleViews()
+    return models.Product.sequelize!.query(`SELECT * FROM ${views.sold} WHERE "pCodeRef" = :pCodeRef`,
+      { type: QueryTypes.SELECT, replacements: { pCodeRef } })
   }
 
   /** Consultar extras vendidos de los productos obtenidos */
-  private async fetchExtras(pCodeRef: string, pIds: string[]) {
-    if (pIds.length === 0) return [];
-    return models.ProductExtraSold.schema(this.tenant).findAll({
-      where: {
-        pCodeRef,
-        pId: pIds
-      },
-      raw: true
-    });
+  private async fetchExtras(pCodeRef: string, pIds: string[]): Promise<any[]> {
+    if (pIds.length === 0) return []
+    const views = await this.saleViews()
+    return models.Product.sequelize!.query(`SELECT * FROM ${views.extrasSold} WHERE "pCodeRef" = :pCodeRef AND "pId" IN (:pIds)`,
+      { type: QueryTypes.SELECT, replacements: { pCodeRef, pIds } })
   }
 
   /** Agrupar extras por pId */

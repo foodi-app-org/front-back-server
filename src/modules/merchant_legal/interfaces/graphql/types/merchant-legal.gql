@@ -21,6 +21,10 @@ input IStoreLegal {
   legalRepresentativeDocument: String
   "RESPONSABLE_IVA | NO_RESPONSABLE_IVA | REGIMEN_SIMPLE"
   taxRegime: String!
+  "C1: responsable de IVA. Omitido = se deriva del régimen. En REGIMEN_SIMPLE, false = solo actividades del numeral 1 del art. 908 ET"
+  vatResponsible: Boolean
+  "D-11: responsable de impuesto al consumo. Omitido = sin declarar. Una persona jurídica no puede declarar false"
+  incResponsible: Boolean
   "Código CIIU de la actividad principal"
   primaryActivity: String!
   "Códigos CIIU secundarios (máximo 3)"
@@ -40,6 +44,10 @@ input IStoreLegalProfileUpdate {
   tradeName: String
   "D-11: responsable de INC. Omitido = sin declarar (se deriva del default de impuesto de la tienda)"
   incResponsible: Boolean
+  "C1: responsable de IVA. Omitido = sin declarar (se deriva del régimen). En REGIMEN_SIMPLE, false = solo actividades del numeral 1 del art. 908 ET"
+  vatResponsible: Boolean
+  "C3: productor de bienes exentos (art. 477 ET). Omitido = sin declarar. false = minorista: los productos exentos se venden como excluidos"
+  exemptProducer: Boolean
   "ISO 8601; omitido = inmediato. No se acepta retroactivo"
   effectiveFrom: String
   reason: String!
@@ -56,7 +64,34 @@ type StoreTaxProfileVersion {
   tradeName: String
   "D-11: responsable de INC; null = sin declarar"
   incResponsible: Boolean
+  "C1: responsable de IVA; null = sin declarar"
+  vatResponsible: Boolean
+  "C3: productor de bienes exentos; null = sin declarar"
+  exemptProducer: Boolean
   previousTaxRegime: String
+  "CURRENT (rige ahora) | SCHEDULED (programada) | PAST (rigió) | REPLACED (cancelada o reemplazada sin regir). Solo en storeLegalProfile"
+  status: String
+  createdAt: String
+}
+
+"Perfil fiscal de la tienda para su propietario"
+type StoreLegalProfileView {
+  "NATURAL | JURIDICA"
+  personType: String!
+  documentType: String!
+  businessName: String!
+  tradeName: String
+  "Régimen vigente: RESPONSABLE_IVA | NO_RESPONSABLE_IVA | REGIMEN_SIMPLE"
+  taxRegime: String!
+  isFranchise: Boolean!
+  "Responsable de INC declarado; null = sin declarar"
+  incResponsible: Boolean
+  "Responsable de IVA declarado; null = sin declarar (se deriva del régimen)"
+  vatResponsible: Boolean
+  "Productor de bienes exentos declarado; null = sin declarar"
+  exemptProducer: Boolean
+  "Versiones más recientes primero"
+  versions: [StoreTaxProfileVersion!]!
 }
 
 type StoreLegalProfileUpdateResponse {
@@ -71,6 +106,8 @@ type StoreLegalProfileUpdateResponse {
 type Query {
   "Actividades económicas (CIIU) disponibles para el registro de comercios"
   economicActivities(search: String): [EconomicActivity!]!
+  "Solo el propietario: perfil fiscal vigente y sus versiones. null si la tienda no tiene perfil legal"
+  storeLegalProfile: StoreLegalProfileView
 }
 
 type Mutation {

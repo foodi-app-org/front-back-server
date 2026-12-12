@@ -15,18 +15,15 @@ import {
   ReportSqlModels,
   SalesDayEventRow,
   toSalesByDayRow
-} from '../application/data/report-data.helpers'
+} from '../infrastructure/data/report-data.helpers'
 import { ORIGINAL_MINOR_SQL } from '@modules/sales/infrastructure/repositories/sequelize-sales-facts.repository'
+import { insertSales, saleHistorySchema } from '../../status_order/__tests__/support/sale-history-fixture'
 
 jest.mock('@shared/infrastructure/db/sequelize/sequelize.connect', () => ({ __esModule: true, default: jest.fn() }))
 
-const T = 'public'
-const M: ReportSqlModels = {
-  PRODUCT_MODEL: 'product_models', PRODUCT_MODEL_SOLD: 'product_models_sold',
-  EXTRA_PRODUCT_MODEL: 'products_extras', EXTRA_PRODUCT_MODEL_SOLD: 'products_extras_sold',
-  SHOPPING_CART_MODEL: 'shopping_carts', STATUS_ORDER_MODEL: 'orders_statuses',
-  ORDER_STATUS_TYPE_MODEL: 'orders_statuses_types', PAYMENT_METHOD_MODEL: 'payment_methods'
-}
+const T = 'tenant_reports_net'
+/** Sales live in the light history (ADR-P10): every partition of the tenant is passed to the builders. */
+let M: ReportSqlModels
 const BOGOTA = 'America/Bogota'
 // Bogotá civil months as stored ranges (orders) and ISO bounds (refunds/payments).
 const SEP = { startAt: '2026-09-01 05:00:00.000 +00:00', endAt: '2026-10-01 05:00:00.000 +00:00', refundStart: '2026-09-01T05:00:00.000Z', refundEnd: '2026-10-01T05:00:00.000Z' }
@@ -44,23 +41,21 @@ beforeAll(async () => {
   db = new Sequelize({ dialect: 'sqlite', storage: ':memory:', logging: false })
   await exec(`CREATE TABLE "${T}.orders_statuses_types" ("idStatus" TEXT PRIMARY KEY, "state" INTEGER)`)
   await exec(`CREATE TABLE "${T}.payment_methods" ("payId" TEXT PRIMARY KEY, "name" TEXT)`)
-  await exec(`CREATE TABLE "${T}.orders_statuses" ("stPId" TEXT PRIMARY KEY, "pCodeRef" TEXT, "idStatus" TEXT, "payId" TEXT,
-    "channel" INTEGER, "createdAt" TEXT, "netTotal" REAL, "totalProductsPrice" REAL, "discountAmount" REAL, "discount" REAL, "tip" REAL)`)
+  await saleHistorySchema(db, T)
   await exec(`CREATE TABLE "${T}.sale_refunds" ("id" TEXT PRIMARY KEY, "idStore" TEXT, "saleId" TEXT, "status" TEXT,
     "amountMinor" INTEGER, "confirmedAt" TEXT, "paymentId" TEXT, "taxEngineVersion" INTEGER)`)
   await exec(`CREATE TABLE "${T}.sale_refund_items" ("id" TEXT PRIMARY KEY, "refundId" TEXT, "idStore" TEXT, "taxCode" TEXT,
     "taxRate" REAL, "taxBaseMinor" INTEGER, "taxAmountMinor" INTEGER)`)
   await exec(`CREATE TABLE "${T}.sale_payments" ("id" TEXT PRIMARY KEY, "saleId" TEXT, "payId" TEXT, "methodNameSnapshot" TEXT,
     "direction" TEXT, "status" TEXT, "settlementAmountMinor" INTEGER, "confirmedAt" TEXT, "amountAppliedMinor" INTEGER)`)
-  await exec(`CREATE TABLE "${T}.sale_tax_lines" ("id" TEXT PRIMARY KEY, "saleId" TEXT, "idStore" TEXT, "taxCode" TEXT,
-    "taxKind" TEXT, "rate" REAL, "base" REAL, "tax" REAL)`)
 
   await exec(`INSERT INTO "${T}.orders_statuses_types" VALUES ('done', 4), ('rejected', 5)`)
   await exec(`INSERT INTO "${T}.payment_methods" VALUES ('cash', 'Efectivo'), ('card', 'Tarjeta')`)
-  await exec(`INSERT INTO "${T}.orders_statuses" VALUES
-    ('sale-nov', 'T-NOV', 'done', 'cash', 0, '2026-11-20 15:00:00.000 +00:00', 899, 899, 0, 0, 0),
-    ('sale-night', 'T-NIGHT', 'done', 'cash', 0, '2026-12-01 04:30:00.000 +00:00', 100000, 100000, 0, 0, 0),
-    ('sale-rej', 'T-REJ', 'rejected', 'cash', 0, '2026-11-20 16:00:00.000 +00:00', 5000, 5000, 0, 0, 0)`)
+  await insertSales(db, T, [
+    { id: 'sale-nov', ref: 'T-NOV', status: 'done', payId: 'cash', createdAt: '2026-11-20 15:00:00.000 +00:00', netTotal: 899, totalProductsPrice: 899 },
+    { id: 'sale-night', ref: 'T-NIGHT', status: 'done', payId: 'cash', createdAt: '2026-12-01 04:30:00.000 +00:00', netTotal: 100000, totalProductsPrice: 100000 },
+    { id: 'sale-rej', ref: 'T-REJ', status: 'rejected', payId: 'cash', createdAt: '2026-11-20 16:00:00.000 +00:00', netTotal: 5000, totalProductsPrice: 5000 }
+  ])
   // The November sale is partly refunded on 2 December; a pending refund never counts.
   await exec(`INSERT INTO "${T}.sale_refunds" VALUES
     ('ref-1', 'store', 'sale-nov', 'COMPLETED', 30000, '2026-12-02T15:00:00.000Z', 'pay-r1', 1),
@@ -75,23 +70,28 @@ beforeAll(async () => {
     ('pay-x', 'sale-night', 'card', 'Tarjeta', 'COLLECTION', 'PENDING', 7777, '2026-12-03T15:00:00.000Z', 7777)`)
   // October (H2): cash sale of 10.020 rounded to 10.000; legacy card sale without sale_payments;
   // a voided sale whose collection was never refunded.
-  await exec(`INSERT INTO "${T}.orders_statuses" VALUES
-    ('sale-round', 'T-ROUND', 'done', 'cash', 0, '2026-10-10 15:00:00.000 +00:00', 100.2, 100.2, 0, 0, 0),
-    ('sale-legacy', 'T-LEGACY', 'done', 'card', 0, '2026-10-11 15:00:00.000 +00:00', 250, 250, 0, 0, 0),
-    ('sale-void', 'T-VOID', 'rejected', 'cash', 0, '2026-10-12 15:00:00.000 +00:00', 400, 400, 0, 0, 0)`)
+  await insertSales(db, T, [
+    { id: 'sale-round', ref: 'T-ROUND', status: 'done', payId: 'cash', createdAt: '2026-10-10 15:00:00.000 +00:00', netTotal: 100.2, totalProductsPrice: 100.2 },
+    { id: 'sale-legacy', ref: 'T-LEGACY', status: 'done', payId: 'card', createdAt: '2026-10-11 15:00:00.000 +00:00', netTotal: 250, totalProductsPrice: 250 },
+    { id: 'sale-void', ref: 'T-VOID', status: 'rejected', payId: 'cash', createdAt: '2026-10-12 15:00:00.000 +00:00', netTotal: 400, totalProductsPrice: 400 }
+  ])
   await exec(`INSERT INTO "${T}.sale_payments" VALUES
     ('pay-round', 'sale-round', 'cash', 'Efectivo', 'COLLECTION', 'CONFIRMED', 10000, '2026-10-10T15:00:00.000Z', 10020),
     ('pay-void', 'sale-void', 'cash', 'Efectivo', 'COLLECTION', 'CONFIRMED', 40000, '2026-10-12T15:00:00.000Z', 40000)`)
   // September (C3): header says cash, but it was paid and refunded by card.
-  await exec(`INSERT INTO "${T}.orders_statuses" VALUES
-    ('sale-sep', 'T-SEP', 'done', 'cash', 0, '2026-09-10 15:00:00.000 +00:00', 100, 100, 0, 0, 0)`)
+  await insertSales(db, T, [{ id: 'sale-sep', ref: 'T-SEP', status: 'done', payId: 'cash', createdAt: '2026-09-10 15:00:00.000 +00:00', netTotal: 100, totalProductsPrice: 100 }])
   await exec(`INSERT INTO "${T}.sale_payments" VALUES
     ('pay-sep', 'sale-sep', 'card', 'Tarjeta', 'COLLECTION', 'CONFIRMED', 10000, '2026-09-10T15:00:00.000Z', 10000),
     ('pay-sep-r', 'sale-sep', 'card', 'Tarjeta', 'REFUND', 'CONFIRMED', 4000, '2026-09-12T15:00:00.000Z', 4000)`)
   await exec(`INSERT INTO "${T}.sale_refunds" VALUES ('ref-sep', 'store', 'sale-sep', 'COMPLETED', 4000, '2026-09-12T15:00:00.000Z', 'pay-sep-r', 1)`)
-  await exec(`INSERT INTO "${T}.sale_tax_lines" VALUES
-    ('tl-1', 'sale-nov', 'store', 'INC_8', 'PERCENT', 8, 400, 32),
-    ('tl-2', 'sale-nov', 'store', 'INC_8', 'PERCENT', 8, 432.41, 34.59)`)
+  const { salePartitionKeys, salePartitionTables } = require('../../status_order/infrastructure/persistence/sale-history.views') as typeof import('../../status_order/infrastructure/persistence/sale-history.views')
+  const port = { query: async (sql: string, params?: Record<string, unknown>) => await db.query(sql, { type: QueryTypes.SELECT, replacements: params ?? {} }) as never[], table: (name: string) => `"${T}.${name}"` }
+  const parts = await salePartitionTables(port, await salePartitionKeys(port, { all: true }))
+  M = { PRODUCT_MODEL: 'product_models', EXTRA_PRODUCT_MODEL: 'products_extras', ORDER_STATUS_TYPE_MODEL: 'orders_statuses_types', PAYMENT_METHOD_MODEL: 'payment_methods', parts, refundParts: parts }
+  // Tax snapshot of the November sale (one row per code, kind and rate): 400 + 432,41 base, 32 + 34,59 tax.
+  const [nov] = await run<{ partitionKey: string, saleNo: number }>(`SELECT "partitionKey", "saleNo" FROM "${T}.sale_index" WHERE "saleId" = 'sale-nov'`, {})
+  const tax = parts.find(p => p.key === nov.partitionKey)!.tax
+  await exec(`INSERT INTO ${tax} ("saleNo","taxCode","taxKind","rate","base","tax","lineCount") VALUES (${nov.saleNo}, 'INC_8', 'PERCENT', 8, 832.41, 66.59, 2)`)
 })
 
 afterAll(async () => { await db.close() })

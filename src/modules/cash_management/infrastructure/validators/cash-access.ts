@@ -30,13 +30,13 @@ export function cashEnabled(store:string):boolean {
 }
 /** Cash permission → RBAC grants (any of). Single source of truth: roles. */
 const CASH_RBAC:Record<CashPermission,ReadonlyArray<readonly [string,string]>>={
-  read:[['finance','read'],['orders','create']],
+  read:[['finance','read'],['orders','create'],['finance','create']],
   audit:[['finance','read']],
   manage:[['finance','update']],
   open:[['finance','create']],
   collect:[['orders','create'],['finance','create']],
   move:[['finance','create']],
-  close:[['finance','update']],
+  close:[['finance','update'],['finance','create']],
   approve:[['finance','approve']]
 }
 export function permission(actor:Actor,perm:CashPermission):boolean {
@@ -53,7 +53,7 @@ export function sessionActor(context:GraphQLContext):Actor {
   requireRule(typeof storeId==='string'&&/^[a-zA-Z0-9_-]{1,36}$/.test(storeId)&&!storeId.startsWith('tenant_'),'INVALID_TENANT','La sesión no identifica un comercio válido (usa idStore sin prefijo tenant_)')
   requireRule(typeof context.User?.id==='string'&&context.User.id.trim().length>0,'CASH_ACTOR_REQUIRED','No se pudo identificar el operador. Verifica la sesión autenticada.')
   const access=context.access
-  return {storeId,id:id(context.User.id),...(access&&access.idStore===storeId?{rbac:{isOwner:access.isOwner,permissions:access.permissions as Record<string,string[]>}}:{})}
+  return {storeId,id:id(context.User.id),...(access&&access.idStore===storeId?{rbac:{isOwner:access.isOwner,employeeId:access.eId,roleId:access.role?.idRole,permissions:access.permissions as Record<string,string[]>}}:{})}
 }
 export function authorizedCash(context:GraphQLContext,perm:CashPermission):Actor {
   const actor=sessionActor(context)

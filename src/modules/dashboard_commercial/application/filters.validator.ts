@@ -23,6 +23,7 @@ export interface RawDashboardFilterInput {
   pageSize?: number | null
   sortBy?: string | null
   sortDirection?: string | null
+  granularity?: string | null
 }
 
 /** Validation failure for dashboard filter input. */
@@ -34,6 +35,7 @@ export class DashboardFilterError extends Error {
 }
 
 const VALID_PRESETS: PeriodPreset[] = ['day', '15-days', 'month', 'custom']
+const VALID_GRANULARITIES = ['hour', 'day', 'week', 'month'] as const
 const MAX_IDS = 200
 const MAX_SEARCH_LENGTH = 120
 const MAX_PAGE_SIZE = 100
@@ -147,6 +149,13 @@ export const normalizeDashboardFilter = (
     throw new DashboardFilterError('sortDirection must be ASC or DESC')
   }
 
+  // 'auto' / absent = resolved from the range length by the repository.
+  const rawGranularity = raw.granularity?.trim().toLowerCase()
+  const granularity = VALID_GRANULARITIES.find((value) => value === rawGranularity)
+  if (rawGranularity && rawGranularity !== 'auto' && !granularity) {
+    throw new DashboardFilterError(`Invalid granularity: ${String(raw.granularity)}`)
+  }
+
   return {
     startAt: range.startAt,
     endAt: range.endAt,
@@ -157,6 +166,7 @@ export const normalizeDashboardFilter = (
     page,
     pageSize,
     sortBy,
-    sortDirection: sortDirection as 'ASC' | 'DESC'
+    sortDirection: sortDirection as 'ASC' | 'DESC',
+    ...(granularity ? { granularity } : {})
   }
 }

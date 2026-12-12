@@ -65,16 +65,31 @@ export const QUERY_POLICIES: Record<string, OperationPolicy> = {
   // (POS/checkout lo necesita igual que los feature flags de configuración).
   taxCategories: PRODUCT_CATALOG,
   storeTaxProfile: MEMBER,
+  // Perfil fiscal completo (régimen declarado, versiones, motivos): solo el propietario, como su edición.
+  storeLegalProfile: OWNER,
   // TAX-2.7: reporte fiscal = reporte contable (misma política que trialBalance/generalLedger).
   taxReport: can(['finance', 'read']),
+  simulateRewardsSalesRule: can(['finance', 'read']),
+  evaluatePublishedRewardsChallenge: can(['finance', 'read']),
+  rewardsChallengeProgress: can(['finance', 'read']),
+  ...fill(['rewardsCoinGrants', 'rewardsSyncInstallations'], can(['settings', 'update'])),
+  ...fill(['rewardsProgramDraft', 'previewRewardsProgram'], can(['settings', 'update'])),
+  rewardsCampaignOperations: can(['settings', 'update']),
+  rewardsProfile: can(['settings', 'read']),
+  // Commercial availability of gated features: any member must see why WhatsApp or invitations are locked.
+  rewardsFeatureAccess: MEMBER,
+  ...fill(['rewardsWalletAccess', 'rewardsMerchantLevel', 'rewardsCoinBalance', 'rewardsCoinHistory', 'rewardsRedemptionCatalog', 'rewardsRedemptions'], can(['settings', 'read'])),
+  ...fill(['rewardsXpBalance', 'rewardsXpHistory'], can(['settings', 'read'])),
+  ...fill(['rewardsChallenges', 'rewardsChallengeVersions'], can(['settings', 'read'])),
   // R10.03: simulación del cambio de perfil fiscal (pantalla de configuración general).
   taxProfileImpact: can(['settings', 'read']),
 
   // cash_management
-  ...fill(['getPreviousCashFloat', 'cashSchemaStatus', 'getCashUnlinkedSales'], can(['finance', 'read'])),
+  getPreviousCashFloat: can(['finance', 'read'], ['finance', 'create'], SELLING),
+  ...fill(['cashSchemaStatus', 'getCashUnlinkedSales'], can(['finance', 'read'])),
   getSessionPaymentPolicy: can(['finance', 'read'], SELLING),
   // Selling needs to know whether a cash session is open.
-  ...fill(['cashManagementContext', 'getCashRegisters', 'getCurrentCashSession'], can(['finance', 'read'], SELLING)),
+  ...fill(['cashManagementContext', 'getCashRegisters', 'getCurrentCashSession'], can(['finance', 'read'], ['finance', 'create'], SELLING)),
   ...fill(['getCashSessions', 'getCashSession', 'getCashMovements', 'getCashSessionReconciliation'], can(['finance', 'read'])),
   getSalePaymentEvidence: can(ORDERS_READ, ['finance', 'read']),
 
@@ -96,8 +111,8 @@ export const QUERY_POLICIES: Record<string, OperationPolicy> = {
 
   // dashboard_commercial
   ...fill([
-    'getDashboardSummary', 'getDashboardSalesTrend', 'getDashboardSalesByCategory',
-    'getDashboardTopProducts', 'getDashboardRecentOrders'
+    'getProductSalesByMonth', 'getDashboardSummary', 'getDashboardSalesTrend', 'getDashboardSalesByCategory',
+    'getDashboardTopProducts', 'getDashboardRecentOrders', 'getDashboardMetricCatalog', 'getDashboardProfitability'
   ], can(['dashboard', 'read'])),
 
   // delivery
@@ -121,15 +136,31 @@ export const QUERY_POLICIES: Record<string, OperationPolicy> = {
   ...fill(['getAllModules', 'modules', 'module', 'subModules', 'subModule'], MEMBER),
 
   // order_workflow
+  getOrderNotes: can(ORDERS_READ),
+  // third_parties (proveedores y clientes con documento); las compras también leen proveedores.
+  ...fill(['thirdParties', 'thirdParty', 'thirdPartyTaxProfiles'], can(['suppliers', 'read'], ['purchases', 'read'])),
+  // purchases (roadmap 07 F3+)
+  ...fill(['purchaseOrders', 'purchaseOrder'], can(['purchases', 'read'])),
+  purchaseTrend: can(['purchases', 'read'], ['reports', 'read']),
+  supplierProducts: can(['purchases', 'read'], ['suppliers', 'read'], ['inventory', 'read']),
+  supplierProductCandidates: can(['purchases', 'update'], ['suppliers', 'update']),
+  ...fill(['goodsReceipts', 'goodsReceipt'], can(['purchases', 'read'])),
+  inventoryValuations: can(['purchases', 'read'], ['inventory', 'read'], ['finance', 'read']),
+  productRecipe: can(['products', 'read'], ['inventory', 'read']),
+  // product_imports: el borrador y su historial se leen con el catálogo.
+  ...fill(['productImportTemplate', 'productImport', 'productImportRows', 'productImports', 'productImportFailedRows', 'productImportReportFile'], can(['products', 'read'])),
+  // Política de socket de la suscripción de progreso de una importación.
+  productImportProgress: can(['products', 'read']),
+  ...fill(['supplierInvoices', 'supplierInvoice', 'pendingReceiptLines', 'supplierPayments', 'supplierPayables', 'supplierCreditNotes'], can(['purchases', 'read'], ['finance', 'read'])),
   getOrderWorkflow: can(ORDERS_READ, ['settings', 'read']),
 
   // payment_method / payments
   ...fill(['getPaymentMethod', 'getAllPaymentMethods'], can(ORDERS_READ, ['settings', 'read'], ['finance', 'read'])),
-  getFinancialPaymentMethods: can(['finance', 'read'], ['settings', 'read']),
+  getFinancialPaymentMethods: can(['finance', 'read'], ['finance', 'create'], SELLING),
 
   // product_optional_extra
   ...fill([
-    'ExtProductFoodsOne', 'ExtProductFoodsAll', 'ExtProductFoodsInStock', 'ExtProductFoodsLogis',
+    'ExtProductFoodsOne', 'ExtProductFoodsAll', 'ExtProductFoodsDeleted', 'ExtProductFoodsOptionalDeleted', 'ExtProductFoodsInStock', 'ExtProductFoodsLogis',
     'ExtProductFoodsOptionalAll', 'ExtProductFoodsOptionalOne', 'ExtProductFoodsSubOptionalAll',
     'ExtProductFoodsSubOptionalOne'
   ], PRODUCT_CATALOG),
@@ -153,9 +184,9 @@ export const QUERY_POLICIES: Record<string, OperationPolicy> = {
   getFinancialActivity: can(['finance', 'read'], ['dashboard', 'read']),
 
   // sales_cancellations / reconciliation / refunds
-  ...fill(['getSaleCancellation', 'getSaleCancellationLedger'], can(['refunds', 'read'], ORDERS_READ)),
+  ...fill(['getSaleCancellation', 'getSaleCancellationLedger', 'getSaleCancellationFollowUps'], can(['refunds', 'read'], ORDERS_READ)),
   getSalesReconciliation: can(ORDERS_READ),
-  ...fill(['getSaleRefundPreview', 'getSaleRefunds', 'getSaleRefundKardexAudit', 'quoteSaleRefundCash'], can(['refunds', 'read'])),
+  ...fill(['getSaleRefundPreview', 'getSaleRefunds', 'getSaleRefundKardexAudit', 'quoteSaleRefundCash', 'quoteSaleRefund', 'getRefundCashOptions', 'getSaleRefundByKey'], can(['refunds', 'read'])),
   ...fill(['getSaleRefundAccounting', 'getRefundSettlementLedger'], can(['refunds', 'read'], ['finance', 'read'])),
 
   // schedule_store (open/closed state is shown everywhere)
@@ -165,7 +196,7 @@ export const QUERY_POLICIES: Record<string, OperationPolicy> = {
   getAllShoppingCart: can(SELLING, ORDERS_READ),
 
   // status_order
-  ...fill(['getOneSalesStore', 'getAllSalesStore', 'getOrderBoardColumns', 'getOrderBoardHistory'], can(ORDERS_READ)),
+  ...fill(['getOneSalesStore', 'getAllSalesStore', 'getSalesStoreBoard', 'getOrderBoardColumns', 'getOrderBoardHistory'], can(ORDERS_READ)),
 
   // status_order_types
   ...fill(['getAllOrderStatusTypes', 'getOrderStatusTypeById'], can(ORDERS_READ, ['settings', 'read'])),
@@ -194,7 +225,9 @@ export const QUERY_POLICIES: Record<string, OperationPolicy> = {
   ...fill(['inventoryCommitments'], can(['inventory', 'read'], ['tables', 'read'])),
   // "N en pedidos" in the POS: sellers too; per-origin access is decided by the use case.
   ...fill(['inventoryCommitmentLocator'], can(SELLING, ['inventory', 'read'], ['tables', 'read'])),
-  ...fill(['productStockMovements'], can(['inventory', 'read'], ['products', 'read'])),
+  // Vista previa del diálogo de desactivar producto (solo lectura).
+  productDisableImpact: can(['products', 'update'], ['products', 'delete']),
+  ...fill(['productStockMovements', 'productStockMovementsByMonth'], can(['inventory', 'read'], ['products', 'read'])),
   // R7.01: conciliación kardex vs stock.
   ...fill(['stockReconciliation'], can(['inventory', 'read'])),
   // Socket policy of the legacy `newStoreOrder` subscription (it had no authorization).
@@ -213,21 +246,40 @@ export const QUERY_POLICIES: Record<string, OperationPolicy> = {
   // Must answer precisely when membership is gone (suspended/removed).
   myAccessStatus: ACCOUNT,
   myPendingInvitations: ACCOUNT,
+  myPendingInvitationsPage: ACCOUNT,
   permissionCatalog: MEMBER,
-  ...fill(['employees', 'employee', 'employeeInvitations', 'employeeActivity'], can(['employees', 'read'])),
+  ...fill(['employees', 'employee', 'employeeInvitations', 'employeeActivity', 'employeeSalesAnalytics'], can(['employees', 'read'])),
+  ...fill(['employeeCashSessions', 'employeeCashSession'], can(['finance', 'read'])),
   employeeInvitationPreview: PUBLIC,
   // temporary access QR
   employeeAccessPreview: PUBLIC,
   employeeAccessStatus: can(['employees', 'update']),
 
   // whatsapp sessions (ownership is enforced in the use case)
-  ...fill(['whatsappSenders', 'whatsappSession'], MEMBER),
+  // `whatsappSessionChanged` is the realtime subscription (scope checked per event).
+  ...fill(['whatsappSenders', 'whatsappSession', 'whatsappSessionChanged'], MEMBER),
+  // Reads the store's address book: managers only (the use case also requires clients:create).
+  storeWhatsappContacts: can(['whatsapp', 'update'] as const),
+  // Recipient picker: managers of the store's WhatsApp; CLIENTS also needs clients:read (checked in the use case).
+  whatsappRecipients: can(['whatsapp', 'update'] as const),
 
   // demo subscription helper
   currentNumber: PUBLIC
 }
 
 export const MUTATION_POLICIES: Record<string, OperationPolicy> = {
+  reconcileRewardsChallenge: OWNER,
+  redeemRewardsCatalogItem: OWNER,
+  ...fill(['registerRewardsSyncInstallation', 'revokeRewardsSyncInstallation'], can(['settings', 'update'])),
+  ...fill(['publishRewardsProgram', 'revokeRewardsEntitlement'], can(['settings', 'update'])),
+  ...fill([
+    'createRewardsBudget', 'closeRewardsBudget', 'createRewardsCampaign', 'activateRewardsCampaign',
+    'pauseRewardsCampaign', 'endRewardsCampaign', 'createRewardsExternalCatalogItem', 'retryRewardsDelivery'
+  ], can(['settings', 'update'])),
+  refreshRewardsProgress: can(['settings', 'read']),
+  acknowledgeRewardsNotification: MEMBER,
+  ...fill(['publishRewardsLevels', 'requestRewardsCoinGrant', 'approveRewardsCoinGrant', 'createRewardsCatalogItem', 'deactivateRewardsCatalogItem', 'resolveRewardsRedemption'], can(['settings', 'update'])),
+  ...fill(['createRewardsChallenge', 'updateRewardsChallenge', 'publishRewardsChallenge'], can(['settings', 'update'])),
   // app_configurations
   // Scope-aware: USER preferences (theme…) for any member; STORE needs
   // settings:update (checked in the resolver).
@@ -237,12 +289,14 @@ export const MUTATION_POLICIES: Record<string, OperationPolicy> = {
   ...fill(['registerUser', 'loginUser'], PUBLIC),
 
   // cash_management
-  ...fill(['saveCashRegister', 'recordDeliveryCashPayout'], can(['finance', 'create'])),
+  saveCashRegister: can(['finance', 'update']),
+  recordDeliveryCashPayout: can(['finance', 'create']),
   ...fill(['openCashSession', 'recordCashMovement'], can(['finance', 'create'])),
-  ...fill(['reverseCashMovement', 'beginCashClose', 'submitCashCount'], can(['finance', 'update'])),
+  reverseCashMovement: can(['finance', 'update']),
+  ...fill(['beginCashClose', 'submitCashCount', 'recountCashClose', 'finalizeCashClose'], can(['finance', 'update'], ['finance', 'create'])),
   // R7.10: mapeos contables y reclasificación de 2815 (asientos futuros / ajuste, nunca edita el diario).
   ...fill(['updateAccountingMapping', 'reclassifyUnclassifiedCharges'], can(['finance', 'update'])),
-  ...fill(['recountCashClose', 'approveCashClose', 'finalizeCashClose'], can(['finance', 'approve'])),
+  approveCashClose: can(['finance', 'approve']),
 
   // category_products
   // catalog_images: products/complements need products.update, categories need
@@ -261,6 +315,8 @@ export const MUTATION_POLICIES: Record<string, OperationPolicy> = {
   // clients
   createClients: can(['clients', 'create'], SELLING),
   editOneClient: can(['clients', 'update']),
+  // Desactivar/reactivar conserva el registro: se autoriza como edición, no como borrado.
+  setClientStatus: can(['clients', 'update']),
   deleteClient: can(['clients', 'delete']),
 
   // dashboard
@@ -287,6 +343,31 @@ export const MUTATION_POLICIES: Record<string, OperationPolicy> = {
   ...fill(['registerModule', 'editModule', 'deleteOneModule', 'createModule', 'deleteModule', 'createSubModule', 'deleteSubModule'], DENY),
 
   // order_workflow
+  addOrderNote: can(SELLING, ['orders', 'update']),
+  createThirdParty: can(['suppliers', 'create']),
+  ...fill(['updateThirdParty', 'scheduleThirdPartyTaxProfile', 'restoreThirdParty'], can(['suppliers', 'update'])),
+  archiveThirdParty: can(['suppliers', 'delete']),
+  ...fill(['createPurchaseOrder', 'updatePurchaseOrder'], can(['purchases', 'create'])),
+  approvePurchaseOrder: can(['purchases', 'approve']),
+  ...fill(['cancelPurchaseOrder', 'closePurchaseOrder', 'reverseGoodsReceipt', 'voidSupplierInvoice'], can(['purchases', 'cancel'])),
+  // La factura crea deuda (2205) e IVA descontable: requiere aprobar compras.
+  ...fill(['registerSupplierInvoice', 'registerDirectPurchase', 'registerSupplierCreditNote'], can(['purchases', 'approve'])),
+  // Devolver mercancía no facturada saca unidades al costo de compra.
+  returnGoodsToSupplier: can(['purchases', 'cancel']),
+  // Pagar a proveedores mueve dinero (caja o banco): acto de tesorería.
+  ...fill(['paySupplier', 'applySupplierAdvance'], can(['finance', 'create'])),
+  voidSupplierPayment: can(['finance', 'approve']),
+  // Recibir mercancía mueve inventario y contabiliza (Dr 1435 / Cr 220510).
+  receiveGoods: can(['purchases', 'update']),
+  saveProductRecipe: can(['products', 'update']),
+  // product_imports: el borrador no escribe en el catálogo; compras e inventario se validan al confirmar.
+  ...fill(['createProductImport', 'appendProductImportRows', 'validateProductImport', 'updateProductImportRows', 'bulkUpdateProductImportRows', 'setProductImportDocuments', 'discardProductImport', 'confirmProductImport', 'cancelProductImport', 'retryProductImport'], can(['products', 'create'], ['products', 'update'])),
+  // Margen objetivo del comercio: configuración STORE (mismo criterio que app_configurations).
+  setProductImportTargetMargin: can(['settings', 'update']),
+  removeProductRecipe: can(['products', 'update']),
+  // Apertura valorada: asiento contra patrimonio (360510); acto contable, no de compras.
+  openInventoryValuation: can(['finance', 'approve']),
+  ...fill(['upsertSupplierProduct', 'removeSupplierProduct'], can(['purchases', 'update'], ['suppliers', 'update'])),
   saveOrderWorkflow: can(['settings', 'update']),
 
   // payment_method / payments
@@ -328,7 +409,8 @@ export const MUTATION_POLICIES: Record<string, OperationPolicy> = {
   removeRoles: can(['roles', 'delete']),
 
   // sales_cancellations
-  ...fill(['recoverStuckSaleCancellation', 'confirmExternalSaleCancellation'], can(['refunds', 'approve'])),
+  ...fill(['recoverStuckSaleCancellation', 'confirmExternalSaleCancellation', 'verifyCancellationProviderSettlement',
+    'registerCancellationCreditNote'], can(['refunds', 'approve'])),
   cancelUnpaidSaleOrder: can(['orders', 'cancel']),
   ...fill(['requestCancellationManualReview', 'requestFullSaleCancellation'], can(['refunds', 'create'], ['orders', 'cancel'])),
   withdrawPendingSaleCancellation: can(['refunds', 'cancel']),
@@ -371,6 +453,8 @@ export const MUTATION_POLICIES: Record<string, OperationPolicy> = {
   ...fill(['updateStoreTable', 'storeTablesCreate', 'saveFloorLayout'], can(['settings', 'update'])),
   // Physical count / waste. Going below committed units additionally needs inventory.approve (checked in the use case).
   adjustInventoryStock: can(['inventory', 'update']),
+  // Disable a product with its inventory: products update/delete (WRITE_OFF also needs inventory.update, checked in the resolver).
+  disableProductWithInventory: can(['products', 'update'], ['products', 'delete']),
   // Anomaly release: inventory.update here; ALL scope on tables AND orders is checked in the use case.
   releaseAnomalousCommitments: can(['inventory', 'update']),
   openTableSession: can(['tables', 'create']),
@@ -405,5 +489,7 @@ export const MUTATION_POLICIES: Record<string, OperationPolicy> = {
   requestPasswordSetupLink: ACCOUNT,
 
   // whatsapp sessions (scope ownership is enforced in the use case)
-  ...fill(['linkWhatsappSession', 'disconnectWhatsappSession', 'reconnectWhatsappSession'], MEMBER)
+  ...fill(['linkWhatsappSession', 'disconnectWhatsappSession', 'reconnectWhatsappSession'], MEMBER),
+  // Manual sends from the store's number: whatsapp:update re-checked in the use case.
+  ...fill(['sendStoreWhatsappMessage', 'sendStoreWhatsappCampaign', 'importStoreWhatsappContacts'], can(['whatsapp', 'update'] as const))
 }

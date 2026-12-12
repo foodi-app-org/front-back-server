@@ -166,7 +166,8 @@ export async function reverseEntry (tx: TransactionPort, store: string, input: {
   const original = await findBySource(tx, store, input.originalSourceType, input.originalSourceId)
   if (!original) return null
   const lines = await tx.query<{ accountId: string, debitMinor: unknown, creditMinor: unknown, memo: string | null } & Record<string, string | null>>(
-    `SELECT * FROM ${tx.table('journal_entry_lines')} WHERE "entryId"=:entryId ORDER BY "lineNo"`, { entryId: original.id })
+    `SELECT "accountId","debitMinor","creditMinor","memo","sessionId","registerId","paymentId","movementId","saleId","thirdPartyId"
+     FROM ${tx.table('journal_entry_lines')} WHERE "entryId"=:entryId ORDER BY "lineNo"`, { entryId: original.id })
   const mirrored: EntryDraft = normalizeDraft({
     sourceType: 'REVERSAL',
     sourceId: input.sourceId,

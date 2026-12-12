@@ -1,0 +1,200 @@
+enum RewardsLevelState {
+  REACHED
+  CURRENT
+  LOCKED
+}
+
+enum RewardsAchievementState {
+  LOCKED
+  AVAILABLE
+  IN_PROGRESS
+  PENDING_VALIDATION
+  EARNED
+  REVOKED
+  EXPIRED
+  DRAFT
+}
+
+enum RewardsFeatureState {
+  UNLOCKED
+  LOCKED
+  NOT_GATED
+  REVOKED
+  EXPIRED
+  "Unlocked and usable; consolidates with sustained sales."
+  PROVISIONAL
+  "Its backing was lost (e.g. a full refund); still usable until graceEndsAt."
+  GRACE_PERIOD
+  "Expansion operations paused until the next effective sale; data and team are kept."
+  RESTRICTED
+}
+
+enum RewardsSyncStatus {
+  NOT_LINKED
+  PENDING
+  SYNCED
+  ERROR
+  CENTRAL
+}
+
+type RewardsProgramLevel {
+  code: String!
+  name: String!
+  description: String!
+  minXp: String!
+  color: String!
+  icon: String!
+  rarity: String!
+  requires: [String!]!
+  requiresNames: [String!]!
+  unlocks: [String!]!
+  state: RewardsLevelState!
+}
+
+type RewardsAchievement {
+  code: String!
+  name: String!
+  description: String!
+  category: String!
+  icon: String!
+  color: String!
+  shape: String!
+  rarity: String!
+  xp: Int!
+  frequency: String!
+  validation: String!
+  state: RewardsAchievementState!
+  draftReason: String
+  metric: String
+  unit: String
+  progress: String
+  target: String
+  earnedAt: String
+  confirmation: String
+  "Earned medal whose facts still hold; false = kept as history after a refund; null when not earned."
+  backed: Boolean
+  "Feature that must be usable before this medal can be worked on (e.g. whatsapp.access)."
+  requiresFeature: String
+  unlocks: [String!]!
+}
+
+type RewardsFeature {
+  key: String!
+  name: String!
+  description: String!
+  icon: String!
+  state: RewardsFeatureState!
+  lockedTitle: String!
+  lockedDescription: String!
+  actionLabel: String!
+  actionHref: String!
+  unlockedBy: String!
+  unlockedByName: String!
+  duration: String!
+  revocation: String!
+  source: String
+  confirmation: String
+  grantedAt: String
+  "When the benefit consolidated (no longer affected by refunds)."
+  vestedAt: String
+  graceEndsAt: String
+}
+
+type RewardsLevelTransition {
+  seq: Int!
+  fromLevel: String
+  toLevel: String!
+  fromXp: String!
+  toXp: String!
+  direction: String!
+  reason: String!
+  programVersion: Int!
+  occurredAt: String!
+}
+
+type RewardsNotification {
+  id: ID!
+  kind: String!
+  payload: String!
+  createdAt: String!
+}
+
+type RewardsSyncState {
+  status: RewardsSyncStatus!
+  pending: Int!
+  quarantined: Int!
+  capturedThrough: String
+}
+
+type RewardsProfile {
+  storeId: ID!
+  programName: String!
+  programVersion: Int!
+  "XP that supports the current level (medals without current backing excluded)."
+  xp: String!
+  "All XP ever earned (medals are history; never reduced by refunds)."
+  historicalXp: String!
+  "XP of medals whose facts no longer hold (e.g. refunded); counts again with the next effective sale."
+  pausedXp: String!
+  level: RewardsProgramLevel!
+  next: RewardsProgramLevel
+  highest: RewardsProgramLevel!
+  remainingXp: String
+  progressBasisPoints: Int!
+  missingRequirements: [String!]!
+  streak: Int!
+  levels: [RewardsProgramLevel!]!
+  achievements: [RewardsAchievement!]!
+  features: [RewardsFeature!]!
+  history: [RewardsLevelTransition!]!
+  notifications: [RewardsNotification!]!
+  metricsAt: String
+  "Level projected by the central authority from synchronized facts (null when not linked or not yet confirmed)."
+  confirmedLevel: RewardsProgramLevel
+  confirmedXp: String
+  confirmedAt: String
+  sync: RewardsSyncState!
+}
+
+type RewardsFeatureAccessState {
+  storeId: ID!
+  features: [RewardsFeature!]!
+  notifications: [RewardsNotification!]!
+}
+
+type RewardsMetricOption {
+  key: String!
+  unit: String!
+  label: String!
+}
+
+type RewardsProgramDraft {
+  version: Int!
+  source: String!
+  publishedAt: String!
+  definitionJson: String!
+  metrics: [String!]!
+  metricCatalog: [RewardsMetricOption!]!
+}
+
+type RewardsProgramPreview {
+  currentLevel: String!
+  projectedLevel: String!
+  xp: String!
+  newAchievements: [String!]!
+  removedAchievements: [String!]!
+}
+
+extend type Query {
+  rewardsProfile: RewardsProfile!
+  rewardsFeatureAccess: RewardsFeatureAccessState!
+  rewardsProgramDraft: RewardsProgramDraft!
+  previewRewardsProgram(definitionJson: String!): RewardsProgramPreview!
+}
+
+extend type Mutation {
+  acknowledgeRewardsNotification(id: ID!): Boolean!
+  refreshRewardsProgress: RewardsProfile!
+  publishRewardsProgram(definitionJson: String!, expectedVersion: Int!, idempotencyKey: String!): Int!
+  revokeRewardsEntitlement(featureKey: String!, reason: String!): Boolean!
+}

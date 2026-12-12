@@ -6,7 +6,7 @@
 // 	extraName: String
 // 	extraPrice: Float
 // 	quantity: Int
-// 	newExtraPrice: Int
+// 	newExtraPrice: Float
 // 	state: Int
 // 	createdAt: DateTime
 // 	updatedAt: DateTime

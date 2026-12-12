@@ -1,16 +1,27 @@
+import { saleViewsOf } from '../../../status_order/infrastructure/persistence/sale-history.views'
 import { randomUUID } from 'node:crypto'
 import type { CashRepository, TransactionPort } from '@modules/cash_management/domain/repositories/cash.repository'
 import { SequelizeCashRepository } from '@modules/cash_management/infrastructure/repositories/sequelize-cash.repository'
 import { assertCancellation } from '../../domain/cancellation.policy'
-import { RECOVERABLE_PHASES } from '../../domain/cancellation-operation'
+import { CREDIT_NOTE_REQUIRED_EVENT, RECOVERABLE_PHASES, decideTransition, fiscalStatusAfter } from '../../domain/cancellation-operation'
 import type { CancellationOperation, CancellationOperationPhase, NewCancellationOperation } from '../../domain/cancellation-operation'
-import type { CancellationOperationRepository } from '../../domain/repositories/cancellation-operation.repository'
+import type {
+  CancellationOperationRepository, CreditNoteEvidence, ProviderSettlementEvidence
+} from '../../domain/repositories/cancellation-operation.repository'
 
+const iso = (value: unknown): string | null => value == null ? null : new Date(value as string).toISOString()
 function safeRows(rows: CancellationOperation[]): CancellationOperation[] {
   return rows.map(row => ({...row,
     requestedAt: new Date(row.requestedAt).toISOString(),
     updatedAt: new Date(row.updatedAt).toISOString(),
-    providerVerified: row.providerVerified === true || (row.providerVerified as unknown) === 1
+    providerVerified: row.providerVerified === true || (row.providerVerified as unknown) === 1,
+    providerReference: row.providerReference ?? null,
+    providerAmountMinor: row.providerAmountMinor == null ? null : String(row.providerAmountMinor),
+    providerSettledAt: iso(row.providerSettledAt),
+    providerVerifiedBy: row.providerVerifiedBy ?? null,
+    providerVerifiedAt: iso(row.providerVerifiedAt),
+    fiscalIssuedAt: iso(row.fiscalIssuedAt),
+    fiscalIssuedBy: row.fiscalIssuedBy ?? null
   }))
 }
 const now = () => new Date().toISOString()
@@ -78,12 +89,11 @@ export class SequelizeCancellationOperationRepository implements CancellationOpe
       assertCancellation(record.kind==='PAID_REFUND' && record.refundId===null && RECOVERABLE_PHASES.includes(record.phase),
         'CANCELLATION_NOT_RECOVERABLE','La cancelación no está atascada')
       // Same row lock the refund engine takes before writing money: no refund can appear mid-check.
-      await tx.exec(`UPDATE ${tx.table('orders_statuses')} SET "updatedAt"="updatedAt"
-        WHERE "idStore"=:store AND "stPId"=:sale`, {store:this.storeId,sale:record.saleId})
+      await tx.exec(`UPDATE ${tx.table('sale_index')} SET "updatedAtMs"="updatedAtMs" WHERE "idStore"=:store AND "saleId"=:sale`, {store:this.storeId,sale:record.saleId})
       const refunds=await tx.query<{id:string}>(`SELECT "id" FROM ${tx.table('sale_refunds')}
         WHERE "idStore"=:store AND "idempotencyKey"=:key LIMIT 1`,{store:this.storeId,key:record.refundKey})
       if(refunds.length)return false
-      await tx.exec(`UPDATE ${tx.table('sale_cancellation_operations')} SET "phase"='WITHDRAWN',"updatedAt"=:when
+      await tx.exec(`UPDATE ${tx.table('sale_cancellation_operations')} SET "phase"='WITHDRAWN',"fiscalStatus"='NOT_REQUIRED',"updatedAt"=:when
         WHERE "idStore"=:store AND "id"=:op AND "refundId" IS NULL AND "phase"=:phase`,
         {when:now(),store:this.storeId,op,phase:record.phase})
       await this.event(tx,op,'WITHDRAWN',actor,reason)
@@ -100,8 +110,7 @@ export class SequelizeCancellationOperationRepository implements CancellationOpe
   }
   private async newRecord(tx:TransactionPort, input:NewCancellationOperation):Promise<CancellationOperation> {
     // The order row is the common pessimistic lock protecting concurrent requests for the same sale.
-    await tx.exec(`UPDATE ${tx.table('orders_statuses')} SET "updatedAt"="updatedAt"
-      WHERE "idStore"=:store AND "stPId"=:sale`, {store:this.storeId,sale:input.saleId})
+    await tx.exec(`UPDATE ${tx.table('sale_index')} SET "updatedAtMs"="updatedAtMs" WHERE "idStore"=:store AND "saleId"=:sale`, {store:this.storeId,sale:input.saleId})
     const existing=await tx.query<CancellationOperation>(`SELECT * FROM ${tx.table('sale_cancellation_operations')}
       WHERE "idStore"=:store AND "idempotencyKey"=:key LIMIT 2`,{store:this.storeId,key:input.idempotencyKey})
     if (existing.length) {
@@ -135,41 +144,124 @@ export class SequelizeCancellationOperationRepository implements CancellationOpe
       kind:input.kind,phase,idempotencyKey:input.idempotencyKey,requestHash:input.requestHash,
       refundKey,refundId:null,reason:input.reason,requestedBy:input.requestedBy,
       requestedAt:when,updatedAt:when,externalReference:null,fiscalDocumentReference:null,
-      fiscalStatus:'NOT_EVALUATED',providerVerified:false}
+      fiscalStatus:'NOT_EVALUATED',fiscalIssuedAt:null,fiscalIssuedBy:null,providerVerified:false,
+      providerReference:null,providerAmountMinor:null,providerSettledAt:null,providerVerifiedBy:null,providerVerifiedAt:null}
   }
   acquire(input:NewCancellationOperation):Promise<CancellationOperation> {
     return this.cash.transaction(tx=>this.newRecord(tx,input))
   }
-  async attachRefund(op:string,refundId:string,phase:CancellationOperationPhase,actor:string):Promise<void> {
-    await this.cash.transaction(async tx=>{
-      const rows=await tx.query<CancellationOperation>(`SELECT * FROM ${tx.table('sale_cancellation_operations')}
-        WHERE "idStore"=:store AND "id"=:op LIMIT 2`,{store:this.storeId,op})
-      assertCancellation(rows.length===1 && (rows[0].refundId===null || rows[0].refundId===refundId),
-        'CANCELLATION_LINK_CONFLICT','Reembolso incompatible con la operación')
-      await tx.exec(`UPDATE ${tx.table('sale_cancellation_operations')} SET
-        "refundId"=:refund,"phase"=:phase,"updatedAt"=:when
-        WHERE "idStore"=:store AND "id"=:op`,
-        {refund:refundId,phase,when:now(),store:this.storeId,op})
-      await this.event(tx,op,phase,actor,'Reembolso enlazado: '+refundId)
+  /** Fila de la operación bajo el bloqueo de la venta (el mismo que toma el motor de devoluciones). */
+  private async locked(tx:TransactionPort, op:string):Promise<CancellationOperation> {
+    const rows=await tx.query<CancellationOperation>(`SELECT * FROM ${tx.table('sale_cancellation_operations')}
+      WHERE "idStore"=:store AND "id"=:op LIMIT 2`,{store:this.storeId,op})
+    assertCancellation(rows.length===1,'CANCELLATION_NOT_FOUND','Operación no encontrada')
+    await tx.exec(`UPDATE ${tx.table('sale_index')} SET "updatedAtMs"="updatedAtMs" WHERE "idStore"=:store AND "saleId"=:sale`, {store:this.storeId,sale:rows[0].saleId})
+    // Relectura tras el bloqueo: en Postgres (READ COMMITTED) el primer SELECT pudo ver una fase ya superada.
+    return safeRows(await tx.query<CancellationOperation>(`SELECT * FROM ${tx.table('sale_cancellation_operations')}
+      WHERE "idStore"=:store AND "id"=:op LIMIT 2`,{store:this.storeId,op}))[0]
+  }
+  /**
+   * Compare-and-set de fase + obligación fiscal derivada, en una transacción. `false` = la operación ya
+   * estaba en esa fase o más adelante (reintento): no escribe nada. Fase incompatible → error, nunca retrocede.
+   */
+  private async move(tx:TransactionPort, row:CancellationOperation, to:CancellationOperationPhase, actor:string, reason:string,
+    set:Record<string, unknown> = {}):Promise<boolean> {
+    const decision=decideTransition(row.phase,to)
+    if(decision==='ALREADY')return false
+    assertCancellation(decision==='APPLY','CANCELLATION_PHASE_CONFLICT',
+      `La cancelación está en ${row.phase} y no puede pasar a ${to}`)
+    const fiscal=fiscalStatusAfter(to,row.fiscalStatus)
+    const columns=Object.keys(set).map(k=>`"${k}"=:set_${k}`).join(',')
+    const params=Object.fromEntries(Object.entries(set).map(([k,v])=>['set_'+k,v]))
+    await tx.exec(`UPDATE ${tx.table('sale_cancellation_operations')}
+      SET "phase"=:to,"fiscalStatus"=:fiscal,"updatedAt"=:when${columns ? ','+columns : ''}
+      WHERE "idStore"=:store AND "id"=:op AND "phase"=:current`,
+      {...params,to,fiscal,when:now(),store:this.storeId,op:row.id,current:row.phase})
+    await this.event(tx,row.id,to,actor,reason)
+    if(fiscal==='CREDIT_NOTE_PENDING' && row.fiscalStatus!=='CREDIT_NOTE_PENDING')await this.creditNoteRequired(tx,row)
+    return true
+  }
+  /** Outbox en la misma transacción que el cierre: la obligación fiscal no se pierde si el proceso cae. */
+  private async creditNoteRequired(tx:TransactionPort, row:CancellationOperation) {
+    await tx.exec(`INSERT INTO ${tx.table('outbox_events')} ("eventId","idStore","type","payload","createdAt","publishedAt","attempts")
+      VALUES (:id,:store,:type,:payload,:at,NULL,0)`,{
+      id:randomUUID(),store:this.storeId,type:CREDIT_NOTE_REQUIRED_EVENT,at:now(),
+      payload:JSON.stringify({operationId:row.id,saleId:row.saleId,saleReference:row.saleReference,refundId:row.refundId})
     })
   }
-  async updatePhase(op:string,phase:CancellationOperationPhase,actor:string,reason:string,externalReference?:string|null) {
+  async attachRefund(op:string,refundId:string,phase:CancellationOperationPhase,actor:string):Promise<void> {
     await this.cash.transaction(async tx=>{
-      const records=await tx.query<CancellationOperation>(`SELECT * FROM ${tx.table('sale_cancellation_operations')}
-        WHERE "idStore"=:store AND "id"=:op LIMIT 2`,{store:this.storeId,op})
-      assertCancellation(records.length===1,'CANCELLATION_NOT_FOUND','Operación no encontrada')
-      await tx.exec(`UPDATE ${tx.table('sale_cancellation_operations')}
-        SET "phase"=:phase,"updatedAt"=:when,"externalReference"=COALESCE(:external,"externalReference")
-        WHERE "idStore"=:store AND "id"=:op`,
-        {phase,when:now(),external:externalReference??null,store:this.storeId,op})
-      await this.event(tx,op,phase,actor,reason)
+      const row=await this.locked(tx,op)
+      assertCancellation(row.refundId===null || row.refundId===refundId,
+        'CANCELLATION_LINK_CONFLICT','Reembolso incompatible con la operación')
+      if(row.refundId===null) {
+        // Primer enlace: solo desde PREPARED/RECOVERY_REQUIRED (nunca sobre una operación descartada).
+        assertCancellation(RECOVERABLE_PHASES.includes(row.phase) && decideTransition(row.phase,phase)==='APPLY',
+          'CANCELLATION_PHASE_CONFLICT',`La cancelación está en ${row.phase} y no admite enlazar un reembolso`)
+      }
+      await this.move(tx,{...row,refundId},phase,actor,'Reembolso enlazado: '+refundId,{refundId})
     })
+  }
+  async advance(op:string,from:readonly CancellationOperationPhase[],to:CancellationOperationPhase,actor:string,reason:string,
+    externalReference?:string|null):Promise<boolean> {
+    return this.cash.transaction(async tx=>{
+      const row=await this.locked(tx,op)
+      if(decideTransition(row.phase,to)==='APPLY')assertCancellation(from.includes(row.phase),'CANCELLATION_PHASE_CONFLICT',
+        `La cancelación está en ${row.phase} y no puede pasar a ${to}`)
+      return this.move(tx,row,to,actor,reason,externalReference ? {externalReference} : {})
+    })
+  }
+  async verifyProviderSettlement(op:string,evidence:ProviderSettlementEvidence,actor:string,allowSameActor=false):Promise<boolean> {
+    return this.cash.transaction(async tx=>{
+      const row=await this.locked(tx,op)
+      if(row.phase==='PROVIDER_VERIFIED') {
+        assertCancellation(row.providerReference===evidence.reference && row.providerAmountMinor===evidence.amountMinor,
+          'CANCELLATION_PROVIDER_ALREADY_VERIFIED','La liquidación ya fue verificada con otra evidencia')
+        return false
+      }
+      assertCancellation(row.phase==='OPERATOR_CONFIRMED','CANCELLATION_PHASE_CONFLICT',
+        `La cancelación está en ${row.phase}: solo se verifica una devolución confirmada por el operador`)
+      const confirmers=await tx.query<{actorId:string}>(`SELECT "actorId" FROM ${tx.table('sale_cancellation_events')}
+        WHERE "idStore"=:store AND "operationId"=:op AND "phase"='OPERATOR_CONFIRMED'`,{store:this.storeId,op})
+      assertCancellation(allowSameActor||!confirmers.some(c=>c.actorId===actor),'CANCELLATION_PROVIDER_SAME_ACTOR',
+        'Quien confirmó la devolución no puede verificar su liquidación con el proveedor')
+      return this.move(tx,row,'PROVIDER_VERIFIED',actor,'Liquidación verificada: '+evidence.reference,{
+        providerVerified:true,providerReference:evidence.reference,providerAmountMinor:evidence.amountMinor,
+        providerSettledAt:evidence.settledAt,providerVerifiedBy:actor,providerVerifiedAt:now()
+      })
+    })
+  }
+  async registerCreditNote(op:string,evidence:CreditNoteEvidence,actor:string):Promise<boolean> {
+    return this.cash.transaction(async tx=>{
+      const row=await this.locked(tx,op)
+      if(row.fiscalStatus==='CREDIT_NOTE_ISSUED') {
+        assertCancellation(row.fiscalDocumentReference===evidence.reference,'CANCELLATION_CREDIT_NOTE_ALREADY_ISSUED',
+          'La cancelación ya tiene otra nota crédito registrada')
+        return false
+      }
+      assertCancellation(row.fiscalStatus==='CREDIT_NOTE_PENDING','CANCELLATION_CREDIT_NOTE_NOT_DUE',
+        'La nota crédito se registra cuando la cancelación está cerrada financieramente')
+      await tx.exec(`UPDATE ${tx.table('sale_cancellation_operations')}
+        SET "fiscalStatus"='CREDIT_NOTE_ISSUED',"fiscalDocumentReference"=:ref,"fiscalIssuedAt"=:issued,
+            "fiscalIssuedBy"=:actor,"updatedAt"=:when
+        WHERE "idStore"=:store AND "id"=:op AND "fiscalStatus"='CREDIT_NOTE_PENDING'`,
+        {ref:evidence.reference,issued:evidence.issuedAt,actor,when:now(),store:this.storeId,op})
+      await this.event(tx,op,row.phase,actor,'Nota crédito registrada: '+evidence.reference)
+      return true
+    })
+  }
+  async followUps(limit:number):Promise<CancellationOperation[]> {
+    return this.read(async tx => safeRows(await tx.query<CancellationOperation>(`
+      SELECT * FROM ${tx.table('sale_cancellation_operations')}
+      WHERE "idStore"=:store AND ("phase" IN ('PREPARED','RECOVERY_REQUIRED','NEEDS_REVIEW','PENDING_EXTERNAL','OPERATOR_CONFIRMED')
+        OR "fiscalStatus"='CREDIT_NOTE_PENDING')
+      ORDER BY "requestedAt","id" LIMIT :limit`,{store:this.storeId,limit})))
   }
   async rejectUnpaidOrder(input:NewCancellationOperation):Promise<CancellationOperation> {
     return this.cash.transaction(async tx=>{
       const sales=await tx.query<{idStatus:string;name:string;state:number|string;shoppingCartRefCode:string|null}>(`
         SELECT o."idStatus",o."shoppingCartRefCode",s."name",s."state"
-        FROM ${tx.table('orders_statuses')} o JOIN ${tx.table('order_status_types')} s ON s."idStatus"=o."idStatus"
+        FROM ${(await saleViewsOf(tx)).orders} o JOIN ${tx.table('order_status_types')} s ON s."idStatus"=o."idStatus"
         WHERE o."idStore"=:store AND o."stPId"=:sale LIMIT 2`,{store:this.storeId,sale:input.saleId})
       assertCancellation(sales.length===1,'CANCELLATION_ORDER_NOT_FOUND','Pedido no encontrado')
       assertCancellation([1, 2, 3].includes(Number(sales[0].state)) && sales[0].name!=='CONCLUIDA' && sales[0].name!=='RECHAZADA',
@@ -182,7 +274,7 @@ export class SequelizeCancellationOperationRepository implements CancellationOpe
         'Pedido con pagos o devoluciones; requiere conciliación, sin modificación automática')
       // ProductCart may have triggered stock changes without a reliable link. Fail closed.
       const carts=sales[0].shoppingCartRefCode?await tx.query<{id:string}>(`
-        SELECT "shoppingCartId" AS "id" FROM ${tx.table('shopping_carts')}
+        SELECT "shoppingCartId" AS "id" FROM ${(await saleViewsOf(tx)).carts}
         WHERE "idStore"=:store AND "shoppingCartRefCode"=:ref LIMIT 1`,
         {store:this.storeId,ref:sales[0].shoppingCartRefCode}):[]
       assertCancellation(carts.length===0,'CANCELLATION_UNPAID_INVENTORY_UNVERIFIED',
@@ -196,15 +288,16 @@ export class SequelizeCancellationOperationRepository implements CancellationOpe
         'CANCELLATION_OPERATION_INVALID','Operación ya procesada')
       if(op.phase==='ORDER_REJECTED')return op
       // Cross-service reference guard: status update only if unchanged under lock.
-      await tx.exec(`UPDATE ${tx.table('orders_statuses')}
-        SET "idStatus"=:rejected,"updatedAt"=:when
-        WHERE "idStore"=:store AND "stPId"=:sale AND "idStatus"=:previous`,
-        {rejected:target[0].idStatus,when:now(),store:this.storeId,sale:input.saleId,previous:sales[0].idStatus})
+      // Sale status lives only in sale_index (ADR-P3).
+      await tx.exec(`UPDATE ${tx.table('sale_index')}
+        SET "idStatus"=:rejected,"updatedAtMs"=:when
+        WHERE "saleId"=:sale AND "idStatus"=:previous`,
+        {rejected:target[0].idStatus,when:Date.parse(String(now())),sale:input.saleId,previous:sales[0].idStatus})
       await tx.exec(`UPDATE ${tx.table('sale_cancellation_operations')}
-        SET "phase"='ORDER_REJECTED',"updatedAt"=:when WHERE "idStore"=:store AND "id"=:op`,
+        SET "phase"='ORDER_REJECTED',"fiscalStatus"='NOT_REQUIRED',"updatedAt"=:when WHERE "idStore"=:store AND "id"=:op`,
         {when:now(),store:this.storeId,op:op.id})
       await this.event(tx,op.id,'ORDER_REJECTED',input.requestedBy,'Pedido sin cobro rechazado; sin movimientos monetarios')
-      return {...op,phase:'ORDER_REJECTED'}
+      return {...op,phase:'ORDER_REJECTED',fiscalStatus:'NOT_REQUIRED'}
     })
   }
 }

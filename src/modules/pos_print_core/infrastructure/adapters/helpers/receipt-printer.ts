@@ -1,5 +1,6 @@
 import type Printer from 'esc-pos-printer';
 import { JustifyModes, PrinterImagesModes, PrinterModes } from 'esc-pos-printer';
+import { receiptTaxLabel } from '../../../domain/services/receipt-totals';
 import { DEFAULT_RECEIPT_SETTINGS, NON_FISCAL_RECEIPT_LEGEND, wrapReceiptText, wrapProductName, type ReceiptAppearance, type ReceiptRegionalSettings } from '../../../domain/receipt-settings';
 
 /** Public command API of esc-pos-printer; also implemented by pos_print_manager's PosPrinter. */
@@ -18,6 +19,8 @@ export interface ReceiptLayout extends Partial<ReceiptRegionalSettings & Receipt
   currency?: string;
 }
 
+export interface ReceiptLineTax { code: string; kind: string; rate: number; amount: number; included: boolean }
+
 /** Per-line financials from exact-cart-totals (includeLines). Only the fields the ticket prints. */
 export interface ReceiptLineDetail {
   unitPrice?: number;
@@ -26,8 +29,15 @@ export interface ReceiptLineDetail {
   originalProductTotal?: number | null;
   courtesyAmount?: number | null;
   productGross?: number;
+  /** Gross of the line with its extras (what the customer sees): base of the printed discount %. */
+  lineSubtotal?: number;
   commercialDiscountAmount?: number;
-  extras?: ReadonlyArray<{ quantity?: number; gross?: number }>;
+  /** Settled line amount (product + extras - discounts + added tax), as the order detail shows it. */
+  netTotal?: number;
+  /** Tax snapshot of the line; only a tax charged on top is printed per line. */
+  tax?: ReceiptLineTax | null;
+  /** `tax` only on extras taxed apart: its amount is part of `netTotal`, not of the line `tax`. */
+  extras?: ReadonlyArray<{ quantity?: number; gross?: number; tax?: ReceiptLineTax | null }>;
 }
 
 export interface ReceiptPayment {
@@ -274,17 +284,26 @@ export class ReceiptPrinter {
         this.row(name, amount, descriptionIndent, '', true);
       }
       this.printer.setEmphasis(false);
+      const sku = typeof product?.pCode === 'string' ? product.pCode.trim() : '';
+      if (prices && sku) this.row(`Ref. ${sku}`, '', descriptionIndent);
       if (prices && this.layout.showUnitPrice !== false && qty !== 1 && unit > 0 && !free) this.row(`${this.formatMoney(unit, true)} c/u`, '', descriptionIndent);
 
-      // Tags: courtesy and commercial line discount.
+      // Courtesy tag.
       if (free) {
         const original = num(detail?.originalProductTotal ?? detail?.courtesyAmount, unit * qty);
         this.printer.setEmphasis(true);
         this.row(prices && original > 0 ? `[CORTESÍA] antes ${this.formatMoney(original, true)}` : '[CORTESÍA]', '', descriptionIndent);
         this.printer.setEmphasis(false);
       }
-      const lineDiscount = num(detail?.commercialDiscountAmount, 0);
-      if (prices && lineDiscount > 0) this.row('[DESCUENTO]', `-${this.formatMoney(lineDiscount, true)}`, descriptionIndent);
+
+      // Optional choices (not priced) and their sub-choices, as the order detail lists them.
+      const optionals: any[] = Array.isArray(product?.dataOptional) ? product.dataOptional : [];
+      for (const optional of optionals) {
+        const subs: any[] = Array.isArray(optional?.ExtProductFoodsSubOptionalAll) ? optional.ExtProductFoodsSubOptionalAll : [];
+        const names = subs.map(sub => sub?.OptionalSubProName).filter(Boolean);
+        this.row(`• ${optional?.OptionalProName ?? 'Opción'}${names.length ? ':' : ''}`, '', descriptionIndent);
+        for (const subName of names) this.row(String(subName), '', descriptionIndent + 2, '- ');
+      }
 
       // Paid extras with their own amount.
       const extras: any[] = Array.isArray(product?.dataExtra) ? product.dataExtra : [];
@@ -295,20 +314,40 @@ export class ReceiptPrinter {
         this.row(label, prices ? (eGross > 0 ? this.formatMoney(eGross, true) : 'Incluido') : '', descriptionIndent);
       });
 
-      // Optional choices (not priced) and their sub-choices.
-      const optionals: any[] = Array.isArray(product?.dataOptional) ? product.dataOptional : [];
-      for (const optional of optionals) {
-        const subs: any[] = Array.isArray(optional?.ExtProductFoodsSubOptionalAll) ? optional.ExtProductFoodsSubOptionalAll : [];
-        const names = subs.map(sub => sub?.OptionalSubProName).filter(Boolean);
-        this.row(`• ${optional?.OptionalProName ?? 'Opción'}${names.length ? ':' : ''}`, '', descriptionIndent);
-        for (const subName of names) this.row(String(subName), '', descriptionIndent + 2, '- ');
-      }
-
       const note = typeof shop?.comments === 'string' ? shop.comments.trim() : '';
       if (note) {
         this.printer.setEmphasis(!prices);
         this.row(note, '', descriptionIndent, 'Nota: ');
         this.printer.setEmphasis(false);
+      }
+
+      if (!prices) return;
+      // Settlement of the line, in the order the order detail explains it:
+      // gross (+ extras) - commercial discount (+ tax charged on top) = net of the line.
+      const lineDiscount = num(detail?.commercialDiscountAmount, 0);
+      if (lineDiscount > 0) {
+        // Own + global discount over the gross the customer sees (product + extras), capped at 100 %.
+        const base = num(detail?.lineSubtotal, 0);
+        const percent = base > 0 ? Math.min(100, Math.round((lineDiscount / base) * 10000) / 100) : 0;
+        this.row(percent > 0 ? `[DESCUENTO ${this.formatQuantity(percent)}%]` : '[DESCUENTO]', `-${this.formatMoney(lineDiscount, true)}`, descriptionIndent);
+      }
+      const tax = detail?.tax;
+      // The engine charges the per-unit tax of a courtesy to the merchant: it is not part of the line.
+      const taxCharged = tax && !tax.included && !(free && tax.kind === 'PER_UNIT') && num(tax.amount) > 0;
+      if (tax && taxCharged) this.row(`+ ${receiptTaxLabel({ taxCode: tax.code, taxKind: tax.kind, rate: tax.rate })}`, this.formatMoney(num(tax.amount), true), descriptionIndent);
+      // Extras taxed apart: the engine always charges their excluded tax (never borne by the merchant) into netTotal.
+      for (const extraTax of detail?.extras ?? []) {
+        const t = extraTax?.tax;
+        if (t && !t.included && num(t.amount) > 0) this.row(`+ ${receiptTaxLabel({ taxCode: t.code, taxKind: t.kind, rate: t.rate })}`, this.formatMoney(num(t.amount), true), descriptionIndent);
+      }
+      if (detail?.netTotal !== undefined && detail.netTotal !== null) {
+        const net = num(detail.netTotal);
+        // Only when it adds information: a plain line already printed its amount in the header.
+        if (Math.round(net * 100) !== Math.round(gross * 100)) {
+          this.printer.setEmphasis(true);
+          this.row('Neto línea', this.formatMoney(net, true), descriptionIndent);
+          this.printer.setEmphasis(false);
+        }
       }
     });
     this.printLine(this.rule());
@@ -325,19 +364,21 @@ export class ReceiptPrinter {
   printTotals = (sale: any = {}): void => {
     const {
       subtotal = 0, totalVat = 0, taxAddedRows = null, globalDiscountPercent = 0, globalDiscountValue = 0,
-      grandTotalAfterGlobalDiscount = 0, delivery = 0, tip = 0, taxLines = [], pricesIncludeTax = false,
+      grandTotalAfterGlobalDiscount = 0, delivery = 0, tip = 0, externalDelivery = 0, customerTotal = null, deliveryCourtesy = false, taxLines = [], pricesIncludeTax = false, merchandiseNet = null,
       totalDiscounts = 0, payments = [], change = null, lines = []
     } = sale ?? {};
     const details: Array<ReceiptLineDetail | undefined> = Array.isArray(lines) ? lines : [];
     const courtesy = details.reduce((n, l) => n + (l?.free ? num(l?.courtesyAmount ?? l?.originalProductTotal, 0) : 0), 0);
-    const lineDiscounts = details.reduce((n, l) => n + num(l?.commercialDiscountAmount, 0), 0);
 
     if (this.layout.density !== 'compact') this.printer.feed();
-    this.row('Subtotal', this.formatMoney(subtotal));
+    this.row('Subtotal cobrable', this.formatMoney(subtotal));
     if (num(totalDiscounts) > 0) this.row('Descuentos', `-${this.formatMoney(totalDiscounts)}`);
     if (num(globalDiscountValue) > 0) {
       const pct = num(globalDiscountPercent);
-      this.row(pct > 0 ? `Descuento (${this.formatQuantity(pct)}%)` : 'Descuento', `-${this.formatMoney(globalDiscountValue)}`);
+      this.row(pct > 0 ? `Descuento comercial (${this.formatQuantity(pct)}%)` : 'Descuento comercial', `-${this.formatMoney(globalDiscountValue)}`);
+    }
+    if (merchandiseNet !== null && merchandiseNet !== undefined && (num(globalDiscountValue) > 0 || num(totalDiscounts) > 0)) {
+      this.row('Neto de mercancía', this.formatMoney(num(merchandiseNet)));
     }
     // Excluded tax charged on top, labelled by family ("IVA", "INC"); legacy sales add none.
     if (Array.isArray(taxAddedRows) && taxAddedRows.length > 0) {
@@ -346,6 +387,7 @@ export class ReceiptPrinter {
       this.row('Impuestos', this.formatMoney(totalVat));
     }
     if (num(delivery) > 0) this.row('Domicilio', this.formatMoney(delivery));
+    else if (deliveryCourtesy) this.row('Domicilio', 'Cortesía del comercio');
     if (num(tip) > 0) this.row('Propina', this.formatMoney(tip));
 
     this.printLine(this.rule('='));
@@ -354,10 +396,13 @@ export class ReceiptPrinter {
     this.row('TOTAL', this.formatMoney(grandTotalAfterGlobalDiscount));
     this.printer.selectPrintMode();
     this.printer.setEmphasis(false);
+    this.printExternalDelivery(num(externalDelivery), customerTotal);
 
     this.printPayments(Array.isArray(payments) ? payments : [], change);
 
-    const savings = num(globalDiscountValue) + num(totalDiscounts) + lineDiscounts + courtesy;
+    // The sale-level discount already contains every line's commercial discount (own + allocated global):
+    // adding the per-line amounts again would count the same saving twice.
+    const savings = num(globalDiscountValue) + num(totalDiscounts) + courtesy;
     if (savings > 0) {
       this.printer.feed();
       this.printer.justify(JustifyModes.justifyCenter);
@@ -368,6 +413,18 @@ export class ReceiptPrinter {
     }
     this.printTaxSummary(taxLines, pricesIncludeTax);
   };
+
+  /**
+   * Delivery the customer pays directly to the provider: informative only. It is not part of the
+   * TOTAL (the amount the cashier collects) and generates no entry for the merchant.
+   */
+  private printExternalDelivery (external: number, customerTotal: unknown): void {
+    if (!(external > 0)) return;
+    this.printLine(this.rule());
+    this.row('Domicilio externo', this.formatMoney(external));
+    this.printWrapped('El cliente paga este importe directamente al proveedor. No se incluye en el cobro del comercio.');
+    if (customerTotal !== null && customerTotal !== undefined) this.row('Costo total para el cliente', this.formatMoney(num(customerTotal)));
+  }
 
   /** Confirmed collections from sale_payments; legacy sales only have the header change. */
   printPayments(payments: ReceiptPayment[], change: unknown = null) {

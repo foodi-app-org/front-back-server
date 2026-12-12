@@ -1,11 +1,14 @@
+import { memoPerRequest } from '@shared/infrastructure/graphql/request-memo'
+import { salesOf } from '../../../domain/ports/sale-records.port'
 import { canApproveDiscount, visibilityScope } from '@shared/infrastructure/authorization/visibility-scope'
 import { scheduleInventoryFlush } from '@modules/stock/infrastructure/outbox/inventory-outbox.relay'
 import { pendingSaleSettlement } from '@modules/pending_sales/main/factories/pending-sales.factory'
 import { publishPendingSalesActivity } from '@modules/pending_sales/infrastructure/realtime/pending-sales-activity'
-import { publishTableSaleActivity, tableSessionSettlement } from '@modules/tables/main/factories/table-sessions.factory'
-import { DeliveryServicesTenantFactory } from '@modules/delivery/main/factories/delivery-services.factory'
+import { publishTableSaleActivity, settledTableAttendantLoader, tableSessionSettlement } from '@modules/tables/main/factories/table-sessions.factory'
+import { requirePermission } from '@shared/infrastructure/authorization/authorize'
+import { findAttendantIdentity } from '@modules/payments/interfaces/graphql/resolvers/payment-actor.resolver'
+import { readSaleDeliveryTerms } from '@modules/delivery/application/read-sale-delivery-terms'
 import { validateQuote } from '@modules/delivery/infrastructure/validators/delivery.validator'
-import { DeliveryError } from '@modules/delivery/domain/services/delivery-error'
 import type { GraphQLContext } from '../../../../../shared/types/context'
 import { StoreServicesPublic } from '../../../../store/infrastructure/services'
 import { UserServices } from '../../../../user/main/factories/user-services.factory'
@@ -19,13 +22,14 @@ import { ClientServicesTenantFactory } from '@modules/clients/main/factories/rol
 import { ShoppingCartServicesTenantFactory } from '@modules/shopping/main/factories/shopping.factories'
 import { StoreServicesTenantFactory } from '@modules/store/main/factories/store-services.factory'
 import { convertTimezone } from '@shared/utils/convert-time-zone'
-import { computePersistedSaleTotals, deliveryTermsFromMinor, moneyNumber, productMinor, type DeliveryFinancialTerms } from 'exact-cart-totals'
+import { computePersistedSaleTotals, moneyNumber, productMinor } from 'exact-cart-totals'
 import { mapLegacyTotals, mapSaleFinancials } from '../mappers/sale-financials.mapper'
 import { hasTaxSnapshot, soldLineTax, withPersistedLineTax } from '@modules/taxes/domain/sale-tax-snapshot'
 import { readSaleTaxSummary, saleTaxSummaryLoader } from '../../../infrastructure/queries/sale-tax-summary'
 import { PaymentMethodServicesFactory } from '@modules/payment_method/main/factories'
 import type { Maybe, ResponseSalesStore } from 'generated/graphql'
 import { LogDanger, LogInfo, LogWarning } from '@shared/utils/logger.utils'
+import { notifyStoreOfSale } from '@modules/whatsapp_sessions/infrastructure/sale-notice'
 import { SocketEvents } from '@shared/constants/socket-events'
 import { ContextValidator } from '@shared/utils/context-validator'
 import { authorizedCash, cashEnabled } from '@modules/cash_management/infrastructure/validators/cash-access'
@@ -41,8 +45,25 @@ import { GetRefundAccounting } from '@modules/sales_refunds/application/read-mod
 import { createOrderBoardService } from '../../../infrastructure/services/order-board.factory'
 import { OrderBoardError } from '../../../domain/repositories/order-board.repository'
 import { buildBoardColumns, type BoardStatusRow } from '../../../domain/services/order-board-policy'
+import { GetSalesBoardUseCase, SalesBoardError, type SalesBoardInput } from '../../../application/use-cases/get-sales-board.usecase'
+import { sqlSalesBoardReader } from '../../../infrastructure/persistence/sale-board.query'
+import { sequelizeSqlPort } from '@shared/infrastructure/persistence/partitioning'
+import { SalesServicesFactory } from '@modules/sales/infrastructure/services'
+import { settleSale } from '@modules/sales/domain/sale-settlement'
+import { loadStoreTimezone } from '@modules/app_configurations/infrastructure/store-timezone.reader'
+import { GraphQLError } from 'graphql'
+
+/** Board columns of the store in display order (status columns + derived REFUNDED). */
+const loadBoardColumns = async (storeId: string) => {
+  const [rows, workflow] = await Promise.all([
+    models.StatusOrderTypes.schema(getTenantName(storeId)).findAll({ where: { active: true }, raw: true }) as unknown as Promise<BoardStatusRow[]>,
+    new SequelizeOrderWorkflowRepository(storeId).get()
+  ])
+  return buildBoardColumns(rows, workflow)
+}
 import { SequelizeOrderWorkflowRepository } from '@modules/order_workflow/infrastructure/repositories/sequelize-order-workflow.repository'
 import { models } from '@shared/infrastructure/db/sequelize/orm/models'
+import { Op } from 'sequelize'
 import { getTenantName } from '@shared/utils/tenant.utils'
 import { createOrderBoardHistoryService } from '../../../infrastructure/services/order-board-history.factory'
 import { OrderBoardHistoryError } from '../../../domain/repositories/order-board-history.repository'
@@ -106,6 +127,8 @@ type GetAllSalesArgs = {
   toDate?: string
   channel?: number
   tableId?: string
+  first?: number | null
+  after?: string | null
 }
 
 type TableKey = 'tableId' | 'tableSessionId' | 'tableNameSnapshot' | 'tableSectionSnapshot'
@@ -132,7 +155,11 @@ const failure = (message: string, errors: unknown[] = []): SaleResult => ({
 const toGraphQLResponse = (result: SaleResult): Maybe<ResponseSalesStore> =>
   result as unknown as Maybe<ResponseSalesStore>
 
-const mapShoppingCart = (cart: CartLine): CartLineWithProduct & {
+const mapShoppingCart = (
+  cart: CartLine,
+  catalogStates: ReadonlyMap<string, number> = new Map(),
+  extraImages: ReadonlyMap<string, string> = new Map()
+): CartLineWithProduct & {
   tax: { code: string; kind: string; rate: number; base: number; amount: number; included: boolean } | null
 } & {
   products: SoldProduct & {
@@ -157,12 +184,34 @@ const mapShoppingCart = (cart: CartLine): CartLineWithProduct & {
       : null,
     products: {
       ...product,
+      // pId es el de la copia vendida; el producto del catálogo es optionalProductId.
+      catalogProductId: typeof productRow?.optionalProductId === 'string' && productRow.optionalProductId.trim() !== '' ? productRow.optionalProductId : null,
+      catalogState: typeof productRow?.optionalProductId === 'string' ? catalogStates.get(productRow.optionalProductId) ?? null : null,
       ExtProductFoodsAll: product?.dataExtra?.map(extra => ({
         ...extra,
+        catalogExtraId: typeof (extra as Record<string, unknown>).originalExPid === 'string' ? (extra as Record<string, unknown>).originalExPid : null,
+        // Imagen vigente del complemento original (si todavía existe su fila en el catálogo).
+        extraImage: extraImages.get(String((extra as Record<string, unknown>).originalExPid)) ?? null,
         newExtraPrice: extra.newExtraPrice ??
           moneyNumber(productMinor(extra.extraPrice, Number(extra.quantity ?? 0), 'half-up', 'sold extra'))
       })),
-      ExtProductFoodOptional: product?.dataOptional?.map(optional => ({ ...optional }))
+      // Ids originales del catálogo: los de la copia vendida (opExPid / opSubExPid) no existen en el catálogo.
+      ExtProductFoodOptional: product?.dataOptional?.map(optional => {
+        const sold = optional as Record<string, unknown>
+        const subs = sold.ExtProductFoodsSubOptionalAll
+        return {
+          ...optional,
+          catalogOptionalId: typeof sold.originalExtraId === 'string' ? sold.originalExtraId : null,
+          ...(Array.isArray(subs)
+            ? {
+                ExtProductFoodsSubOptionalAll: subs.map((sub: Record<string, unknown>) => ({
+                  ...sub,
+                  catalogSubOptionalId: typeof sub.optionalSubExtraId === 'string' ? sub.optionalSubExtraId : null
+                }))
+              }
+            : {})
+        }
+      })
     }
   }
 }
@@ -214,8 +263,7 @@ async function nothingCommitted (idStore: string, reference: string): Promise<bo
   if (!reference.trim()) return false
   try {
     return await new SequelizeCashRepository(idStore).read(async tx => {
-      const sale = await tx.query(`SELECT 1 AS "x" FROM ${tx.table('orders_statuses')} WHERE "pCodeRef"=:reference LIMIT 1`, { reference })
-      if (sale.length > 0) return false
+      if (await salesOf(tx).saleIdByReference(tx, idStore, reference)) return false
       const payment = await tx.query(`SELECT 1 AS "x" FROM ${tx.table('sale_payments')} WHERE "idempotencyKey" IN (:keys) LIMIT 1`,
         { keys: [`payment:${reference}`, `pay-${reference}`] })
 
@@ -228,6 +276,7 @@ async function nothingCommitted (idStore: string, reference: string): Promise<bo
 
 
 /** Evidencia de pagos por venta resuelta una sola vez por request (cashPaymentEvidence y cashRounding la comparten). */
+const attendantLoaders = new WeakMap<object, ReturnType<typeof settledTableAttendantLoader>>()
 const saleEvidenceCache = new WeakMap<object, WeakMap<object, Promise<SalePayment[] | null>>>()
 
 /**
@@ -249,7 +298,16 @@ function saleEvidence (parent: { idStore?: string | null, pCodeRef?: string | nu
       const actor = authorizedCash(context, 'read')
       // Se lee siempre con la tienda del actor; una venta de otro comercio no se consulta.
       if (actor.storeId !== idStore || !cashEnabled(actor.storeId)) return null
-      return await new SequelizeCashRepository(actor.storeId).read(tx => listPaymentEvidence(tx, actor.storeId, pCodeRef))
+      const payments = await new SequelizeCashRepository(actor.storeId).read(tx => listPaymentEvidence(tx, actor.storeId, pCodeRef))
+      const operators = new Map(await Promise.all([...new Set(payments.map(payment => payment.actorId))].map(async actorId => {
+        try {
+          const user = await UserServices.findById.execute(actorId)
+          return [actorId, user?.name ?? null] as const
+        } catch {
+          return [actorId, null] as const
+        }
+      })))
+      return payments.map(payment => ({ ...payment, actorName: operators.get(payment.actorId) ?? null }))
     } catch (error) {
       // Sin permiso de caja o caja deshabilitada es lo normal para algunos roles: no es un error.
       const code = (error as { code?: unknown } | null)?.code
@@ -288,6 +346,32 @@ export const orderResolvers = {
           section: tableField(parent, 'tableSectionSnapshot')
         }
       },
+      saleAttendant: async (parent: TableParent & { idStore?: string | null, pCodeRef?: string | null }, _: unknown, context: GraphQLContext) => {
+        const { idStore, pCodeRef } = parent
+        const sessionId = tableField(parent, 'tableSessionId')
+        if (!idStore || !pCodeRef || !sessionId || idStore !== context.restaurant) return null
+        let canOpenProfile = false
+        try {
+          requirePermission(context, 'orders', 'read')
+        } catch {
+          return null
+        }
+        try {
+          canOpenProfile = requirePermission(context, 'employees', 'read').idStore === idStore
+        } catch {
+          // Sin employees.read se conserva el nombre de quien atendió, pero no el perfil.
+        }
+        let load = attendantLoaders.get(context)
+        if (!load) {
+          load = settledTableAttendantLoader(idStore)
+          attendantLoaders.set(context, load)
+        }
+        const actorId = await load(sessionId, pCodeRef)
+        const identity = actorId ? await findAttendantIdentity(idStore, actorId, context) : null
+        if (!identity) return null
+
+        return { employeeId: canOpenProfile ? identity.profile?.eId ?? null : null, name: identity.name, role: identity.role }
+      },
       cashPaymentEvidence: async (parent: { idStore?: string | null, pCodeRef?: string | null }, _args: Record<string, unknown>, context: GraphQLContext) =>
         await saleEvidence(parent, context),
       cashRounding: async (parent: { idStore?: string | null, pCodeRef?: string | null }, _args: Record<string, unknown>, context: GraphQLContext): Promise<SaleCashRoundingView | null> => {
@@ -318,12 +402,13 @@ export const orderResolvers = {
       },
       getUser: async (parent: StoreOrderParent, _args: Record<string, unknown>, context: GraphQLContext) => {
         const idUser = parent?.dataValues?.id ?? context.User?.id
-        return idUser ? UserServices.findById.execute(idUser) : null
+        // One read per request: a listing asks for the same user on every row.
+        return idUser ? memoPerRequest(context, 'order.user', String(idUser), () => UserServices.findById.execute(idUser)) : null
       },
 
-      getOneStore: async (parent: StoreOrderParent, _args: Record<string, unknown>, _context: GraphQLContext) => {
+      getOneStore: async (parent: StoreOrderParent, _args: Record<string, unknown>, context: GraphQLContext) => {
         const idStore = parent?.dataValues?.idStore
-        return idStore ? StoreServicesPublic.findById.execute(idStore) : null
+        return idStore ? memoPerRequest(context, 'order.store', String(idStore), () => StoreServicesPublic.findById.execute(idStore)) : null
       },
 
       statusOrder: async (parent: StoreOrderParent, _args: Record<string, unknown>, context: GraphQLContext) => {
@@ -340,8 +425,9 @@ export const orderResolvers = {
         if (!idStatus && !name) return null
 
         const services = StatusOrderTypesServicesTenantFactory(idStore)
-        if (idStatus) return services.findById.execute(idStatus)
-        return name ? services.findByName.execute(name) : null
+        // A store has a handful of statuses and a listing has hundreds of rows: one read per status and request.
+        if (idStatus) return memoPerRequest(context, `order.status.${idStore}`, String(idStatus), () => services.findById.execute(idStatus))
+        return name ? memoPerRequest(context, `order.statusName.${idStore}`, name, () => services.findByName.execute(name)) : null
       }
     }
   },
@@ -351,12 +437,34 @@ export const orderResolvers = {
     getOrderBoardColumns: async (_parent: unknown, _args: unknown, context: GraphQLContext) => {
       const storeId = new ContextValidator(context).validateUserSession()
       if (!storeId) throw new Error('Usuario o comercio no autorizado.')
-      const [rows, workflow] = await Promise.all([
-        models.StatusOrderTypes.schema(getTenantName(String(storeId))).findAll({ where: { active: true }, raw: true }) as unknown as Promise<BoardStatusRow[]>,
-        new SequelizeOrderWorkflowRepository(String(storeId)).get()
-      ])
-
-      return buildBoardColumns(rows, workflow)
+      return await loadBoardColumns(String(storeId))
+    },
+    /** Orders board paged in SQL (see GetSalesBoardUseCase). */
+    getSalesStoreBoard: async (_parent: unknown, args: SalesBoardInput, context: GraphQLContext) => {
+      const storeId = new ContextValidator(context).validateUserSession()
+      if (!storeId) throw new GraphQLError('Usuario o comercio no autorizado.', { extensions: { code: 'FORBIDDEN' } })
+      const idStore = String(storeId)
+      const facts = SalesServicesFactory(idStore).facts
+      try {
+        const board = await new GetSalesBoardUseCase({
+          reader: sqlSalesBoardReader(sequelizeSqlPort(idStore), idStore),
+          columns: async () => (await loadBoardColumns(idStore)).map(column => column.id),
+          refundMarks: async references => (await facts.byReferences(references)).map(fact => {
+            const settlement = settleSale(fact)
+            return {
+              saleId: fact.saleId,
+              fullyRefunded: settlement.state === 'FULLY_REFUNDED',
+              refundPending: settlement.refundPending,
+              confirmedRefundMinor: settlement.confirmedRefundMinor
+            }
+          }),
+          timezone: async () => await loadStoreTimezone(idStore)
+        }).execute(args)
+        return { ...board, pages: board.pages.map(page => ({ columnIds: page.columnIds, pagination: page.pagination, data: page.rows })) }
+      } catch (error) {
+        if (error instanceof SalesBoardError) throw new GraphQLError(error.code, { extensions: { code: 'BAD_USER_INPUT' } })
+        throw error
+      }
     },
     getOrderBoardHistory: async (
       _parent: unknown,
@@ -437,28 +545,46 @@ export const orderResolvers = {
       const [shopping, store, client, paymentMethod, statusOrder] = await Promise.all([
         shoppingServices.getAllByRefCode.execute(String(shoppingCartRefCode), pCodeRef),
         storeServices.findById.execute(idStore),
-        clientServices.findById.execute(String(clientId || idStore)),
+        // Historial: el cliente de una venta se resuelve aunque esté inactivo (findById solo ve activos).
+        clientServices.getOne.execute(String(clientId || idStore)),
         payId ? paymentServices.getOneById.execute(String(payId)) : Promise.resolve(null),
         idStatus ? statusServices.findById.execute(idStatus) : Promise.resolve(null)
       ])
 
-      // A missing snapshot is not proof of a pickup or merchant revenue.
-      let deliveryTerms: DeliveryFinancialTerms | null = null
-      let deliverySnapshotIssue: string | undefined
-      try {
-        const snapshot = await DeliveryServicesTenantFactory(idStore).getSaleDelivery.execute(pCodeRef)
-        if (snapshot) {
-          if (snapshot.saleId !== response.data.stPId || snapshot.idStore !== idStore || snapshot.saleReference !== pCodeRef) {
-            deliverySnapshotIssue = 'DELIVERY_SNAPSHOT_REFERENCE_MISMATCH'
-          } else {
-            try { deliveryTerms = deliveryTermsFromMinor(snapshot) }
-            catch { deliverySnapshotIssue = 'DELIVERY_SNAPSHOT_INVALID' }
-          }
+      // Estado actual de los productos originales (una consulta): permite distinguir desactivado de eliminado.
+      const catalogIds = [...new Set((shopping ?? [])
+        .map(line => (line as { products?: { optionalProductId?: unknown } | null }).products?.optionalProductId)
+        .filter((id): id is string => typeof id === 'string' && id.trim() !== ''))]
+      const catalogStates = new Map<string, number>()
+      if (catalogIds.length > 0) {
+        try {
+          const rows = await models.Product.schema(getTenantName(String(idStore))).findAll({
+            where: { pId: { [Op.in]: catalogIds } }, attributes: ['pId', 'pState'], raw: true
+          }) as unknown as Array<{ pId: string, pState: number }>
+          for (const row of rows) catalogStates.set(String(row.pId), Number(row.pState))
+        } catch (error) {
+          LogWarning(`Catalog state lookup failed: ${errorMessage(error)}`)
         }
-      } catch (error) {
-        if (!(error instanceof DeliveryError) || error.code !== 'INVALID_DELIVERY') throw error
-        deliverySnapshotIssue = 'DELIVERY_SNAPSHOT_INVALID'
       }
+
+      // Imágenes de los complementos originales (una consulta): la copia vendida no guarda la imagen.
+      const extraIds = [...new Set((shopping ?? [])
+        .flatMap(line => ((line as { products?: { dataExtra?: Array<{ originalExPid?: unknown }> | null } | null }).products?.dataExtra ?? []))
+        .map(extra => extra?.originalExPid)
+        .filter((id): id is string => typeof id === 'string' && id.trim() !== ''))]
+      const extraImages = new Map<string, string>()
+      if (extraIds.length > 0) {
+        try {
+          const rows = await models.ProductExtra.schema(getTenantName(String(idStore))).findAll({
+            where: { exPid: { [Op.in]: extraIds } }, attributes: ['exPid', 'extraImage'], raw: true
+          }) as unknown as Array<{ exPid: string, extraImage: string | null }>
+          for (const row of rows) if (row.extraImage) extraImages.set(String(row.exPid), row.extraImage)
+        } catch (error) {
+          LogWarning(`Extra images lookup failed: ${errorMessage(error)}`)
+        }
+      }
+
+      const { deliveryTerms, deliverySnapshotIssue } = await readSaleDeliveryTerms(idStore, pCodeRef, response.data.stPId)
       // TAX-2.3: versioned sales are verified with each line's persisted tax snapshot and the
       // header's taxAddedTotal; unversioned sales exactly as before (no tax fields read).
       const taxHeader = response.data as { taxEngineVersion?: number | null; taxIncludedTotal?: unknown; taxAddedTotal?: unknown; taxDeliveryTotal?: unknown }
@@ -496,8 +622,8 @@ export const orderResolvers = {
         updatedAt: response.data.updatedAt ? convertTimezone(response.data.updatedAt as Date) : null,
         createdAt: convertTimezone(createdAt as Date),
         store,
-        client: client?.data,
-        shoppingCarts: shopping?.map(mapShoppingCart),
+        client: client?.success ? client.data : undefined,
+        shoppingCarts: shopping?.map(line => mapShoppingCart(line, catalogStates, extraImages)),
         pCodeRef,
         shoppingCartRefCode,
         info: { pCodeRef },
@@ -558,7 +684,9 @@ export const orderResolvers = {
         fromDate: args.fromDate,
         toDate: args.toDate,
         channel: args.channel,
-        tableId: typeof args.tableId === 'string' && args.tableId.trim() !== '' ? args.tableId.trim() : undefined
+        tableId: typeof args.tableId === 'string' && args.tableId.trim() !== '' ? args.tableId.trim() : undefined,
+        first: args.first ?? undefined,
+        after: typeof args.after === 'string' && args.after.trim() !== '' ? args.after.trim() : undefined
       })
 
       if (!response?.success) {
@@ -645,7 +773,9 @@ export const orderResolvers = {
         // Post-commit only; never throws (the sale is already committed).
         publishTableSale: async event => {
           try { publishTableSaleActivity(event) } catch { LogDanger('registerSalesStore: table activity not published') }
-        }
+        },
+        // Post-commit: código y total al WhatsApp del comercio si el propietario lo activó.
+        notifySale: notifyStoreOfSale
       })
       try {
         // D-12 (RT-06-02): cortesías y descuentos > StoreSettings.maxDiscountPercent exigen dueño u orders.approve.

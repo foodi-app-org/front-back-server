@@ -1,3 +1,6 @@
+import { loadStoreTimezone } from '@modules/app_configurations/infrastructure/store-timezone.reader'
+import { employeeCashSessionActivity, employeeCashSessions } from '@modules/sales/infrastructure/queries/employee-cash-sessions'
+import { employeeSalesAnalytics } from '@modules/sales/infrastructure/queries/employee-sales-analytics'
 import { createHash } from 'node:crypto'
 
 import { SequelizeUserSecurityRepository } from '../../../../auth/infrastructure/repositories/sequelize-user-security.repository'
@@ -7,7 +10,7 @@ import { EmployeeError } from '../../../domain/errors/employee.error'
 import { accessStatusOf, isValidStoreId, listUserStores } from '../../../../../shared/infrastructure/authorization/access-resolver'
 import { loadAccess, requirePermission } from '../../../../../shared/infrastructure/authorization/authorize'
 import { MUTATION_POLICIES, QUERY_POLICIES, type OperationPolicy } from '../../../../../shared/infrastructure/authorization/operation-policies'
-import { ACTION_LABELS, PERMISSION_ACTIONS, PERMISSION_VIEWS } from '../../../../../shared/infrastructure/authorization/permission-catalog'
+import { ACTION_LABELS, hasPermission, PERMISSION_ACTIONS, PERMISSION_VIEWS } from '../../../../../shared/infrastructure/authorization/permission-catalog'
 import { pubsubAccessEvents } from '../../../../../shared/infrastructure/realtime/access-events'
 import type { GraphQLContext } from '../../../../../shared/types/context'
 import { WhatsappSessionsService } from '../../../../whatsapp_sessions/application/whatsapp-sessions.service'
@@ -75,6 +78,19 @@ const service = (context: GraphQLContext): EmployeesService => {
   })
 }
 
+const employeeCashScope = async (eId: string, context: GraphQLContext) => {
+  requirePermission(context, 'employees', 'read')
+  requirePermission(context, 'finance', 'read')
+  const access = requirePermission(context, 'orders', 'read')
+  const employeeId = await service(context).activityActorId(eId)
+  if (employeeId !== access.userId && !access.isOwner && !hasPermission(access.permissions, 'orders', 'read_all')) {
+    throw new EmployeeError('FORBIDDEN', 'Tu rol no puede consultar los turnos de otros empleados.')
+  }
+  return { access, employeeId }
+}
+
+const cashPage = (page: number | null | undefined): number => Math.max(1, page ?? 1)
+
 const affected = (affectedCount: number) => ({ success: true, affectedCount })
 
 /* ---------------- temporary access by QR ---------------- */
@@ -138,15 +154,24 @@ export const employeesResolvers = {
 
     employeeActivity: async (
       _: unknown,
-      args: { eId?: string | null, page?: number | null, max?: number | null },
+      args: { eId?: string | null, performedBy?: boolean | null, page?: number | null, max?: number | null },
       context: GraphQLContext
     ) => {
-      const access = context.access ?? requirePermission(context, 'employees', 'read')
+      const access = requirePermission(context, 'employees', 'read')
+      if (args.performedBy) {
+        if (!args.eId) throw new EmployeeError('BAD_USER_INPUT', 'Selecciona un empleado.')
+        const actorId = await service(context).activityActorId(args.eId)
+        if (!actorId) return { data: [], total: 0 }
+        return await listEmployeeActivity(access.idStore, { actorId, page: args.page, max: args.max })
+      }
       return await listEmployeeActivity(access.idStore, args)
     },
 
     myPendingInvitations: async (_: unknown, __: unknown, context: GraphQLContext) =>
-      await acceptance.listForAccount(context.User?.id ?? null),
+      (await acceptance.listForAccount(context.User?.id ?? null)).items,
+
+    myPendingInvitationsPage: async (_: unknown, args: { page?: number | null, max?: number | null }, context: GraphQLContext) =>
+      await acceptance.listForAccount(context.User?.id ?? null, args.page ?? 0, args.max ?? 20),
 
     myAccessStatus: async (_: unknown, __: unknown, context: GraphQLContext) => {
       const idStore = typeof context.restaurant === 'string' ? context.restaurant.trim() : ''
@@ -166,6 +191,51 @@ export const employeesResolvers = {
       args: { search?: string, status?: string, page?: number, max?: number },
       context: GraphQLContext
     ) => await service(context).list(args),
+
+    employee: async (_: unknown, { eId }: { eId: string }, context: GraphQLContext) => {
+      requirePermission(context, 'employees', 'read')
+      return await service(context).profile(eId)
+    },
+
+    employeeSalesAnalytics: async (
+      _: unknown,
+      { eId, days }: { eId: string, days: number },
+      context: GraphQLContext
+    ) => {
+      requirePermission(context, 'employees', 'read')
+      const access = requirePermission(context, 'orders', 'read')
+      if (![7, 30, 90].includes(days)) throw new EmployeeError('BAD_USER_INPUT', 'Selecciona un período de 7, 30 o 90 días.')
+      const actorId = await service(context).activityActorId(eId)
+      if (actorId !== access.userId && !access.isOwner && !hasPermission(access.permissions, 'orders', 'read_all')) {
+        throw new EmployeeError('FORBIDDEN', 'Tu rol no puede consultar las ventas de otros empleados.')
+      }
+      return await employeeSalesAnalytics({
+        storeId: access.idStore,
+        actorId,
+        days,
+        timezone: await loadStoreTimezone(access.idStore),
+        includeRefunds: access.isOwner || hasPermission(access.permissions, 'refunds', 'read')
+      })
+    },
+
+    employeeCashSessions: async (
+      _: unknown, { eId, page }: { eId: string, page?: number | null }, context: GraphQLContext
+    ) => {
+      const { access, employeeId } = await employeeCashScope(eId, context)
+      if (!employeeId) return { sessions: [], hasMore: false }
+      return await employeeCashSessions({ storeId: access.idStore, employeeId }, cashPage(page))
+    },
+
+    employeeCashSession: async (
+      _: unknown, { eId, sessionId, page }: { eId: string, sessionId: string, page?: number | null }, context: GraphQLContext
+    ) => {
+      const { access, employeeId } = await employeeCashScope(eId, context)
+      if (!employeeId) return null
+      return await employeeCashSessionActivity({
+        storeId: access.idStore, employeeId, sessionId, viewerId: access.userId, page: cashPage(page),
+        includeRefundReasons: access.isOwner || hasPermission(access.permissions, 'refunds', 'read')
+      })
+    },
 
     employeeInvitations: async (_: unknown, { eId }: { eId?: string }, context: GraphQLContext) =>
       await service(context).history(eId),

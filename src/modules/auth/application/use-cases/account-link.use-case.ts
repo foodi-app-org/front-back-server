@@ -1,7 +1,7 @@
 import { Op } from 'sequelize'
 
 import { SequelizeAccountLinkModel } from '../../infrastructure/db/sequelize/models/sequelize-account-link.model'
-import type { GoogleIdTokenVerifier } from '../../domain/interfaces/google-id-token-verifier.interface'
+import type { GoogleIdentity, GoogleIdTokenVerifier } from '../../domain/interfaces/google-id-token-verifier.interface'
 import type { AccountRecord, AccountRepository, IdentityRepository } from '../../domain/repositories/account.repository'
 import type { UserSecurityRepository } from '../../domain/repositories/user-security.repository'
 import type { SecurityAuditPort } from '../../domain/ports/security-audit.port'
@@ -38,6 +38,8 @@ export const SWITCH_NOTICE_INTERVAL_MS = 12 * 60 * 60 * 1000
 export interface SwitchProof {
   idToken?: string | null
   password?: string | null
+  /** Identity already verified by the signed central OIDC broker. */
+  identity?: GoogleIdentity | null
 }
 
 export type AccountLinkErrorCode =
@@ -59,6 +61,7 @@ export interface LinkedStore {
   idStore: string
   storeName: string
   isOwner: boolean
+  roleName?: string | null
 }
 
 export interface LinkedAccount {
@@ -124,6 +127,13 @@ export class AccountLinkService {
 
   async linkWithGoogle (currentUserId: string, idToken: string, ip?: string | null): Promise<LinkedAccount> {
     const identity = await this.deps.verifier.verify(idToken)
+    return await this.linkWithVerifiedIdentity(currentUserId, identity, ip)
+  }
+
+  async linkWithVerifiedIdentity (currentUserId: string, identity: GoogleIdentity, ip?: string | null): Promise<LinkedAccount> {
+    if (!identity.emailVerified || !identity.subject || !identity.email.trim()) {
+      throw new AccountLinkError('INVALID_CREDENTIALS', 'La identidad de Google no es válida.', 401)
+    }
     const known = await this.deps.identities.findBySubject(GOOGLE_PROVIDER, identity.subject)
     // Google proves control of the (verified) email even if the account never
     // used Google before. Never creates accounts here.
@@ -191,11 +201,20 @@ export class AccountLinkService {
     const fresh = this.now().getTime() - provenAt <= stepUpWindowSeconds() * 1000
 
     if (!fresh) {
-      if (!proof.idToken && !proof.password) {
+      if (!proof.idToken && !proof.password && !proof.identity) {
         throw new AccountLinkError('STEP_UP_REQUIRED', `Confirma que eres el dueño de ${account.email} para continuar.`, 403)
       }
       await this.verifyProof(account, proof)
       await row.update({ [proofKey]: this.now() })
+    }
+
+    // Proof verification may involve an external Google verifier or password
+    // check. Re-read the relationship afterwards so an unlink or auth-version
+    // change that happened during that work cannot authorize this switch.
+    const currentLink = await SequelizeAccountLinkModel.schema('public').findOne({ where: pair(userId, otherId) })
+    if (!currentLink || !(await this.isValid(currentLink))) {
+      await currentLink?.destroy().catch(() => undefined)
+      throw new AccountLinkError('NOT_LINKED', 'La cuenta no está vinculada o el vínculo venció. Vuelve a vincularla.', 403)
     }
 
     return account
@@ -212,6 +231,29 @@ export class AccountLinkService {
 
   /** The proof must belong to `account` itself, never to another one. */
   private async verifyProof (account: AccountRecord, proof: SwitchProof): Promise<void> {
+    if (proof.identity) {
+      const identity = proof.identity
+      if (!identity.emailVerified || !identity.subject) {
+        throw new AccountLinkError('INVALID_CREDENTIALS', `Inicia sesión con Google usando ${account.email}.`, 401)
+      }
+      const known = await this.deps.identities.findBySubject(GOOGLE_PROVIDER, identity.subject)
+      if (known && known.userId !== account.id) {
+        throw new AccountLinkError('INVALID_CREDENTIALS', `Inicia sesión con Google usando ${account.email}.`, 401)
+      }
+      if (!known) {
+        if (identity.email.trim().toLowerCase() !== account.email.trim().toLowerCase()) {
+          throw new AccountLinkError('INVALID_CREDENTIALS', `Inicia sesión con Google usando ${account.email}.`, 401)
+        }
+        const linked = await this.deps.identities.link({
+          userId: account.id, provider: GOOGLE_PROVIDER, subject: identity.subject, email: identity.email
+        })
+        if (linked.userId !== account.id) {
+          throw new AccountLinkError('INVALID_CREDENTIALS', `Inicia sesión con Google usando ${account.email}.`, 401)
+        }
+      }
+      return
+    }
+
     if (proof.idToken) {
       const identity = await this.deps.verifier.verify(proof.idToken)
       const known = await this.deps.identities.findBySubject(GOOGLE_PROVIDER, identity.subject)

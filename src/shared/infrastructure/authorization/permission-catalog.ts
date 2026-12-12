@@ -55,6 +55,10 @@ export const PERMISSION_VIEWS: readonly PermissionViewDefinition[] = Object.free
   // approve: adjust stock below what is committed to open table tabs (audited).
   { view: 'inventory', label: 'Inventario', actions: ['read', 'create', 'update', 'approve'] },
   { view: 'clients', label: 'Clientes', actions: CRUD },
+  // Maestro de terceros (proveedores); delete = archivar (nunca se borra un tercero con documentos).
+  { view: 'suppliers', label: 'Proveedores', actions: CRUD },
+  // Compras: órdenes, recepciones, facturas de proveedor, devoluciones. approve: aprobar OC y anular documentos.
+  { view: 'purchases', label: 'Compras', actions: ['read', 'create', 'update', 'approve', 'cancel'] },
   { view: 'reports', label: 'Reportes', actions: ['read', 'export'] },
   { view: 'settings', label: 'Configuración de la tienda', actions: ['read', 'update'] },
   { view: 'schedules', label: 'Horarios', actions: ['read', 'update'] },

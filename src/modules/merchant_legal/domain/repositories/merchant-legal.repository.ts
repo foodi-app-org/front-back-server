@@ -1,5 +1,5 @@
 import { EconomicActivity } from '../entities/economic-activity.entity'
-import { StoreFiscalChangeResult, StoreFiscalSnapshot, StoreLegalProfile, StoreTaxProfileVersion } from '../entities/store-legal-profile.entity'
+import { StoreFiscalChangeResult, StoreFiscalSnapshot, StoreLegalProfile, StoreLegalProfileView, StoreTaxProfileVersion } from '../entities/store-legal-profile.entity'
 
 export interface EconomicActivityRepository {
   /** Actividades activas; filtra por código o nombre si se pasa `search`. */
@@ -29,6 +29,11 @@ export interface StoreLegalProfileRepository {
     meta: { effectiveFrom: Date, actorId: string, reason: string },
     now: Date
   ): Promise<StoreFiscalChangeResult>
+  /**
+   * Perfil fiscal de la tienda para su propietario: identidad, estado vigente en `now` y las `limit`
+   * versiones más recientes con su estado. null si la tienda no tiene perfil legal.
+   */
+  findFiscalView(idStore: string, now: Date, limit: number): Promise<StoreLegalProfileView | null>
   /** H5: cancela una versión programada pendiente (`effectiveFrom > now`) de la tienda. Lanza si no existe. */
   cancelScheduledVersion(idStore: string, stpvId: string, now: Date): Promise<StoreTaxProfileVersion>
 }

@@ -1,5 +1,7 @@
 import type {
   CancellationAccount,
+  CancellationBlocker,
+  SaleCancellationCharges,
   CancellationCashProof, CancellationSettlementVerification,
   CancellationRefund,
   SaleCancellationSnapshot,
@@ -28,6 +30,11 @@ export function mandatoryText(raw: unknown, label: string, max: number): string 
     'CANCELLATION_INVALID_INPUT', `${label} obligatorio (máximo ${max} caracteres)`)
   return raw.trim()
 }
+/** Texto opcional: vacío o ausente → null; si viene, se valida como mandatoryText. */
+export function optionalText(raw: unknown, label: string, max: number): string | null {
+  if (raw === null || raw === undefined || (typeof raw === 'string' && raw.trim().length === 0)) return null
+  return mandatoryText(raw, label, max)
+}
 /** Checks immutable original payment before allowing the existing refund engine to act. */
 export function validateCancelablePayment(snapshot: SaleCancellationSnapshot): {
   paymentKind: string
@@ -52,15 +59,87 @@ export function validateCancelablePayment(snapshot: SaleCancellationSnapshot): {
   assertCancellation(['CASH', 'CARD', 'BANK_TRANSFER', 'DIGITAL_WALLET', 'OTHER'].includes(paid[0].kind),
     'CANCELLATION_PAYMENT_UNSUPPORTED', 'Medio de pago sin clasificación financiera')
   // Refund v4 only reverses MERCHANDISE, never delivery, tip, external charges or rounding.
-  // A full-sale cancellation must NOT silently leave part of the customer's payment unreturned.
-  // Cobro en efectivo redondeado (settled < net): la devolución entrega exactamente el efectivo
-  // cobrado y revierte el redondeo en 5395, así que la anulación total queda en cero.
+  // Propina y domicilio NO bloquean: se conservan (propina → 2380, de los trabajadores; domicilio → ingreso
+  // propio o de terceros) y se informan como cargos excluidos. Nunca en silencio: `request` exige que el
+  // operador confirme exactamente ese importe (assertRetainedChargesAcknowledged).
+  // Sí bloquea una diferencia financiera: lo aplicado no se explica por mercancía + propina + domicilio, o lo
+  // recibido difiere de lo aplicado sin un redondeo de efectivo a la baja (cuenta 5395) que lo explique.
+  // Cobro en efectivo redondeado: la devolución entrega el efectivo cobrado por la mercancía y revierte el
+  // redondeo en 5395 (roundedCashRefund).
   const cashRounded = paid[0].kind === 'CASH' && settled < amount
-  assertCancellation(amount === net && (settled === net || cashRounded) && delivery === 0n && tip === 0n,
+  assertCancellation(amount === net + tip + delivery && (settled === amount || cashRounded),
     'CANCELLATION_CHARGES_REQUIRE_MANUAL_RECONCILIATION',
-    'El cobro incluye conceptos fuera de mercancía o redondeo. Deben conciliarse antes de una cancelación total')
-  // Lo cobrado es lo que entró (y lo que se devuelve): con redondeo, el efectivo, no el total.
-  return { paymentKind: paid[0].kind, collectedMinor: settled.toString(), excludedChargesMinor: '0' }
+    'El cobro no cuadra con mercancía, propina y domicilio. Debe conciliarse antes de una cancelación total')
+  // Lo cobrado es lo que entró: con redondeo, el efectivo, no el total.
+  return { paymentKind: paid[0].kind, collectedMinor: settled.toString(), excludedChargesMinor: (tip + delivery).toString() }
+}
+
+/**
+ * Cargos que la cancelación conserva (propina/domicilio): el operador debe confirmar el importe exacto que
+ * vio. Sin cargos no se exige nada (contrato previo intacto); un importe distinto rechaza sin mover dinero.
+ */
+export function assertRetainedChargesAcknowledged(excludedChargesMinor: string, acknowledged: string | null | undefined): void {
+  if (excludedChargesMinor === '0') return
+  assertCancellation(acknowledged === excludedChargesMinor, 'CANCELLATION_RETAINED_CHARGES_NOT_ACKNOWLEDGED',
+    'Confirma que la propina y el domicilio de esta venta no se devuelven (importe vigente) antes de cancelar')
+}
+
+/** Valor monetario conocido o null (nunca lanza: describir no es validar). */
+const knownMinor = (raw: unknown): bigint | null => {
+  if (raw === null || raw === undefined) return null
+  try { return minorUnits(typeof raw === 'string' ? raw : String(raw), 'valor') } catch { return null }
+}
+const out = (value: bigint | null): string | null => value === null ? null : value.toString()
+
+/**
+ * Desglose histórico del cobro. Se calcula aunque la venta no sea cancelable: la elegibilidad
+ * no debe ocultar datos que existen. Sin efectos secundarios; no decide nada.
+ */
+export function describeSaleCharges(snapshot: SaleCancellationSnapshot): SaleCancellationCharges {
+  const collections = snapshot.payments.filter(x => x.direction === 'COLLECTION')
+  const confirmed = collections.filter(x => x.status === 'CONFIRMED')
+  const pending = collections.filter(x => x.status === 'PENDING')
+  const single = confirmed.length === 1 ? confirmed[0] : null
+  const applied = single ? knownMinor(single.amountAppliedMinor) : null
+  const settled = single ? knownMinor(single.settlementAmountMinor) : null
+  const merchandise = knownMinor(snapshot.merchandiseNetMinor)
+  // Domicilio/propina ausentes en la cabecera se registran como 0 (mismo criterio que validateCancelablePayment).
+  const tip = snapshot.tipMinor == null ? 0n : knownMinor(snapshot.tipMinor)
+  const delivery = snapshot.deliveryMinor == null ? 0n : knownMinor(snapshot.deliveryMinor)
+  const unexplained = applied !== null && merchandise !== null && tip !== null && delivery !== null
+    ? applied - merchandise - tip - delivery : null
+  return {
+    paymentKind: single?.kind ?? null,
+    confirmedCollections: confirmed.length,
+    pendingCollections: pending.length,
+    appliedMinor: out(applied),
+    settledMinor: out(settled),
+    roundingMinor: applied !== null && settled !== null ? out(settled - applied) : null,
+    merchandiseMinor: out(merchandise),
+    tipMinor: out(tip),
+    deliveryMinor: out(delivery),
+    deliveryMode: snapshot.delivery?.mode ?? null,
+    externalDeliveryMinor: snapshot.delivery ? snapshot.delivery.externalChargeMinor : null,
+    thirdPartyDeliveryMinor: snapshot.delivery ? snapshot.delivery.thirdPartyPayableMinor : null,
+    unexplainedMinor: out(unexplained)
+  }
+}
+
+/**
+ * Motivos concretos de CANCELLATION_CHARGES_REQUIRE_MANUAL_RECONCILIATION, con su importe: solo
+ * diferencias financieras (propina y domicilio se conservan, no bloquean). Solo explica el rechazo.
+ */
+export function chargeBlockers(charges: SaleCancellationCharges): CancellationBlocker[] {
+  const blockers: CancellationBlocker[] = []
+  if (charges.unexplainedMinor !== null && charges.unexplainedMinor !== '0') {
+    blockers.push({ code: 'CANCELLATION_UNEXPLAINED_CHARGE', amountMinor: charges.unexplainedMinor })
+  }
+  // Solo un redondeo de efectivo a la baja explica que lo recibido difiera de lo aplicado.
+  const rounding = charges.roundingMinor === null ? null : BigInt(charges.roundingMinor)
+  if (rounding !== null && rounding !== 0n && !(charges.paymentKind === 'CASH' && rounding < 0n)) {
+    blockers.push({ code: 'CANCELLATION_SETTLEMENT_MISMATCH', amountMinor: charges.roundingMinor })
+  }
+  return blockers
 }
 
 export function verifyCashRefundEvidence(
@@ -111,6 +190,7 @@ export function projectCancellation(input: {
   const applicable = refunds.filter(refund => trustedIds.has(refund.id)).sort((a,b) =>
     a.requestedAt.localeCompare(b.requestedAt) || a.id.localeCompare(b.id))
   const latestCancellationRefund = applicable.at(-1) ?? null
+  const charges = describeSaleCharges(snapshot)
   let paymentKind: string | null = null
   let collectedMinor: string | null = null
   let excludedChargesMinor: string | null = null
@@ -181,6 +261,9 @@ export function projectCancellation(input: {
     cashVerified: cash.valid,
     // No provider API consulted. An operator's external confirmation does NOT prove provider settlement.
     providerVerified: paymentKind === 'CASH' ? null : false,
-    issues: [...new Set(issues)], latestCancellationRefund, lines: accounting?.lines ?? []
+    issues: [...new Set(issues)],
+    charges,
+    blockers: cancellationStatus === 'CHARGES_REQUIRE_MANUAL_RECONCILIATION' ? chargeBlockers(charges) : [],
+    latestCancellationRefund, lines: accounting?.lines ?? []
   }
 }

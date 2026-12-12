@@ -1,0 +1,38 @@
+enum RewardsLevelIcon {
+  badge
+  star
+  goal
+  promo
+}
+
+type RewardsLevel {
+  name: String!
+  minXp: String!
+  color: String!
+  icon: RewardsLevelIcon!
+}
+
+input RewardsLevelInput {
+  name: String!
+  minXp: String!
+  color: String!
+  icon: RewardsLevelIcon!
+}
+
+type RewardsMerchantLevel {
+  version: Int!
+  publishedAt: String
+  levels: [RewardsLevel!]!
+  xp: String!
+  current: RewardsLevel
+  next: RewardsLevel
+  remainingXp: String
+}
+
+extend type Query {
+  rewardsMerchantLevel: RewardsMerchantLevel!
+}
+
+extend type Mutation {
+  publishRewardsLevels(levels: [RewardsLevelInput!]!, expectedVersion: Int!, idempotencyKey: String!): Int!
+}
