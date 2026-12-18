@@ -15,7 +15,11 @@ import {
   SendSaleReceiptWhatsappUseCase,
   type ReceiptSenderScope
 } from '@modules/pos_print_core/application/use-cases/send-sale-receipt-whatsapp.usecase'
-import type { WhatsappReceiptData } from '@modules/pos_print_core/domain/services/whatsapp-receipt.service'
+import type { WhatsappReceiptData, WhatsappReceiptSettlement } from '@modules/pos_print_core/domain/services/whatsapp-receipt.service'
+import { SalesServicesFactory } from '@modules/sales/infrastructure/services'
+import { settleSale } from '@modules/sales/domain/sale-settlement'
+import { toFiniteNumber } from '@shared/utils/money-format'
+import { receiptCourtesySavings, resolveReceiptLine } from '@modules/pos_print_core/domain/services/receipt-lines'
 import { readSaleDeliveryTerms } from '@modules/delivery/application/read-sale-delivery-terms'
 import { computeSaleReceiptTotals, type ReceiptSaleHeader } from '@modules/pos_print_core/application/sale-receipt-totals'
 import { hasTaxSnapshot } from '@modules/taxes/domain/sale-tax-snapshot'
@@ -160,7 +164,34 @@ const loadReceiptPayments = async (idStore: string, saleRef: string): Promise<Re
   }
 }
 
-/** Factura de WhatsApp a partir de la misma venta que imprime el ticket. */
+const minorToAmount = (value: bigint): number => Number(value) / 100
+
+/**
+ * Estado financiero de la venta con la misma derivación que el detalle de la
+ * orden (sale_refunds + estado del pedido). Si no se puede leer, el comprobante
+ * no se envía: nunca se manda una venta devuelta como si estuviera vigente.
+ */
+const loadReceiptSettlement = async (idStore: string, saleRef: string): Promise<WhatsappReceiptSettlement | null> => {
+  const [facts] = await SalesServicesFactory(idStore).facts.byReferences([saleRef])
+  if (!facts) return null
+  const settlement = settleSale(facts)
+  return {
+    state: settlement.state,
+    refundPending: settlement.refundPending,
+    original: minorToAmount(settlement.originalMinor),
+    refunded: minorToAmount(settlement.confirmedRefundMinor),
+    pendingRefund: minorToAmount(settlement.pendingRefundMinor),
+    net: minorToAmount(settlement.netMinor),
+    lastRefundAt: settlement.lastRefundAt
+  }
+}
+
+/**
+ * Comprobante de WhatsApp con los mismos datos e importes que el ticket impreso:
+ * líneas liquidadas por exact-cart-totals (precio vendido, no el del catálogo),
+ * opciones, extras, descuentos, impuestos, pagos y cambio. Se lee de la base en
+ * cada envío.
+ */
 const loadWhatsappReceipt = async (idStore: string, saleId: string): Promise<WhatsappReceiptData | null> => {
   let snapshot: Awaited<ReturnType<typeof loadSaleSnapshot>>
   try {
@@ -168,30 +199,39 @@ const loadWhatsappReceipt = async (idStore: string, saleId: string): Promise<Wha
   } catch {
     return null
   }
-  const { createdAt, store, client, safeShopping, totals } = snapshot
-  const settings = await loadReceiptSettings(idStore)
-  const clientData = (client as { data?: { clientName?: string | null, clientLastName?: string | null } } | null)?.data
-  const clientName = [clientData?.clientName, clientData?.clientLastName].filter(Boolean).join(' ').trim()
-  const lines = (Array.isArray(safeShopping) ? safeShopping : []).map((shop: any) => {
-    const quantity = toSafeNumber(shop?.cantProducts, 1)
-    const product = shop?.products ?? {}
-    return {
-      name: String(product?.pName ?? 'Producto'),
-      quantity,
-      total: toSafeNumber(product?.ProPrice, 0) * quantity,
-      comment: typeof shop?.comments === 'string' ? shop.comments : null,
-      extras: (Array.isArray(product?.dataExtra) ? product.dataExtra : []).map((extra: any) => ({
-        name: String(extra?.extraName ?? 'Extra'),
-        quantity: toSafeNumber(extra?.quantity, 1),
-        total: toSafeNumber(extra?.quantity, 1) * toSafeNumber(extra?.extraPrice, 0)
-      }))
-    }
-  })
+  const { createdAt, store, client, safeShopping, totals, change } = snapshot
+  const [settings, payments, settlement] = await Promise.all([
+    loadReceiptSettings(idStore),
+    loadReceiptPayments(idStore, saleId),
+    loadReceiptSettlement(idStore, saleId)
+  ])
+  const details = totals.lines
+  const storeData = (store ?? {}) as Record<string, string | null | undefined>
+  const clientData = ((client as { data?: Record<string, string | null | undefined> } | null)?.data ?? {})
+  const clientName = [clientData.clientName, clientData.clientLastName].filter(Boolean).join(' ').trim()
+
+  const lines = (Array.isArray(safeShopping) ? safeShopping : []).map((shop: unknown, index: number) => resolveReceiptLine(shop, details[index]))
+
   return {
-    storeName: String((store as { storeName?: string } | null)?.storeName ?? ''),
+    storeName: String(storeData.storeName ?? ''),
+    store: {
+      nit: storeData.NitStore ?? null,
+      description: storeData.description ?? null,
+      address: storeData.addressStore ?? null,
+      phone: storeData.storePhone ?? null,
+      email: storeData.emailStore ?? null,
+      website: storeData.siteWeb ?? null
+    },
     code: saleId,
     date: createdAt,
     clientName: clientName || null,
+    client: {
+      name: clientName || null,
+      document: clientData.ccClient ?? null,
+      phone: clientData.clientNumber ?? null,
+      email: clientData.email ?? null,
+      address: clientData.clientAddress ?? null
+    },
     lines,
     totals: {
       subtotal: totals.subtotal,
@@ -200,14 +240,28 @@ const loadWhatsappReceipt = async (idStore: string, saleId: string): Promise<Wha
       taxAddedRows: totals.taxAddedRows,
       totalDiscounts: totals.totalDiscounts,
       globalDiscountValue: totals.globalDiscountValue,
+      globalDiscountPercent: totals.globalDiscountPercent,
+      merchandiseNet: totals.merchandiseNet,
       delivery: totals.delivery,
       tip: totals.tip,
+      externalDelivery: totals.externalDelivery,
+      customerTotal: totals.customerTotal,
+      deliveryCourtesy: totals.deliveryCourtesy,
       taxLines: totals.taxLines,
       pricesIncludeTax: totals.pricesIncludeTax,
-      total: totals.grandTotalAfterGlobalDiscount
+      total: totals.grandTotalAfterGlobalDiscount,
+      payments,
+      courtesy: receiptCourtesySavings(details),
+      change: change === null || change === undefined || change === '' ? null : toFiniteNumber(change, 0)
     },
+    settlement,
     header: settings.header,
-    footer: settings.footer
+    footer: settings.footer,
+    currency: settings.currency,
+    numberLocale: settings.numberFormat,
+    timezone: settings.timezone,
+    showClient: settings.showClient,
+    showUnitPrice: settings.showUnitPrice
   }
 }
 

@@ -129,7 +129,7 @@ export const QUERY_POLICIES: Record<string, OperationPolicy> = {
   // geolocations (global catalogs)
   ...fill([
     'cities', 'getCities', 'getAllCities', 'departments', 'department', 'getOneDepartment',
-    'getAllDepartments', 'countries', 'getOneCountry', 'road', 'economicActivities'
+    'getAllDepartments', 'countries', 'getOneCountry', 'road', 'economicActivities', 'searchMunicipalities'
   ], PUBLIC),
 
   // modules (the resolver filters by the effective permissions)
@@ -434,7 +434,7 @@ export const MUTATION_POLICIES: Record<string, OperationPolicy> = {
   ...fill(['moveOrderBoardStatus', 'deleteOneItem'], can(['orders', 'update'])),
 
   // status_order_types
-  ...fill(['createOrderStatusType', 'updateOrderStatusType', 'deleteOrderStatusType', 'updateOrderStatusPriorities'], can(['settings', 'update'])),
+  ...fill(['createOrderStatusType', 'updateOrderStatusType', 'deleteOrderStatusType', 'updateOrderStatusPriorities', 'setOrderBoardColumnSort'], can(['settings', 'update'])),
 
   // stock
   updateManageStock: can(['inventory', 'update']),

@@ -82,7 +82,7 @@ describe('TAX-2.6 totales del ticket desde lo persistido', () => {
     expect(ticket).not.toMatch(/\bIVA\b/)
     expect(ticket).toMatch(/Propina\s+\$1\.000/)
     expect(ticket).toMatch(/Domicilio\s+\$3\.000/)
-    expect(whatsapp(totals)).toContain('*Total: $ 24.000*')
+    expect(whatsapp(totals)).toContain('*Total: $24.000*')
   })
 
   it('descuento AMOUNT: usa discountType/discountValue persistidos, no `discount` como %', () => {
@@ -96,8 +96,8 @@ describe('TAX-2.6 totales del ticket desde lo persistido', () => {
     expect(ticket).toMatch(/Descuento comercial\s+-\$5\.000/)
     expect(ticket).not.toContain('Descuento comercial (')
     expect(ticket).toMatch(/TOTAL\s+\$45\.000/)
-    expect(whatsapp(totals)).toContain('Descuento global: -$ 5.000')
-    expect(whatsapp(totals)).toContain('*Total: $ 45.000*')
+    expect(whatsapp(totals)).toContain('Descuento comercial: -$5.000')
+    expect(whatsapp(totals)).toContain('*Total: $45.000*')
   })
 
   it('IVA incluido: desglose por tarifa y leyenda; total sin sumar el impuesto', () => {
@@ -116,9 +116,9 @@ describe('TAX-2.6 totales del ticket desde lo persistido', () => {
     expect(ticket).toContain('IMPUESTOS INCLUIDOS')
     expect(ticket).toMatch(/TOTAL\s+\$11\.900/)
     const text = whatsapp(totals)
-    expect(text).toContain('IVA 19% Base $ 10.000 Imp $ 1.900')
+    expect(text).toContain('IVA 19% Base $10.000 Imp $1.900')
     expect(text).toContain('_Precios con impuestos incluidos_')
-    expect(text).toContain('*Total: $ 11.900*')
+    expect(text).toContain('*Total: $11.900*')
   })
 
   it('IVA excluido: se imprime como IVA cobrado encima y sin leyenda de incluidos', () => {
@@ -132,7 +132,7 @@ describe('TAX-2.6 totales del ticket desde lo persistido', () => {
     expect(ticket).toMatch(/^IVA\s+\$1\.900$/m)
     expect(ticket).not.toContain('IMPUESTOS INCLUIDOS')
     const text = whatsapp(totals)
-    expect(text).toContain('IVA: $ 1.900')
+    expect(text).toContain('IVA: $1.900')
     expect(text).not.toContain('Precios con impuestos incluidos')
   })
 
@@ -147,7 +147,7 @@ describe('TAX-2.6 totales del ticket desde lo persistido', () => {
     expect(ticket).toMatch(/^INC\s+\$800$/m)
     expect(ticket).not.toMatch(/\bIVA\b/)
     const text = whatsapp(totals)
-    expect(text).toContain('INC: $ 800')
+    expect(text).toContain('INC: $800')
     expect(text).not.toContain('IVA:')
   })
 
@@ -160,8 +160,8 @@ describe('TAX-2.6 totales del ticket desde lo persistido', () => {
     )
     expect(totals.taxAddedRows).toEqual([{ label: 'IVA:', amount: 1900 }, { label: 'INC:', amount: 800 }])
     const text = whatsapp(totals)
-    expect(text).toContain('IVA: $ 1.900')
-    expect(text).toContain('INC: $ 800')
+    expect(text).toContain('IVA: $1.900')
+    expect(text).toContain('INC: $800')
   })
 
   it('H5: el impuesto del domicilio (incluido) en el desglose no se mezcla con lo excluido → "Impuestos:"', async () => {

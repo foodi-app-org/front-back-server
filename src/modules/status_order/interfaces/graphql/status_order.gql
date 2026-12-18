@@ -321,7 +321,7 @@ type Query {
   getSalesStoreBoard(fromDate: String!, toDate: String!, search: String, channel: Int, tableId: ID, sort: SalesBoardSort, pageSize: Int, pages: [SalesBoardPageInput!]!): SalesBoard
 }
 
-enum SalesBoardSort { NEWEST OLDEST AMOUNT_DESC AMOUNT_ASC }
+enum SalesBoardSort { MANUAL NEWEST OLDEST AMOUNT_DESC AMOUNT_ASC }
 
 input SalesBoardPageInput {
   "Board column ids (status ids, REFUNDED, __unclassified__); empty = every column in board order."

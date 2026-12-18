@@ -1,0 +1,11 @@
+"Municipio de Colombia con su código DIVIPOLA de 5 dígitos (formato de `ThirdPartyInput.municipalityCode`)."
+type Municipality {
+    code: String!
+    name: String!
+    department: String!
+}
+
+type Query {
+    "Busca municipios por nombre (sin tildes ni mayúsculas) o resuelve uno por su código DIVIPOLA (`code`)."
+    searchMunicipalities(search: String, code: String, limit: Int): [Municipality!]!
+}

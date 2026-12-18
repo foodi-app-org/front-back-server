@@ -5,6 +5,12 @@ export interface MoveOrderBoardCommand {
   pCodeRef: string
   expectedStatusId: string
   toStatusId: string
+  /**
+   * Manual position in the target column («Orden manual»): the cards shown right above and right
+   * below the dropped one. Both absent: by date (a column change resets a manual position).
+   */
+  abovePCodeRef?: string | null
+  belowPCodeRef?: string | null
 }
 
 export interface MoveOrderBoardResult {
@@ -19,6 +25,10 @@ export interface MoveOrderBoardResult {
 export type OrderBoardErrorCode =
   | 'INVALID_INPUT' | 'NOT_FOUND' | 'STATUS_NOT_FOUND'
   | 'STATUS_CONFLICT' | 'FORBIDDEN_TRANSITION'
+  /** The neighbours of a manual position are no longer in that column or in that order. */
+  | 'POSITION_CONFLICT'
+  /** The column is set to order by date: its cards cannot be reordered. */
+  | 'DATE_ORDERED_COLUMN'
   /** Rejecting a COLLECTED sale: the client must run the paid cancellation (refund) flow. */
   | 'REQUIRES_PAID_CANCELLATION'
   /** Rejecting an order without collection: the client must run the unpaid cancellation flow. */

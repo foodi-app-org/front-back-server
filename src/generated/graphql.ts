@@ -2786,6 +2786,10 @@ export type ModuleInputLineItem = {
 };
 
 export type MoveOrderBoardInput = {
+  /** Orden manual: tarjeta que queda justo encima en la columna de destino (null: es la primera). */
+  abovePCodeRef?: InputMaybe<Scalars['String']['input']>;
+  /** Orden manual: tarjeta que queda justo debajo (null: es la última). Sin ambas: por fecha. */
+  belowPCodeRef?: InputMaybe<Scalars['String']['input']>;
   expectedStatusId: Scalars['ID']['input'];
   pCodeRef: Scalars['String']['input'];
   toStatusId: Scalars['ID']['input'];
@@ -2798,6 +2802,14 @@ export type MoveTableSessionItemsInput = {
   requestKey?: InputMaybe<Scalars['String']['input']>;
   sessionId: Scalars['ID']['input'];
   toTableId: Scalars['ID']['input'];
+};
+
+/** Municipio de Colombia con su código DIVIPOLA de 5 dígitos (formato de `ThirdPartyInput.municipalityCode`). */
+export type Municipality = {
+  __typename?: 'Municipality';
+  code: Scalars['String']['output'];
+  department: Scalars['String']['output'];
+  name: Scalars['String']['output'];
 };
 
 export type Mutation = {
@@ -3091,6 +3103,8 @@ export type Mutation = {
   /** Sube (o reemplaza) la imagen ya recortada de un complemento guardado */
   setImageExtraProduct: ResponseExtraProductImage;
   setImageProducts?: Maybe<ResponseMessageImageProduct>;
+  /** Order of a stage's board column (store setting). DATE clears nothing: manual positions return with MANUAL. */
+  setOrderBoardColumnSort: OrderBoardColumnSortPayload;
   setPaymentFinancialKind: CashPaymentMethodView;
   setPendingSaleReference: PendingSaleResult;
   /** Cancela (CANCELLED) o libera (PENDING) una orden. */
@@ -4325,6 +4339,12 @@ export type MutationSetImageProductsArgs = {
 };
 
 
+export type MutationSetOrderBoardColumnSortArgs = {
+  idStatus: Scalars['ID']['input'];
+  sortMode: OrderBoardSortMode;
+};
+
+
 export type MutationSetPaymentFinancialKindArgs = {
   financialKind: FinancialPaymentKind;
   payId: Scalars['ID']['input'];
@@ -4748,6 +4768,8 @@ export type OrderBoardColumn = {
   kind: OrderBoardColumnKind;
   /** Final status in the store workflow. */
   locked: Scalars['Boolean']['output'];
+  /** Order of the column's cards: MANUAL (as people place them; unplaced by date) or DATE (newest first). */
+  sortMode: OrderBoardSortMode;
   /** order_status_types.state for STATUS columns. */
   state?: Maybe<Scalars['Int']['output']>;
   title: Scalars['String']['output'];
@@ -4761,6 +4783,13 @@ export enum OrderBoardColumnKind {
   /** An order status (order_status_types). */
   Status = 'STATUS'
 }
+
+export type OrderBoardColumnSortPayload = {
+  __typename?: 'OrderBoardColumnSortPayload';
+  code?: Maybe<Scalars['String']['output']>;
+  message: Scalars['String']['output'];
+  success: Scalars['Boolean']['output'];
+};
 
 /** One persisted board movement. Historical names can be null when a status was deleted. */
 export type OrderBoardHistoryItem = {
@@ -4820,6 +4849,11 @@ export type OrderBoardMoveResult = {
   toStatusId: Scalars['ID']['output'];
   toStatusName: Scalars['String']['output'];
 };
+
+export enum OrderBoardSortMode {
+  Date = 'DATE',
+  Manual = 'MANUAL'
+}
 
 export type OrderNote = {
   __typename?: 'OrderNote';
@@ -6215,6 +6249,8 @@ export type Query = {
   rewardsXpHistory: Array<RewardsXpEntry>;
   /** Consulta los tipos de vía activos */
   road?: Maybe<Array<Maybe<Road>>>;
+  /** Busca municipios por nombre (sin tildes ni mayúsculas) o resuelve uno por su código DIVIPOLA (`code`). */
+  searchMunicipalities: Array<Municipality>;
   simulateRewardsSalesRule: RewardsRuleSimulation;
   /** R7.01: productos cuyo stock no cuadra con la suma de su kardex (stock ≠ Σ delta). */
   stockReconciliation: Array<StockReconciliationRow>;
@@ -7218,6 +7254,13 @@ export type QueryRewardsChallengeVersionsArgs = {
 
 export type QueryRewardsXpHistoryArgs = {
   limit?: InputMaybe<Scalars['Int']['input']>;
+};
+
+
+export type QuerySearchMunicipalitiesArgs = {
+  code?: InputMaybe<Scalars['String']['input']>;
+  limit?: InputMaybe<Scalars['Int']['input']>;
+  search?: InputMaybe<Scalars['String']['input']>;
 };
 
 
@@ -9380,6 +9423,7 @@ export type SalesBoardPageInput = {
 export enum SalesBoardSort {
   AmountAsc = 'AMOUNT_ASC',
   AmountDesc = 'AMOUNT_DESC',
+  Manual = 'MANUAL',
   Newest = 'NEWEST',
   Oldest = 'OLDEST'
 }
@@ -11287,6 +11331,7 @@ export type ResolversTypes = {
   Money: ResolverTypeWrapper<Scalars['Money']['output']>;
   MoveOrderBoardInput: MoveOrderBoardInput;
   MoveTableSessionItemsInput: MoveTableSessionItemsInput;
+  Municipality: ResolverTypeWrapper<Municipality>;
   Mutation: ResolverTypeWrapper<Record<PropertyKey, never>>;
   MyAccess: ResolverTypeWrapper<MyAccess>;
   MyPendingInvitation: ResolverTypeWrapper<MyPendingInvitation>;
@@ -11298,11 +11343,13 @@ export type ResolversTypes = {
   OrderBoardActor: ResolverTypeWrapper<OrderBoardActor>;
   OrderBoardColumn: ResolverTypeWrapper<OrderBoardColumn>;
   OrderBoardColumnKind: OrderBoardColumnKind;
+  OrderBoardColumnSortPayload: ResolverTypeWrapper<OrderBoardColumnSortPayload>;
   OrderBoardHistoryItem: ResolverTypeWrapper<OrderBoardHistoryItem>;
   OrderBoardHistoryPage: ResolverTypeWrapper<OrderBoardHistoryPage>;
   OrderBoardHistoryPayload: ResolverTypeWrapper<OrderBoardHistoryPayload>;
   OrderBoardMovePayload: ResolverTypeWrapper<OrderBoardMovePayload>;
   OrderBoardMoveResult: ResolverTypeWrapper<OrderBoardMoveResult>;
+  OrderBoardSortMode: OrderBoardSortMode;
   OrderNote: ResolverTypeWrapper<OrderNote>;
   OrderNotesPayload: ResolverTypeWrapper<OrderNotesPayload>;
   OrderPapu: ResolverTypeWrapper<OrderPapu>;
@@ -11944,6 +11991,7 @@ export type ResolversParentTypes = {
   Money: Scalars['Money']['output'];
   MoveOrderBoardInput: MoveOrderBoardInput;
   MoveTableSessionItemsInput: MoveTableSessionItemsInput;
+  Municipality: Municipality;
   Mutation: Record<PropertyKey, never>;
   MyAccess: MyAccess;
   MyPendingInvitation: MyPendingInvitation;
@@ -11954,6 +12002,7 @@ export type ResolversParentTypes = {
   OperationPolicyView: OperationPolicyView;
   OrderBoardActor: OrderBoardActor;
   OrderBoardColumn: OrderBoardColumn;
+  OrderBoardColumnSortPayload: OrderBoardColumnSortPayload;
   OrderBoardHistoryItem: OrderBoardHistoryItem;
   OrderBoardHistoryPage: OrderBoardHistoryPage;
   OrderBoardHistoryPayload: OrderBoardHistoryPayload;
@@ -13780,6 +13829,12 @@ export interface MoneyScalarConfig extends GraphQLScalarTypeConfig<ResolversType
   name: 'Money';
 }
 
+export type MunicipalityResolvers<ContextType = any, ParentType extends ResolversParentTypes['Municipality'] = ResolversParentTypes['Municipality']> = {
+  code?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  department?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  name?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+};
+
 export type MutationResolvers<ContextType = any, ParentType extends ResolversParentTypes['Mutation'] = ResolversParentTypes['Mutation']> = {
   DeleteExtFoodSubsOptional?: Resolver<Maybe<ResolversTypes['Response']>, ParentType, ContextType, Partial<MutationDeleteExtFoodSubsOptionalArgs>>;
   DeleteExtProductFoodsOptional?: Resolver<Maybe<ResolversTypes['Response']>, ParentType, ContextType, Partial<MutationDeleteExtProductFoodsOptionalArgs>>;
@@ -13985,6 +14040,7 @@ export type MutationResolvers<ContextType = any, ParentType extends ResolversPar
   setImageCategoryProduct?: Resolver<ResolversTypes['ResponseCategoryProductImage'], ParentType, ContextType, RequireFields<MutationSetImageCategoryProductArgs, 'input'>>;
   setImageExtraProduct?: Resolver<ResolversTypes['ResponseExtraProductImage'], ParentType, ContextType, RequireFields<MutationSetImageExtraProductArgs, 'input'>>;
   setImageProducts?: Resolver<Maybe<ResolversTypes['ResponseMessageImageProduct']>, ParentType, ContextType, Partial<MutationSetImageProductsArgs>>;
+  setOrderBoardColumnSort?: Resolver<ResolversTypes['OrderBoardColumnSortPayload'], ParentType, ContextType, RequireFields<MutationSetOrderBoardColumnSortArgs, 'idStatus' | 'sortMode'>>;
   setPaymentFinancialKind?: Resolver<ResolversTypes['CashPaymentMethodView'], ParentType, ContextType, RequireFields<MutationSetPaymentFinancialKindArgs, 'financialKind' | 'payId'>>;
   setPendingSaleReference?: Resolver<ResolversTypes['PendingSaleResult'], ParentType, ContextType, RequireFields<MutationSetPendingSaleReferenceArgs, 'id'>>;
   setPendingSaleStatus?: Resolver<ResolversTypes['PendingSaleResult'], ParentType, ContextType, RequireFields<MutationSetPendingSaleStatusArgs, 'id' | 'status'>>;
@@ -14097,9 +14153,16 @@ export type OrderBoardColumnResolvers<ContextType = any, ParentType extends Reso
   itemsDraggable?: Resolver<ResolversTypes['Boolean'], ParentType, ContextType>;
   kind?: Resolver<ResolversTypes['OrderBoardColumnKind'], ParentType, ContextType>;
   locked?: Resolver<ResolversTypes['Boolean'], ParentType, ContextType>;
+  sortMode?: Resolver<ResolversTypes['OrderBoardSortMode'], ParentType, ContextType>;
   state?: Resolver<Maybe<ResolversTypes['Int']>, ParentType, ContextType>;
   title?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
   tone?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+};
+
+export type OrderBoardColumnSortPayloadResolvers<ContextType = any, ParentType extends ResolversParentTypes['OrderBoardColumnSortPayload'] = ResolversParentTypes['OrderBoardColumnSortPayload']> = {
+  code?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  message?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  success?: Resolver<ResolversTypes['Boolean'], ParentType, ContextType>;
 };
 
 export type OrderBoardHistoryItemResolvers<ContextType = any, ParentType extends ResolversParentTypes['OrderBoardHistoryItem'] = ResolversParentTypes['OrderBoardHistoryItem']> = {
@@ -15061,6 +15124,7 @@ export type QueryResolvers<ContextType = any, ParentType extends ResolversParent
   rewardsXpBalance?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
   rewardsXpHistory?: Resolver<Array<ResolversTypes['RewardsXpEntry']>, ParentType, ContextType, RequireFields<QueryRewardsXpHistoryArgs, 'limit'>>;
   road?: Resolver<Maybe<Array<Maybe<ResolversTypes['Road']>>>, ParentType, ContextType>;
+  searchMunicipalities?: Resolver<Array<ResolversTypes['Municipality']>, ParentType, ContextType, Partial<QuerySearchMunicipalitiesArgs>>;
   simulateRewardsSalesRule?: Resolver<ResolversTypes['RewardsRuleSimulation'], ParentType, ContextType, RequireFields<QuerySimulateRewardsSalesRuleArgs, 'endAt' | 'ruleJson' | 'startAt'>>;
   stockReconciliation?: Resolver<Array<ResolversTypes['StockReconciliationRow']>, ParentType, ContextType>;
   storeLegalProfile?: Resolver<Maybe<ResolversTypes['StoreLegalProfileView']>, ParentType, ContextType>;
@@ -17661,6 +17725,7 @@ export type Resolvers<ContextType = any> = {
   ManagedUnitsPagination?: ManagedUnitsPaginationResolvers<ContextType>;
   Module?: ModuleResolvers<ContextType>;
   Money?: GraphQLScalarType;
+  Municipality?: MunicipalityResolvers<ContextType>;
   Mutation?: MutationResolvers<ContextType>;
   MyAccess?: MyAccessResolvers<ContextType>;
   MyPendingInvitation?: MyPendingInvitationResolvers<ContextType>;
@@ -17669,6 +17734,7 @@ export type Resolvers<ContextType = any> = {
   OperationPolicyView?: OperationPolicyViewResolvers<ContextType>;
   OrderBoardActor?: OrderBoardActorResolvers<ContextType>;
   OrderBoardColumn?: OrderBoardColumnResolvers<ContextType>;
+  OrderBoardColumnSortPayload?: OrderBoardColumnSortPayloadResolvers<ContextType>;
   OrderBoardHistoryItem?: OrderBoardHistoryItemResolvers<ContextType>;
   OrderBoardHistoryPage?: OrderBoardHistoryPageResolvers<ContextType>;
   OrderBoardHistoryPayload?: OrderBoardHistoryPayloadResolvers<ContextType>;

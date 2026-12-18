@@ -185,7 +185,11 @@ export function profileAt<T extends { validFrom: string, validTo: string | null 
 
 /** Día civil de Colombia (America/Bogota) de un instante, como AAAA-MM-DD. */
 export function bogotaDate (at: Date = new Date()): string {
-  return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Bogota', year: 'numeric', month: '2-digit', day: '2-digit' }).format(at)
+  // Por partes: `format()` de en-CA depende del ICU del runtime (algunos devuelven "12/12/2026"),
+  // y los asientos contables exigen YYYY-MM-DD (ACCOUNTING_INVALID_DATE).
+  const parts = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Bogota', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(at)
+  const get = (type: Intl.DateTimeFormatPartTypes): string => parts.find(part => part.type === type)?.value ?? ''
+  return `${get('year').padStart(4, '0')}-${get('month')}-${get('day')}`
 }
 
 export interface ThirdParty extends ThirdPartyData {

@@ -44,7 +44,7 @@ import { join } from 'node:path'
 import { GetRefundAccounting } from '@modules/sales_refunds/application/read-models/get-refund-accounting'
 import { createOrderBoardService } from '../../../infrastructure/services/order-board.factory'
 import { OrderBoardError } from '../../../domain/repositories/order-board.repository'
-import { buildBoardColumns, type BoardStatusRow } from '../../../domain/services/order-board-policy'
+import { BOARD_SORT_MODES, buildBoardColumns, type BoardStatusRow } from '../../../domain/services/order-board-policy'
 import { GetSalesBoardUseCase, SalesBoardError, type SalesBoardInput } from '../../../application/use-cases/get-sales-board.usecase'
 import { sqlSalesBoardReader } from '../../../infrastructure/persistence/sale-board.query'
 import { sequelizeSqlPort } from '@shared/infrastructure/persistence/partitioning'
@@ -446,9 +446,11 @@ export const orderResolvers = {
       const idStore = String(storeId)
       const facts = SalesServicesFactory(idStore).facts
       try {
+        const boardColumns = loadBoardColumns(idStore)
         const board = await new GetSalesBoardUseCase({
           reader: sqlSalesBoardReader(sequelizeSqlPort(idStore), idStore),
-          columns: async () => (await loadBoardColumns(idStore)).map(column => column.id),
+          columns: async () => (await boardColumns).map(column => column.id),
+          dateOrderColumns: async () => (await boardColumns).filter(column => column.sortMode === 'DATE').map(column => column.id),
           refundMarks: async references => (await facts.byReferences(references)).map(fact => {
             const settlement = settleSale(fact)
             return {
@@ -701,9 +703,21 @@ export const orderResolvers = {
   },
 
   Mutation: {
+    /** Order of a stage's board column (operation policy: settings/update). */
+    setOrderBoardColumnSort: async (_parent: unknown, args: { idStatus: string, sortMode: string }, context: GraphQLContext) => {
+      const storeId = new ContextValidator(context).validateUserSession()
+      if (!storeId) return { success: false, message: 'Usuario o comercio no autorizado.', code: 'FORBIDDEN' }
+      const sortMode = BOARD_SORT_MODES.find(mode => mode === args.sortMode)
+      const idStatus = args.idStatus?.trim()
+      if (!sortMode || !idStatus || idStatus.length > 36) return { success: false, message: 'Orden o etapa no válidos.', code: 'INVALID_INPUT' }
+      const [updated] = await models.StatusOrderTypes.schema(getTenantName(String(storeId)))
+        .update({ boardSort: sortMode }, { where: { idStatus, active: true } })
+      if (!updated) return { success: false, message: 'La etapa no existe o está inactiva.', code: 'STATUS_NOT_FOUND' }
+      return { success: true, message: sortMode === 'DATE' ? 'La columna se ordena por fecha.' : 'La columna usa el orden manual.', code: null }
+    },
     moveOrderBoardStatus: async (
       _parent: unknown,
-      args: { input: { pCodeRef: string; expectedStatusId: string; toStatusId: string } },
+      args: { input: { pCodeRef: string; expectedStatusId: string; toStatusId: string; abovePCodeRef?: string | null; belowPCodeRef?: string | null } },
       context: GraphQLContext
     ) => {
       // Session is the ONLY source for storeId; never trust a client-supplied tenant.

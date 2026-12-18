@@ -30,7 +30,7 @@ const eventType = new GraphQLObjectType({
   name: 'WhatsappSessionChangedEvent',
   fields: {
     eventId: { type: new GraphQLNonNull(GraphQLString) },
-    /** READY (resincronizar: al suscribir, al reconectar o al perder el servicio) | STATUS_CHANGED | QR_UPDATED | QR_INVALIDATED | MESSAGE_ACTIVITY | MESSAGE_RECEIVED */
+    /** READY (resincronizar: al suscribir, al reconectar o al perder el servicio) | STATUS_CHANGED | QR_UPDATED | QR_INVALIDATED | MESSAGE_ACTIVITY | MESSAGE_RECEIVED | MESSAGE_SENT */
     eventType: { type: new GraphQLNonNull(GraphQLString) },
     storeId: { type: new GraphQLNonNull(GraphQLString) },
     sessionId: { type: GraphQLString },
@@ -55,7 +55,7 @@ export const canReceive = (
   if (event.eventType === 'READY') return true
   if (event.scope === 'USER') return event.ownerUserId === userId
   // Who wrote and what: personal data, only for whoever manages the store's WhatsApp.
-  if (event.eventType === 'MESSAGE_RECEIVED') return hasPermission(permissions, 'whatsapp', 'update')
+  if (event.eventType === 'MESSAGE_RECEIVED' || event.eventType === 'MESSAGE_SENT') return hasPermission(permissions, 'whatsapp', 'update')
   return hasPermission(permissions, 'whatsapp', 'read')
 }
 

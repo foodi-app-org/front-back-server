@@ -4,20 +4,18 @@
  */
 
 import { NON_FISCAL_RECEIPT_LEGEND } from '../receipt-settings'
+import type { ResolvedReceiptLine } from './receipt-lines'
+import { formatMoneyAmount, formatDecimalQuantity, toFiniteNumber, type MoneyFormat } from '@shared/utils/money-format'
 
-export interface WhatsappReceiptExtra {
-  name: string
-  quantity: number
-  total: number
-}
+/** Línea del comprobante: la misma lectura que imprime el ticket (resolveReceiptLine). */
+export type WhatsappReceiptLine = ResolvedReceiptLine
 
-export interface WhatsappReceiptLine {
-  name: string
-  quantity: number
-  /** Total de la línea (precio × cantidad), sin extras. */
-  total: number
-  extras?: WhatsappReceiptExtra[]
-  comment?: string | null
+export interface WhatsappReceiptPayment {
+  method: string
+  amount: number
+  tendered?: number | null
+  change?: number | null
+  reference?: string | null
 }
 
 export interface WhatsappReceiptTotals {
@@ -28,6 +26,9 @@ export interface WhatsappReceiptTotals {
   taxAddedRows?: Array<{ label: string, amount: number }>
   totalDiscounts?: number
   globalDiscountValue?: number
+  globalDiscountPercent?: number
+  /** Bruto menos descuentos de la venta, exacto; null si no es representable. */
+  merchandiseNet?: number | null
   delivery?: number
   tip?: number
   /** Domicilio que el cliente paga directo al proveedor: informativo, fuera del total cobrado. */
@@ -39,85 +40,240 @@ export interface WhatsappReceiptTotals {
   pricesIncludeTax?: boolean
   /** Total cobrado persistido (nunca recalculado con el vat legacy). */
   total: number
+  /** Cobros confirmados (sale_payments). Sin filas: ventas antiguas, solo `change`. */
+  payments?: WhatsappReceiptPayment[]
+  change?: number | null
+  /** Valor de las cortesías (receiptCourtesySavings); sin él se suma el de las líneas. */
+  courtesy?: number
+}
+
+/** Estado financiero derivado de la venta (sales/domain/sale-settlement), en unidades de la moneda. */
+export interface WhatsappReceiptSettlement {
+  state: 'UNPAID' | 'CANCELLED' | 'PAID' | 'PARTIALLY_REFUNDED' | 'FULLY_REFUNDED'
+  refundPending: boolean
+  /** Mercancía reconocida (después de descuentos; sin propina ni domicilio). */
+  original: number
+  refunded: number
+  pendingRefund: number
+  /** original − refunded. */
+  net: number
+  lastRefundAt?: string | null
+}
+
+/**
+ * Rótulo del estado financiero, con las mismas palabras que el detalle de la
+ * orden (front `orders/helpers/settlement.ts`). null cuando no hay nada que avisar.
+ */
+export const settlementNotice = (settlement?: Pick<WhatsappReceiptSettlement, 'state' | 'refundPending'> | null): { label: string, description: string } | null => {
+  switch (settlement?.state) {
+    case 'FULLY_REFUNDED':
+      return { label: 'DEVUELTA TOTALMENTE', description: 'Todo el importe de la mercancía fue reembolsado. La venta original se conserva en el historial.' }
+    case 'PARTIALLY_REFUNDED':
+      return { label: 'DEVUELTA PARCIALMENTE', description: 'Parte del importe fue reembolsado; la venta sigue vigente por el resto.' + (settlement.refundPending ? ' Además hay un reembolso pendiente de confirmar.' : '') }
+    case 'CANCELLED':
+      return { label: 'CANCELADA', description: 'Pedido rechazado o cancelado. No cuenta como venta.' }
+    default:
+      return settlement?.refundPending ? { label: 'REEMBOLSO PENDIENTE', description: 'Hay un reembolso solicitado que aún no se confirma con el proveedor.' } : null
+  }
+}
+
+export interface WhatsappReceiptStore {
+  nit?: string | null
+  description?: string | null
+  address?: string | null
+  phone?: string | null
+  email?: string | null
+  website?: string | null
+}
+
+export interface WhatsappReceiptClient {
+  name?: string | null
+  document?: string | null
+  phone?: string | null
+  email?: string | null
+  address?: string | null
 }
 
 export interface WhatsappReceiptData {
   storeName: string
+  store?: WhatsappReceiptStore | null
   code: string
   date?: Date | string | null
+  /** Solo el nombre (ventas antiguas o sin datos completos del cliente). */
   clientName?: string | null
+  client?: WhatsappReceiptClient | null
   lines: WhatsappReceiptLine[]
   totals: WhatsappReceiptTotals
+  /** Estado financiero actual: devoluciones y cancelación se avisan en el comprobante. */
+  settlement?: WhatsappReceiptSettlement | null
   /** Encabezado y pie configurados por el dueño para el ticket. */
   header?: string | null
   footer?: string | null
+  /** Configuración › Regional: moneda, separadores y zona horaria del comercio. */
+  currency?: string | null
+  numberLocale?: string | null
+  timezone?: string | null
+  /** Mismas opciones que el ticket impreso. */
+  showClient?: boolean
+  showUnitPrice?: boolean
 }
 
-const money = new Intl.NumberFormat('es-CO', { style: 'currency', currency: 'COP', maximumFractionDigits: 0 })
+/** Monto exacto (con centavos cuando los tiene) en la moneda por defecto: COP. */
+export const formatReceiptMoney = (value: unknown, format: MoneyFormat = {}): string =>
+  formatMoneyAmount(value, format)
 
-export const formatReceiptMoney = (value: unknown): string => {
-  const amount = Number(value)
-  return money.format(Number.isFinite(amount) ? amount : 0).replace(/ /g, ' ')
-}
-
-const formatDate = (value?: Date | string | null): string | null => {
+const formatDate = (value?: Date | string | null, timeZone = 'America/Bogota'): string | null => {
   if (!value) return null
   const date = value instanceof Date ? value : new Date(value)
   if (Number.isNaN(date.getTime())) return null
-  return new Intl.DateTimeFormat('es-CO', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'America/Bogota' })
-    .format(date)
-    .replace(/ /g, ' ')
+  const options: Intl.DateTimeFormatOptions = { dateStyle: 'medium', timeStyle: 'short' }
+  let formatter: Intl.DateTimeFormat
+  try {
+    formatter = new Intl.DateTimeFormat('es-CO', { ...options, timeZone })
+  } catch {
+    formatter = new Intl.DateTimeFormat('es-CO', { ...options, timeZone: 'America/Bogota' })
+  }
+  return formatter.format(date).replace(/\u202f/g, ' ')
 }
 
-const clean = (value?: string | null): string => String(value ?? '').replace(/[*_~`]/g, '').trim()
+const clean = (value?: string | null): string => String(value ?? '').replace(/[*_~`]/g, '').replace(/[^\S\n]+/g, ' ').trim()
 
-/** Límite práctico para un solo mensaje de WhatsApp. */
-export const WHATSAPP_RECEIPT_MAX_LENGTH = 3500
+/** Límite de texto por mensaje del servicio de WhatsApp (4096) con margen para "(1/2)". */
+export const WHATSAPP_RECEIPT_MAX_LENGTH = 4000
 
+const positive = (value: unknown): boolean => toFiniteNumber(value) > 0
+
+/**
+ * Comprobante de venta como texto de WhatsApp con el mismo contenido y los
+ * mismos importes que el ticket impreso: comercio, cliente, cada línea con
+ * opciones, extras, notas, descuentos e impuestos, totales, pagos y cambio.
+ */
 export const buildWhatsappReceiptText = (data: WhatsappReceiptData): string => {
+  const format: MoneyFormat = { currency: data.currency ?? undefined, numberLocale: data.numberLocale ?? undefined }
+  const money = (value: unknown): string => formatMoneyAmount(value, format)
+  const quantity = (value: unknown): string => formatDecimalQuantity(value, format.numberLocale)
   const lines: string[] = []
+
+  const storeName = clean(data.storeName) || 'Tu comercio'
+  lines.push(`🧾 *${storeName}*`)
+  const store = data.store ?? {}
+  if (clean(store.nit)) lines.push(`NIT ${clean(store.nit)}`)
+  const description = clean(store.description)
+  if (description && description.toUpperCase() !== storeName.toUpperCase()) lines.push(description)
+  if (clean(store.address)) lines.push(clean(store.address))
+  if (clean(store.phone)) lines.push(`Tel. ${clean(store.phone)}`)
+  if (clean(store.email)) lines.push(clean(store.email))
+  if (clean(store.website)) lines.push(clean(store.website))
   const header = clean(data.header)
-  lines.push(`🧾 *${clean(data.storeName) || 'Tu comercio'}*`)
   if (header) lines.push(header)
   lines.push('')
   lines.push(`*Comprobante de venta #${clean(data.code)}*`)
   lines.push(`_${NON_FISCAL_RECEIPT_LEGEND}_`)
-  const date = formatDate(data.date)
+  const date = formatDate(data.date, data.timezone ?? undefined)
   if (date) lines.push(`Fecha: ${date}`)
-  const client = clean(data.clientName)
-  if (client) lines.push(`Cliente: ${client}`)
+  // El estado financiero va arriba: quien recibe el comprobante debe verlo antes que los importes.
+  const notice = settlementNotice(data.settlement)
+  if (notice) {
+    lines.push(`*Estado: ${notice.label}*`)
+    lines.push(`_${notice.description}_`)
+  }
+
+  if (data.showClient !== false) {
+    const client = data.client ?? {}
+    const name = clean(client.name) || clean(data.clientName)
+    const details = [
+      clean(client.document) && `Doc: ${clean(client.document)}`,
+      clean(client.phone) && `Tel: ${clean(client.phone)}`,
+      clean(client.email),
+      clean(client.address) && `Dir: ${clean(client.address)}`
+    ].filter(Boolean) as string[]
+    if (name || details.length) {
+      lines.push(name ? `Cliente: ${name}` : 'Cliente')
+      for (const detail of details) lines.push(`   ${detail}`)
+    }
+  }
   lines.push('')
 
   for (const item of data.lines) {
-    lines.push(`• ${item.quantity} × ${clean(item.name)} — ${formatReceiptMoney(item.total)}`)
-    for (const extra of item.extras ?? []) {
-      lines.push(`   + ${extra.quantity} × ${clean(extra.name)} — ${formatReceiptMoney(extra.total)}`)
+    lines.push(`• ${quantity(item.quantity)} × ${clean(item.name)} — ${money(item.gross)}`)
+    if (clean(item.sku)) lines.push(`   Ref. ${clean(item.sku)}`)
+    if (data.showUnitPrice !== false && item.quantity !== 1 && item.unitPrice > 0 && !item.free) lines.push(`   ${money(item.unitPrice)} c/u`)
+    if (item.free) lines.push(item.courtesyOriginal > 0 ? `   _Cortesía (antes ${money(item.courtesyOriginal)})_` : '   _Cortesía_')
+    for (const option of item.options) {
+      const choices = option.choices.map(clean).filter(Boolean)
+      lines.push(`   ◦ ${clean(option.name) || 'Opción'}${choices.length ? `: ${choices.join(', ')}` : ''}`)
     }
-    const comment = clean(item.comment)
-    if (comment) lines.push(`   _Nota: ${comment}_`)
+    for (const extra of item.extras) {
+      lines.push(`   + ${quantity(extra.quantity)} × ${clean(extra.name)} — ${extra.gross > 0 ? money(extra.gross) : 'Incluido'}`)
+    }
+    const note = clean(item.note)
+    if (note) lines.push(`   _Nota: ${note}_`)
+    if (item.discount > 0) lines.push(`   Descuento${item.discountPercent > 0 ? ` ${quantity(item.discountPercent)}%` : ''}: -${money(item.discount)}`)
+    for (const tax of item.taxes) lines.push(`   + ${clean(tax.label)}: ${money(tax.amount)}`)
+    if (item.netTotal !== null) lines.push(`   *Neto línea: ${money(item.netTotal)}*`)
   }
+  const units = data.lines.reduce((sum, item) => sum + item.quantity, 0)
+  lines.push(`Artículos: ${quantity(units)}`)
 
   const { totals } = data
   lines.push('')
-  lines.push(`Subtotal: ${formatReceiptMoney(totals.subtotal)}`)
-  if (Number(totals.totalExtras) > 0) lines.push(`Extras: ${formatReceiptMoney(totals.totalExtras)}`)
-  if (Number(totals.totalDiscounts) > 0) lines.push(`Descuentos: -${formatReceiptMoney(totals.totalDiscounts)}`)
-  if (Number(totals.globalDiscountValue) > 0) lines.push(`Descuento global: -${formatReceiptMoney(totals.globalDiscountValue)}`)
-  if (totals.taxAddedRows?.length) for (const row of totals.taxAddedRows) lines.push(`${row.label} ${formatReceiptMoney(row.amount)}`)
-  else if (Number(totals.totalVat) > 0) lines.push(`Impuestos: ${formatReceiptMoney(totals.totalVat)}`)
-  if (Number(totals.delivery) > 0) lines.push(`Domicilio: ${formatReceiptMoney(totals.delivery)}`)
-  else if (totals.deliveryCourtesy) lines.push('Domicilio: Cortesía del comercio')
-  if (Number(totals.tip) > 0) lines.push(`Propina: ${formatReceiptMoney(totals.tip)}`)
-  lines.push(`*Total: ${formatReceiptMoney(totals.total)}*`)
-  if (Number(totals.externalDelivery) > 0) {
-    lines.push(`Domicilio externo (pago directo al proveedor): ${formatReceiptMoney(totals.externalDelivery)}`)
-    if (totals.customerTotal != null) lines.push(`Costo total para el cliente: ${formatReceiptMoney(totals.customerTotal)}`)
+  lines.push(`Subtotal: ${money(totals.subtotal)}`)
+  if (positive(totals.totalExtras) && !data.lines.some(line => line.extras.length)) lines.push(`Extras: ${money(totals.totalExtras)}`)
+  if (positive(totals.totalDiscounts)) lines.push(`Descuentos: -${money(totals.totalDiscounts)}`)
+  if (positive(totals.globalDiscountValue)) {
+    const percent = toFiniteNumber(totals.globalDiscountPercent)
+    lines.push(`Descuento comercial${percent > 0 ? ` (${quantity(percent)}%)` : ''}: -${money(totals.globalDiscountValue)}`)
   }
+  if (totals.merchandiseNet !== null && totals.merchandiseNet !== undefined && (positive(totals.globalDiscountValue) || positive(totals.totalDiscounts))) {
+    lines.push(`Neto de mercancía: ${money(totals.merchandiseNet)}`)
+  }
+  if (totals.taxAddedRows?.length) for (const row of totals.taxAddedRows) lines.push(`${clean(row.label).replace(/:$/, '')}: ${money(row.amount)}`)
+  else if (positive(totals.totalVat)) lines.push(`Impuestos: ${money(totals.totalVat)}`)
+  if (positive(totals.delivery)) lines.push(`Domicilio: ${money(totals.delivery)}`)
+  else if (totals.deliveryCourtesy) lines.push('Domicilio: Cortesía del comercio')
+  if (positive(totals.tip)) lines.push(`Propina: ${money(totals.tip)}`)
+  lines.push(`*Total: ${money(totals.total)}*`)
+  if (positive(totals.externalDelivery)) {
+    lines.push(`Domicilio externo (pago directo al proveedor): ${money(totals.externalDelivery)}`)
+    if (totals.customerTotal != null) lines.push(`Costo total para el cliente: ${money(totals.customerTotal)}`)
+  }
+
+  const settlement = data.settlement
+  if (notice && settlement && settlement.state !== 'CANCELLED') {
+    lines.push('')
+    lines.push(`*Estado financiero: ${notice.label}*`)
+    if (settlement.refunded > 0) {
+      lines.push(`Mercancía vendida: ${money(settlement.original)}`)
+      const refundDate = formatDate(settlement.lastRefundAt, data.timezone ?? undefined)
+      lines.push(`Reembolsado: -${money(settlement.refunded)}${refundDate ? ` (${refundDate})` : ''}`)
+      lines.push(`*Mercancía vigente: ${money(settlement.net)}*`)
+    }
+    if (settlement.refundPending && settlement.pendingRefund > 0) lines.push(`Reembolso pendiente de confirmar: ${money(settlement.pendingRefund)}`)
+  }
+
+  const payments = totals.payments ?? []
+  if (payments.length) {
+    lines.push('')
+    lines.push(payments.length > 1 ? '*Pagos*' : '*Pago*')
+    for (const payment of payments) {
+      lines.push(`${clean(payment.method) || 'Pago'}: ${money(payment.amount)}`)
+      if (positive(payment.tendered)) lines.push(`   Recibido: ${money(payment.tendered)}`)
+      if (positive(payment.change)) lines.push(`   Cambio: ${money(payment.change)}`)
+      if (clean(payment.reference)) lines.push(`   Ref: ${clean(payment.reference)}`)
+    }
+  } else if (positive(totals.change)) {
+    lines.push(`Cambio: ${money(totals.change)}`)
+  }
+
+  const courtesy = totals.courtesy ?? data.lines.reduce((sum, line) => sum + line.courtesyOriginal, 0)
+  const savings = toFiniteNumber(totals.globalDiscountValue) + toFiniteNumber(totals.totalDiscounts) + courtesy
+  if (savings > 0) lines.push(`_¡Ahorraste ${money(savings)}!_`)
+
   if (totals.taxLines && totals.taxLines.length > 0) {
     lines.push('')
     lines.push('_Impuestos_')
     for (const tax of totals.taxLines) {
-      lines.push(`${clean(tax.label)} Base ${formatReceiptMoney(tax.base)} Imp ${formatReceiptMoney(tax.tax)}`)
+      lines.push(`${clean(tax.label)} Base ${money(tax.base)} Imp ${money(tax.tax)}`)
     }
     if (totals.pricesIncludeTax) lines.push('_Precios con impuestos incluidos_')
   }
@@ -125,12 +281,34 @@ export const buildWhatsappReceiptText = (data: WhatsappReceiptData): string => {
   const footer = clean(data.footer)
   lines.push('')
   lines.push(footer || '¡Gracias por tu compra!')
+  return lines.join('\n')
+}
 
-  const text = lines.join('\n')
-  // Pedidos muy largos: se recorta el detalle y se conserva el total.
-  if (text.length <= WHATSAPP_RECEIPT_MAX_LENGTH) return text
-  const totalLine = `*Total: ${formatReceiptMoney(totals.total)}*`
-  return `${text.slice(0, WHATSAPP_RECEIPT_MAX_LENGTH - totalLine.length - 30)}\n…\n${totalLine}`
+/**
+ * Parte el comprobante en mensajes de hasta `max` caracteres, siempre entre
+ * líneas, para que nunca se recorte información. Con varias partes, cada una
+ * lleva "(n/total)".
+ */
+export const splitWhatsappReceipt = (text: string, max: number = WHATSAPP_RECEIPT_MAX_LENGTH): string[] => {
+  if (text.length <= max) return [text]
+  const budget = max - 12
+  const parts: string[] = []
+  let current = ''
+  for (const line of text.split('\n')) {
+    // Una línea más larga que el presupuesto (nota muy extensa) se corta en trozos.
+    const pieces = line.length > budget ? line.match(new RegExp(`[\\s\\S]{1,${budget}}`, 'g')) ?? [line] : [line]
+    for (const piece of pieces) {
+      const next = current ? `${current}\n${piece}` : piece
+      if (next.length > budget && current) {
+        parts.push(current)
+        current = piece
+      } else {
+        current = next
+      }
+    }
+  }
+  if (current) parts.push(current)
+  return parts.map((part, index) => `${part}\n(${index + 1}/${parts.length})`)
 }
 
 /** Dígitos con indicativo; celulares colombianos de 10 dígitos reciben el 57. null si no es válido. */

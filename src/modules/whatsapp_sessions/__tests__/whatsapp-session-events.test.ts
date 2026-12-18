@@ -188,6 +188,12 @@ describe('Eventos de sesiones de WhatsApp', () => {
       expect(toSessionChange(event(2))!.message).toBeNull()
     })
 
+    it('un mensaje enviado se reenvía como MESSAGE_SENT con destinatario y nombre de contacto', () => {
+      expect(toSessionChange({ ...event(1, 'vt_store', 'session.message.sent'), message })).toMatchObject({
+        eventType: 'MESSAGE_SENT', storeId: 'store-a', message: { phone: '573009998877', senderName: 'Ana', text: message.text }
+      })
+    })
+
     it('un mensaje mal formado se descarta; los campos inválidos se anulan o recortan', () => {
       expect(toSessionChange(received(1, 'vt_store', { id: 'm1', text: '  ' }))).toBeNull()
       expect(toSessionChange(received(1, 'vt_store', null))).toBeNull()

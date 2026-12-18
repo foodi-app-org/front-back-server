@@ -17,6 +17,8 @@ export const geolocationsResolvers = {
       const data = await GeolocationServices.getAllCitiesByDepartmentId.execute(dId)
       return data?.data ?? null
     },
+    searchMunicipalities: async (_: unknown, args: { search?: string | null, code?: string | null, limit?: number | null }) =>
+      GeolocationServices.searchMunicipalities.execute(args),
     road: async () => {
       const data = await GeolocationServices.getAllTypeRoads.execute()
       return data?.data ?? []

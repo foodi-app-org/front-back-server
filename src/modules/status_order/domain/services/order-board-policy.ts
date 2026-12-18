@@ -50,7 +50,12 @@ export function boardColumnOf(order: { idStatus?: string | null; boardStatusId?:
 export type BoardStatusRow = {
   idStatus: string; name: string; description?: string | null
   color?: string | null; backgroundColor?: string | null; state: number; priority?: number | null
+  boardSort?: string | null
 }
+/** MANUAL: people place the cards (unplaced ones by date); DATE: always newest first, no reordering. */
+export type BoardSortMode = 'MANUAL' | 'DATE'
+export const BOARD_SORT_MODES: readonly BoardSortMode[] = ['MANUAL', 'DATE']
+export const boardSortOf = (value: string | null | undefined): BoardSortMode => value === 'DATE' ? 'DATE' : 'MANUAL'
 export type BoardColumn = {
   id: string; kind: 'STATUS' | 'DERIVED'; title: string; description: string | null
   color: string | null; backgroundColor: string | null; tone: string | null; state: number | null
@@ -61,6 +66,8 @@ export type BoardColumn = {
   locked: boolean
   /** Internal columns reachable from this one; null when the workflow is off (any). */
   allowedTargets: string[] | null
+  /** Order of the column's cards (configurable per stage; derived columns by date). */
+  sortMode: BoardSortMode
 }
 
 /** Workflow facts the board needs; provided by the order_workflow module. */
@@ -91,7 +98,8 @@ export function buildBoardColumns (statuses: readonly BoardStatusRow[], workflow
       locked,
       allowedTargets: financial || workflow?.enabled !== true
         ? null
-        : locked ? [] : workflow.transitions.filter(t => t.fromStatusId === s.idStatus).map(t => t.toStatusId)
+        : locked ? [] : workflow.transitions.filter(t => t.fromStatusId === s.idStatus).map(t => t.toStatusId),
+      sortMode: boardSortOf(s.boardSort)
     }
   })
   const concluded = columns.findIndex(c => c.state === ORDER_STATE_CONCLUDED)
@@ -99,7 +107,7 @@ export function buildBoardColumns (statuses: readonly BoardStatusRow[], workflow
     id: REFUNDED_BOARD_COLUMN, kind: 'DERIVED', title: 'DEVUELTAS',
     description: 'Reembolsadas por completo. Conservan su estado original y no cuentan como ventas.',
     color: null, backgroundColor: null, tone: 'danger', state: null, acceptsDrop: false, itemsDraggable: false,
-    category: 'FINANCIAL', locked: true, allowedTargets: []
+    category: 'FINANCIAL', locked: true, allowedTargets: [], sortMode: 'DATE'
   })
 
   return columns

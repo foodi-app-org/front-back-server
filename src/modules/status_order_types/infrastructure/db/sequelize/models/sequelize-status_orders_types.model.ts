@@ -26,6 +26,8 @@ export interface IScheduleStoreAttributes {
   state: number
   active: boolean
   priority: number
+  /** Board column order: 'MANUAL' (people place the cards) or 'DATE'; null = MANUAL. */
+  boardSort?: string | null
   createdAt?: Date
   updatedAt?: Date
 }
@@ -47,6 +49,7 @@ export class SequelizeStatusOrderTypesModel extends Model<IScheduleStoreAttribut
   declare state: number
   declare active: boolean
   declare priority: number
+  declare boardSort?: string | null
   declare readonly createdAt: Date
   declare readonly updatedAt: Date
 }
@@ -95,6 +98,10 @@ export const columnsStatusOrdersTypesStore = {
     type: INTEGER,
     allowNull: false,
     defaultValue: 0
+  },
+  boardSort: {
+    type: STRING(10),
+    allowNull: true
   },
   createdAt: {
     type: DataTypes.DATE,

@@ -43,5 +43,10 @@ export async function runProductSearchIndexCli (args: readonly string[]): Promis
 }
 
 if (require.main === module) {
-  runProductSearchIndexCli(process.argv.slice(2)).then(code => process.exit(code))
+  runProductSearchIndexCli(process.argv.slice(2))
+    .then(code => process.exit(code))
+    .catch((error: unknown) => {
+      LogDanger(`[product-search] ${(error as Error).message}`)
+      process.exit(1)
+    })
 }

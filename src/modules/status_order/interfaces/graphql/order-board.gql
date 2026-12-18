@@ -34,6 +34,16 @@ type OrderBoardColumn {
   locked: Boolean!
   "Internal columns a card can move to from here; null when the workflow is off."
   allowedTargets: [ID!]
+  "Order of the column's cards: MANUAL (as people place them; unplaced by date) or DATE (newest first)."
+  sortMode: OrderBoardSortMode!
+}
+
+enum OrderBoardSortMode { MANUAL DATE }
+
+type OrderBoardColumnSortPayload {
+  success: Boolean!
+  message: String!
+  code: String
 }
 
 type Query {
@@ -44,6 +54,10 @@ input MoveOrderBoardInput {
   pCodeRef: String!
   expectedStatusId: ID!
   toStatusId: ID!
+  "Orden manual: tarjeta que queda justo encima en la columna de destino (null: es la primera)."
+  abovePCodeRef: String
+  "Orden manual: tarjeta que queda justo debajo (null: es la última). Sin ambas: por fecha."
+  belowPCodeRef: String
 }
 
 type OrderBoardMoveResult {
@@ -64,4 +78,6 @@ type OrderBoardMovePayload {
 
 type Mutation {
   moveOrderBoardStatus(input: MoveOrderBoardInput!): OrderBoardMovePayload!
+  "Order of a stage's board column (store setting). DATE clears nothing: manual positions return with MANUAL."
+  setOrderBoardColumnSort(idStatus: ID!, sortMode: OrderBoardSortMode!): OrderBoardColumnSortPayload!
 }

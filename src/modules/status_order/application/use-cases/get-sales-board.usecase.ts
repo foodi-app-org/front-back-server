@@ -16,6 +16,8 @@ export interface SalesBoardDeps {
   reader: SalesBoardReader
   /** Board column ids in display order (status columns + REFUNDED), as getOrderBoardColumns builds them. */
   columns (): Promise<string[]>
+  /** Columns ordered by date even in the MANUAL order (stage setting). Absent: none. */
+  dateOrderColumns? (): Promise<string[]>
   /** Settled refund facts of the given sales (sales module: settleSale). */
   refundMarks (references: readonly string[]): Promise<SaleRefundMark[]>
   /** IANA zone of the store: day edges of the range are taken there. */
@@ -89,7 +91,8 @@ export class GetSalesBoardUseCase {
     }
     const columns = await this.deps.columns()
     const marks = await this.deps.refundMarks(await this.deps.reader.refundedReferences(filter))
-    const scope: SaleBoardScope = { filter, columns, marks }
+    const dateOrder = await this.deps.dateOrderColumns?.()
+    const scope: SaleBoardScope = { filter, columns, marks, ...(dateOrder?.length ? { dateOrderColumns: new Set(dateOrder) } : {}) }
     const { columns: counts, unclassified } = await this.deps.reader.count(scope)
     const byColumn = new Map([...counts, unclassified].map(c => [c.columnId, c.count]))
     const sort = input.sort ?? 'NEWEST'

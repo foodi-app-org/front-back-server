@@ -25,6 +25,8 @@ export type WhatsappSessionEventType =
   | 'MESSAGE_ACTIVITY'
   /** A person wrote to the session (private chat). Carries `message`: only for whoever manages the session. */
   | 'MESSAGE_RECEIVED'
+  /** A message was sent to a private chat. Carries `message` (recipient and its contact name): only for managers. */
+  | 'MESSAGE_SENT'
 
 /**
  * Invalidation event. Carries no QR, phone or credential: clients refetch
@@ -43,7 +45,7 @@ export interface WhatsappSessionChange {
   sequence: number | null
   generation: number | null
   occurredAt: string
-  /** Only in MESSAGE_RECEIVED. */
+  /** Only in MESSAGE_RECEIVED and MESSAGE_SENT. */
   message: WhatsappIncomingMessage | null
 }
 
@@ -130,15 +132,17 @@ const EVENT_TYPES: Record<string, WhatsappSessionEventType> = {
   'session.qr.updated': 'QR_UPDATED',
   'session.qr.invalidated': 'QR_INVALIDATED',
   'session.message.activity': 'MESSAGE_ACTIVITY',
-  'session.message.received': 'MESSAGE_RECEIVED'
+  'session.message.received': 'MESSAGE_RECEIVED',
+  'session.message.sent': 'MESSAGE_SENT'
 }
 
 export const toSessionChange = (event: ServiceEvent): WhatsappSessionChangeEnvelope | null => {
   const eventType = event.type ? EVENT_TYPES[event.type] : undefined
   const entry = event.sessionId ? directory.get(event.sessionId) : undefined
   if (!eventType || !entry) return null
-  const message = eventType === 'MESSAGE_RECEIVED' ? toIncomingMessage(event.message) : null
-  if (eventType === 'MESSAGE_RECEIVED' && !message) return null
+  const isNotice = eventType === 'MESSAGE_RECEIVED' || eventType === 'MESSAGE_SENT'
+  const message = isNotice ? toIncomingMessage(event.message) : null
+  if (isNotice && !message) return null
   return {
     eventId: randomUUID(),
     eventType,
@@ -186,7 +190,7 @@ export interface RelayOptions {
   staleAfterMs?: number
   /** MESSAGE_ACTIVITY is coalesced per session: at most one event per window (trailing). */
   activityWindowMs?: number
-  /** MESSAGE_RECEIVED per session and minute; the rest are dropped (counters still update). */
+  /** MESSAGE_RECEIVED + MESSAGE_SENT per session and minute; the rest are dropped (counters still update). */
   maxReceivedPerMinute?: number
 }
 
@@ -207,7 +211,7 @@ export class WhatsappEventRelay {
   private stopped = false
   /** Per-session MESSAGE_ACTIVITY window; `pending` is published when it closes. */
   private readonly activity = new Map<string, { timer: NodeJS.Timeout, pending: WhatsappSessionChangeEnvelope | null }>()
-  /** Per-session MESSAGE_RECEIVED budget of the current minute. */
+  /** Per-session notice (MESSAGE_RECEIVED / MESSAGE_SENT) budget of the current minute. */
   private readonly received = new Map<string, { storeId: string, windowStart: number, count: number, dropped: number }>()
 
   constructor (private readonly pubsub: PubSub, private readonly options: RelayOptions = {}) {}
@@ -314,7 +318,7 @@ export class WhatsappEventRelay {
     const change = toSessionChange(event)
     if (!change) return
     if (change.eventType === 'MESSAGE_ACTIVITY') this.publishActivity(change)
-    else if (change.eventType === 'MESSAGE_RECEIVED') this.publishReceived(change)
+    else if (change.eventType === 'MESSAGE_RECEIVED' || change.eventType === 'MESSAGE_SENT') this.publishReceived(change)
     else void this.publish(change)
   }
 
@@ -366,7 +370,7 @@ export class WhatsappEventRelay {
       if (!pending || this.stopped) return
       void this.publish(pending)
       this.openActivityWindow(key)
-    }, this.options.activityWindowMs ?? 3000)
+    }, this.options.activityWindowMs ?? 1000)
     timer.unref()
     this.activity.set(key, { timer, pending: null })
   }

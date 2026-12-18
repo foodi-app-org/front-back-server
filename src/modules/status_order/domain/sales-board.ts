@@ -4,7 +4,8 @@ export const UNCLASSIFIED_BOARD_COLUMN = '__unclassified__'
 export const SALE_BOARD_MAX_PAGE_SIZE = 100
 export const SALE_BOARD_MAX_PAGES = 32
 
-export type SaleBoardSort = 'NEWEST' | 'OLDEST' | 'AMOUNT_DESC' | 'AMOUNT_ASC'
+/** MANUAL: the position people gave each card (order-board-rank.ts); unplaced cards by date. */
+export type SaleBoardSort = 'MANUAL' | 'NEWEST' | 'OLDEST' | 'AMOUNT_DESC' | 'AMOUNT_ASC'
 
 export interface SaleBoardFilter {
   fromMs: number
@@ -28,6 +29,8 @@ export interface SaleBoardScope {
   /** Board column ids in display order (status columns and REFUNDED). */
   columns: readonly string[]
   marks: readonly SaleRefundMark[]
+  /** Columns configured to order by date: MANUAL reads them NEWEST. */
+  dateOrderColumns?: ReadonlySet<string>
 }
 
 export interface SaleBoardCount { columnId: string, count: number, refundPending: number }

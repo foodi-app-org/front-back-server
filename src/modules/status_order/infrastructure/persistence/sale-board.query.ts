@@ -2,6 +2,7 @@ import type { SqlPort } from '@shared/infrastructure/persistence/partitioning'
 import { normalizeOffsetParams, offsetPageMeta } from '@shared/infrastructure/persistence/generic-service/pagination/offsetPaginator'
 
 import { ORDER_STATE_CONCLUDED, REFUNDED_BOARD_COLUMN } from '../../domain/services/order-board-policy'
+import { BOARD_RANK_SCALE } from '../../domain/services/order-board-rank'
 import {
   SALE_BOARD_MAX_PAGE_SIZE, type SaleBoardCount, type SaleBoardFilter, type SaleBoardPage, type SaleBoardPageRequest,
   type SaleBoardScope, type SaleBoardSort, type SaleRefundMark, UNCLASSIFIED_BOARD_COLUMN
@@ -22,7 +23,9 @@ import { SALE_SLOT_MS, salePartitionKeys, salePartitionTables } from './sale-his
  * operational position `COALESCE(boardStatusId, idStatus)`. Fully refunded sales come from the
  * refunds (few), never from scanning the sales.
  *
- * Order inside a column: NEWEST = createdAt desc, OLDEST = createdAt asc, AMOUNT_* = the amount the
+ * Order inside a column: MANUAL = the manual key desc (boardRank, else createdAt, see
+ * order-board-rank.ts; the column's date range is read from the board index and sorted, like the
+ * amount orders), NEWEST = createdAt desc, OLDEST = createdAt asc, AMOUNT_* = the amount the
  * board shows (settled net for concluded sales, order net otherwise); ties always by createdAt
  * desc then saleId desc, so paging is deterministic. Several columns (list layout) are paged in
  * board order, one column after the other, each with its own bounded query.
@@ -94,6 +97,7 @@ const AMOUNT = `CASE WHEN ty."state" = ${ORDER_STATE_CONCLUDED}
 
 function orderBy (sort: SaleBoardSort): { join: string, order: string } {
   switch (sort) {
+    case 'MANUAL': return { join: '', order: `COALESCE(i."boardRank", i."createdAtMs" * ${BOARD_RANK_SCALE}) DESC, i."createdAtMs" DESC, i."saleId" DESC` }
     case 'OLDEST': return { join: '', order: 'i."createdAtMs" ASC, i."saleId" ASC' }
     case 'AMOUNT_DESC':
     case 'AMOUNT_ASC':
@@ -353,7 +357,8 @@ export async function saleBoardPage (
     if (saleIds.length >= pageSize) break
     const size = counts.get(columnId) ?? 0
     if (skip >= size) { skip -= size; continue }
-    saleIds.push(...await columnSlice(port, scope, columnId, request.sort, skip, pageSize - saleIds.length, size))
+    const sort = request.sort === 'MANUAL' && scope.dateOrderColumns?.has(columnId) ? 'NEWEST' : request.sort
+    saleIds.push(...await columnSlice(port, scope, columnId, sort, skip, pageSize - saleIds.length, size))
     skip = 0
   }
 

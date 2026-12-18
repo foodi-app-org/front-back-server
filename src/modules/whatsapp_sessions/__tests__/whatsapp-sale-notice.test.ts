@@ -21,7 +21,10 @@ const deps = (overrides: Partial<SaleNoticeDeps> = {}) => {
 describe('aviso de venta al WhatsApp del comercio', () => {
   it('texto con código y total en la moneda del comercio', () => {
     expect(buildSaleNoticeText(SALE, { currency: 'COP', numberFormat: 'es-CO' }))
-      .toBe('Nueva venta registrada\nVenta: T-61449539\nTotal: $ 45.000')
+      .toBe('Nueva venta registrada\nVenta: T-61449539\nTotal: $45.000')
+    // Centavos: nunca se redondean al peso.
+    expect(buildSaleNoticeText({ pCodeRef: 'T-2', total: '45000.50' }, { currency: 'COP', numberFormat: 'es-CO' }))
+      .toContain('Total: $45.000,50')
     expect(buildSaleNoticeText({ pCodeRef: 'T-1', total: '12.5' }, { currency: 'USD', numberFormat: 'en-US' }))
       .toContain('Total: $12.50')
   })
@@ -29,7 +32,7 @@ describe('aviso de venta al WhatsApp del comercio', () => {
   it('envía desde la sesión del comercio a su propio número (el de la sesión en vivo)', async () => {
     const { base, send, log } = deps()
     await expect(new WhatsappSaleNoticeService(base).notify('store-1', SALE)).resolves.toBe('SENT')
-    expect(send).toHaveBeenCalledWith('remote-1', '573009998877', 'Nueva venta registrada\nVenta: T-61449539\nTotal: $ 45.000')
+    expect(send).toHaveBeenCalledWith('remote-1', '573009998877', 'Nueva venta registrada\nVenta: T-61449539\nTotal: $45.000')
     expect(log).toHaveBeenCalledWith('SENT', 'store-1', 'T-61449539', undefined)
   })
 
