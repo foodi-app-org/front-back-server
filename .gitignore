@@ -119,3 +119,6 @@ debug/
 
 # Volcados de ejecución (p. ej. pos_print_core) con datos de ventas
 tmp/
+
+# Generado al empaquetar el backend de escritorio (scripts/desktop-env.cjs)
+config/desktop.env

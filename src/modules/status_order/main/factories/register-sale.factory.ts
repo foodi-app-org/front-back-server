@@ -46,6 +46,8 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 export function RegisterSaleFactory (options: {
   idStore: string
   financialEnabled: boolean
+  /** Subscription verdicts of this request (new sale / open order). */
+  license?: RegisterSaleDeps['license']
   /** Resolves the authorized cashier; only called for cash-managed stores. */
   cashActor: () => Actor
   command: RegisterSaleCommand
@@ -174,6 +176,7 @@ export function RegisterSaleFactory (options: {
     },
     ...(options.tableSessions ? { tableSessions: options.tableSessions(db) } : {}),
     ...(options.pendingSales ? { pendingSales: options.pendingSales() } : {}),
+    ...(options.license ? { license: options.license } : {}),
     delivery: {
       validateQuote: raw => validateQuote(raw as never) as never,
       quote: (input, tx) => delivery.quote.execute(input as never, asTx(tx)) as never,

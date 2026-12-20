@@ -1,0 +1,73 @@
+"Subscription license of the active store. DISABLED: this server does not charge (development)."
+type LicenseStatus {
+  licensing: String!
+  "OFF | OBSERVE | ENFORCE (local switch)."
+  mode: String!
+  enrolled: Boolean!
+  "TRIALING | ACTIVE | PAST_DUE | BLOCKED_* | LICENSE_UNVERIFIED"
+  state: String!
+  commercialAllowed: Boolean!
+  "A new sale would be rejected right now."
+  salesBlocked: Boolean!
+  message: String
+  trialEndsAt: String
+  entitledUntil: String
+  coverageEndsAt: String
+  planCode: String
+  "Owner only."
+  ownerEmail: String
+  "Owner only."
+  lastError: String
+}
+
+type LicensePlanPrice {
+  priceId: ID!
+  planCode: String!
+  planName: String!
+  label: String!
+  frequency: String!
+  intervalUnit: String!
+  intervalCount: Int!
+  "Integer cents (COP)."
+  amountCents: Float!
+  currency: String!
+  monthlyEquivalentCents: Float!
+  savingsCents: Float
+  features: [String!]!
+}
+
+type LicenseCheckout {
+  attemptId: ID!
+  amountCents: Float!
+  currency: String!
+  label: String!
+  expiresAt: String!
+  status: String!
+  "Payment page (Wompi). Null when the provider gives instructions instead."
+  url: String
+  instructions: String
+}
+
+type LicenseCheckoutAttempt {
+  attemptId: ID!
+  "CREATED | PENDING | APPROVED | DECLINED | ERROR | VOIDED | EXPIRED"
+  status: String!
+  coverageEndsAt: String
+  "APPROVED only (else null): false when this device still blocks sales after the payment. Never offer to pay again then."
+  licenseRenewed: Boolean
+  "Why the license was not renewed (licenseRenewed = false); also stored as the owner's lastError."
+  renewalError: String
+}
+
+type Query {
+  licenseStatus: LicenseStatus!
+  "Published POS plans (owner)."
+  licensePlans: [LicensePlanPrice!]!
+  licenseCheckoutAttempt(attemptId: ID!): LicenseCheckoutAttempt!
+}
+
+type Mutation {
+  "Starts the payment of a plan (owner). The amount always comes from billing."
+  startLicenseCheckout(priceId: ID!, idempotencyKey: String!): LicenseCheckout!
+  refreshLicense: LicenseStatus!
+}

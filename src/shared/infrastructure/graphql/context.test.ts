@@ -12,6 +12,11 @@ jest.mock('../../../modules/user/infrastructure/services/jwt-token.service', () 
     }
 })
 
+// La versión de autenticación (revocación de sesiones) se lee de la base: la prueba la fija para no depender de ella.
+jest.mock('../../../modules/auth/infrastructure/services/auth-version.service', () => ({
+    currentAuthVersion: jest.fn(async () => 0),
+    tokenAuthVersion: jest.fn(() => 0)
+}))
 jest.mock('../../utils/jwt.utils', () => ({
     getUserFromToken: jest.fn()
 }))
@@ -76,6 +81,17 @@ describe('context', () => {
         expect(result.User).toEqual({ id: 'user123' })
         expect(result.restaurant).toBe('rest4')
         expect(result.userAgent).toBe('ua2')
+    })
+
+    it('rechaza un token emitido antes de cambiar la contraseña o cerrar todas las sesiones', async () => {
+        const authVersion = jest.requireMock('../../../modules/auth/infrastructure/services/auth-version.service')
+        ;(authVersion.currentAuthVersion as jest.Mock).mockResolvedValueOnce(1)
+        const verifyMock = jest.fn().mockReturnValue({ sub: 'user123', av: 0 })
+            ; (JwtTokenService as any).mockImplementation(() => ({ verify: verifyMock }))
+        const req = mockReq({ authorization: 'Bearer token', restaurant: 'rest5', 'user-agent': 'ua3' })
+        await expect(context({ req, res: mockRes, pubsub: mockPubSub })).rejects.toMatchObject({
+            message: 'Session revoked', extensions: { code: 'UNAUTHENTICATED' }
+        })
     })
 
     it('throws SESSION_EXPIRED if tokenService.verify throws jwt expired', async () => {

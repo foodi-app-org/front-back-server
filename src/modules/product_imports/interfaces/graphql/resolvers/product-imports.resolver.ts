@@ -48,6 +48,7 @@ const rowView = (record: ImportRowRecord) => ({
   rowNumber: record.rowNumber,
   ...record.row,
   ...record.evaluation,
+  purchaseDestination: record.decisions.purchaseDestination ?? null,
   productId: record.productId,
   error: record.error
 })

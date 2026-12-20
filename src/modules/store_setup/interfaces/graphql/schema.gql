@@ -1,0 +1,51 @@
+enum StoreSetupStepKey {
+  schedules
+  categories
+  products
+  storeProfile
+  tables
+}
+
+type StoreSetupStep {
+  key: StoreSetupStepKey!
+  done: Boolean!
+  required: Boolean!
+  count: Int!
+  "Done only thanks to the tenant seed (schedules: open 24 h every day)."
+  isDefault: Boolean!
+  "What is still empty (storeProfile: logo, phone, address)."
+  missing: [StoreSetupMissing!]!
+}
+
+enum StoreSetupMissing {
+  logo
+  phone
+  address
+}
+
+type StoreSetupStatus {
+  steps: [StoreSetupStep!]!
+  requiredComplete: Boolean!
+  completed: Int!
+  total: Int!
+  dismissed: Boolean!
+  "Answer to «¿manejas recetas?»; null until answered. false hides /purchases/recipes."
+  usesRecipes: Boolean
+}
+
+type Query {
+  "Basics configured in the active store (first-run /setup)."
+  storeSetupStatus: StoreSetupStatus!
+}
+
+type StoreSetupDismissResponse {
+  success: Boolean!
+  message: String!
+}
+
+type Mutation {
+  "Stops the first-run redirect to /setup for the whole store."
+  dismissStoreSetup: StoreSetupDismissResponse!
+  "Stores whether the store works with recipes (shows or hides /purchases/recipes)."
+  setStoreUsesRecipes(value: Boolean!): StoreSetupDismissResponse!
+}

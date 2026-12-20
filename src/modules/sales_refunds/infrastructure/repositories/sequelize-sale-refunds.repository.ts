@@ -17,7 +17,7 @@ import type { SaleRefund, SaleRefundItem } from '../../domain/refund.entity'
 import { asSafeInt, ensure, extraDelta } from '../../domain/refund-math'
 import { assertRefundCash } from '../../domain/refund-cash-eligibility'
 import type { CashSession } from '../../../cash_management/domain/entities/cash.entity'
-import type { RefundCashSessionInfo, RestockBlock, RestockUnit, RefundSaleSnapshot, RefundOriginalPayment, SoldRefundLine, StoredRefund, RefundWork, SaleRefundsRepository } from '../../domain/repositories/sale-refunds.repository'
+import type { PendingRefundSummary, RefundCashSessionInfo, RestockBlock, RestockUnit, RefundSaleSnapshot, RefundOriginalPayment, SoldRefundLine, StoredRefund, RefundWork, SaleRefundsRepository } from '../../domain/repositories/sale-refunds.repository'
 import { saleViewsOf } from '../../../status_order/infrastructure/persistence/sale-history.views'
 import { MAX_SALE_LINES } from '../../../status_order/domain/sale-limits'
 
@@ -166,6 +166,16 @@ class SqlRefundUnit implements RefundWork {
       { store: this.store, saleId })
     ensure(rows.length <= 1000, 'REFUND_REPORT_LIMIT', 'La venta tiene demasiadas devoluciones')
     return this.withItems(rows)
+  }
+  async listPendingRefunds(limit: number): Promise<PendingRefundSummary[]> {
+    // Columnas explícitas; índice por comercio y estado no requerido: pocas filas pendientes por diseño (una por venta).
+    const rows = await this.tx.query<Record<string, unknown>>(`SELECT "id","saleId","saleReference","amountMinor","reason","requestedBy","requestedAt"
+      FROM ${this.tx.table('sale_refunds')} WHERE "idStore"=:store AND "status"='PENDING_EXTERNAL' ORDER BY "requestedAt","id" LIMIT :limit`,
+    { store: this.store, limit })
+    return rows.map(row => ({
+      id: String(row.id), saleId: String(row.saleId), saleReference: String(row.saleReference), amountMinor: String(row.amountMinor),
+      reason: String(row.reason ?? ''), requestedBy: String(row.requestedBy), requestedAt: new Date(String(row.requestedAt)).toISOString()
+    }))
   }
   async insertRefund(refund: SaleRefund, items: SaleRefundItem[]): Promise<void> {
     await insert(this.tx, 'sale_refunds', {

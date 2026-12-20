@@ -147,11 +147,11 @@ module.exports = {
           {
             patterns: [
               {
-                group: ['**/infrastructure/**', '**/main/**'],
+                // Excepción puntual (antes una opción `allow` que la regla no admite y ESLint 9 rechaza).
+                group: ['**/infrastructure/**', '**/main/**', '!**/shared/infrastructure/graphql/resolvers'],
                 message: 'Application layer should only depend on domain'
               }
-            ],
-            allow: ['./shared/infrastructure/graphql/resolvers'] // 👈 whitelist puntual
+            ]
           }
         ]
       }

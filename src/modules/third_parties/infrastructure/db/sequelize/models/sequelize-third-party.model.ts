@@ -1,11 +1,14 @@
-import { DataTypes, Model } from 'sequelize'
+import { col, DataTypes, fn, Model } from 'sequelize'
 
+import { foldedNameColumn } from '@shared/infrastructure/db/sequelize/name-search'
 import connect from '@shared/infrastructure/db/sequelize/sequelize.connect'
 
 const sequelize = connect()
 
 export const THIRD_PARTY_MODEL = 'third_parties'
 export const THIRD_PARTY_TAX_PROFILE_MODEL = 'third_party_tax_profiles'
+
+export const displayNameOrder = () => foldedNameColumn(fn('coalesce', col('tradeName'), col('name')))
 
 /** Tercero del comercio (proveedor y/o cliente). Esquema por tenant: usar siempre `.schema(tenant)`. */
 export class SequelizeThirdPartyModel extends Model {
@@ -99,4 +102,9 @@ export const thirdPartyTaxProfileColumns = {
 
 SequelizeThirdPartyTaxProfileModel.init(thirdPartyTaxProfileColumns, {
   sequelize, modelName: THIRD_PARTY_TAX_PROFILE_MODEL, tableName: THIRD_PARTY_TAX_PROFILE_MODEL, freezeTableName: true, timestamps: true, updatedAt: false
+})
+
+// Cada consulta aplica el esquema del comercio a ambos modelos, sin FK hacia public.
+SequelizeThirdPartyModel.hasMany(SequelizeThirdPartyTaxProfileModel, {
+  as: 'taxProfiles', foreignKey: 'thirdPartyId', constraints: false
 })

@@ -35,6 +35,18 @@ describe('PendingSalesService.complete — compare-and-set', () => {
   })
 })
 
+describe('PendingSalesService.complete — apertura de la orden (gracia de la licencia)', () => {
+  const opened = { createdAt: '2026-11-30T08:00:00.000Z', updatedAt: '2026-12-01T09:00:00.000Z' }
+  it('devuelve la creación de la orden, al cobrarla y en el reintento idempotente', async () => {
+    const charged = await PendingSalesService.complete(port([row('PENDING', null, opened), row('COMPLETED', 'SALE-ME', opened)]),
+      { id: 'order-1', storeId: 'store-1', saleReference: 'SALE-ME', actorId: 'a' })
+    expect(charged).toEqual({ discountSavedBy: null, openedAt: opened.createdAt })
+    const replay = await PendingSalesService.complete(port([row('COMPLETED', 'SALE-ME', opened)]),
+      { id: 'order-1', storeId: 'store-1', saleReference: 'SALE-ME', actorId: 'a' })
+    expect(replay).toEqual({ discountSavedBy: null, openedAt: opened.createdAt })
+  })
+})
+
 describe('PendingSalesService — escritura versionada (D1)', () => {
   const NOW = new Date('2026-12-01T10:00:00.000Z')
   const service = (tx: TransactionPort) => new PendingSalesService('store-1', { transaction: async work => await work(tx), read: async work => await work(tx) }, () => NOW)

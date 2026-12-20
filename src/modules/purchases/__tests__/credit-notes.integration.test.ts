@@ -51,7 +51,7 @@ describe('Devoluciones y notas crédito de proveedor — integración SQLite', (
 
   it('nota crédito con devolución física: unidad sale al costo facturado; revierte IVA descontable; reduce saldo', async () => {
     invoice = (await purchases().Mutation.registerSupplierInvoice(null, { idempotencyKey: 'cn-inv-0001', input: {
-      thirdPartyId: supplierId, docKind: 'ELECTRONIC_INVOICE', docNumber: 'F1', issueDate: '2026-12-01', lines: [{ receiptLineId, qty: 8, unitPrice: '120', taxCode: 'IVA_19' }]
+      thirdPartyId: supplierId, docKind: 'ELECTRONIC_INVOICE', docNumber: 'F1', issueDate: '2026-12-01', lines: [{ receiptLineId, qty: 8, unitPrice: '120', taxCode: 'IVA_19', destination: 'TAXED' }]
     } }, context())).invoice
     expect(await layer()).toMatchObject({ qtyOnHand: 8, valueMinor: 96000 })
     expect(await purchases().Mutation.returnGoodsToSupplier(null, { idempotencyKey: 'cn-ret-0002', receiptLineId, qty: 1, reason: 'x' }, context()))
@@ -60,6 +60,12 @@ describe('Devoluciones y notas crédito de proveedor — integración SQLite', (
       invoiceId: invoice.id, docNumber: 'NC1', issueDate: '2026-12-05', reason: 'Unidad defectuosa', lines: [{ invoiceLineId: invoice.lines[0].id, qty: 1 }]
     } }, context())
     expect(note).toMatchObject({ success: true, creditNote: { base: '120.00', tax: '22.80', deductible: '22.80', total: '142.80' } })
+    // Un día solo con nota crédito deja el neto negativo: la gráfica no debe fallar con 'Negative amount'.
+    const { SequelizeSupplierCreditNoteModel } = require('../infrastructure/db/sequelize/models/sequelize-supplier-credit-note.models')
+    // La nota se contabiliza hoy; se mueve a un día sin facturas para aislar el neto negativo.
+    await SequelizeSupplierCreditNoteModel.schema(sandbox.db.tenant).update({ accountingDate: '2026-11-15' }, { where: { id: note.creditNote.id } })
+    const trend = await purchases().Query.purchaseTrend(null, { from: '2026-11-15', to: '2026-11-15' }, context())
+    expect(trend).toMatchObject({ success: true, total: '-142.80', purchases: '0.00', credits: '142.80', items: [{ date: '2026-11-15', purchases: '0.00', credits: '142.80', net: '-142.80' }] })
     expect(await stockOf()).toBe(7)
     expect(await layer()).toMatchObject({ qtyOnHand: 7, valueMinor: 84000 })
     expect(await entry('SUPPLIER_CREDIT_NOTE', note.creditNote.id)).toEqual([

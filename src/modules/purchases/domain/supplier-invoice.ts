@@ -23,6 +23,8 @@ export type DeductReason =
   | 'BUYER_NOT_VAT_RESPONSIBLE'
   | 'RESTAURANT_INC'
   | 'EXCLUDED_DESTINATION'
+  /** Solo vista previa: el tratamiento depende de la destinación y aún no se eligió. */
+  | 'PENDING_DESTINATION'
 
 export interface BuyerTaxFacts {
   vatResponsible: boolean
@@ -43,6 +45,17 @@ export function resolvePurchaseLineTax (input: { buyer: BuyerTaxFacts, docKind: 
   if (input.buyer.activity === 'RESTAURANT_INC' && !input.buyer.isFranchise) return all('RESTAURANT_INC')
   if (input.destination === 'EXCLUDED') return all('EXCLUDED_DESTINATION')
   return { deductibleMinor: input.taxMinor, nonRecoverableMinor: 0n, reason: 'DEDUCTIBLE' }
+}
+
+/**
+ * La destinación cambia el tratamiento solo si el resultado con destino gravado difiere del excluido
+ * (IVA con documento que soporta descuento, comprador responsable y sin INC de restaurante). En otro caso es irrelevante.
+ * Se deriva de `resolvePurchaseLineTax` para no duplicar sus reglas.
+ */
+export function destinationMatters (input: Omit<Parameters<typeof resolvePurchaseLineTax>[0], 'destination'>): boolean {
+  const taxed = resolvePurchaseLineTax({ ...input, destination: 'TAXED' })
+  const excluded = resolvePurchaseLineTax({ ...input, destination: 'EXCLUDED' })
+  return taxed.deductibleMinor !== excluded.deductibleMinor
 }
 
 /** El impuesto facturado manda si difiere del recalculado dentro de la tolerancia; si no, se rechaza para revisión. */

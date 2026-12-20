@@ -111,6 +111,12 @@ export interface StoreLegalProfileUpdateInput {
   /** ISO 8601; futuro = cambio programado. No se acepta retroactivo. */
   effectiveFrom?: string | null
   reason: string
+  /**
+   * Versión vigente que vio el formulario (`currentVersionId` de la vista). Si al guardar rige otra, el cambio se
+   * rechaza: otra sesión lo modificó y este guardado lo revertiría. null = el formulario no vio ninguna versión;
+   * omitido = sin verificación (clientes anteriores).
+   */
+  expectedVersionId?: string | null
 }
 
 /** Versión del perfil fiscal: append-only; rige desde `effectiveFrom` hasta la siguiente. */
@@ -160,4 +166,6 @@ export interface StoreLegalProfileView {
   current: StoreFiscalSnapshot
   /** Más recientes primero. */
   versions: StoreTaxProfileVersionView[]
+  /** Versión que rige ahora; null si aún no hay versiones (rige el perfil guardado). */
+  currentVersionId: string | null
 }

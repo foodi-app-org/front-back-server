@@ -10,7 +10,7 @@ let supplierId: string
 let productId: string
 const product = () => sandbox.db.models.Product.schema(sandbox.db.tenant)
 const stock = async () => Number((await product().findByPk(productId)).get('stock'))
-const input = () => ({ thirdPartyId: supplierId, docKind: 'ELECTRONIC_INVOICE', docNumber: 'DIR-1', issueDate: '2026-12-01', lines: [{ unitType: 'PRODUCT', unitId: productId, qty: 2, unitPrice: '100', taxCode: 'IVA_19' }] })
+const input = () => ({ thirdPartyId: supplierId, docKind: 'ELECTRONIC_INVOICE', docNumber: 'DIR-1', issueDate: '2026-12-01', lines: [{ unitType: 'PRODUCT', unitId: productId, qty: 2, unitPrice: '100', taxCode: 'IVA_19', destination: 'TAXED' }] })
 beforeAll(async () => {
   await sandbox.setup()
   const parties = require('@modules/third_parties/interfaces/graphql/resolvers/third-parties.resolver').thirdPartiesResolvers

@@ -17,6 +17,8 @@
  * No genera pagos, caja ni contabilidad (no se particionan en esta etapa y tienen FK a sesiones de caja).
  * Misma semilla y parámetros → mismos conteos y mismas sumas (ver resumen final).
  */
+// Aislamiento antes de cualquier módulo de la app o de abrir SQLite (ver isolate.js).
+require('./isolate').isolate({ requireDb: true })
 const sqlite3 = require('sqlite3')
 const fs = require('fs')
 const path = require('path')

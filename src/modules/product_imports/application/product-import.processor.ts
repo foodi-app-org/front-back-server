@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto'
 import { minor } from 'exact-cart-totals'
 
 import { buildImportReport, type ImportReport } from './import-report'
+import { purchaseLineOf } from './purchase-lines'
 import type { ImportJobRecord, ImportRowRecord, RowSelection } from './product-import.service'
 import {
   foldName, type ImportDocument, type ImportField, type ImportJobContext, type JobStatus, PROCESS_BATCH, ProductImportError, type RowResult, type RowState
@@ -63,7 +64,8 @@ export interface PurchaseInput {
   /** Clave de idempotencia derivada del trabajo y la factura. */
   key: string
   document: ImportDocument
-  lines: Array<{ productId: string, qty: number, unitCost: string }>
+  /** Mismos campos que la compra directa manual (D-01): base, impuesto declarado por línea y destinación. */
+  lines: Array<{ productId: string, qty: number, unitPrice: string, taxCode: string | null, taxAmount: string | null, destination: string | null }>
   actorId: string
 }
 export interface PurchaseOutcome {
@@ -279,7 +281,7 @@ export class ProductImportProcessor {
         const lines = rows.map(row => {
           const productId = row.productId ?? row.evaluation.matchProductId
           if (productId === null || row.row.unitCost === null || row.evaluation.unitsIn < 1) throw new ProductImportError('PRODUCT_IMPORT_ROW_INVALID', `La fila ${row.rowNumber} no tiene producto, costo o cantidad para la compra.`)
-          return { productId, qty: row.evaluation.unitsIn, unitCost: row.row.unitCost }
+          return { productId, qty: row.evaluation.unitsIn, ...purchaseLineOf(row.row, row.decisions, row.evaluation.unitsIn, document.issueDate) }
         })
         const outcome = await this.writer.purchase({ jobId: job.id, key: purchaseKeyOf(job.id, documentKey), document, lines, actorId: context.actorId })
         // Kardex y asientos son del documento: se anotan en su primera fila para que la suma del trabajo cuadre.
@@ -290,7 +292,7 @@ export class ProductImportProcessor {
           productId: lines[index].productId,
           result: {
             ...emptyResult(), ...(row.result ?? {}), unitsIn: lines[index].qty, purchaseDocument: documentKey,
-            inventoryValueMinor: String(BigInt(lines[index].qty) * minor(lines[index].unitCost, 'unitCost')),
+            inventoryValueMinor: String(BigInt(lines[index].qty) * minor(lines[index].unitPrice, 'unitPrice')),
             stockMovements: index === 0 ? outcome.stockMovements : 0, journalEntries: index === 0 ? outcome.journalEntries : 0
           }
         })))

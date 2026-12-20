@@ -41,12 +41,25 @@ export type RefundCashSessionInfo = {
   id: string; registerId: string; registerName: string | null; status: string; openedBy: string
   expectedBalanceMinor: bigint; unitMinor: bigint; blindCountRequired: boolean
 }
+/** R-01: lo mínimo para encontrar y atender una devolución externa pendiente. */
+export interface PendingRefundSummary {
+  id: string
+  saleId: string
+  saleReference: string
+  amountMinor: string
+  reason: string
+  requestedBy: string
+  requestedAt: string
+}
+
 export interface RefundWork {
   loadSale(reference: string): Promise<RefundSaleSnapshot>
   lockSale(reference: string): Promise<void>
   getRefund(refundId: string): Promise<StoredRefund | null>
   findByKey(idempotencyKey: string): Promise<StoredRefund | null>
   listSaleRefunds(saleId: string): Promise<StoredRefund[]>
+  /** R-01: devoluciones externas pendientes del comercio, la más antigua primero (solo lectura). */
+  listPendingRefunds(limit: number): Promise<PendingRefundSummary[]>
   insertRefund(refund: SaleRefund, items: SaleRefundItem[]): Promise<void>
   markCompleted(refundId: string, info: { paymentId: string; confirmedBy: string; confirmedAt: string; externalReference: string | null; confirmationKey: string | null; confirmationHash: string | null }): Promise<void>
   markCancelled(refundId: string, info: { cancelledBy: string; cancelledAt: string; cancelReason: string; cancelKey: string; cancelHash: string }): Promise<void>

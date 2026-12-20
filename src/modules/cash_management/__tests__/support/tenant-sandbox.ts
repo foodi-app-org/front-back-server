@@ -19,6 +19,7 @@ export function createTenantSandbox (store: string, owner: { id: string }) {
   if (pg) {
     // Same variables sequelize.connect.ts reads, set explicitly so the developer's .env never leaks in.
     Object.assign(process.env, {
+      POS_DB_ISOLATION_PG_DATABASE: pg.database,
       HOST_DB: pg.url.hostname, PORT_DB: pg.url.port || '5432', NAME_DB: pg.database, USE_SSL_CONNECTION: 'false',
       USER_DB: decodeURIComponent(pg.url.username), PASS_DB: decodeURIComponent(pg.url.password)
     })
@@ -41,7 +42,8 @@ export function createTenantSandbox (store: string, owner: { id: string }) {
       if (!db) throw new Error('Call setup() first')
       return db
     },
-    async setup () {
+    /** Permite aislar una DDL de módulo sin desactivar la creación de la base ni el esquema del comercio. */
+    async setup (migrateTenant?: (database: ReturnType<typeof load>) => Promise<void>) {
       if (pg) await pg.admin(`CREATE DATABASE "${pg.database}"`)
       db = load()
       await db.connect().sync()
@@ -53,7 +55,8 @@ export function createTenantSandbox (store: string, owner: { id: string }) {
         emailStore: 'tienda@test.local', storePhone: '3000000000'
       })
       if (pg) await db.connect().getQueryInterface().createSchema(db.tenant)
-      await (await db.umzug.createUmzugMigrator(db.tenant)).up()
+      if (migrateTenant) await migrateTenant(db)
+      else await (await db.umzug.createUmzugMigrator(db.tenant)).up()
     },
     async teardown () {
       // N20: post-commit work (inventory outbox flush) must finish before the handle closes.

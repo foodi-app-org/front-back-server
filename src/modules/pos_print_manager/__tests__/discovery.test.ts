@@ -115,3 +115,11 @@ describe('Profile resolution', () => {
     expect(r).toMatchObject({ model: 'rara', protocol: 'escpos', profile: { widthDots: 576, qr: 'raster' } })
   })
 })
+
+describe('transient (Bonjour) destinations', () => {
+  it('flags a DNS-SD copy of a shared printer and not a local USB queue', () => {
+    const profile = defaultProfile
+    expect(cupsDevice('Copia', { 'device-uri': 'ipp://Xprinter%20USB%20Printer%20Port%20%40%20Mac%20mini._ipp._tcp.local./cups' }, profile).transient).toBe(true)
+    expect(cupsDevice('Local', { 'device-uri': 'usb://Xprinter/USB%20Printer%20Port?serial=1' }, profile).transient).toBeUndefined()
+  })
+})

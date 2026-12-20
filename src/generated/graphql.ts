@@ -1976,14 +1976,18 @@ export type FloorTable = {
 export type GeneralLedger = {
   __typename?: 'GeneralLedger';
   accountId: Scalars['ID']['output'];
+  /** Saldo al cierre del periodo completo, aunque la lista de movimientos venga limitada. */
   closingBalance: Scalars['String']['output'];
   code: Scalars['String']['output'];
   from: Scalars['String']['output'];
+  /** Primeros movimientos del periodo (limit, por defecto 200), del más antiguo al más reciente. */
   movements: Array<GeneralLedgerMovement>;
   name: Scalars['String']['output'];
   normalSide: Scalars['String']['output'];
   openingBalance: Scalars['String']['output'];
   to: Scalars['String']['output'];
+  /** Asientos del periodo que mueven la cuenta; mayor que movements.length si la lista está limitada. */
+  totalMovements: Scalars['Int']['output'];
 };
 
 export type GeneralLedgerMovement = {
@@ -2025,20 +2029,29 @@ export type GoalData = {
 export type GoodsReceipt = {
   __typename?: 'GoodsReceipt';
   accountingDate: Scalars['String']['output'];
+  /** NOT_INVOICED | PARTIALLY_INVOICED | INVOICED | RETURNED | NOT_APPLICABLE (derivado de las líneas). */
+  billingStatus: Scalars['String']['output'];
   cost: Scalars['String']['output'];
   createdBy: Scalars['String']['output'];
   id: Scalars['ID']['output'];
+  invoicedUnits: Scalars['Int']['output'];
   lines: Array<GoodsReceiptLine>;
   notes?: Maybe<Scalars['String']['output']>;
   number: Scalars['Int']['output'];
+  pendingUnits: Scalars['Int']['output'];
+  /** Valor por facturar: suma de qtyPending × unitCost de las líneas (0.00 si no está POSTED); misma regla de goodsReceiptsSummary.pendingValue. */
+  pendingValue: Scalars['String']['output'];
   purchaseOrderId?: Maybe<Scalars['ID']['output']>;
+  purchaseOrderNumber?: Maybe<Scalars['Int']['output']>;
   receivedAt: Scalars['String']['output'];
+  returnedUnits: Scalars['Int']['output'];
   reverseReason?: Maybe<Scalars['String']['output']>;
   reversedAt?: Maybe<Scalars['String']['output']>;
   reversedBy?: Maybe<Scalars['String']['output']>;
   status: Scalars['String']['output'];
   supplierName?: Maybe<Scalars['String']['output']>;
   thirdPartyId: Scalars['ID']['output'];
+  units: Scalars['Int']['output'];
 };
 
 export type GoodsReceiptInput = {
@@ -2056,9 +2069,15 @@ export type GoodsReceiptLine = {
   id: Scalars['ID']['output'];
   lineNo: Scalars['Int']['output'];
   lotCode?: Maybe<Scalars['String']['output']>;
+  /** Valor por facturar de la línea: qtyPending × unitCost (0.00 si la recepción fue revertida). */
+  pendingValue: Scalars['String']['output'];
   purchaseOrderLineId?: Maybe<Scalars['ID']['output']>;
   qty: Scalars['Int']['output'];
   qtyInvoiced: Scalars['Int']['output'];
+  /** Cantidad pedida en la línea de la OC (null en recepción directa). */
+  qtyOrdered?: Maybe<Scalars['Int']['output']>;
+  /** Recibido − facturado − devuelto (0 si la recepción fue revertida). */
+  qtyPending: Scalars['Int']['output'];
   qtyReturned: Scalars['Int']['output'];
   /** Costo unitario antes de impuestos descontables; provisional hasta la factura. */
   unitCost: Scalars['String']['output'];
@@ -2077,6 +2096,31 @@ export type GoodsReceiptLineInput = {
   unitType: Scalars['String']['input'];
 };
 
+/** Fila de kardex ligada a la recepción: entrada, reverso o devolución al proveedor previa a la factura. Las devoluciones con nota crédito se consultan en la factura. */
+export type GoodsReceiptMovement = {
+  __typename?: 'GoodsReceiptMovement';
+  createdAt: Scalars['String']['output'];
+  delta: Scalars['Int']['output'];
+  id: Scalars['ID']['output'];
+  /** RECEIPT | REVERSAL | RETURN */
+  kind: Scalars['String']['output'];
+  note?: Maybe<Scalars['String']['output']>;
+  reference?: Maybe<Scalars['Int']['output']>;
+  unitCost?: Maybe<Scalars['String']['output']>;
+  unitId: Scalars['ID']['output'];
+  unitName?: Maybe<Scalars['String']['output']>;
+  unitType?: Maybe<Scalars['String']['output']>;
+  value?: Maybe<Scalars['String']['output']>;
+};
+
+export type GoodsReceiptMovementsPayload = {
+  __typename?: 'GoodsReceiptMovementsPayload';
+  code?: Maybe<Scalars['String']['output']>;
+  items: Array<GoodsReceiptMovement>;
+  message?: Maybe<Scalars['String']['output']>;
+  success: Scalars['Boolean']['output'];
+};
+
 export type GoodsReceiptPayload = {
   __typename?: 'GoodsReceiptPayload';
   code?: Maybe<Scalars['String']['output']>;
@@ -2092,6 +2136,26 @@ export type GoodsReceiptsPayload = {
   message?: Maybe<Scalars['String']['output']>;
   success: Scalars['Boolean']['output'];
   total: Scalars['Int']['output'];
+};
+
+export type GoodsReceiptsSummary = {
+  __typename?: 'GoodsReceiptsSummary';
+  pendingUnits: Scalars['Int']['output'];
+  /** Pendiente por facturar valorado al costo de recepción. */
+  pendingValue: Scalars['String']['output'];
+  posted: Scalars['Int']['output'];
+  /** Costo de las recepciones registradas. */
+  receivedValue: Scalars['String']['output'];
+  reversed: Scalars['Int']['output'];
+  total: Scalars['Int']['output'];
+};
+
+export type GoodsReceiptsSummaryPayload = {
+  __typename?: 'GoodsReceiptsSummaryPayload';
+  code?: Maybe<Scalars['String']['output']>;
+  message?: Maybe<Scalars['String']['output']>;
+  success: Scalars['Boolean']['output'];
+  summary?: Maybe<GoodsReceiptsSummary>;
 };
 
 /** A table served by a tab (unificar mesas): its own table first, then the joined ones. */
@@ -2724,6 +2788,71 @@ export type JournalEntryLine = {
   sessionId?: Maybe<Scalars['ID']['output']>;
 };
 
+export type LicenseCheckout = {
+  __typename?: 'LicenseCheckout';
+  amountCents: Scalars['Float']['output'];
+  attemptId: Scalars['ID']['output'];
+  currency: Scalars['String']['output'];
+  expiresAt: Scalars['String']['output'];
+  instructions?: Maybe<Scalars['String']['output']>;
+  label: Scalars['String']['output'];
+  status: Scalars['String']['output'];
+  /** Payment page (Wompi). Null when the provider gives instructions instead. */
+  url?: Maybe<Scalars['String']['output']>;
+};
+
+export type LicenseCheckoutAttempt = {
+  __typename?: 'LicenseCheckoutAttempt';
+  attemptId: Scalars['ID']['output'];
+  coverageEndsAt?: Maybe<Scalars['String']['output']>;
+  /** APPROVED only (else null): false when this device still blocks sales after the payment. Never offer to pay again then. */
+  licenseRenewed?: Maybe<Scalars['Boolean']['output']>;
+  /** Why the license was not renewed (licenseRenewed = false); also stored as the owner's lastError. */
+  renewalError?: Maybe<Scalars['String']['output']>;
+  /** CREATED | PENDING | APPROVED | DECLINED | ERROR | VOIDED | EXPIRED */
+  status: Scalars['String']['output'];
+};
+
+export type LicensePlanPrice = {
+  __typename?: 'LicensePlanPrice';
+  /** Integer cents (COP). */
+  amountCents: Scalars['Float']['output'];
+  currency: Scalars['String']['output'];
+  features: Array<Scalars['String']['output']>;
+  frequency: Scalars['String']['output'];
+  intervalCount: Scalars['Int']['output'];
+  intervalUnit: Scalars['String']['output'];
+  label: Scalars['String']['output'];
+  monthlyEquivalentCents: Scalars['Float']['output'];
+  planCode: Scalars['String']['output'];
+  planName: Scalars['String']['output'];
+  priceId: Scalars['ID']['output'];
+  savingsCents?: Maybe<Scalars['Float']['output']>;
+};
+
+/** Subscription license of the active store. DISABLED: this server does not charge (development). */
+export type LicenseStatus = {
+  __typename?: 'LicenseStatus';
+  commercialAllowed: Scalars['Boolean']['output'];
+  coverageEndsAt?: Maybe<Scalars['String']['output']>;
+  enrolled: Scalars['Boolean']['output'];
+  entitledUntil?: Maybe<Scalars['String']['output']>;
+  /** Owner only. */
+  lastError?: Maybe<Scalars['String']['output']>;
+  licensing: Scalars['String']['output'];
+  message?: Maybe<Scalars['String']['output']>;
+  /** OFF | OBSERVE | ENFORCE (local switch). */
+  mode: Scalars['String']['output'];
+  /** Owner only. */
+  ownerEmail?: Maybe<Scalars['String']['output']>;
+  planCode?: Maybe<Scalars['String']['output']>;
+  /** A new sale would be rejected right now. */
+  salesBlocked: Scalars['Boolean']['output'];
+  /** TRIALING | ACTIVE | PAST_DUE | BLOCKED_* | LICENSE_UNVERIFIED */
+  state: Scalars['String']['output'];
+  trialEndsAt?: Maybe<Scalars['String']['output']>;
+};
+
 export type LineItemsIdPro = {
   idCat?: InputMaybe<Scalars['ID']['input']>;
   setData?: InputMaybe<Array<InputMaybe<ILineItemsIds>>>;
@@ -2859,6 +2988,8 @@ export type Mutation = {
   cancelUnpaidSaleOrder: SaleCancellationView;
   /** Retoma la orden para este usuario (atómico: evita que dos cajeros la tomen). */
   claimPendingSale: PendingSaleResult;
+  /** Cancela los trabajos pendientes de la cola del sistema de una impresora. */
+  clearPrinterQueue: PrinterOverview;
   /** Cierra una orden recibida total o parcialmente (lo pendiente ya no se espera). */
   closePurchaseOrder: PurchaseOrderPayload;
   closeRewardsBudget: Scalars['Boolean']['output'];
@@ -2938,6 +3069,8 @@ export type Mutation = {
   discardProductImport: ProductImportJobPayload;
   /** Desvincula el dispositivo: elimina las credenciales de este equipo y, si está conectado, también en WhatsApp. */
   disconnectWhatsappSession: WhatsappSender;
+  /** Stops the first-run redirect to /setup for the whole store. */
+  dismissStoreSetup: StoreSetupDismissResponse;
   editAvailableProduct?: Maybe<Scalars['Boolean']['output']>;
   editCountries?: Maybe<Country>;
   editDepartments?: Maybe<Department>;
@@ -3002,6 +3135,7 @@ export type Mutation = {
   recoverStuckSaleCancellation: SaleCancellationRecoveryResult;
   redeemEmployeeAccess: RedeemEmployeeAccessResponse;
   redeemRewardsCatalogItem: RewardsRedemption;
+  refreshLicense: LicenseStatus;
   refreshPrinters: PrinterOverview;
   refreshRewardsProgress: RewardsProfile;
   registerAvailableProduct?: Maybe<ResponseAvailableProduct>;
@@ -3036,6 +3170,8 @@ export type Mutation = {
   removeImageCategoryProduct: ResponseCategoryProduct;
   /** Quita la imagen de un complemento */
   removeImageExtraProduct: ResponseExtraProductImage;
+  /** Elimina la impresora del sistema operativo y sus asignaciones. */
+  removePrinter: PrinterOverview;
   removeProductRecipe: RecipePayload;
   /** Logically removes multiple roles. */
   removeRoles: UpdateRoleResponse;
@@ -3109,6 +3245,8 @@ export type Mutation = {
   setPendingSaleReference: PendingSaleResult;
   /** Cancela (CANCELLED) o libera (PENDING) una orden. */
   setPendingSaleStatus: PendingSaleResult;
+  /** Oculta o muestra una copia de red en la lista; no la elimina del sistema. */
+  setPrinterHidden: PrinterOverview;
   /** Datos de factura por proveedor/documento para las filas con stockMode PURCHASE. Cada key es única, de máximo 120 caracteres, y su proveedor debe existir y estar activo. */
   setProductImportDocuments: ProductImportJobPayload;
   /** Margen bruto objetivo del comercio (0–100) o null para quitarlo. */
@@ -3116,8 +3254,12 @@ export type Mutation = {
   setScheduleOpenAll?: Maybe<Response>;
   setStoreSchedule?: Maybe<ResponseScheduleStore>;
   setStoreScheduleReserve?: Maybe<Array<Maybe<StoreSchedule>>>;
+  /** Stores whether the store works with recipes (shows or hides /purchases/recipes). */
+  setStoreUsesRecipes: StoreSetupDismissResponse;
   /** `channel`: EMAIL (correo verificado, solo con proveedor configurado) o WHATSAPP (número registrado por el comercio). */
   startEmployeeAccessChallenge: EmployeeAccessChallenge;
+  /** Starts the payment of a plan (owner). The amount always comes from billing. */
+  startLicenseCheckout: LicenseCheckout;
   /** Crea varias mesas a la vez (todas o ninguna). Máximo 50. */
   storeTablesCreate?: Maybe<StoreTablesResponse>;
   submitCashCount: CashCountView;
@@ -3358,6 +3500,11 @@ export type MutationCancelUnpaidSaleOrderArgs = {
 
 export type MutationClaimPendingSaleArgs = {
   id: Scalars['ID']['input'];
+};
+
+
+export type MutationClearPrinterQueueArgs = {
+  name: Scalars['String']['input'];
 };
 
 
@@ -4086,6 +4233,11 @@ export type MutationRemoveImageExtraProductArgs = {
 };
 
 
+export type MutationRemovePrinterArgs = {
+  name: Scalars['String']['input'];
+};
+
+
 export type MutationRemoveProductRecipeArgs = {
   productId: Scalars['ID']['input'];
 };
@@ -4363,6 +4515,12 @@ export type MutationSetPendingSaleStatusArgs = {
 };
 
 
+export type MutationSetPrinterHiddenArgs = {
+  hidden: Scalars['Boolean']['input'];
+  name: Scalars['String']['input'];
+};
+
+
 export type MutationSetProductImportDocumentsArgs = {
   documents: Array<ProductImportDocumentInput>;
   jobId: Scalars['ID']['input'];
@@ -4389,10 +4547,21 @@ export type MutationSetStoreScheduleReserveArgs = {
 };
 
 
+export type MutationSetStoreUsesRecipesArgs = {
+  value: Scalars['Boolean']['input'];
+};
+
+
 export type MutationStartEmployeeAccessChallengeArgs = {
   channel?: InputMaybe<EmployeeAccessChallengeChannel>;
   claim?: InputMaybe<Scalars['String']['input']>;
   token: Scalars['String']['input'];
+};
+
+
+export type MutationStartLicenseCheckoutArgs = {
+  idempotencyKey: Scalars['String']['input'];
+  priceId: Scalars['ID']['input'];
 };
 
 
@@ -5119,6 +5288,8 @@ export type PrinterDevice = {
   description: Scalars['String']['output'];
   /** Compatible con tickets ESC/POS. */
   eligible: Scalars['Boolean']['output'];
+  /** Oculta por el usuario en la lista. */
+  hidden: Scalars['Boolean']['output'];
   isConfiguredDefault: Scalars['Boolean']['output'];
   isSystemDefault: Scalars['Boolean']['output'];
   /** Aparece en la lista de impresión (la virtual solo si es la predeterminada). */
@@ -5133,9 +5304,13 @@ export type PrinterDevice = {
   provenance: Array<PrinterProfileProvenance>;
   /** paper-out | paper-low | cover-open | jam | cutter-error | offline | paused | other */
   reasons: Array<Scalars['String']['output']>;
+  /** Se puede eliminar del sistema operativo (no aplica a copias detectadas por red ni a TCP/virtual). */
+  removable: Scalars['Boolean']['output'];
   roles: Array<Scalars['String']['output']>;
   /** ready | busy | stopped | offline | unknown (según el sistema operativo) */
   state: Scalars['String']['output'];
+  /** Copia de red de una impresora compartida detectada por el sistema (no es una cola instalada). */
+  transient: Scalars['Boolean']['output'];
   /** cups | windows | tcp | virtual */
   transport: Scalars['String']['output'];
 };
@@ -5937,6 +6112,28 @@ export type PurchaseOrderPayload = {
   success: Scalars['Boolean']['output'];
 };
 
+export type PurchaseOrderSummary = {
+  __typename?: 'PurchaseOrderSummary';
+  approved: Scalars['Int']['output'];
+  asOf: Scalars['String']['output'];
+  cancelled: Scalars['Int']['output'];
+  closed: Scalars['Int']['output'];
+  draft: Scalars['Int']['output'];
+  /** Aprobadas o parciales con fecha esperada anterior al día del comercio. */
+  overdue: Scalars['Int']['output'];
+  partiallyReceived: Scalars['Int']['output'];
+  received: Scalars['Int']['output'];
+  total: Scalars['Int']['output'];
+};
+
+export type PurchaseOrderSummaryPayload = {
+  __typename?: 'PurchaseOrderSummaryPayload';
+  code?: Maybe<Scalars['String']['output']>;
+  message?: Maybe<Scalars['String']['output']>;
+  success: Scalars['Boolean']['output'];
+  summary?: Maybe<PurchaseOrderSummary>;
+};
+
 export type PurchaseResult = {
   __typename?: 'PurchaseResult';
   code?: Maybe<Scalars['String']['output']>;
@@ -5955,11 +6152,14 @@ export type PurchaseReturnPayload = {
   success: Scalars['Boolean']['output'];
 };
 
+/** total = compras − notas crédito del periodo; purchases y credits son sus componentes. */
 export type PurchaseTrendPayload = {
   __typename?: 'PurchaseTrendPayload';
   code?: Maybe<Scalars['String']['output']>;
+  credits: Scalars['String']['output'];
   items: Array<PurchaseTrendPoint>;
   message?: Maybe<Scalars['String']['output']>;
+  purchases: Scalars['String']['output'];
   success: Scalars['Boolean']['output'];
   total: Scalars['String']['output'];
 };
@@ -6169,7 +6369,12 @@ export type Query = {
   getUserByEmail?: Maybe<User>;
   getcatProducts?: Maybe<Array<Maybe<CatProducts>>>;
   goodsReceipt: GoodsReceiptPayload;
+  /** Kardex de la recepción: entrada, reverso y devoluciones previas a la factura. Las devoluciones con nota crédito no se incluyen: se consultan en la factura. */
+  goodsReceiptMovements: GoodsReceiptMovementsPayload;
+  /** search: número de recepción, número de OC o proveedor. from/to: fecha contable AAAA-MM-DD. sort: NUMBER | DATE | COST; direction: ASC | DESC. */
   goodsReceipts: GoodsReceiptsPayload;
+  /** Indicadores con los mismos filtros de goodsReceipts, sin estado (cuenta cada estado). */
+  goodsReceiptsSummary: GoodsReceiptsSummaryPayload;
   /** Where the committed units are: detail of what the viewer handles (or all with read_all / owner), summary of the rest. */
   inventoryCommitmentLocator: InventoryCommitmentLocator;
   /** Who commits a unit: open table tabs and their outstanding quantities. */
@@ -6178,6 +6383,10 @@ export type Query = {
   /** Journal (libro diario), newest first. Paginate with before = last number received. */
   journalEntries: Array<JournalEntry>;
   journalEntry?: Maybe<JournalEntry>;
+  licenseCheckoutAttempt: LicenseCheckoutAttempt;
+  /** Published POS plans (owner). */
+  licensePlans: Array<LicensePlanPrice>;
+  licenseStatus: LicenseStatus;
   module?: Maybe<Module>;
   modules?: Maybe<Array<Maybe<Module>>>;
   /** Permisos efectivos en el comercio activo (null si no hay comercio activo). */
@@ -6224,6 +6433,8 @@ export type Query = {
   /** Estado de resultados (P&G) del periodo [from, to] (fechas contables YYYY-MM-DD). */
   profitAndLoss: ProfitAndLoss;
   purchaseOrder: PurchaseOrderPayload;
+  /** Totales por estado antes de paginar, restringidos por búsqueda y proveedor. */
+  purchaseOrderSummary: PurchaseOrderSummaryPayload;
   purchaseOrders: PurchaseOrderPage;
   purchaseTrend: PurchaseTrendPayload;
   quoteSaleDelivery: DeliveryQuote;
@@ -6256,6 +6467,8 @@ export type Query = {
   stockReconciliation: Array<StockReconciliationRow>;
   /** Solo el propietario: perfil fiscal vigente y sus versiones. null si la tienda no tiene perfil legal */
   storeLegalProfile?: Maybe<StoreLegalProfileView>;
+  /** Basics configured in the active store (first-run /setup). */
+  storeSetupStatus: StoreSetupStatus;
   storeTables?: Maybe<Array<Maybe<StoreTable>>>;
   storeTaxProfile?: Maybe<StoreTaxProfile>;
   /** Contactos guardados y chats individuales del WhatsApp del comercio, marcando cuáles ya son clientes (requiere whatsapp:update y clients:create). No se almacenan. */
@@ -6264,11 +6477,17 @@ export type Query = {
   subModules?: Maybe<Array<Maybe<SubModule>>>;
   supplierCreditNotes: SupplierCreditNotesPayload;
   supplierInvoice: SupplierInvoicePayload;
+  supplierInvoiceSummary: SupplierInvoiceSummaryPayload;
+  supplierInvoiceTaxPreview: SupplierInvoiceTaxPreviewPayload;
+  /** search: número interno, documento del proveedor o proveedor (nombre, razón social, NIT). dueState: OVERDUE | DUE_SOON | CURRENT. accountingFrom/accountingTo: fecha contable AAAA-MM-DD inclusiva. sortBy: number | issueDate | dueDate | total | balance. */
   supplierInvoices: SupplierInvoicesPayload;
+  /** bucket: CURRENT | OVERDUE | D1_30 | D31_60 | D61_90 | OVER_90 | ADVANCES | UNRECONCILED. search: nombre, nombre comercial o documento. */
   supplierPayables: SupplierPayablesPayload;
   supplierPayments: SupplierPaymentsPayload;
-  /** Productos activos para asociar, paginados de 25 en 25. */
+  /** Productos activos para asociar, paginados de 25 en 25. search vacío explora el catálogo en orden alfabético. */
   supplierProductCandidates: SupplierProductCandidatePage;
+  /** Cantidad de artículos asociados por proveedor (hasta 200 identificadores por consulta). */
+  supplierProductCounts: SupplierProductCountList;
   /** Por proveedor, o por unidad (unitType + unitId) para ver a quién se le compra. Sin limit devuelve hasta 500 filas; total cuenta todas las coincidencias. */
   supplierProducts: SupplierProductList;
   /** Every table of the store with its derived status and active tab (if any). */
@@ -7025,12 +7244,33 @@ export type QueryGoodsReceiptArgs = {
 };
 
 
+export type QueryGoodsReceiptMovementsArgs = {
+  id: Scalars['ID']['input'];
+};
+
+
 export type QueryGoodsReceiptsArgs = {
+  direction?: InputMaybe<Scalars['String']['input']>;
+  from?: InputMaybe<Scalars['String']['input']>;
   limit?: InputMaybe<Scalars['Int']['input']>;
   offset?: InputMaybe<Scalars['Int']['input']>;
+  pendingInvoice?: InputMaybe<Scalars['Boolean']['input']>;
   purchaseOrderId?: InputMaybe<Scalars['ID']['input']>;
+  search?: InputMaybe<Scalars['String']['input']>;
+  sort?: InputMaybe<Scalars['String']['input']>;
   status?: InputMaybe<Scalars['String']['input']>;
   thirdPartyId?: InputMaybe<Scalars['ID']['input']>;
+  to?: InputMaybe<Scalars['String']['input']>;
+};
+
+
+export type QueryGoodsReceiptsSummaryArgs = {
+  from?: InputMaybe<Scalars['String']['input']>;
+  pendingInvoice?: InputMaybe<Scalars['Boolean']['input']>;
+  purchaseOrderId?: InputMaybe<Scalars['ID']['input']>;
+  search?: InputMaybe<Scalars['String']['input']>;
+  thirdPartyId?: InputMaybe<Scalars['ID']['input']>;
+  to?: InputMaybe<Scalars['String']['input']>;
 };
 
 
@@ -7063,6 +7303,11 @@ export type QueryJournalEntriesArgs = {
 
 export type QueryJournalEntryArgs = {
   id: Scalars['ID']['input'];
+};
+
+
+export type QueryLicenseCheckoutAttemptArgs = {
+  attemptId: Scalars['ID']['input'];
 };
 
 
@@ -7211,9 +7456,17 @@ export type QueryPurchaseOrderArgs = {
 };
 
 
+export type QueryPurchaseOrderSummaryArgs = {
+  search?: InputMaybe<Scalars['String']['input']>;
+  thirdPartyId?: InputMaybe<Scalars['ID']['input']>;
+};
+
+
 export type QueryPurchaseOrdersArgs = {
   limit?: InputMaybe<Scalars['Int']['input']>;
   offset?: InputMaybe<Scalars['Int']['input']>;
+  overdueOnly?: InputMaybe<Scalars['Boolean']['input']>;
+  search?: InputMaybe<Scalars['String']['input']>;
   status?: InputMaybe<Scalars['String']['input']>;
   thirdPartyId?: InputMaybe<Scalars['ID']['input']>;
 };
@@ -7281,10 +7534,28 @@ export type QuerySupplierInvoiceArgs = {
 };
 
 
+export type QuerySupplierInvoiceSummaryArgs = {
+  asOf?: InputMaybe<Scalars['String']['input']>;
+  dueSoonDays?: InputMaybe<Scalars['Int']['input']>;
+};
+
+
+export type QuerySupplierInvoiceTaxPreviewArgs = {
+  input: SupplierInvoiceTaxPreviewInput;
+};
+
+
 export type QuerySupplierInvoicesArgs = {
+  accountingFrom?: InputMaybe<Scalars['String']['input']>;
+  accountingTo?: InputMaybe<Scalars['String']['input']>;
+  dueState?: InputMaybe<Scalars['String']['input']>;
   limit?: InputMaybe<Scalars['Int']['input']>;
   offset?: InputMaybe<Scalars['Int']['input']>;
   onlyOpen?: InputMaybe<Scalars['Boolean']['input']>;
+  purchaseOrderId?: InputMaybe<Scalars['ID']['input']>;
+  search?: InputMaybe<Scalars['String']['input']>;
+  sortBy?: InputMaybe<Scalars['String']['input']>;
+  sortDir?: InputMaybe<Scalars['String']['input']>;
   status?: InputMaybe<Scalars['String']['input']>;
   thirdPartyId?: InputMaybe<Scalars['ID']['input']>;
 };
@@ -7292,6 +7563,11 @@ export type QuerySupplierInvoicesArgs = {
 
 export type QuerySupplierPayablesArgs = {
   asOf?: InputMaybe<Scalars['String']['input']>;
+  bucket?: InputMaybe<Scalars['String']['input']>;
+  limit?: InputMaybe<Scalars['Int']['input']>;
+  offset?: InputMaybe<Scalars['Int']['input']>;
+  search?: InputMaybe<Scalars['String']['input']>;
+  thirdPartyId?: InputMaybe<Scalars['ID']['input']>;
 };
 
 
@@ -7304,9 +7580,15 @@ export type QuerySupplierPaymentsArgs = {
 
 export type QuerySupplierProductCandidatesArgs = {
   after?: InputMaybe<Scalars['String']['input']>;
+  categoryId?: InputMaybe<Scalars['ID']['input']>;
   mode?: InputMaybe<SupplierProductSearchMode>;
   search: Scalars['String']['input'];
   thirdPartyId: Scalars['ID']['input'];
+};
+
+
+export type QuerySupplierProductCountsArgs = {
+  thirdPartyIds: Array<Scalars['ID']['input']>;
 };
 
 
@@ -7346,9 +7628,13 @@ export type QueryTaxReportArgs = {
 export type QueryThirdPartiesArgs = {
   limit?: InputMaybe<Scalars['Int']['input']>;
   offset?: InputMaybe<Scalars['Int']['input']>;
+  paymentTerm?: InputMaybe<Scalars['String']['input']>;
   role?: InputMaybe<Scalars['String']['input']>;
   search?: InputMaybe<Scalars['String']['input']>;
+  sortBy?: InputMaybe<Scalars['String']['input']>;
+  sortDirection?: InputMaybe<Scalars['String']['input']>;
   status?: InputMaybe<Scalars['String']['input']>;
+  taxFlag?: InputMaybe<Scalars['String']['input']>;
 };
 
 
@@ -9737,6 +10023,49 @@ export type StoreSchedule = {
   store?: Maybe<Store>;
 };
 
+export type StoreSetupDismissResponse = {
+  __typename?: 'StoreSetupDismissResponse';
+  message: Scalars['String']['output'];
+  success: Scalars['Boolean']['output'];
+};
+
+export enum StoreSetupMissing {
+  Address = 'address',
+  Logo = 'logo',
+  Phone = 'phone'
+}
+
+export type StoreSetupStatus = {
+  __typename?: 'StoreSetupStatus';
+  completed: Scalars['Int']['output'];
+  dismissed: Scalars['Boolean']['output'];
+  requiredComplete: Scalars['Boolean']['output'];
+  steps: Array<StoreSetupStep>;
+  total: Scalars['Int']['output'];
+  /** Answer to «¿manejas recetas?»; null until answered. false hides /purchases/recipes. */
+  usesRecipes?: Maybe<Scalars['Boolean']['output']>;
+};
+
+export type StoreSetupStep = {
+  __typename?: 'StoreSetupStep';
+  count: Scalars['Int']['output'];
+  done: Scalars['Boolean']['output'];
+  /** Done only thanks to the tenant seed (schedules: open 24 h every day). */
+  isDefault: Scalars['Boolean']['output'];
+  key: StoreSetupStepKey;
+  /** What is still empty (storeProfile: logo, phone, address). */
+  missing: Array<StoreSetupMissing>;
+  required: Scalars['Boolean']['output'];
+};
+
+export enum StoreSetupStepKey {
+  Categories = 'categories',
+  Products = 'products',
+  Schedules = 'schedules',
+  StoreProfile = 'storeProfile',
+  Tables = 'tables'
+}
+
 export type StoreTable = {
   __typename?: 'StoreTable';
   createdAt: Scalars['DateTime']['output'];
@@ -10010,6 +10339,90 @@ export type SupplierInvoicePayload = {
   success: Scalars['Boolean']['output'];
 };
 
+/** Saldos abiertos de facturas a una fecha (acumulados, no del periodo). */
+export type SupplierInvoiceSummary = {
+  __typename?: 'SupplierInvoiceSummary';
+  asOf: Scalars['String']['output'];
+  dueSoonBalance: Scalars['String']['output'];
+  dueSoonCount: Scalars['Int']['output'];
+  dueSoonDays: Scalars['Int']['output'];
+  openBalance: Scalars['String']['output'];
+  openCount: Scalars['Int']['output'];
+  overdueBalance: Scalars['String']['output'];
+  overdueCount: Scalars['Int']['output'];
+};
+
+export type SupplierInvoiceSummaryPayload = {
+  __typename?: 'SupplierInvoiceSummaryPayload';
+  code?: Maybe<Scalars['String']['output']>;
+  message?: Maybe<Scalars['String']['output']>;
+  success: Scalars['Boolean']['output'];
+  summary?: Maybe<SupplierInvoiceSummary>;
+};
+
+export type SupplierInvoiceTaxPreview = {
+  __typename?: 'SupplierInvoiceTaxPreview';
+  deductible: Scalars['String']['output'];
+  /** Impuesto de líneas que el registro rechazaría; no suma al total. */
+  excludedTax: Scalars['String']['output'];
+  lines: Array<SupplierInvoiceTaxPreviewLine>;
+  nonRecoverable: Scalars['String']['output'];
+  /** Impuesto válido cuyo tratamiento espera la destinación. */
+  pendingTax: Scalars['String']['output'];
+  /** Hay rechazos o destinaciones pendientes: el total no es definitivo. */
+  provisional: Scalars['Boolean']['output'];
+  subtotal: Scalars['String']['output'];
+  /** Responsabilidad de IVA del proveedor a la fecha de emisión; null sin proveedor o sin perfil. */
+  supplierVatResponsible?: Maybe<Scalars['Boolean']['output']>;
+  /** Impuestos válidos (sin los de líneas rechazadas). */
+  tax: Scalars['String']['output'];
+  tolerance: Scalars['String']['output'];
+  total: Scalars['String']['output'];
+};
+
+export type SupplierInvoiceTaxPreviewInput = {
+  docKind: Scalars['String']['input'];
+  issueDate: Scalars['String']['input'];
+  lines: Array<SupplierInvoiceTaxPreviewLineInput>;
+  thirdPartyId?: InputMaybe<Scalars['ID']['input']>;
+};
+
+/** Vista previa tributaria de una línea con las reglas del registro (no escribe). */
+export type SupplierInvoiceTaxPreviewLine = {
+  __typename?: 'SupplierInvoiceTaxPreviewLine';
+  base: Scalars['String']['output'];
+  computed: Scalars['String']['output'];
+  declared?: Maybe<Scalars['String']['output']>;
+  deductReason: Scalars['String']['output'];
+  deductible: Scalars['String']['output'];
+  /** La destinación cambia el tratamiento del impuesto: el registro la exige. */
+  destinationRequired: Scalars['Boolean']['output'];
+  difference: Scalars['String']['output'];
+  /** Código de rechazo del registro; con rechazo el impuesto de la línea no entra a los totales. */
+  issue?: Maybe<Scalars['String']['output']>;
+  key: Scalars['String']['output'];
+  nonRecoverable: Scalars['String']['output'];
+  tax: Scalars['String']['output'];
+  withinTolerance: Scalars['Boolean']['output'];
+};
+
+export type SupplierInvoiceTaxPreviewLineInput = {
+  destination?: InputMaybe<Scalars['String']['input']>;
+  key: Scalars['String']['input'];
+  qty: Scalars['Int']['input'];
+  taxAmount?: InputMaybe<Scalars['String']['input']>;
+  taxCode?: InputMaybe<Scalars['String']['input']>;
+  unitPrice: Scalars['String']['input'];
+};
+
+export type SupplierInvoiceTaxPreviewPayload = {
+  __typename?: 'SupplierInvoiceTaxPreviewPayload';
+  code?: Maybe<Scalars['String']['output']>;
+  message?: Maybe<Scalars['String']['output']>;
+  preview?: Maybe<SupplierInvoiceTaxPreview>;
+  success: Scalars['Boolean']['output'];
+};
+
 export type SupplierInvoicesPayload = {
   __typename?: 'SupplierInvoicesPayload';
   code?: Maybe<Scalars['String']['output']>;
@@ -10027,13 +10440,23 @@ export type SupplierPayable = {
   days1to30: Scalars['String']['output'];
   days31to60: Scalars['String']['output'];
   days61to90: Scalars['String']['output'];
+  /** Tipo y número de documento (p. ej. NIT 900123456-7). */
+  document?: Maybe<Scalars['String']['output']>;
+  /** Gastos a crédito con saldo (se pagan desde Gastos). */
+  expenseCount: Scalars['Int']['output'];
+  /** Facturas de proveedor con saldo (se pagan desde Cuentas por pagar). */
+  invoiceCount: Scalars['Int']['output'];
   ledgerAdvances: Scalars['String']['output'];
   ledgerPayable: Scalars['String']['output'];
+  oldestDueDate?: Maybe<Scalars['String']['output']>;
   openInvoices: Scalars['String']['output'];
   over90: Scalars['String']['output'];
+  /** Saldo vencido: suma de los tramos 1–30 a +90. */
+  overdue: Scalars['String']['output'];
   reconciled: Scalars['Boolean']['output'];
   supplierName?: Maybe<Scalars['String']['output']>;
   thirdPartyId: Scalars['ID']['output'];
+  tradeName?: Maybe<Scalars['String']['output']>;
 };
 
 export type SupplierPayablesPayload = {
@@ -10042,6 +10465,24 @@ export type SupplierPayablesPayload = {
   items: Array<SupplierPayable>;
   message?: Maybe<Scalars['String']['output']>;
   success: Scalars['Boolean']['output'];
+  summary?: Maybe<SupplierPayablesSummary>;
+  total: Scalars['Int']['output'];
+};
+
+/** Totales de toda la cartera del comercio; no dependen de la búsqueda, el filtro ni la página. */
+export type SupplierPayablesSummary = {
+  __typename?: 'SupplierPayablesSummary';
+  advances: Scalars['String']['output'];
+  current: Scalars['String']['output'];
+  days1to30: Scalars['String']['output'];
+  days31to60: Scalars['String']['output'];
+  days61to90: Scalars['String']['output'];
+  over90: Scalars['String']['output'];
+  overdue: Scalars['String']['output'];
+  suppliersWithAdvances: Scalars['Int']['output'];
+  suppliersWithBalance: Scalars['Int']['output'];
+  total: Scalars['String']['output'];
+  unreconciled: Scalars['Int']['output'];
 };
 
 /** Pago a proveedor (banco o efectivo de caja). Lo no aplicado queda como anticipo (1330) del proveedor. */
@@ -10120,7 +10561,11 @@ export type SupplierProduct = {
 export type SupplierProductCandidate = {
   __typename?: 'SupplierProductCandidate';
   barcode?: Maybe<Scalars['String']['output']>;
+  categoryId?: Maybe<Scalars['ID']['output']>;
+  categoryName?: Maybe<Scalars['String']['output']>;
   id: Scalars['ID']['output'];
+  /** Nombre de archivo de la imagen; null si no tiene. */
+  image?: Maybe<Scalars['String']['output']>;
   linked: Scalars['Boolean']['output'];
   name: Scalars['String']['output'];
   sku?: Maybe<Scalars['String']['output']>;
@@ -10132,6 +10577,21 @@ export type SupplierProductCandidatePage = {
   items: Array<SupplierProductCandidate>;
   message?: Maybe<Scalars['String']['output']>;
   nextCursor?: Maybe<Scalars['String']['output']>;
+  success: Scalars['Boolean']['output'];
+};
+
+export type SupplierProductCount = {
+  __typename?: 'SupplierProductCount';
+  thirdPartyId: Scalars['ID']['output'];
+  /** Artículos (productos y complementos) asociados al proveedor en este comercio. */
+  total: Scalars['Int']['output'];
+};
+
+export type SupplierProductCountList = {
+  __typename?: 'SupplierProductCountList';
+  code?: Maybe<Scalars['String']['output']>;
+  items: Array<SupplierProductCount>;
+  message?: Maybe<Scalars['String']['output']>;
   success: Scalars['Boolean']['output'];
 };
 
@@ -10165,6 +10625,8 @@ export type SupplierProductPayload = {
 };
 
 export enum SupplierProductSearchMode {
+  /** Prefijo de nombre o SKU/código de barras exacto. */
+  Any = 'ANY',
   Code = 'CODE',
   Name = 'NAME'
 }
@@ -10479,6 +10941,9 @@ export type ThirdPartyInput = {
 
 export type ThirdPartyPage = {
   __typename?: 'ThirdPartyPage';
+  /** Totales con los mismos filtros, sin limitar al estado seleccionado. */
+  activeTotal: Scalars['Int']['output'];
+  archivedTotal: Scalars['Int']['output'];
   code?: Maybe<Scalars['String']['output']>;
   items: Array<ThirdParty>;
   message?: Maybe<Scalars['String']['output']>;
@@ -11256,8 +11721,12 @@ export type ResolversTypes = {
   GoodsReceiptInput: GoodsReceiptInput;
   GoodsReceiptLine: ResolverTypeWrapper<GoodsReceiptLine>;
   GoodsReceiptLineInput: GoodsReceiptLineInput;
+  GoodsReceiptMovement: ResolverTypeWrapper<GoodsReceiptMovement>;
+  GoodsReceiptMovementsPayload: ResolverTypeWrapper<GoodsReceiptMovementsPayload>;
   GoodsReceiptPayload: ResolverTypeWrapper<GoodsReceiptPayload>;
   GoodsReceiptsPayload: ResolverTypeWrapper<GoodsReceiptsPayload>;
+  GoodsReceiptsSummary: ResolverTypeWrapper<GoodsReceiptsSummary>;
+  GoodsReceiptsSummaryPayload: ResolverTypeWrapper<GoodsReceiptsSummaryPayload>;
   GroupTable: ResolverTypeWrapper<GroupTable>;
   IArea: IArea;
   IAvailableProduct: IAvailableProduct;
@@ -11321,6 +11790,10 @@ export type ResolversTypes = {
   JoinTablesInput: JoinTablesInput;
   JournalEntry: ResolverTypeWrapper<JournalEntry>;
   JournalEntryLine: ResolverTypeWrapper<JournalEntryLine>;
+  LicenseCheckout: ResolverTypeWrapper<LicenseCheckout>;
+  LicenseCheckoutAttempt: ResolverTypeWrapper<LicenseCheckoutAttempt>;
+  LicensePlanPrice: ResolverTypeWrapper<LicensePlanPrice>;
+  LicenseStatus: ResolverTypeWrapper<LicenseStatus>;
   LineItemsIdPro: LineItemsIdPro;
   ManageStockProduct: ResolverTypeWrapper<ManageStockProduct>;
   ManagedUnit: ResolverTypeWrapper<ManagedUnit>;
@@ -11435,6 +11908,8 @@ export type ResolversTypes = {
   PurchaseOrderLineInput: PurchaseOrderLineInput;
   PurchaseOrderPage: ResolverTypeWrapper<PurchaseOrderPage>;
   PurchaseOrderPayload: ResolverTypeWrapper<PurchaseOrderPayload>;
+  PurchaseOrderSummary: ResolverTypeWrapper<PurchaseOrderSummary>;
+  PurchaseOrderSummaryPayload: ResolverTypeWrapper<PurchaseOrderSummaryPayload>;
   PurchaseResult: ResolverTypeWrapper<PurchaseResult>;
   PurchaseReturnPayload: ResolverTypeWrapper<PurchaseReturnPayload>;
   PurchaseTrendPayload: ResolverTypeWrapper<PurchaseTrendPayload>;
@@ -11638,6 +12113,11 @@ export type ResolversTypes = {
   StoreLegalProfileView: ResolverTypeWrapper<StoreLegalProfileView>;
   StoreOrders: ResolverTypeWrapper<StoreOrders>;
   StoreSchedule: ResolverTypeWrapper<StoreSchedule>;
+  StoreSetupDismissResponse: ResolverTypeWrapper<StoreSetupDismissResponse>;
+  StoreSetupMissing: StoreSetupMissing;
+  StoreSetupStatus: ResolverTypeWrapper<StoreSetupStatus>;
+  StoreSetupStep: ResolverTypeWrapper<StoreSetupStep>;
+  StoreSetupStepKey: StoreSetupStepKey;
   StoreTable: ResolverTypeWrapper<StoreTable>;
   StoreTableDraftInput: StoreTableDraftInput;
   StoreTablesResponse: ResolverTypeWrapper<StoreTablesResponse>;
@@ -11660,9 +12140,17 @@ export type ResolversTypes = {
   SupplierInvoiceLine: ResolverTypeWrapper<SupplierInvoiceLine>;
   SupplierInvoiceLineInput: SupplierInvoiceLineInput;
   SupplierInvoicePayload: ResolverTypeWrapper<SupplierInvoicePayload>;
+  SupplierInvoiceSummary: ResolverTypeWrapper<SupplierInvoiceSummary>;
+  SupplierInvoiceSummaryPayload: ResolverTypeWrapper<SupplierInvoiceSummaryPayload>;
+  SupplierInvoiceTaxPreview: ResolverTypeWrapper<SupplierInvoiceTaxPreview>;
+  SupplierInvoiceTaxPreviewInput: SupplierInvoiceTaxPreviewInput;
+  SupplierInvoiceTaxPreviewLine: ResolverTypeWrapper<SupplierInvoiceTaxPreviewLine>;
+  SupplierInvoiceTaxPreviewLineInput: SupplierInvoiceTaxPreviewLineInput;
+  SupplierInvoiceTaxPreviewPayload: ResolverTypeWrapper<SupplierInvoiceTaxPreviewPayload>;
   SupplierInvoicesPayload: ResolverTypeWrapper<SupplierInvoicesPayload>;
   SupplierPayable: ResolverTypeWrapper<SupplierPayable>;
   SupplierPayablesPayload: ResolverTypeWrapper<SupplierPayablesPayload>;
+  SupplierPayablesSummary: ResolverTypeWrapper<SupplierPayablesSummary>;
   SupplierPayment: ResolverTypeWrapper<SupplierPayment>;
   SupplierPaymentApplication: ResolverTypeWrapper<SupplierPaymentApplication>;
   SupplierPaymentInput: SupplierPaymentInput;
@@ -11671,6 +12159,8 @@ export type ResolversTypes = {
   SupplierProduct: ResolverTypeWrapper<SupplierProduct>;
   SupplierProductCandidate: ResolverTypeWrapper<SupplierProductCandidate>;
   SupplierProductCandidatePage: ResolverTypeWrapper<SupplierProductCandidatePage>;
+  SupplierProductCount: ResolverTypeWrapper<SupplierProductCount>;
+  SupplierProductCountList: ResolverTypeWrapper<SupplierProductCountList>;
   SupplierProductInput: SupplierProductInput;
   SupplierProductList: ResolverTypeWrapper<SupplierProductList>;
   SupplierProductPayload: ResolverTypeWrapper<SupplierProductPayload>;
@@ -11918,8 +12408,12 @@ export type ResolversParentTypes = {
   GoodsReceiptInput: GoodsReceiptInput;
   GoodsReceiptLine: GoodsReceiptLine;
   GoodsReceiptLineInput: GoodsReceiptLineInput;
+  GoodsReceiptMovement: GoodsReceiptMovement;
+  GoodsReceiptMovementsPayload: GoodsReceiptMovementsPayload;
   GoodsReceiptPayload: GoodsReceiptPayload;
   GoodsReceiptsPayload: GoodsReceiptsPayload;
+  GoodsReceiptsSummary: GoodsReceiptsSummary;
+  GoodsReceiptsSummaryPayload: GoodsReceiptsSummaryPayload;
   GroupTable: GroupTable;
   IArea: IArea;
   IAvailableProduct: IAvailableProduct;
@@ -11981,6 +12475,10 @@ export type ResolversParentTypes = {
   JoinTablesInput: JoinTablesInput;
   JournalEntry: JournalEntry;
   JournalEntryLine: JournalEntryLine;
+  LicenseCheckout: LicenseCheckout;
+  LicenseCheckoutAttempt: LicenseCheckoutAttempt;
+  LicensePlanPrice: LicensePlanPrice;
+  LicenseStatus: LicenseStatus;
   LineItemsIdPro: LineItemsIdPro;
   ManageStockProduct: ManageStockProduct;
   ManagedUnit: ManagedUnit;
@@ -12081,6 +12579,8 @@ export type ResolversParentTypes = {
   PurchaseOrderLineInput: PurchaseOrderLineInput;
   PurchaseOrderPage: PurchaseOrderPage;
   PurchaseOrderPayload: PurchaseOrderPayload;
+  PurchaseOrderSummary: PurchaseOrderSummary;
+  PurchaseOrderSummaryPayload: PurchaseOrderSummaryPayload;
   PurchaseResult: PurchaseResult;
   PurchaseReturnPayload: PurchaseReturnPayload;
   PurchaseTrendPayload: PurchaseTrendPayload;
@@ -12254,6 +12754,9 @@ export type ResolversParentTypes = {
   StoreLegalProfileView: StoreLegalProfileView;
   StoreOrders: StoreOrders;
   StoreSchedule: StoreSchedule;
+  StoreSetupDismissResponse: StoreSetupDismissResponse;
+  StoreSetupStatus: StoreSetupStatus;
+  StoreSetupStep: StoreSetupStep;
   StoreTable: StoreTable;
   StoreTableDraftInput: StoreTableDraftInput;
   StoreTablesResponse: StoreTablesResponse;
@@ -12276,9 +12779,17 @@ export type ResolversParentTypes = {
   SupplierInvoiceLine: SupplierInvoiceLine;
   SupplierInvoiceLineInput: SupplierInvoiceLineInput;
   SupplierInvoicePayload: SupplierInvoicePayload;
+  SupplierInvoiceSummary: SupplierInvoiceSummary;
+  SupplierInvoiceSummaryPayload: SupplierInvoiceSummaryPayload;
+  SupplierInvoiceTaxPreview: SupplierInvoiceTaxPreview;
+  SupplierInvoiceTaxPreviewInput: SupplierInvoiceTaxPreviewInput;
+  SupplierInvoiceTaxPreviewLine: SupplierInvoiceTaxPreviewLine;
+  SupplierInvoiceTaxPreviewLineInput: SupplierInvoiceTaxPreviewLineInput;
+  SupplierInvoiceTaxPreviewPayload: SupplierInvoiceTaxPreviewPayload;
   SupplierInvoicesPayload: SupplierInvoicesPayload;
   SupplierPayable: SupplierPayable;
   SupplierPayablesPayload: SupplierPayablesPayload;
+  SupplierPayablesSummary: SupplierPayablesSummary;
   SupplierPayment: SupplierPayment;
   SupplierPaymentApplication: SupplierPaymentApplication;
   SupplierPaymentInput: SupplierPaymentInput;
@@ -12287,6 +12798,8 @@ export type ResolversParentTypes = {
   SupplierProduct: SupplierProduct;
   SupplierProductCandidate: SupplierProductCandidate;
   SupplierProductCandidatePage: SupplierProductCandidatePage;
+  SupplierProductCount: SupplierProductCount;
+  SupplierProductCountList: SupplierProductCountList;
   SupplierProductInput: SupplierProductInput;
   SupplierProductList: SupplierProductList;
   SupplierProductPayload: SupplierProductPayload;
@@ -13540,6 +14053,7 @@ export type GeneralLedgerResolvers<ContextType = any, ParentType extends Resolve
   normalSide?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
   openingBalance?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
   to?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  totalMovements?: Resolver<ResolversTypes['Int'], ParentType, ContextType>;
 };
 
 export type GeneralLedgerMovementResolvers<ContextType = any, ParentType extends ResolversParentTypes['GeneralLedgerMovement'] = ResolversParentTypes['GeneralLedgerMovement']> = {
@@ -13575,20 +14089,27 @@ export type GoalDataResolvers<ContextType = any, ParentType extends ResolversPar
 
 export type GoodsReceiptResolvers<ContextType = any, ParentType extends ResolversParentTypes['GoodsReceipt'] = ResolversParentTypes['GoodsReceipt']> = {
   accountingDate?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  billingStatus?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
   cost?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
   createdBy?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
   id?: Resolver<ResolversTypes['ID'], ParentType, ContextType>;
+  invoicedUnits?: Resolver<ResolversTypes['Int'], ParentType, ContextType>;
   lines?: Resolver<Array<ResolversTypes['GoodsReceiptLine']>, ParentType, ContextType>;
   notes?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
   number?: Resolver<ResolversTypes['Int'], ParentType, ContextType>;
+  pendingUnits?: Resolver<ResolversTypes['Int'], ParentType, ContextType>;
+  pendingValue?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
   purchaseOrderId?: Resolver<Maybe<ResolversTypes['ID']>, ParentType, ContextType>;
+  purchaseOrderNumber?: Resolver<Maybe<ResolversTypes['Int']>, ParentType, ContextType>;
   receivedAt?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  returnedUnits?: Resolver<ResolversTypes['Int'], ParentType, ContextType>;
   reverseReason?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
   reversedAt?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
   reversedBy?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
   status?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
   supplierName?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
   thirdPartyId?: Resolver<ResolversTypes['ID'], ParentType, ContextType>;
+  units?: Resolver<ResolversTypes['Int'], ParentType, ContextType>;
 };
 
 export type GoodsReceiptLineResolvers<ContextType = any, ParentType extends ResolversParentTypes['GoodsReceiptLine'] = ResolversParentTypes['GoodsReceiptLine']> = {
@@ -13597,14 +14118,38 @@ export type GoodsReceiptLineResolvers<ContextType = any, ParentType extends Reso
   id?: Resolver<ResolversTypes['ID'], ParentType, ContextType>;
   lineNo?: Resolver<ResolversTypes['Int'], ParentType, ContextType>;
   lotCode?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  pendingValue?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
   purchaseOrderLineId?: Resolver<Maybe<ResolversTypes['ID']>, ParentType, ContextType>;
   qty?: Resolver<ResolversTypes['Int'], ParentType, ContextType>;
   qtyInvoiced?: Resolver<ResolversTypes['Int'], ParentType, ContextType>;
+  qtyOrdered?: Resolver<Maybe<ResolversTypes['Int']>, ParentType, ContextType>;
+  qtyPending?: Resolver<ResolversTypes['Int'], ParentType, ContextType>;
   qtyReturned?: Resolver<ResolversTypes['Int'], ParentType, ContextType>;
   unitCost?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
   unitId?: Resolver<ResolversTypes['ID'], ParentType, ContextType>;
   unitName?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
   unitType?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+};
+
+export type GoodsReceiptMovementResolvers<ContextType = any, ParentType extends ResolversParentTypes['GoodsReceiptMovement'] = ResolversParentTypes['GoodsReceiptMovement']> = {
+  createdAt?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  delta?: Resolver<ResolversTypes['Int'], ParentType, ContextType>;
+  id?: Resolver<ResolversTypes['ID'], ParentType, ContextType>;
+  kind?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  note?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  reference?: Resolver<Maybe<ResolversTypes['Int']>, ParentType, ContextType>;
+  unitCost?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  unitId?: Resolver<ResolversTypes['ID'], ParentType, ContextType>;
+  unitName?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  unitType?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  value?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+};
+
+export type GoodsReceiptMovementsPayloadResolvers<ContextType = any, ParentType extends ResolversParentTypes['GoodsReceiptMovementsPayload'] = ResolversParentTypes['GoodsReceiptMovementsPayload']> = {
+  code?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  items?: Resolver<Array<ResolversTypes['GoodsReceiptMovement']>, ParentType, ContextType>;
+  message?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  success?: Resolver<ResolversTypes['Boolean'], ParentType, ContextType>;
 };
 
 export type GoodsReceiptPayloadResolvers<ContextType = any, ParentType extends ResolversParentTypes['GoodsReceiptPayload'] = ResolversParentTypes['GoodsReceiptPayload']> = {
@@ -13620,6 +14165,22 @@ export type GoodsReceiptsPayloadResolvers<ContextType = any, ParentType extends 
   message?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
   success?: Resolver<ResolversTypes['Boolean'], ParentType, ContextType>;
   total?: Resolver<ResolversTypes['Int'], ParentType, ContextType>;
+};
+
+export type GoodsReceiptsSummaryResolvers<ContextType = any, ParentType extends ResolversParentTypes['GoodsReceiptsSummary'] = ResolversParentTypes['GoodsReceiptsSummary']> = {
+  pendingUnits?: Resolver<ResolversTypes['Int'], ParentType, ContextType>;
+  pendingValue?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  posted?: Resolver<ResolversTypes['Int'], ParentType, ContextType>;
+  receivedValue?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  reversed?: Resolver<ResolversTypes['Int'], ParentType, ContextType>;
+  total?: Resolver<ResolversTypes['Int'], ParentType, ContextType>;
+};
+
+export type GoodsReceiptsSummaryPayloadResolvers<ContextType = any, ParentType extends ResolversParentTypes['GoodsReceiptsSummaryPayload'] = ResolversParentTypes['GoodsReceiptsSummaryPayload']> = {
+  code?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  message?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  success?: Resolver<ResolversTypes['Boolean'], ParentType, ContextType>;
+  summary?: Resolver<Maybe<ResolversTypes['GoodsReceiptsSummary']>, ParentType, ContextType>;
 };
 
 export type GroupTableResolvers<ContextType = any, ParentType extends ResolversParentTypes['GroupTable'] = ResolversParentTypes['GroupTable']> = {
@@ -13791,6 +14352,56 @@ export type JournalEntryLineResolvers<ContextType = any, ParentType extends Reso
   sessionId?: Resolver<Maybe<ResolversTypes['ID']>, ParentType, ContextType>;
 };
 
+export type LicenseCheckoutResolvers<ContextType = any, ParentType extends ResolversParentTypes['LicenseCheckout'] = ResolversParentTypes['LicenseCheckout']> = {
+  amountCents?: Resolver<ResolversTypes['Float'], ParentType, ContextType>;
+  attemptId?: Resolver<ResolversTypes['ID'], ParentType, ContextType>;
+  currency?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  expiresAt?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  instructions?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  label?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  status?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  url?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+};
+
+export type LicenseCheckoutAttemptResolvers<ContextType = any, ParentType extends ResolversParentTypes['LicenseCheckoutAttempt'] = ResolversParentTypes['LicenseCheckoutAttempt']> = {
+  attemptId?: Resolver<ResolversTypes['ID'], ParentType, ContextType>;
+  coverageEndsAt?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  licenseRenewed?: Resolver<Maybe<ResolversTypes['Boolean']>, ParentType, ContextType>;
+  renewalError?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  status?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+};
+
+export type LicensePlanPriceResolvers<ContextType = any, ParentType extends ResolversParentTypes['LicensePlanPrice'] = ResolversParentTypes['LicensePlanPrice']> = {
+  amountCents?: Resolver<ResolversTypes['Float'], ParentType, ContextType>;
+  currency?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  features?: Resolver<Array<ResolversTypes['String']>, ParentType, ContextType>;
+  frequency?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  intervalCount?: Resolver<ResolversTypes['Int'], ParentType, ContextType>;
+  intervalUnit?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  label?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  monthlyEquivalentCents?: Resolver<ResolversTypes['Float'], ParentType, ContextType>;
+  planCode?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  planName?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  priceId?: Resolver<ResolversTypes['ID'], ParentType, ContextType>;
+  savingsCents?: Resolver<Maybe<ResolversTypes['Float']>, ParentType, ContextType>;
+};
+
+export type LicenseStatusResolvers<ContextType = any, ParentType extends ResolversParentTypes['LicenseStatus'] = ResolversParentTypes['LicenseStatus']> = {
+  commercialAllowed?: Resolver<ResolversTypes['Boolean'], ParentType, ContextType>;
+  coverageEndsAt?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  enrolled?: Resolver<ResolversTypes['Boolean'], ParentType, ContextType>;
+  entitledUntil?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  lastError?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  licensing?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  message?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  mode?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  ownerEmail?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  planCode?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  salesBlocked?: Resolver<ResolversTypes['Boolean'], ParentType, ContextType>;
+  state?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  trialEndsAt?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+};
+
 export type ManageStockProductResolvers<ContextType = any, ParentType extends ResolversParentTypes['ManageStockProduct'] = ResolversParentTypes['ManageStockProduct']> = {
   manageStock?: Resolver<Maybe<ResolversTypes['Boolean']>, ParentType, ContextType>;
   pId?: Resolver<Maybe<ResolversTypes['ID']>, ParentType, ContextType>;
@@ -13866,6 +14477,7 @@ export type MutationResolvers<ContextType = any, ParentType extends ResolversPar
   cancelTableSession?: Resolver<ResolversTypes['TableSessionResult'], ParentType, ContextType, RequireFields<MutationCancelTableSessionArgs, 'input'>>;
   cancelUnpaidSaleOrder?: Resolver<ResolversTypes['SaleCancellationView'], ParentType, ContextType, RequireFields<MutationCancelUnpaidSaleOrderArgs, 'input'>>;
   claimPendingSale?: Resolver<ResolversTypes['PendingSaleResult'], ParentType, ContextType, RequireFields<MutationClaimPendingSaleArgs, 'id'>>;
+  clearPrinterQueue?: Resolver<ResolversTypes['PrinterOverview'], ParentType, ContextType, RequireFields<MutationClearPrinterQueueArgs, 'name'>>;
   closePurchaseOrder?: Resolver<ResolversTypes['PurchaseOrderPayload'], ParentType, ContextType, RequireFields<MutationClosePurchaseOrderArgs, 'id' | 'reason'>>;
   closeRewardsBudget?: Resolver<ResolversTypes['Boolean'], ParentType, ContextType, RequireFields<MutationCloseRewardsBudgetArgs, 'id'>>;
   confirmExternalSaleCancellation?: Resolver<ResolversTypes['SaleCancellationView'], ParentType, ContextType, RequireFields<MutationConfirmExternalSaleCancellationArgs, 'input'>>;
@@ -13920,6 +14532,7 @@ export type MutationResolvers<ContextType = any, ParentType extends ResolversPar
   disableProductWithInventory?: Resolver<ResolversTypes['DisableProductInventoryResult'], ParentType, ContextType, RequireFields<MutationDisableProductWithInventoryArgs, 'input'>>;
   discardProductImport?: Resolver<ResolversTypes['ProductImportJobPayload'], ParentType, ContextType, RequireFields<MutationDiscardProductImportArgs, 'jobId'>>;
   disconnectWhatsappSession?: Resolver<ResolversTypes['WhatsappSender'], ParentType, ContextType, RequireFields<MutationDisconnectWhatsappSessionArgs, 'id'>>;
+  dismissStoreSetup?: Resolver<ResolversTypes['StoreSetupDismissResponse'], ParentType, ContextType>;
   editAvailableProduct?: Resolver<Maybe<ResolversTypes['Boolean']>, ParentType, ContextType, Partial<MutationEditAvailableProductArgs>>;
   editCountries?: Resolver<Maybe<ResolversTypes['Country']>, ParentType, ContextType, RequireFields<MutationEditCountriesArgs, 'input'>>;
   editDepartments?: Resolver<Maybe<ResolversTypes['Department']>, ParentType, ContextType, RequireFields<MutationEditDepartmentsArgs, 'input'>>;
@@ -13969,6 +14582,7 @@ export type MutationResolvers<ContextType = any, ParentType extends ResolversPar
   recoverStuckSaleCancellation?: Resolver<ResolversTypes['SaleCancellationRecoveryResult'], ParentType, ContextType, RequireFields<MutationRecoverStuckSaleCancellationArgs, 'input'>>;
   redeemEmployeeAccess?: Resolver<ResolversTypes['RedeemEmployeeAccessResponse'], ParentType, ContextType, RequireFields<MutationRedeemEmployeeAccessArgs, 'input'>>;
   redeemRewardsCatalogItem?: Resolver<ResolversTypes['RewardsRedemption'], ParentType, ContextType, RequireFields<MutationRedeemRewardsCatalogItemArgs, 'idempotencyKey' | 'rewardId'>>;
+  refreshLicense?: Resolver<ResolversTypes['LicenseStatus'], ParentType, ContextType>;
   refreshPrinters?: Resolver<ResolversTypes['PrinterOverview'], ParentType, ContextType>;
   refreshRewardsProgress?: Resolver<ResolversTypes['RewardsProfile'], ParentType, ContextType>;
   registerAvailableProduct?: Resolver<Maybe<ResolversTypes['ResponseAvailableProduct']>, ParentType, ContextType, Partial<MutationRegisterAvailableProductArgs>>;
@@ -13994,6 +14608,7 @@ export type MutationResolvers<ContextType = any, ParentType extends ResolversPar
   removeEmployees?: Resolver<ResolversTypes['EmployeesAffected'], ParentType, ContextType, RequireFields<MutationRemoveEmployeesArgs, 'eIds'>>;
   removeImageCategoryProduct?: Resolver<ResolversTypes['ResponseCategoryProduct'], ParentType, ContextType, RequireFields<MutationRemoveImageCategoryProductArgs, 'carProId'>>;
   removeImageExtraProduct?: Resolver<ResolversTypes['ResponseExtraProductImage'], ParentType, ContextType, RequireFields<MutationRemoveImageExtraProductArgs, 'exPid'>>;
+  removePrinter?: Resolver<ResolversTypes['PrinterOverview'], ParentType, ContextType, RequireFields<MutationRemovePrinterArgs, 'name'>>;
   removeProductRecipe?: Resolver<ResolversTypes['RecipePayload'], ParentType, ContextType, RequireFields<MutationRemoveProductRecipeArgs, 'productId'>>;
   removeRoles?: Resolver<ResolversTypes['UpdateRoleResponse'], ParentType, ContextType, RequireFields<MutationRemoveRolesArgs, 'roleIds'>>;
   removeSupplierProduct?: Resolver<ResolversTypes['PurchaseResult'], ParentType, ContextType, RequireFields<MutationRemoveSupplierProductArgs, 'id'>>;
@@ -14044,12 +14659,15 @@ export type MutationResolvers<ContextType = any, ParentType extends ResolversPar
   setPaymentFinancialKind?: Resolver<ResolversTypes['CashPaymentMethodView'], ParentType, ContextType, RequireFields<MutationSetPaymentFinancialKindArgs, 'financialKind' | 'payId'>>;
   setPendingSaleReference?: Resolver<ResolversTypes['PendingSaleResult'], ParentType, ContextType, RequireFields<MutationSetPendingSaleReferenceArgs, 'id'>>;
   setPendingSaleStatus?: Resolver<ResolversTypes['PendingSaleResult'], ParentType, ContextType, RequireFields<MutationSetPendingSaleStatusArgs, 'id' | 'status'>>;
+  setPrinterHidden?: Resolver<ResolversTypes['PrinterOverview'], ParentType, ContextType, RequireFields<MutationSetPrinterHiddenArgs, 'hidden' | 'name'>>;
   setProductImportDocuments?: Resolver<ResolversTypes['ProductImportJobPayload'], ParentType, ContextType, RequireFields<MutationSetProductImportDocumentsArgs, 'documents' | 'jobId'>>;
   setProductImportTargetMargin?: Resolver<ResolversTypes['ProductImportJobPayload'], ParentType, ContextType, Partial<MutationSetProductImportTargetMarginArgs>>;
   setScheduleOpenAll?: Resolver<Maybe<ResolversTypes['Response']>, ParentType, ContextType, RequireFields<MutationSetScheduleOpenAllArgs, 'scheduleOpenAll'>>;
   setStoreSchedule?: Resolver<Maybe<ResolversTypes['ResponseScheduleStore']>, ParentType, ContextType, RequireFields<MutationSetStoreScheduleArgs, 'input'>>;
   setStoreScheduleReserve?: Resolver<Maybe<Array<Maybe<ResolversTypes['StoreSchedule']>>>, ParentType, ContextType, RequireFields<MutationSetStoreScheduleReserveArgs, 'input'>>;
+  setStoreUsesRecipes?: Resolver<ResolversTypes['StoreSetupDismissResponse'], ParentType, ContextType, RequireFields<MutationSetStoreUsesRecipesArgs, 'value'>>;
   startEmployeeAccessChallenge?: Resolver<ResolversTypes['EmployeeAccessChallenge'], ParentType, ContextType, RequireFields<MutationStartEmployeeAccessChallengeArgs, 'channel' | 'token'>>;
+  startLicenseCheckout?: Resolver<ResolversTypes['LicenseCheckout'], ParentType, ContextType, RequireFields<MutationStartLicenseCheckoutArgs, 'idempotencyKey' | 'priceId'>>;
   storeTablesCreate?: Resolver<Maybe<ResolversTypes['StoreTablesResponse']>, ParentType, ContextType, RequireFields<MutationStoreTablesCreateArgs, 'tables'>>;
   submitCashCount?: Resolver<ResolversTypes['CashCountView'], ParentType, ContextType, RequireFields<MutationSubmitCashCountArgs, 'input'>>;
   suspendEmployees?: Resolver<ResolversTypes['EmployeesAffected'], ParentType, ContextType, RequireFields<MutationSuspendEmployeesArgs, 'eIds'>>;
@@ -14396,6 +15014,7 @@ export type PrinterDeviceResolvers<ContextType = any, ParentType extends Resolve
   configuredKeys?: Resolver<Array<ResolversTypes['String']>, ParentType, ContextType>;
   description?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
   eligible?: Resolver<ResolversTypes['Boolean'], ParentType, ContextType>;
+  hidden?: Resolver<ResolversTypes['Boolean'], ParentType, ContextType>;
   isConfiguredDefault?: Resolver<ResolversTypes['Boolean'], ParentType, ContextType>;
   isSystemDefault?: Resolver<ResolversTypes['Boolean'], ParentType, ContextType>;
   listed?: Resolver<ResolversTypes['Boolean'], ParentType, ContextType>;
@@ -14406,8 +15025,10 @@ export type PrinterDeviceResolvers<ContextType = any, ParentType extends Resolve
   protocol?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
   provenance?: Resolver<Array<ResolversTypes['PrinterProfileProvenance']>, ParentType, ContextType>;
   reasons?: Resolver<Array<ResolversTypes['String']>, ParentType, ContextType>;
+  removable?: Resolver<ResolversTypes['Boolean'], ParentType, ContextType>;
   roles?: Resolver<Array<ResolversTypes['String']>, ParentType, ContextType>;
   state?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  transient?: Resolver<ResolversTypes['Boolean'], ParentType, ContextType>;
   transport?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
 };
 
@@ -14890,6 +15511,25 @@ export type PurchaseOrderPayloadResolvers<ContextType = any, ParentType extends 
   success?: Resolver<ResolversTypes['Boolean'], ParentType, ContextType>;
 };
 
+export type PurchaseOrderSummaryResolvers<ContextType = any, ParentType extends ResolversParentTypes['PurchaseOrderSummary'] = ResolversParentTypes['PurchaseOrderSummary']> = {
+  approved?: Resolver<ResolversTypes['Int'], ParentType, ContextType>;
+  asOf?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  cancelled?: Resolver<ResolversTypes['Int'], ParentType, ContextType>;
+  closed?: Resolver<ResolversTypes['Int'], ParentType, ContextType>;
+  draft?: Resolver<ResolversTypes['Int'], ParentType, ContextType>;
+  overdue?: Resolver<ResolversTypes['Int'], ParentType, ContextType>;
+  partiallyReceived?: Resolver<ResolversTypes['Int'], ParentType, ContextType>;
+  received?: Resolver<ResolversTypes['Int'], ParentType, ContextType>;
+  total?: Resolver<ResolversTypes['Int'], ParentType, ContextType>;
+};
+
+export type PurchaseOrderSummaryPayloadResolvers<ContextType = any, ParentType extends ResolversParentTypes['PurchaseOrderSummaryPayload'] = ResolversParentTypes['PurchaseOrderSummaryPayload']> = {
+  code?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  message?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  success?: Resolver<ResolversTypes['Boolean'], ParentType, ContextType>;
+  summary?: Resolver<Maybe<ResolversTypes['PurchaseOrderSummary']>, ParentType, ContextType>;
+};
+
 export type PurchaseResultResolvers<ContextType = any, ParentType extends ResolversParentTypes['PurchaseResult'] = ResolversParentTypes['PurchaseResult']> = {
   code?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
   message?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
@@ -14908,8 +15548,10 @@ export type PurchaseReturnPayloadResolvers<ContextType = any, ParentType extends
 
 export type PurchaseTrendPayloadResolvers<ContextType = any, ParentType extends ResolversParentTypes['PurchaseTrendPayload'] = ResolversParentTypes['PurchaseTrendPayload']> = {
   code?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  credits?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
   items?: Resolver<Array<ResolversTypes['PurchaseTrendPoint']>, ParentType, ContextType>;
   message?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  purchases?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
   success?: Resolver<ResolversTypes['Boolean'], ParentType, ContextType>;
   total?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
 };
@@ -15065,12 +15707,17 @@ export type QueryResolvers<ContextType = any, ParentType extends ResolversParent
   getUserByEmail?: Resolver<Maybe<ResolversTypes['User']>, ParentType, ContextType, RequireFields<QueryGetUserByEmailArgs, 'email'>>;
   getcatProducts?: Resolver<Maybe<Array<Maybe<ResolversTypes['catProducts']>>>, ParentType, ContextType>;
   goodsReceipt?: Resolver<ResolversTypes['GoodsReceiptPayload'], ParentType, ContextType, RequireFields<QueryGoodsReceiptArgs, 'id'>>;
+  goodsReceiptMovements?: Resolver<ResolversTypes['GoodsReceiptMovementsPayload'], ParentType, ContextType, RequireFields<QueryGoodsReceiptMovementsArgs, 'id'>>;
   goodsReceipts?: Resolver<ResolversTypes['GoodsReceiptsPayload'], ParentType, ContextType, Partial<QueryGoodsReceiptsArgs>>;
+  goodsReceiptsSummary?: Resolver<ResolversTypes['GoodsReceiptsSummaryPayload'], ParentType, ContextType, Partial<QueryGoodsReceiptsSummaryArgs>>;
   inventoryCommitmentLocator?: Resolver<ResolversTypes['InventoryCommitmentLocator'], ParentType, ContextType, RequireFields<QueryInventoryCommitmentLocatorArgs, 'unitId' | 'unitType'>>;
   inventoryCommitments?: Resolver<Array<ResolversTypes['InventoryCommitment']>, ParentType, ContextType, RequireFields<QueryInventoryCommitmentsArgs, 'unitId' | 'unitType'>>;
   inventoryValuations?: Resolver<ResolversTypes['InventoryValuationsPayload'], ParentType, ContextType, RequireFields<QueryInventoryValuationsArgs, 'units'>>;
   journalEntries?: Resolver<Array<ResolversTypes['JournalEntry']>, ParentType, ContextType, Partial<QueryJournalEntriesArgs>>;
   journalEntry?: Resolver<Maybe<ResolversTypes['JournalEntry']>, ParentType, ContextType, RequireFields<QueryJournalEntryArgs, 'id'>>;
+  licenseCheckoutAttempt?: Resolver<ResolversTypes['LicenseCheckoutAttempt'], ParentType, ContextType, RequireFields<QueryLicenseCheckoutAttemptArgs, 'attemptId'>>;
+  licensePlans?: Resolver<Array<ResolversTypes['LicensePlanPrice']>, ParentType, ContextType>;
+  licenseStatus?: Resolver<ResolversTypes['LicenseStatus'], ParentType, ContextType>;
   module?: Resolver<Maybe<ResolversTypes['Module']>, ParentType, ContextType>;
   modules?: Resolver<Maybe<Array<Maybe<ResolversTypes['Module']>>>, ParentType, ContextType>;
   myAccess?: Resolver<Maybe<ResolversTypes['MyAccess']>, ParentType, ContextType>;
@@ -15101,6 +15748,7 @@ export type QueryResolvers<ContextType = any, ParentType extends ResolversParent
   productTaxChanges?: Resolver<ResolversTypes['ProductTaxChangePage'], ParentType, ContextType, RequireFields<QueryProductTaxChangesArgs, 'pId'>>;
   profitAndLoss?: Resolver<ResolversTypes['ProfitAndLoss'], ParentType, ContextType, RequireFields<QueryProfitAndLossArgs, 'from' | 'to'>>;
   purchaseOrder?: Resolver<ResolversTypes['PurchaseOrderPayload'], ParentType, ContextType, RequireFields<QueryPurchaseOrderArgs, 'id'>>;
+  purchaseOrderSummary?: Resolver<ResolversTypes['PurchaseOrderSummaryPayload'], ParentType, ContextType, Partial<QueryPurchaseOrderSummaryArgs>>;
   purchaseOrders?: Resolver<ResolversTypes['PurchaseOrderPage'], ParentType, ContextType, Partial<QueryPurchaseOrdersArgs>>;
   purchaseTrend?: Resolver<ResolversTypes['PurchaseTrendPayload'], ParentType, ContextType, RequireFields<QueryPurchaseTrendArgs, 'from' | 'to'>>;
   quoteSaleDelivery?: Resolver<ResolversTypes['DeliveryQuote'], ParentType, ContextType, RequireFields<QueryQuoteSaleDeliveryArgs, 'input'>>;
@@ -15128,6 +15776,7 @@ export type QueryResolvers<ContextType = any, ParentType extends ResolversParent
   simulateRewardsSalesRule?: Resolver<ResolversTypes['RewardsRuleSimulation'], ParentType, ContextType, RequireFields<QuerySimulateRewardsSalesRuleArgs, 'endAt' | 'ruleJson' | 'startAt'>>;
   stockReconciliation?: Resolver<Array<ResolversTypes['StockReconciliationRow']>, ParentType, ContextType>;
   storeLegalProfile?: Resolver<Maybe<ResolversTypes['StoreLegalProfileView']>, ParentType, ContextType>;
+  storeSetupStatus?: Resolver<ResolversTypes['StoreSetupStatus'], ParentType, ContextType>;
   storeTables?: Resolver<Maybe<Array<Maybe<ResolversTypes['StoreTable']>>>, ParentType, ContextType>;
   storeTaxProfile?: Resolver<Maybe<ResolversTypes['StoreTaxProfile']>, ParentType, ContextType>;
   storeWhatsappContacts?: Resolver<ResolversTypes['WhatsappContactsResult'], ParentType, ContextType>;
@@ -15135,10 +15784,13 @@ export type QueryResolvers<ContextType = any, ParentType extends ResolversParent
   subModules?: Resolver<Maybe<Array<Maybe<ResolversTypes['SubModule']>>>, ParentType, ContextType>;
   supplierCreditNotes?: Resolver<ResolversTypes['SupplierCreditNotesPayload'], ParentType, ContextType, RequireFields<QuerySupplierCreditNotesArgs, 'invoiceId'>>;
   supplierInvoice?: Resolver<ResolversTypes['SupplierInvoicePayload'], ParentType, ContextType, RequireFields<QuerySupplierInvoiceArgs, 'id'>>;
+  supplierInvoiceSummary?: Resolver<ResolversTypes['SupplierInvoiceSummaryPayload'], ParentType, ContextType, Partial<QuerySupplierInvoiceSummaryArgs>>;
+  supplierInvoiceTaxPreview?: Resolver<ResolversTypes['SupplierInvoiceTaxPreviewPayload'], ParentType, ContextType, RequireFields<QuerySupplierInvoiceTaxPreviewArgs, 'input'>>;
   supplierInvoices?: Resolver<ResolversTypes['SupplierInvoicesPayload'], ParentType, ContextType, Partial<QuerySupplierInvoicesArgs>>;
   supplierPayables?: Resolver<ResolversTypes['SupplierPayablesPayload'], ParentType, ContextType, Partial<QuerySupplierPayablesArgs>>;
   supplierPayments?: Resolver<ResolversTypes['SupplierPaymentsPayload'], ParentType, ContextType, Partial<QuerySupplierPaymentsArgs>>;
   supplierProductCandidates?: Resolver<ResolversTypes['SupplierProductCandidatePage'], ParentType, ContextType, RequireFields<QuerySupplierProductCandidatesArgs, 'search' | 'thirdPartyId'>>;
+  supplierProductCounts?: Resolver<ResolversTypes['SupplierProductCountList'], ParentType, ContextType, RequireFields<QuerySupplierProductCountsArgs, 'thirdPartyIds'>>;
   supplierProducts?: Resolver<ResolversTypes['SupplierProductList'], ParentType, ContextType, Partial<QuerySupplierProductsArgs>>;
   tableFloor?: Resolver<Array<ResolversTypes['FloorTable']>, ParentType, ContextType>;
   tableSession?: Resolver<Maybe<ResolversTypes['TableSession']>, ParentType, ContextType, RequireFields<QueryTableSessionArgs, 'sessionId'>>;
@@ -16803,6 +17455,29 @@ export type StoreScheduleResolvers<ContextType = any, ParentType extends Resolve
   store?: Resolver<Maybe<ResolversTypes['Store']>, ParentType, ContextType>;
 };
 
+export type StoreSetupDismissResponseResolvers<ContextType = any, ParentType extends ResolversParentTypes['StoreSetupDismissResponse'] = ResolversParentTypes['StoreSetupDismissResponse']> = {
+  message?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  success?: Resolver<ResolversTypes['Boolean'], ParentType, ContextType>;
+};
+
+export type StoreSetupStatusResolvers<ContextType = any, ParentType extends ResolversParentTypes['StoreSetupStatus'] = ResolversParentTypes['StoreSetupStatus']> = {
+  completed?: Resolver<ResolversTypes['Int'], ParentType, ContextType>;
+  dismissed?: Resolver<ResolversTypes['Boolean'], ParentType, ContextType>;
+  requiredComplete?: Resolver<ResolversTypes['Boolean'], ParentType, ContextType>;
+  steps?: Resolver<Array<ResolversTypes['StoreSetupStep']>, ParentType, ContextType>;
+  total?: Resolver<ResolversTypes['Int'], ParentType, ContextType>;
+  usesRecipes?: Resolver<Maybe<ResolversTypes['Boolean']>, ParentType, ContextType>;
+};
+
+export type StoreSetupStepResolvers<ContextType = any, ParentType extends ResolversParentTypes['StoreSetupStep'] = ResolversParentTypes['StoreSetupStep']> = {
+  count?: Resolver<ResolversTypes['Int'], ParentType, ContextType>;
+  done?: Resolver<ResolversTypes['Boolean'], ParentType, ContextType>;
+  isDefault?: Resolver<ResolversTypes['Boolean'], ParentType, ContextType>;
+  key?: Resolver<ResolversTypes['StoreSetupStepKey'], ParentType, ContextType>;
+  missing?: Resolver<Array<ResolversTypes['StoreSetupMissing']>, ParentType, ContextType>;
+  required?: Resolver<ResolversTypes['Boolean'], ParentType, ContextType>;
+};
+
 export type StoreTableResolvers<ContextType = any, ParentType extends ResolversParentTypes['StoreTable'] = ResolversParentTypes['StoreTable']> = {
   createdAt?: Resolver<ResolversTypes['DateTime'], ParentType, ContextType>;
   seats?: Resolver<Maybe<ResolversTypes['Int']>, ParentType, ContextType>;
@@ -16967,6 +17642,60 @@ export type SupplierInvoicePayloadResolvers<ContextType = any, ParentType extend
   success?: Resolver<ResolversTypes['Boolean'], ParentType, ContextType>;
 };
 
+export type SupplierInvoiceSummaryResolvers<ContextType = any, ParentType extends ResolversParentTypes['SupplierInvoiceSummary'] = ResolversParentTypes['SupplierInvoiceSummary']> = {
+  asOf?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  dueSoonBalance?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  dueSoonCount?: Resolver<ResolversTypes['Int'], ParentType, ContextType>;
+  dueSoonDays?: Resolver<ResolversTypes['Int'], ParentType, ContextType>;
+  openBalance?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  openCount?: Resolver<ResolversTypes['Int'], ParentType, ContextType>;
+  overdueBalance?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  overdueCount?: Resolver<ResolversTypes['Int'], ParentType, ContextType>;
+};
+
+export type SupplierInvoiceSummaryPayloadResolvers<ContextType = any, ParentType extends ResolversParentTypes['SupplierInvoiceSummaryPayload'] = ResolversParentTypes['SupplierInvoiceSummaryPayload']> = {
+  code?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  message?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  success?: Resolver<ResolversTypes['Boolean'], ParentType, ContextType>;
+  summary?: Resolver<Maybe<ResolversTypes['SupplierInvoiceSummary']>, ParentType, ContextType>;
+};
+
+export type SupplierInvoiceTaxPreviewResolvers<ContextType = any, ParentType extends ResolversParentTypes['SupplierInvoiceTaxPreview'] = ResolversParentTypes['SupplierInvoiceTaxPreview']> = {
+  deductible?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  excludedTax?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  lines?: Resolver<Array<ResolversTypes['SupplierInvoiceTaxPreviewLine']>, ParentType, ContextType>;
+  nonRecoverable?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  pendingTax?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  provisional?: Resolver<ResolversTypes['Boolean'], ParentType, ContextType>;
+  subtotal?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  supplierVatResponsible?: Resolver<Maybe<ResolversTypes['Boolean']>, ParentType, ContextType>;
+  tax?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  tolerance?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  total?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+};
+
+export type SupplierInvoiceTaxPreviewLineResolvers<ContextType = any, ParentType extends ResolversParentTypes['SupplierInvoiceTaxPreviewLine'] = ResolversParentTypes['SupplierInvoiceTaxPreviewLine']> = {
+  base?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  computed?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  declared?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  deductReason?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  deductible?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  destinationRequired?: Resolver<ResolversTypes['Boolean'], ParentType, ContextType>;
+  difference?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  issue?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  key?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  nonRecoverable?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  tax?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  withinTolerance?: Resolver<ResolversTypes['Boolean'], ParentType, ContextType>;
+};
+
+export type SupplierInvoiceTaxPreviewPayloadResolvers<ContextType = any, ParentType extends ResolversParentTypes['SupplierInvoiceTaxPreviewPayload'] = ResolversParentTypes['SupplierInvoiceTaxPreviewPayload']> = {
+  code?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  message?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  preview?: Resolver<Maybe<ResolversTypes['SupplierInvoiceTaxPreview']>, ParentType, ContextType>;
+  success?: Resolver<ResolversTypes['Boolean'], ParentType, ContextType>;
+};
+
 export type SupplierInvoicesPayloadResolvers<ContextType = any, ParentType extends ResolversParentTypes['SupplierInvoicesPayload'] = ResolversParentTypes['SupplierInvoicesPayload']> = {
   code?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
   items?: Resolver<Array<ResolversTypes['SupplierInvoice']>, ParentType, ContextType>;
@@ -16981,13 +17710,19 @@ export type SupplierPayableResolvers<ContextType = any, ParentType extends Resol
   days1to30?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
   days31to60?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
   days61to90?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  document?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  expenseCount?: Resolver<ResolversTypes['Int'], ParentType, ContextType>;
+  invoiceCount?: Resolver<ResolversTypes['Int'], ParentType, ContextType>;
   ledgerAdvances?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
   ledgerPayable?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  oldestDueDate?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
   openInvoices?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
   over90?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  overdue?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
   reconciled?: Resolver<ResolversTypes['Boolean'], ParentType, ContextType>;
   supplierName?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
   thirdPartyId?: Resolver<ResolversTypes['ID'], ParentType, ContextType>;
+  tradeName?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
 };
 
 export type SupplierPayablesPayloadResolvers<ContextType = any, ParentType extends ResolversParentTypes['SupplierPayablesPayload'] = ResolversParentTypes['SupplierPayablesPayload']> = {
@@ -16995,6 +17730,22 @@ export type SupplierPayablesPayloadResolvers<ContextType = any, ParentType exten
   items?: Resolver<Array<ResolversTypes['SupplierPayable']>, ParentType, ContextType>;
   message?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
   success?: Resolver<ResolversTypes['Boolean'], ParentType, ContextType>;
+  summary?: Resolver<Maybe<ResolversTypes['SupplierPayablesSummary']>, ParentType, ContextType>;
+  total?: Resolver<ResolversTypes['Int'], ParentType, ContextType>;
+};
+
+export type SupplierPayablesSummaryResolvers<ContextType = any, ParentType extends ResolversParentTypes['SupplierPayablesSummary'] = ResolversParentTypes['SupplierPayablesSummary']> = {
+  advances?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  current?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  days1to30?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  days31to60?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  days61to90?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  over90?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  overdue?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  suppliersWithAdvances?: Resolver<ResolversTypes['Int'], ParentType, ContextType>;
+  suppliersWithBalance?: Resolver<ResolversTypes['Int'], ParentType, ContextType>;
+  total?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  unreconciled?: Resolver<ResolversTypes['Int'], ParentType, ContextType>;
 };
 
 export type SupplierPaymentResolvers<ContextType = any, ParentType extends ResolversParentTypes['SupplierPayment'] = ResolversParentTypes['SupplierPayment']> = {
@@ -17054,7 +17805,10 @@ export type SupplierProductResolvers<ContextType = any, ParentType extends Resol
 
 export type SupplierProductCandidateResolvers<ContextType = any, ParentType extends ResolversParentTypes['SupplierProductCandidate'] = ResolversParentTypes['SupplierProductCandidate']> = {
   barcode?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  categoryId?: Resolver<Maybe<ResolversTypes['ID']>, ParentType, ContextType>;
+  categoryName?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
   id?: Resolver<ResolversTypes['ID'], ParentType, ContextType>;
+  image?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
   linked?: Resolver<ResolversTypes['Boolean'], ParentType, ContextType>;
   name?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
   sku?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
@@ -17065,6 +17819,18 @@ export type SupplierProductCandidatePageResolvers<ContextType = any, ParentType 
   items?: Resolver<Array<ResolversTypes['SupplierProductCandidate']>, ParentType, ContextType>;
   message?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
   nextCursor?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  success?: Resolver<ResolversTypes['Boolean'], ParentType, ContextType>;
+};
+
+export type SupplierProductCountResolvers<ContextType = any, ParentType extends ResolversParentTypes['SupplierProductCount'] = ResolversParentTypes['SupplierProductCount']> = {
+  thirdPartyId?: Resolver<ResolversTypes['ID'], ParentType, ContextType>;
+  total?: Resolver<ResolversTypes['Int'], ParentType, ContextType>;
+};
+
+export type SupplierProductCountListResolvers<ContextType = any, ParentType extends ResolversParentTypes['SupplierProductCountList'] = ResolversParentTypes['SupplierProductCountList']> = {
+  code?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  items?: Resolver<Array<ResolversTypes['SupplierProductCount']>, ParentType, ContextType>;
+  message?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
   success?: Resolver<ResolversTypes['Boolean'], ParentType, ContextType>;
 };
 
@@ -17295,6 +18061,8 @@ export type ThirdPartyResolvers<ContextType = any, ParentType extends ResolversP
 };
 
 export type ThirdPartyPageResolvers<ContextType = any, ParentType extends ResolversParentTypes['ThirdPartyPage'] = ResolversParentTypes['ThirdPartyPage']> = {
+  activeTotal?: Resolver<ResolversTypes['Int'], ParentType, ContextType>;
+  archivedTotal?: Resolver<ResolversTypes['Int'], ParentType, ContextType>;
   code?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
   items?: Resolver<Array<ResolversTypes['ThirdParty']>, ParentType, ContextType>;
   message?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
@@ -17700,8 +18468,12 @@ export type Resolvers<ContextType = any> = {
   GoalData?: GoalDataResolvers<ContextType>;
   GoodsReceipt?: GoodsReceiptResolvers<ContextType>;
   GoodsReceiptLine?: GoodsReceiptLineResolvers<ContextType>;
+  GoodsReceiptMovement?: GoodsReceiptMovementResolvers<ContextType>;
+  GoodsReceiptMovementsPayload?: GoodsReceiptMovementsPayloadResolvers<ContextType>;
   GoodsReceiptPayload?: GoodsReceiptPayloadResolvers<ContextType>;
   GoodsReceiptsPayload?: GoodsReceiptsPayloadResolvers<ContextType>;
+  GoodsReceiptsSummary?: GoodsReceiptsSummaryResolvers<ContextType>;
+  GoodsReceiptsSummaryPayload?: GoodsReceiptsSummaryPayloadResolvers<ContextType>;
   GroupTable?: GroupTableResolvers<ContextType>;
   IResponseData?: IResponseDataResolvers<ContextType>;
   IResponseMultipleTag?: IResponseMultipleTagResolvers<ContextType>;
@@ -17720,6 +18492,10 @@ export type Resolvers<ContextType = any> = {
   JSON?: GraphQLScalarType;
   JournalEntry?: JournalEntryResolvers<ContextType>;
   JournalEntryLine?: JournalEntryLineResolvers<ContextType>;
+  LicenseCheckout?: LicenseCheckoutResolvers<ContextType>;
+  LicenseCheckoutAttempt?: LicenseCheckoutAttemptResolvers<ContextType>;
+  LicensePlanPrice?: LicensePlanPriceResolvers<ContextType>;
+  LicenseStatus?: LicenseStatusResolvers<ContextType>;
   ManageStockProduct?: ManageStockProductResolvers<ContextType>;
   ManagedUnit?: ManagedUnitResolvers<ContextType>;
   ManagedUnitsPagination?: ManagedUnitsPaginationResolvers<ContextType>;
@@ -17799,6 +18575,8 @@ export type Resolvers<ContextType = any> = {
   PurchaseOrderLine?: PurchaseOrderLineResolvers<ContextType>;
   PurchaseOrderPage?: PurchaseOrderPageResolvers<ContextType>;
   PurchaseOrderPayload?: PurchaseOrderPayloadResolvers<ContextType>;
+  PurchaseOrderSummary?: PurchaseOrderSummaryResolvers<ContextType>;
+  PurchaseOrderSummaryPayload?: PurchaseOrderSummaryPayloadResolvers<ContextType>;
   PurchaseResult?: PurchaseResultResolvers<ContextType>;
   PurchaseReturnPayload?: PurchaseReturnPayloadResolvers<ContextType>;
   PurchaseTrendPayload?: PurchaseTrendPayloadResolvers<ContextType>;
@@ -17945,6 +18723,9 @@ export type Resolvers<ContextType = any> = {
   StoreLegalProfileView?: StoreLegalProfileViewResolvers<ContextType>;
   StoreOrders?: StoreOrdersResolvers<ContextType>;
   StoreSchedule?: StoreScheduleResolvers<ContextType>;
+  StoreSetupDismissResponse?: StoreSetupDismissResponseResolvers<ContextType>;
+  StoreSetupStatus?: StoreSetupStatusResolvers<ContextType>;
+  StoreSetupStep?: StoreSetupStepResolvers<ContextType>;
   StoreTable?: StoreTableResolvers<ContextType>;
   StoreTablesResponse?: StoreTablesResponseResolvers<ContextType>;
   StoreTaxProfile?: StoreTaxProfileResolvers<ContextType>;
@@ -17958,9 +18739,15 @@ export type Resolvers<ContextType = any> = {
   SupplierInvoice?: SupplierInvoiceResolvers<ContextType>;
   SupplierInvoiceLine?: SupplierInvoiceLineResolvers<ContextType>;
   SupplierInvoicePayload?: SupplierInvoicePayloadResolvers<ContextType>;
+  SupplierInvoiceSummary?: SupplierInvoiceSummaryResolvers<ContextType>;
+  SupplierInvoiceSummaryPayload?: SupplierInvoiceSummaryPayloadResolvers<ContextType>;
+  SupplierInvoiceTaxPreview?: SupplierInvoiceTaxPreviewResolvers<ContextType>;
+  SupplierInvoiceTaxPreviewLine?: SupplierInvoiceTaxPreviewLineResolvers<ContextType>;
+  SupplierInvoiceTaxPreviewPayload?: SupplierInvoiceTaxPreviewPayloadResolvers<ContextType>;
   SupplierInvoicesPayload?: SupplierInvoicesPayloadResolvers<ContextType>;
   SupplierPayable?: SupplierPayableResolvers<ContextType>;
   SupplierPayablesPayload?: SupplierPayablesPayloadResolvers<ContextType>;
+  SupplierPayablesSummary?: SupplierPayablesSummaryResolvers<ContextType>;
   SupplierPayment?: SupplierPaymentResolvers<ContextType>;
   SupplierPaymentApplication?: SupplierPaymentApplicationResolvers<ContextType>;
   SupplierPaymentPayload?: SupplierPaymentPayloadResolvers<ContextType>;
@@ -17968,6 +18755,8 @@ export type Resolvers<ContextType = any> = {
   SupplierProduct?: SupplierProductResolvers<ContextType>;
   SupplierProductCandidate?: SupplierProductCandidateResolvers<ContextType>;
   SupplierProductCandidatePage?: SupplierProductCandidatePageResolvers<ContextType>;
+  SupplierProductCount?: SupplierProductCountResolvers<ContextType>;
+  SupplierProductCountList?: SupplierProductCountListResolvers<ContextType>;
   SupplierProductList?: SupplierProductListResolvers<ContextType>;
   SupplierProductPayload?: SupplierProductPayloadResolvers<ContextType>;
   TableAssignee?: TableAssigneeResolvers<ContextType>;

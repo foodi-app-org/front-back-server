@@ -1,3 +1,5 @@
+import { LicensingError } from '@modules/licensing/domain/license'
+import { LicensingServices } from '@modules/licensing/main/licensing.factory'
 import { GraphQLError } from 'graphql'
 
 import { CashError, signedDecimal } from '@modules/cash_management/domain/services/cash-money'
@@ -86,7 +88,7 @@ const mutate = async (context: GraphQLContext, message: string, write: Write) =>
     if (error instanceof TableSessionError) {
       return { success: false, message: error.message, code: error.code, details: error.details, session: null }
     }
-    if (error instanceof CashError) {
+    if (error instanceof CashError || error instanceof LicensingError) {
       return { success: false, message: error.message, code: error.code, session: null }
     }
     LogDanger(`table session mutation failed: ${error instanceof Error ? error.message : String(error)}`)
@@ -157,9 +159,22 @@ export const tableSessionsResolvers = {
   },
   Mutation: {
     openTableSession: (_: unknown, { input }: Input<Parameters<ReturnType<typeof TableSessionsFactory>['open']>[0]>, context: GraphQLContext) =>
-      mutate(context, 'Mesa abierta.', ctx => service(ctx).open(input, actorOf(ctx))),
+      mutate(context, 'Mesa abierta.', async ctx => {
+        // Opening a tab starts a new sale (adding to an open tab or charging it is never blocked).
+        await LicensingServices.license.assertSale(actorOf(ctx).storeId)
+        return await service(ctx).open(input, actorOf(ctx))
+      }),
     addTableSessionItems: (_: unknown, { input }: Input<Parameters<ReturnType<typeof TableSessionsFactory>['addItems']>[0]>, context: GraphQLContext) =>
-      mutate(context, 'Pedido agregado a la cuenta.', ctx => service(ctx).addItems(input, actorOf(ctx))),
+      mutate(context, 'Pedido agregado a la cuenta.', async ctx => {
+        // Adding to an open tab of a blocked store: only if opened before the cutoff, within the grace.
+        const license = await LicensingServices.license.gate(actorOf(ctx).storeId)
+        if (license.newSale) {
+          const view = await service(ctx).get(input.sessionId, actorOf(ctx))
+          const denied = license.openOrder(new Date(view?.session.openedAt ?? NaN))
+          if (denied) throw new LicensingError('LICENSE_REQUIRED', denied)
+        }
+        return await service(ctx).addItems(input, actorOf(ctx))
+      }),
     voidTableSessionItem: (_: unknown, { input }: Input<Parameters<ReturnType<typeof TableSessionsFactory>['voidItem']>[0]>, context: GraphQLContext) =>
       mutate(context, 'Producto anulado.', ctx => service(ctx).voidItem(input, actorOf(ctx))),
     updateTableSession: (_: unknown, { input }: Input<Parameters<ReturnType<typeof TableSessionsFactory>['update']>[0]>, context: GraphQLContext) =>

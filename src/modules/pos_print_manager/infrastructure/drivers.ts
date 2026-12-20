@@ -35,6 +35,21 @@ export class CupsDriver implements Driver {
     const out = await this.runner('/usr/bin/lp', ['-d', device.target, '-o', 'raw', '-t', `POS-${jobId}`, '--', '-'], data)
     return { state: 'accepted', reference: out.trim().slice(0, 256) }
   }
+  /** `cancel -a` removes all jobs of the queue (also when it is paused). It does not accept `--`, so a name that looks like an option is refused. */
+  async clearQueue(device: Device): Promise<void> {
+    if (device.target.startsWith('-')) throw new PrintError(422, 'QUEUE_CLEAR_UNSUPPORTED', 'Nombre de cola no válido')
+    await this.runner('/usr/bin/cancel', ['-a', device.target])
+  }
+  /** `lpadmin -x` deletes the queue and its jobs; it may need administrator rights (the OS error is reported as DRIVER_FAILED). */
+  async removePrinter(device: Device): Promise<void> {
+    if (device.target.startsWith('-')) throw new PrintError(422, 'PRINTER_REMOVE_UNSUPPORTED', 'Nombre de cola no válido')
+    await this.runner('/usr/sbin/lpadmin', ['-x', device.target])
+  }
+  /** `cupsenable` resumes a paused queue; same option-like name guard as clearQueue. */
+  async resumeQueue(device: Device): Promise<void> {
+    if (device.target.startsWith('-')) throw new PrintError(422, 'QUEUE_RESUME_UNSUPPORTED', 'Nombre de cola no válido')
+    await this.runner('/usr/sbin/cupsenable', [device.target])
+  }
 }
 
 export class TcpDriver implements Driver {

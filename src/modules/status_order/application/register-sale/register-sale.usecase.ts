@@ -49,6 +49,9 @@ const tableFailure = (message: string, type: string, path = 'tableId'): SaleResu
 
 export const saleFailure = (message: string, errors: unknown[] = []): SaleResult => ({ success: false, message, data: null, errors })
 
+const licenseFailure = (message: string): SaleResult =>
+  saleFailure(message, [{ message, path: ['license'], type: 'LICENSE_REQUIRED', context: { label: 'license', key: 'license' } }])
+
 const existingSale = (data: unknown): SaleResult => ({ success: true, message: 'Sale already registered', data, errors: [] })
 
 /** Tags a shortfall with the unit kind and its catalog name (the stock service only knows the id). */
@@ -143,6 +146,18 @@ export class RegisterSaleUseCase {
         }
       }
 
+      // Subscription (ENFORCE): only a NEW sale is blocked. An id alone proves nothing: tableSessions.consume and
+      // pendingSales.complete abort the sale inside the transaction unless that tab/order exists and is open.
+      const chargesOpenOrder = Boolean((tableSessionId && deps.tableSessions) ||
+        (typeof command.pendingSaleId === 'string' && command.pendingSaleId.trim() && deps.pendingSales))
+      if (deps.license?.newSale && !chargesOpenOrder) return licenseFailure(deps.license.newSale)
+      // Charging an open tab/order of a blocked store: only if it was opened before the cutoff, within the grace.
+      const assertOpenOrderLicense = (openedAt: string | null | undefined): void => {
+        if (!deps.license?.newSale) return
+        const message = openedAt ? deps.license.openOrder(new Date(openedAt)) : deps.license.newSale
+        if (message) throw new SaleAbort(licenseFailure(message))
+      }
+
       if (deps.financialEnabled) {
         payment = deps.createPayment()
         const replay = await verifyReplay()
@@ -201,7 +216,10 @@ export class RegisterSaleUseCase {
           saleTable = await deps.tables.findActive(tableId, tx)
           if (!saleTable) throw new SaleAbort(tableFailure('La mesa no existe o está inactiva', 'table.invalid'))
           // The tab's committed units are taken now, before the lines decrement stock.
-          if (tableSessionId && deps.tableSessions) await deps.tableSessions.consume({ sessionId: tableSessionId, tableId: saleTable.tableId }, tx)
+          if (tableSessionId && deps.tableSessions) {
+            const consumed = await deps.tableSessions.consume({ sessionId: tableSessionId, tableId: saleTable.tableId }, tx)
+            assertOpenOrderLicense(consumed?.openedAt)
+          }
           if (tableSessionId && deps.tableSessions?.groupName) groupTableName = await deps.tableSessions.groupName(tableSessionId, tx)
           // A direct sale on a table with an open tab would charge outside the tab (the tab stays
           // open with the same consumption): it must be charged from the tab.
@@ -216,6 +234,7 @@ export class RegisterSaleUseCase {
         if (pendingSaleId && deps.pendingSales) {
           const completed = await deps.pendingSales.complete({ id: pendingSaleId, saleReference: String(command.pCodeRef), actorId: actor.userId ?? 'unknown' }, tx)
           pendingDiscountBy = completed?.discountSavedBy ?? null
+          assertOpenOrderLicense(completed?.openedAt)
         }
         const deliveryInput = command.delivery ? deps.delivery.validateQuote(command.delivery) : null
         if (!deliveryInput && (Number(command.valueDelivery ?? 0) !== 0 || command.expectedCheckoutTotal != null)) {

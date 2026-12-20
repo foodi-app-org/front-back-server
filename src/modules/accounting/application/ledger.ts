@@ -99,6 +99,9 @@ async function insertEntry (tx: TransactionPort, store: string, draft: EntryDraf
         movementId: line.movementId ?? null, saleId: line.saleId ?? null, thirdPartyId: line.thirdPartyId ?? null })
     lineNo++
   }
+  // Aviso posterior al commit a las sesiones abiertas del comercio (no se emite si la transacción se revierte, y un
+  // reintento idempotente no llega aquí). Un solo punto cubre compras, pagos, notas crédito, gastos e importaciones.
+  tx.markCashChanged?.('ACCOUNTING')
   return { id, number, sourceType: draft.sourceType, sourceId: draft.sourceId, replayed: false }
 }
 

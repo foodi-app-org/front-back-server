@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { formatMinor, minor } from 'exact-cart-totals'
-import { QueryTypes, type Transaction } from 'sequelize'
+import { literal, Op, QueryTypes, type Transaction } from 'sequelize'
+
+const signedMinor = (value: bigint): string => value < 0n ? `-${formatMinor(-value)}` : formatMinor(value)
 
 import { postEntry, reverseEntry } from '@modules/accounting/application/ledger'
 import { advanceApplicationEntry, supplierPaymentEntry } from '@modules/accounting/domain/purchase-posting-rules'
@@ -9,6 +11,7 @@ import { CashError } from '@modules/cash_management/domain/services/cash-money'
 import { lockSession, postMovement } from '@modules/cash_management/application/use-cases/cash-operations'
 import { SequelizeCashRepository } from '@modules/cash_management/infrastructure/repositories/sequelize-cash.repository'
 import { bogotaDate } from '@modules/third_parties/domain/third-party'
+import { SequelizeThirdPartyModel } from '@modules/third_parties/infrastructure/db/sequelize/models/sequelize-third-party.model'
 import connect from '@shared/infrastructure/db/sequelize/sequelize.connect'
 import { getTenantName } from '@shared/utils/tenant.utils'
 
@@ -62,7 +65,48 @@ export interface PayableRow {
   ledgerPayable: string
   ledgerAdvances: string
   reconciled: boolean
+  /** Identificación del proveedor para búsqueda y selección (razón social en `supplierName`). */
+  tradeName: string | null
+  document: string | null
+  /** Saldo vencido (suma de los tramos 1–30 a +90). */
+  overdue: string
+  /** Documentos con saldo: facturas de proveedor (pagables aquí) y gastos a crédito (se pagan desde Gastos). */
+  invoiceCount: number
+  expenseCount: number
+  /** Vencimiento más antiguo con saldo (AAAA-MM-DD) o null. */
+  oldestDueDate: string | null
 }
+
+/** Filtro por estado de la cartera. OVERDUE = cualquier tramo vencido. */
+export type PayableBucket = 'CURRENT' | 'OVERDUE' | 'D1_30' | 'D31_60' | 'D61_90' | 'OVER_90' | 'ADVANCES' | 'UNRECONCILED'
+export const PAYABLE_BUCKETS: readonly PayableBucket[] = ['CURRENT', 'OVERDUE', 'D1_30', 'D31_60', 'D61_90', 'OVER_90', 'ADVANCES', 'UNRECONCILED']
+
+export interface PayablesQuery {
+  asOf?: string | null
+  search?: string | null
+  bucket?: string | null
+  thirdPartyId?: string | null
+  limit?: number | null
+  offset?: number | null
+}
+
+/** Totales de toda la cartera del comercio (no dependen de la búsqueda ni de la página). */
+export interface PayablesSummary {
+  current: string
+  days1to30: string
+  days31to60: string
+  days61to90: string
+  over90: string
+  total: string
+  overdue: string
+  advances: string
+  suppliersWithBalance: number
+  suppliersWithAdvances: number
+  unreconciled: number
+}
+
+const fold = (value: string): string => value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim()
+const bucketOf = (late: number): number => (late <= 0 ? 0 : late <= 30 ? 1 : late <= 60 ? 2 : late <= 90 ? 3 : 4)
 
 const PAYMENT_ATTRIBUTES = ['id', 'number', 'thirdPartyId', 'method', 'sessionId', 'cashMovementId', 'amountMinor', 'appliedMinor', 'accountingDate', 'reference', 'status', 'createdBy', 'voidReason', 'requestHash']
 const big = (value: unknown): bigint => BigInt(String(value ?? '0'))
@@ -266,20 +310,41 @@ export class SequelizeSupplierPaymentRepository {
       const { rows, count } = await this.payments.findAndCountAll({
         attributes: PAYMENT_ATTRIBUTES, where, order: [['number', 'DESC']], limit: Math.min(Math.max(filter.limit ?? 50, 1), 200), offset: Math.max(filter.offset ?? 0, 0), raw: true, transaction
       }) as unknown as { rows: Row[], count: number }
-      const items: SupplierPaymentView[] = []
-      for (const row of rows) items.push(await this.view(row, transaction))
-      return { items, total: Number(count) }
+      return { items: await this.views(rows, transaction), total: Number(count) }
     })
   }
 
-  /**
-   * F8: antigüedad de saldos por proveedor a `asOf` y conciliación con el diario (2205 y 1330 por tercero).
-   * Los documentos se leen por modelos; los saldos del diario son una agregación (SUM … GROUP BY) en SQL plano.
-   */
+  /** F8: antigüedad por proveedor a `asOf` (todas las filas). Compatibilidad con pruebas y reportes. */
   async payables (asOf: string = bogotaDate()): Promise<PayableRow[]> {
+    const { items } = await this.payablesPage({ asOf, limit: 10_000 })
+    return [...items].sort((a, b) => (a.supplierName ?? '').localeCompare(b.supplierName ?? '') || a.thirdPartyId.localeCompare(b.thirdPartyId))
+  }
+
+  /**
+   * F8: antigüedad de saldos por proveedor y conciliación con el diario (2205 y 1330 por tercero), con búsqueda,
+   * filtro por tramo y paginación en servidor. Solo se leen documentos con saldo (no todo el historial); los saldos
+   * del diario son una agregación (SUM … GROUP BY) en SQL plano. Los totales del resumen cubren toda la cartera.
+   */
+  async payablesPage (query: PayablesQuery = {}): Promise<{ items: PayableRow[], total: number, summary: PayablesSummary }> {
+    const asOf = query.asOf ?? bogotaDate()
+    const bucket = query.bucket ? String(query.bucket).toUpperCase() : null
+    if (bucket && !PAYABLE_BUCKETS.includes(bucket as PayableBucket)) purchaseFail('PURCHASE_FILTER_INVALID', 'Filtro de vencimiento inválido')
+    const limit = Math.min(Math.max(query.limit ?? 25, 1), 10_000)
+    const offset = Math.max(query.offset ?? 0, 0)
     return await this.unit.read(async (_port, transaction) => {
-      const open = await this.invoices.findAll({ attributes: ['thirdPartyId', 'dueDate', 'totalMinor', 'paidMinor', 'creditedMinor'], where: { idStore: this.storeId, status: 'POSTED' }, raw: true, transaction }) as unknown as Row[]
-      const payments = await this.payments.findAll({ attributes: ['thirdPartyId', 'amountMinor', 'appliedMinor'], where: { idStore: this.storeId, status: 'POSTED' }, raw: true, transaction }) as unknown as Row[]
+      // Solo facturas vigentes con saldo: el filtro corre en la base (no se cargan las pagadas).
+      const open = await this.invoices.findAll({
+        attributes: ['thirdPartyId', 'dueDate', 'totalMinor', 'paidMinor', 'creditedMinor'],
+        where: { idStore: this.storeId, status: 'POSTED', [Op.and]: [literal('("totalMinor" - "paidMinor" - "creditedMinor") > 0')] },
+        raw: true,
+        transaction
+      }) as unknown as Row[]
+      const advancesRows = await this.payments.findAll({
+        attributes: ['thirdPartyId', 'amountMinor', 'appliedMinor'],
+        where: { idStore: this.storeId, status: 'POSTED', [Op.and]: [literal('("amountMinor" - "appliedMinor") > 0')] },
+        raw: true,
+        transaction
+      }) as unknown as Row[]
       // Gastos a crédito (módulo de gastos): también son deuda con el proveedor y su asiento va a 2205 con tercero.
       const expenses = await openExpenseBalances(this.storeId, transaction)
       const sqlite = connect().getDialect() === 'sqlite'
@@ -290,53 +355,166 @@ export class SequelizeSupplierPaymentRepository {
          FROM ${table('journal_entry_lines')} l JOIN ${table('accounting_mappings')} m ON m."accountId" = l."accountId"
          WHERE m."concept" IN ('ACCOUNTS_PAYABLE','SUPPLIER_ADVANCES') AND l."thirdPartyId" IS NOT NULL
          GROUP BY l."thirdPartyId", m."concept"`, { type: QueryTypes.SELECT, transaction }) as Array<{ thirdPartyId: string, concept: string, debit: unknown, credit: unknown }>
-      const parties = new Set<string>([...open.map(row => String(row.thirdPartyId)), ...expenses.map(row => row.thirdPartyId), ...payments.map(row => String(row.thirdPartyId)), ...ledger.map(row => row.thirdPartyId)])
-      const result: PayableRow[] = []
-      for (const party of parties) {
-        const buckets = [0n, 0n, 0n, 0n, 0n]
-        for (const row of open.filter(item => item.thirdPartyId === party)) {
-          const balance = big(row.totalMinor) - big(row.paidMinor) - big(row.creditedMinor)
-          if (balance === 0n) continue
-          const late = dayDiff(String(row.dueDate), asOf)
-          buckets[late <= 0 ? 0 : late <= 30 ? 1 : late <= 60 ? 2 : late <= 90 ? 3 : 4] += balance
-        }
-        for (const row of expenses.filter(item => item.thirdPartyId === party)) {
-          const late = dayDiff(row.dueDate, asOf)
-          buckets[late <= 0 ? 0 : late <= 30 ? 1 : late <= 60 ? 2 : late <= 90 ? 3 : 4] += row.balanceMinor
-        }
-        const openTotal = sumMinor(buckets)
-        const advances = sumMinor(payments.filter(item => item.thirdPartyId === party).map(item => big(item.amountMinor) - big(item.appliedMinor)))
-        const of = (concept: string) => ledger.find(row => row.thirdPartyId === party && row.concept === concept)
-        const payable = of('ACCOUNTS_PAYABLE')
-        const advance = of('SUPPLIER_ADVANCES')
-        const ledgerPayable = payable ? big(payable.credit) - big(payable.debit) : 0n
-        const ledgerAdvances = advance ? big(advance.debit) - big(advance.credit) : 0n
-        if (openTotal === 0n && advances === 0n && ledgerPayable === 0n && ledgerAdvances === 0n) continue
-        const supplier = await this.orders.requireSupplier(party, transaction).catch(() => null)
-        result.push({
-          thirdPartyId: party, supplierName: supplier?.name ?? null, current: formatMinor(buckets[0]), days1to30: formatMinor(buckets[1]), days31to60: formatMinor(buckets[2]),
-          days61to90: formatMinor(buckets[3]), over90: formatMinor(buckets[4]), openInvoices: formatMinor(openTotal), advances: formatMinor(advances),
-          ledgerPayable: formatMinor(ledgerPayable), ledgerAdvances: formatMinor(ledgerAdvances), reconciled: openTotal === ledgerPayable && advances === ledgerAdvances
+
+      interface Acc { buckets: bigint[], advances: bigint, invoices: number, expenses: number, oldest: string | null, ledgerPayable: bigint, ledgerAdvances: bigint }
+      const acc = new Map<string, Acc>()
+      const of = (party: string): Acc => {
+        let item = acc.get(party)
+        if (!item) { item = { buckets: [0n, 0n, 0n, 0n, 0n], advances: 0n, invoices: 0, expenses: 0, oldest: null, ledgerPayable: 0n, ledgerAdvances: 0n }; acc.set(party, item) }
+        return item
+      }
+      const addDue = (item: Acc, dueDate: string, balance: bigint) => {
+        item.buckets[bucketOf(dayDiff(dueDate, asOf))] += balance
+        if (item.oldest === null || dueDate < item.oldest) item.oldest = dueDate
+      }
+      for (const row of open) {
+        const balance = big(row.totalMinor) - big(row.paidMinor) - big(row.creditedMinor)
+        if (balance <= 0n) continue
+        const item = of(String(row.thirdPartyId))
+        item.invoices += 1
+        addDue(item, String(row.dueDate), balance)
+      }
+      for (const row of expenses) {
+        const item = of(row.thirdPartyId)
+        item.expenses += 1
+        addDue(item, row.dueDate, row.balanceMinor)
+      }
+      for (const row of advancesRows) of(String(row.thirdPartyId)).advances += big(row.amountMinor) - big(row.appliedMinor)
+      for (const row of ledger) {
+        const item = of(row.thirdPartyId)
+        if (row.concept === 'ACCOUNTS_PAYABLE') item.ledgerPayable += big(row.credit) - big(row.debit)
+        else item.ledgerAdvances += big(row.debit) - big(row.credit)
+      }
+      for (const [party, item] of acc) {
+        if (sumMinor(item.buckets) === 0n && item.advances === 0n && item.ledgerPayable === 0n && item.ledgerAdvances === 0n) acc.delete(party)
+      }
+
+      // Un solo lote de terceros (sin N+1): nombre, nombre comercial y documento para mostrar y buscar.
+      const ids = [...acc.keys()]
+      const parties = ids.length
+        ? await SequelizeThirdPartyModel.schema(this.schema).findAll({ attributes: ['id', 'name', 'tradeName', 'docType', 'docNumber', 'dv'], where: { id: ids, idStore: this.storeId }, raw: true, transaction }) as unknown as Row[]
+        : []
+      const partyById = new Map(parties.map(row => [String(row.id), row]))
+
+      const rows: PayableRow[] = []
+      const totals = [0n, 0n, 0n, 0n, 0n]
+      let advancesTotal = 0n
+      let withBalance = 0
+      let withAdvances = 0
+      let unreconciled = 0
+      for (const [party, item] of acc) {
+        const openTotal = sumMinor(item.buckets)
+        const reconciled = openTotal === item.ledgerPayable && item.advances === item.ledgerAdvances
+        item.buckets.forEach((value, index) => { totals[index] += value })
+        advancesTotal += item.advances
+        if (openTotal > 0n) withBalance += 1
+        if (item.advances > 0n) withAdvances += 1
+        if (!reconciled) unreconciled += 1
+        const info = partyById.get(party)
+        const docNumber = info?.docNumber ? `${String(info.docNumber)}${info.dv ? `-${String(info.dv)}` : ''}` : null
+        rows.push({
+          thirdPartyId: party,
+          supplierName: info ? String(info.name) : null,
+          tradeName: (info?.tradeName as string | null) ?? null,
+          document: docNumber ? [info?.docType ? String(info.docType) : null, docNumber].filter(Boolean).join(' ') : null,
+          current: formatMinor(item.buckets[0]),
+          days1to30: formatMinor(item.buckets[1]),
+          days31to60: formatMinor(item.buckets[2]),
+          days61to90: formatMinor(item.buckets[3]),
+          over90: formatMinor(item.buckets[4]),
+          overdue: formatMinor(item.buckets[1] + item.buckets[2] + item.buckets[3] + item.buckets[4]),
+          openInvoices: formatMinor(openTotal),
+          advances: formatMinor(item.advances),
+          // Saldos contables: con el libro descuadrado pueden ser negativos y se reportan (reconciled=false), no fallan.
+          ledgerPayable: signedMinor(item.ledgerPayable),
+          ledgerAdvances: signedMinor(item.ledgerAdvances),
+          reconciled,
+          invoiceCount: item.invoices,
+          expenseCount: item.expenses,
+          oldestDueDate: item.oldest
         })
       }
-      return result.sort((a, b) => (a.supplierName ?? '').localeCompare(b.supplierName ?? ''))
+
+      const term = fold(query.search ?? '')
+      const digits = term.replace(/\D/g, '')
+      const matches = (row: PayableRow): boolean => {
+        if (query.thirdPartyId && row.thirdPartyId !== query.thirdPartyId) return false
+        if (term) {
+          const text = fold(`${row.supplierName ?? ''} ${row.tradeName ?? ''} ${row.document ?? ''}`)
+          if (!text.includes(term) && !(digits.length >= 3 && (row.document ?? '').replace(/\D/g, '').includes(digits))) return false
+        }
+        switch (bucket) {
+          case 'CURRENT': return row.current !== '0.00'
+          case 'OVERDUE': return row.overdue !== '0.00'
+          case 'D1_30': return row.days1to30 !== '0.00'
+          case 'D31_60': return row.days31to60 !== '0.00'
+          case 'D61_90': return row.days61to90 !== '0.00'
+          case 'OVER_90': return row.over90 !== '0.00'
+          case 'ADVANCES': return row.advances !== '0.00'
+          case 'UNRECONCILED': return !row.reconciled
+          default: return true
+        }
+      }
+      // Orden operativo: más vencido primero, luego mayor saldo, luego nombre.
+      const filtered = rows.filter(matches).sort((a, b) => {
+        const overdue = big(minor(b.overdue, 'overdue')) - big(minor(a.overdue, 'overdue'))
+        if (overdue !== 0n) return overdue > 0n ? 1 : -1
+        const total = big(minor(b.openInvoices, 'total')) - big(minor(a.openInvoices, 'total'))
+        if (total !== 0n) return total > 0n ? 1 : -1
+        return (a.supplierName ?? '').localeCompare(b.supplierName ?? '') || a.thirdPartyId.localeCompare(b.thirdPartyId)
+      })
+      return {
+        items: filtered.slice(offset, offset + limit),
+        total: filtered.length,
+        summary: {
+          current: formatMinor(totals[0]),
+          days1to30: formatMinor(totals[1]),
+          days31to60: formatMinor(totals[2]),
+          days61to90: formatMinor(totals[3]),
+          over90: formatMinor(totals[4]),
+          total: formatMinor(sumMinor(totals)),
+          overdue: formatMinor(totals[1] + totals[2] + totals[3] + totals[4]),
+          advances: formatMinor(advancesTotal),
+          suppliersWithBalance: withBalance,
+          suppliersWithAdvances: withAdvances,
+          unreconciled
+        }
+      }
     })
   }
 
-  private async view (row: Row, transaction: Transaction): Promise<SupplierPaymentView> {
-    const applications = await this.applications.findAll({ attributes: ['id', 'invoiceId', 'amountMinor', 'status'], where: { paymentId: String(row.id) }, order: [['createdAt', 'ASC']], raw: true, transaction }) as unknown as Row[]
-    const numbers = applications.length
-      ? new Map((await this.invoices.findAll({ attributes: ['id', 'number'], where: { id: applications.map(item => String(item.invoiceId)) }, raw: true, transaction }) as unknown as Row[]).map(item => [String(item.id), Number(item.number)]))
+  /** Vistas de una página de pagos con tres consultas en lote (aplicaciones, facturas y terceros), sin N+1. */
+  private async views (rows: Row[], transaction: Transaction): Promise<SupplierPaymentView[]> {
+    if (rows.length === 0) return []
+    const ids = rows.map(row => String(row.id))
+    const applications = await this.applications.findAll({ attributes: ['id', 'paymentId', 'invoiceId', 'amountMinor', 'status'], where: { paymentId: ids }, order: [['createdAt', 'ASC']], raw: true, transaction }) as unknown as Row[]
+    const invoiceIds = [...new Set(applications.map(item => String(item.invoiceId)))]
+    const numbers = invoiceIds.length
+      ? new Map((await this.invoices.findAll({ attributes: ['id', 'number'], where: { id: invoiceIds }, raw: true, transaction }) as unknown as Row[]).map(item => [String(item.id), Number(item.number)]))
       : new Map<string, number>()
-    const supplier = await this.orders.requireSupplier(String(row.thirdPartyId), transaction).catch(() => null)
+    const partyIds = [...new Set(rows.map(row => String(row.thirdPartyId)))]
+    const names = new Map((await SequelizeThirdPartyModel.schema(this.schema).findAll({ attributes: ['id', 'name'], where: { id: partyIds, idStore: this.storeId }, raw: true, transaction }) as unknown as Row[]).map(item => [String(item.id), String(item.name)]))
+    const byPayment = new Map<string, Row[]>()
+    for (const item of applications) {
+      const key = String(item.paymentId)
+      byPayment.set(key, [...(byPayment.get(key) ?? []), item])
+    }
+    return rows.map(row => this.toView(row, byPayment.get(String(row.id)) ?? [], numbers, names.get(String(row.thirdPartyId)) ?? null))
+  }
+
+  private toView (row: Row, applications: Row[], numbers: Map<string, number>, supplierName: string | null): SupplierPaymentView {
     const amount = big(row.amountMinor)
     const applied = big(row.appliedMinor)
     return {
-      id: String(row.id), number: Number(row.number), thirdPartyId: String(row.thirdPartyId), supplierName: supplier?.name ?? null, method: row.method as 'CASH' | 'BANK',
+      id: String(row.id), number: Number(row.number), thirdPartyId: String(row.thirdPartyId), supplierName, method: row.method as 'CASH' | 'BANK',
       amount: formatMinor(amount), applied: formatMinor(applied), unapplied: formatMinor(row.status === 'POSTED' ? amount - applied : 0n), accountingDate: String(row.accountingDate),
       reference: (row.reference as string | null) ?? null, status: row.status as 'POSTED' | 'VOIDED', createdBy: String(row.createdBy), voidReason: (row.voidReason as string | null) ?? null,
       applications: applications.map(item => ({ id: String(item.id), invoiceId: String(item.invoiceId), invoiceNumber: numbers.get(String(item.invoiceId)) ?? null, amount: formatMinor(big(item.amountMinor)), status: String(item.status) }))
     }
+  }
+
+  private async view (row: Row, transaction: Transaction): Promise<SupplierPaymentView> {
+    return (await this.views([row], transaction))[0]
   }
 }
 

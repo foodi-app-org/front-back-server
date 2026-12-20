@@ -71,6 +71,11 @@ export const CONFIGURATION_SCHEMAS: Record<string, { scope: ConfigurationScope, 
       cashMaxDifference: num(0, 1_000_000_000)
     }
   },
+  // First-run /setup: "Configurar después" stops the redirect (modules/store_setup).
+  StoreSetup: {
+    scope: ConfigurationScope.STORE,
+    keys: { dismissed: bool, usesRecipes: bool }
+  },
   UserPreferences: {
     scope: ConfigurationScope.USER,
     keys: {

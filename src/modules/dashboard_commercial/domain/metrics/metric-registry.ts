@@ -50,7 +50,7 @@ const DEFINITIONS: readonly MetricDefinition[] = [
     'Ventas concluidas creadas en el periodo, devueltas o no.', a => sales(a).orders),
   define('units_sold', 'SALES', 'COUNT', true, 'BAR', false, ['sales'], 'Unidades vendidas',
     'Unidades de producto vendidas en las ventas concluidas del periodo.', a => sales(a).units),
-  define('average_ticket', 'SALES', 'MONEY', false, 'LINE', false, ['sales'], 'Ticket promedio',
+  define('average_ticket', 'SALES', 'MONEY', false, 'LINE', false, ['sales'], 'Ticket promedio bruto',
     'Ventas brutas del intervalo divididas entre sus pedidos. En el periodo se calcula con los acumulados, no promediando intervalos.',
     a => sales(a).orders === 0 ? null : divideHalfUp(sales(a).gross, BigInt(sales(a).orders))),
   // IMPUESTOS

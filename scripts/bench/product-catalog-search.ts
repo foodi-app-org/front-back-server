@@ -20,6 +20,10 @@ import path from 'node:path'
 
 import { createTenantSandbox } from '../../src/modules/cash_management/__tests__/support/tenant-sandbox'
 
+// Aislamiento antes de cargar módulos de la app o abrir SQLite (ver isolate.js).
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+require('./isolate').isolate({})
+
 const arg = (name: string, fallback: number): number => {
   const index = process.argv.indexOf(`--${name}`)
   return index > 0 ? Number(process.argv[index + 1]) : fallback

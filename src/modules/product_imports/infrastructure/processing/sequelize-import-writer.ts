@@ -13,7 +13,7 @@ import { DUPLICATE_BARCODE_MESSAGE } from '@modules/products/domain/errors/dupli
 import { DUPLICATE_SKU_MESSAGE } from '@modules/products/domain/services/sku.service'
 import { ProductServicesTenantFactory } from '@modules/products/main/factories/products-services.factory'
 import { PurchaseError } from '@modules/purchases/domain/purchase-order'
-import type { SupplierDocKind } from '@modules/purchases/domain/supplier-invoice'
+import type { Destination, SupplierDocKind } from '@modules/purchases/domain/supplier-invoice'
 import { SequelizeInventoryOpeningModel } from '@modules/purchases/infrastructure/db/sequelize/models/sequelize-goods-receipt.models'
 import { requestHashOf, SequelizePurchaseOrderRepository } from '@modules/purchases/infrastructure/repositories/sequelize-purchase-order.repository'
 import { directPurchase } from '@modules/purchases/main/factories/direct-purchase.factory'
@@ -187,7 +187,10 @@ export class SequelizeImportWriter implements ImportWriter {
     const invoice = await directPurchase(this.storeId).execute({
       thirdPartyId: document.supplierId, docKind: document.docKind as SupplierDocKind, docPrefix: document.docPrefix, docNumber: document.docNumber,
       issueDate: document.issueDate, dueDate: document.dueDate, notes: `Importación masiva ${input.jobId}`,
-      lines: input.lines.map(line => ({ unitType: 'PRODUCT' as const, unitId: line.productId, qty: line.qty, unitPrice: line.unitCost }))
+      lines: input.lines.map(line => ({
+        unitType: 'PRODUCT' as const, unitId: line.productId, qty: line.qty, unitPrice: line.unitPrice,
+        taxCode: line.taxCode, taxAmount: line.taxAmount, destination: line.destination as Destination | null
+      }))
     }, input.key, input.actorId)
     this.moved = true
     const receipt = await models.GoodsReceipt.schema(this.tenant).findOne({ attributes: ['id'], where: { idStore: this.storeId, idempotencyKey: `direct-r:${input.key}` }, raw: true }) as unknown as Row | null

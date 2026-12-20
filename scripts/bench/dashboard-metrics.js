@@ -14,6 +14,8 @@
  *     EXPLAIN QUERY PLAN de las consultas agrupadas por fecha contable.
  * Todo se mide (p50/p95/p99 sobre --runs ejecuciones y RSS máximo); nada se extrapola.
  */
+// Aislamiento antes de cualquier módulo de la app o de abrir SQLite (ver isolate.js).
+require('./isolate').isolate({ requireDb: true })
 process.env.TS_NODE_TRANSPILE_ONLY = 'true'
 require('ts-node').register({ transpileOnly: true, compilerOptions: { module: 'commonjs' } })
 require('tsconfig-paths').register({ baseUrl: require('path').join(__dirname, '../../src'), paths: require('tsconfig-paths').loadConfig(require('path').join(__dirname, '../..')).paths })

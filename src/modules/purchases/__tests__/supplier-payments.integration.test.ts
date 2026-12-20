@@ -92,4 +92,62 @@ describe('Pagos a proveedor y cuentas por pagar — integración SQLite', () => 
     expect(conflict).toMatchObject({ success: false, code: 'PURCHASE_IDEMPOTENCY_CONFLICT' })
     expect((await payables()).reconciled).toBe(true)
   })
+
+  it('página de cartera: búsqueda por nombre sin tildes o documento, filtros por tramo, paginación y resumen global', async () => {
+    const page = async (args: Record<string, unknown>) => await purchases().Query.supplierPayables(null, { asOf: '2026-12-09', ...args }, context())
+    const all = await page({})
+    expect(all).toMatchObject({ success: true, total: 1 })
+    expect(all.items[0]).toMatchObject({ supplierName: 'Distribuidora Andina', document: 'NIT 800197268-4', invoiceCount: 1, expenseCount: 0, overdue: '0.00' })
+    expect(all.summary).toMatchObject({ total: all.items[0].openInvoices, advances: all.items[0].advances, suppliersWithBalance: 1, unreconciled: 0 })
+    expect((await page({ search: 'ANDINÁ' })).total).toBe(1)
+    expect((await page({ search: '800.197' })).total).toBe(1)
+    expect((await page({ search: 'otro proveedor' })).total).toBe(0)
+    expect((await page({ bucket: 'CURRENT' })).total).toBe(1)
+    expect((await page({ bucket: 'OVER_90' })).total).toBe(0)
+    expect((await page({ bucket: 'ADVANCES' })).total).toBe(1)
+    // El resumen no depende del filtro ni de la página.
+    const filtered = await page({ bucket: 'OVER_90', limit: 1, offset: 5 })
+    expect(filtered.items).toHaveLength(0)
+    expect(filtered.summary.total).toBe(all.summary.total)
+    expect(await page({ bucket: 'NOPE' })).toMatchObject({ success: false, code: 'PURCHASE_FILTER_INVALID' })
+  })
+
+  it('doble clic con la misma clave registra un solo pago; dos pagos concurrentes no superan el saldo de la factura', async () => {
+    const balance = async () => (await purchases().Query.supplierInvoices(null, { thirdPartyId: supplierId, onlyOpen: true, limit: 50 }, context())).items.find((item: { id: string }) => item.id === invoiceB).balance as string
+    const due = await balance()
+    const input = { thirdPartyId: supplierId, method: 'BANK', amount: '1', applications: [{ invoiceId: invoiceB, amount: '1' }] }
+    const [a, b] = await Promise.all([
+      purchases().Mutation.paySupplier(null, { idempotencyKey: 'sp-double-click', input }, context()),
+      purchases().Mutation.paySupplier(null, { idempotencyKey: 'sp-double-click', input }, context())
+    ])
+    expect(a.success && b.success).toBe(true)
+    expect(a.payment.id).toBe(b.payment.id)
+    const afterDouble = await balance()
+    expect(Number(afterDouble)).toBeCloseTo(Number(due) - 1, 2)
+    const full = { thirdPartyId: supplierId, method: 'BANK', amount: afterDouble, applications: [{ invoiceId: invoiceB, amount: afterDouble }] }
+    const results = await Promise.all([
+      purchases().Mutation.paySupplier(null, { idempotencyKey: 'sp-race-0001', input: full }, context()),
+      purchases().Mutation.paySupplier(null, { idempotencyKey: 'sp-race-0002', input: full }, context())
+    ])
+    expect(results.filter(item => item.success)).toHaveLength(1)
+    expect(results.find(item => !item.success)).toMatchObject({ code: 'PURCHASE_PAYMENT_EXCEEDS_BALANCE' })
+    expect((await purchases().Query.supplierInvoices(null, { thirdPartyId: supplierId, onlyOpen: true, limit: 50 }, context())).items.some((item: { id: string }) => item.id === invoiceB)).toBe(false)
+    expect((await payables()).reconciled).toBe(true)
+  })
+
+  it('un libro descuadrado se reporta como no conciliado con saldo contable negativo, sin fallar', async () => {
+    const db = sandbox.db.connect()
+    const t = (name: string) => `\`${sandbox.db.tenant}.${name}\``
+    const before = await payables()
+    // Descuadre simulado (último test: el libro es solo de anexión): una línea de débito extra a cuentas por pagar
+    // del proveedor, copiada de una existente, deja el saldo contable en −123,45.
+    const extra = String(BigInt(before.ledgerPayable.replace('.', '')) + BigInt(12345))
+    await db.query(
+      `INSERT INTO ${t('journal_entry_lines')} ("id","idStore","entryId","lineNo","accountId","debitMinor","creditMinor","memo","thirdPartyId")
+       SELECT 'unbalanced-line-1', l."idStore", l."entryId", 900, l."accountId", :extra, 0, 'descuadre de prueba', l."thirdPartyId"
+       FROM ${t('journal_entry_lines')} l JOIN ${t('accounting_mappings')} m ON m."accountId" = l."accountId"
+       WHERE m."concept" = 'ACCOUNTS_PAYABLE' AND l."thirdPartyId" = :party ORDER BY l."id" LIMIT 1`,
+      { replacements: { extra, party: supplierId } })
+    expect(await payables()).toMatchObject({ ledgerPayable: '-123.45', reconciled: false })
+  })
 })

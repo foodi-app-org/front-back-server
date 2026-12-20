@@ -101,6 +101,7 @@ export class PrintManager {
 
   /** The virtual printer is only listed when it is the explicit default; it never replaces a physical one. */
   private listed(device: Device): boolean {
+    if (this.local().hidden?.includes(device.name)) return false
     if (device.transport !== 'virtual') return this.eligible(device)
     return device.name === this.local().defaultPrinter || device.name === this.config.preferred
   }
@@ -139,6 +140,8 @@ export class PrintManager {
     return out
   }
 
+  private driverOf(device: Device): Driver | undefined { return this.drivers.find(d => (device.transport === 'cups' && d.name === 'cups') || (device.transport === 'windows' && d.name === 'windows')) }
+
   async details(): Promise<unknown> {
     const d = await this.devices(), local = this.local()
     const roles = Object.entries(local.roles)
@@ -147,7 +150,7 @@ export class PrintManager {
       description: device.description ?? '', protocol: device.protocol, model: device.model, isDefault: device.isDefault ?? false,
       isConfiguredDefault: device.name === local.defaultPrinter, roles: roles.filter(([, n]) => n === device.name).map(([r]) => r),
       eligible: this.eligible(device), listed: this.listed(device), state: device.state ?? 'unknown', reasons: device.reasons ?? [],
-      stateReason: device.stateReason, pendingJobs: device.pendingJobs, profile: device.profile, provenance: device.provenance ?? {}
+      stateReason: device.stateReason, pendingJobs: device.pendingJobs, removable: !!(this.driverOf(device)?.removePrinter) && device.transient !== true, transient: device.transient === true, hidden: local.hidden?.includes(device.name) === true, profile: device.profile, provenance: device.provenance ?? {}
     }))
   }
 
@@ -165,6 +168,23 @@ export class PrintManager {
   async resolve(name: string): Promise<Entry | undefined> {
     const d = await this.devices()
     return d.byName.get(name) ?? d.byName.get(d.aliases.get(name) ?? '')
+  }
+
+  /** Deletes the printer from the operating system. Only spooler-backed printers (CUPS / Windows) support it. */
+  async removePrinter(name: string): Promise<void> {
+    const found = await this.resolve(name)
+    if (!found) throw new PrintError(404, 'PRINTER_NOT_FOUND', 'Impresora no encontrada')
+    if (found.device.transient) throw new PrintError(422, 'PRINTER_REMOVE_TRANSIENT', 'Es una copia de otra impresora compartida que el sistema detectó por red; no es una cola instalada. Desactiva «Compartir impresoras» o elimina la impresora original.')
+    if (!found.driver.removePrinter) throw new PrintError(422, 'PRINTER_REMOVE_UNSUPPORTED', 'Esta impresora no está instalada en el sistema, no hay nada que eliminar')
+    try { await found.driver.removePrinter(found.device) } finally { this.invalidate() }
+  }
+
+  /** Cancels the unfinished jobs of a printer's OS queue. Only spooler-backed printers (CUPS / Windows) support it. */
+  async clearQueue(name: string): Promise<void> {
+    const found = await this.resolve(name)
+    if (!found) throw new PrintError(404, 'PRINTER_NOT_FOUND', 'Impresora no encontrada')
+    if (!found.driver.clearQueue) throw new PrintError(422, 'QUEUE_CLEAR_UNSUPPORTED', 'Esta impresora no tiene una cola del sistema que limpiar')
+    try { await found.driver.clearQueue(found.device) } finally { this.invalidate() }
   }
 
   /** Requests admitted before stop() but still resolving their printer; stop() waits for them too. */
@@ -223,7 +243,17 @@ export class PrintManager {
         if (found && !printableProtocol(found.device.protocol ?? 'unknown')) throw new PrintError(422, 'PROTOCOL_UNSUPPORTED', `Printer protocol ${found.device.protocol} is not ESC/POS`)
         throw new PrintError(404, 'PRINTER_NOT_FOUND', 'Printer not found or not enabled')
       }
-      const { device, driver } = found
+      let { device, driver } = found
+      // A paused OS queue is resumed automatically (once). If the OS refuses or the queue stays paused, the manual instructions apply.
+      if (device.state === 'stopped' && driver.resumeQueue) {
+        try {
+          await driver.resumeQueue(device)
+          this.logger.info(JSON.stringify({ event: 'print.queue-resumed', printer: device.name }))
+        } catch { this.logger.warn(`[print-manager] could not resume queue of ${device.name}`) }
+        this.invalidate()
+        const refreshed = await this.resolve(request.printer)
+        if (refreshed) ({ device, driver } = refreshed)
+      }
       if (device.state === 'stopped') throw new PrintError(503, 'PRINTER_STOPPED', 'La cola está en pausa. Abre Impresoras y escáneres en el equipo donde está instalada la impresora. Revisa los trabajos pendientes antes de reanudar la cola y volver a imprimir.')
       const encoder = encoders[device.protocol ?? 'unknown']
       if (!encoder) throw new PrintError(422, 'PROTOCOL_UNSUPPORTED', 'No encoder for this printer protocol')

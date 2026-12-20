@@ -201,16 +201,49 @@ export interface ThirdParty extends ThirdPartyData {
   currentProfile: TaxProfileVersion | null
 }
 
+const TAX_FILTERS = [
+  'vatResponsible', 'notVatResponsible', 'incResponsible', 'largeTaxpayer', 'selfWithholder', 'simpleRegime', 'invoicingObligation'
+] as const satisfies ReadonlyArray<keyof TaxProfileFlags | 'notVatResponsible'>
+const SORT_FIELDS = ['displayName', 'name', 'docNumber', 'paymentTermDays'] as const
+
 export interface ThirdPartySearch {
   search?: string | null
   role?: 'SUPPLIER' | 'CUSTOMER' | null
   status?: ThirdPartyStatus | null
+  paymentTerm?: 'CASH' | 'CREDIT' | null
+  taxFlag?: typeof TAX_FILTERS[number] | null
+  sortBy?: typeof SORT_FIELDS[number] | null
+  sortDirection?: 'ASC' | 'DESC' | null
   limit?: number | null
   offset?: number | null
 }
 
+export interface ThirdPartyPage {
+  items: ThirdParty[]
+  total: number
+  activeTotal: number
+  archivedTotal: number
+}
+
+/** GraphQL conserva los argumentos String. Solo las claves conocidas pueden usarse como columnas. */
+export function validateThirdPartySearch (filter: ThirdPartySearch): ThirdPartySearch {
+  if ((filter.role != null && !['SUPPLIER', 'CUSTOMER'].includes(filter.role)) ||
+      (filter.status != null && !THIRD_PARTY_STATUSES.includes(filter.status)) ||
+      (filter.paymentTerm != null && !['CASH', 'CREDIT'].includes(filter.paymentTerm)) ||
+      (filter.taxFlag != null && !TAX_FILTERS.includes(filter.taxFlag)) ||
+      (filter.sortBy != null && !SORT_FIELDS.includes(filter.sortBy)) ||
+      (filter.sortDirection != null && !['ASC', 'DESC'].includes(filter.sortDirection))) {
+    fail('THIRD_PARTY_FILTER_INVALID', 'Revisa los filtros y el orden de la consulta')
+  }
+  const search = (filter.search ?? '').trim().normalize('NFC').replace(/\s+/g, ' ')
+  if (search.length > 200 || /[\u0000-\u001F\u007F]/.test(search)) {
+    fail('THIRD_PARTY_FILTER_INVALID', 'Busca con un máximo de 200 caracteres de texto')
+  }
+  return { ...filter, search }
+}
+
 export interface ThirdPartyRepository {
-  search: (filter: ThirdPartySearch, today: string) => Promise<{ items: ThirdParty[], total: number }>
+  search: (filter: ThirdPartySearch, today: string) => Promise<ThirdPartyPage>
   findById: (id: string, today: string) => Promise<ThirdParty | null>
   create: (data: ThirdPartyData, profile: TaxProfileInput, actorId: string, today: string) => Promise<ThirdParty>
   update: (id: string, data: ThirdPartyData, actorId: string, today: string) => Promise<ThirdParty>

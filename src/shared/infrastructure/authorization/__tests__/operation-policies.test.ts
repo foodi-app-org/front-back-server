@@ -32,6 +32,11 @@ describe('Tabla de políticas RBAC', () => {
     expect(invalid).toEqual([])
   })
 
+  it('el resumen de órdenes exige el mismo permiso de lectura que la lista', () => {
+    expect(QUERY_POLICIES.purchaseOrderSummary).toEqual({ kind: 'permission', anyOf: [['purchases', 'read']] })
+    expect(QUERY_POLICIES.purchaseOrderSummary).toEqual(QUERY_POLICIES.purchaseOrders)
+  })
+
   it('las operaciones críticas no son públicas', () => {
     for (const name of ['createOrder', 'registerSalesStore', 'requestSaleRefund', 'saveCashRegister', 'deleteStore', 'createRoleMutation', 'inviteEmployee', 'createUser']) {
       expect(MUTATION_POLICIES[name].kind).not.toBe('public')
@@ -44,6 +49,14 @@ describe('Tabla de políticas RBAC', () => {
     for (const name of ['setImageCategoryProduct', 'removeImageCategoryProduct']) {
       expect(MUTATION_POLICIES[name]).toEqual({ kind: 'permission', anyOf: [['categories', 'update']] })
     }
+  })
+
+  it('posponer la configuración inicial exige settings.update, no propietario', () => {
+    expect(MUTATION_POLICIES.dismissStoreSetup).toEqual({ kind: 'permission', anyOf: [['settings', 'update']] })
+  })
+
+  it('responder si maneja recetas exige settings.update', () => {
+    expect(MUTATION_POLICIES.setStoreUsesRecipes).toEqual({ kind: 'permission', anyOf: [['settings', 'update']] })
   })
 })
 

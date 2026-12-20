@@ -29,6 +29,9 @@ const encoded=(script:string)=>Buffer.from(pre+script,'utf16le').toString('base6
 export const POWERSHELL = `${process.env.SystemRoot ?? 'C:\\Windows'}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`
 export const LIST_SCRIPT = 'ConvertTo-Json -InputObject @((Get-CimInstance -ClassName Win32_Printer | Select-Object Name, ShareName, DriverName, Comment, PortName, Default, WorkOffline, PrinterStatus, DetectedErrorState)) -Compress'
 export const SEND_SCRIPT = `Add-Type -TypeDefinition @'\n${winspool}\n'@\n$r=[Console]::In.ReadToEnd() | ConvertFrom-Json; [PosRaw]::Send($r.name,[Convert]::FromBase64String($r.data),$r.title)`
+export const CLEAR_SCRIPT = '$r=[Console]::In.ReadToEnd() | ConvertFrom-Json; Get-PrintJob -PrinterName $r.name | Remove-PrintJob'
+export const RESUME_SCRIPT = '$r=[Console]::In.ReadToEnd() | ConvertFrom-Json; Get-CimInstance -ClassName Win32_Printer | Where-Object { $_.Name -eq $r.name } | Invoke-CimMethod -MethodName Resume | Out-Null'
+export const REMOVE_SCRIPT = '$r=[Console]::In.ReadToEnd() | ConvertFrom-Json; Remove-Printer -Name $r.name'
 /** Scripts are constant; the printer name and bytes only travel as JSON on stdin. */
 export const psArgs = (script: string): string[] => ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', encoded(script)]
 
@@ -42,5 +45,14 @@ export class WindowsDriver implements Driver {
     const input = Buffer.from(JSON.stringify({ name: device.target, data: data.toString('base64'), title: `POS-${jobId}` }), 'utf8')
     const result = await this.runner(POWERSHELL, psArgs(SEND_SCRIPT), input, 20000)
     return { state: 'accepted', reference: result.trim() }
+  }
+  async removePrinter(device: Device): Promise<void> {
+    await this.runner(POWERSHELL, psArgs(REMOVE_SCRIPT), Buffer.from(JSON.stringify({ name: device.target }), 'utf8'), 20000)
+  }
+  async resumeQueue(device: Device): Promise<void> {
+    await this.runner(POWERSHELL, psArgs(RESUME_SCRIPT), Buffer.from(JSON.stringify({ name: device.target }), 'utf8'), 20000)
+  }
+  async clearQueue(device: Device): Promise<void> {
+    await this.runner(POWERSHELL, psArgs(CLEAR_SCRIPT), Buffer.from(JSON.stringify({ name: device.target }), 'utf8'), 20000)
   }
 }

@@ -1,3 +1,5 @@
+// Primero: configuración no secreta del binario de escritorio (no hace nada fuera de pkg).
+import './configs/desktop-env.bootstrap'
 import { timingSafeEqual } from 'node:crypto'
 import { isIP } from 'node:net'
 import { ApolloServer, HeaderMap } from '@apollo/server'

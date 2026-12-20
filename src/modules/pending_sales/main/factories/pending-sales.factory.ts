@@ -7,9 +7,10 @@ import { PendingSalesService } from '../../application/pending-sales.service'
  * Servicio de la lista de espera del comercio. Reutiliza el puerto
  * transaccional por tenant (Postgres/SQLite) que ya usan caja y mesas.
  * @param storeId Comercio de la sesión.
+ * @param licenseGate Licencia: crear es venta nueva; editar una existente, solo dentro de la gracia.
  * @returns Servicio listo para usar.
  */
-export function PendingSalesFactory (storeId: string, viewer?: { id: string, scope: 'ALL' | 'OWN' }): PendingSalesService {
+export function PendingSalesFactory (storeId: string, viewer?: { id: string, scope: 'ALL' | 'OWN' }, licenseGate?: () => Promise<{ newSale: string | null, openOrder: (openedAt: Date) => string | null }>): PendingSalesService {
   const repository = new SequelizeCashRepository(storeId)
   return new PendingSalesService(storeId, {
     transaction: async work => {
@@ -19,7 +20,7 @@ export function PendingSalesFactory (storeId: string, viewer?: { id: string, sco
       return result
     },
     read: work => (repository.read ? repository.read(work) : repository.transaction(work))
-  }, undefined, viewer)
+  }, undefined, viewer, licenseGate)
 }
 
 /**
@@ -38,5 +39,5 @@ export function pendingSaleSettlement (storeId: string, scope?: 'ALL' | 'OWN'): 
 }
 
 export interface PendingSaleSettlement {
-  complete: (input: { id: string, saleReference: string, actorId: string }, tx: unknown) => Promise<{ discountSavedBy: string | null }>
+  complete: (input: { id: string, saleReference: string, actorId: string }, tx: unknown) => Promise<{ discountSavedBy: string | null, openedAt: string }>
 }

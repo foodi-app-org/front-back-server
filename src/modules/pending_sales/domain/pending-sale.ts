@@ -72,6 +72,7 @@ export interface SavePendingSaleInput {
 }
 
 export type PendingSaleErrorCode =
+  | 'LICENSE_REQUIRED'
   | 'SALE_DISCOUNT_FORBIDDEN'
   | 'INVALID_INPUT'
   | 'NOT_FOUND'

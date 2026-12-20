@@ -86,7 +86,7 @@ export function tableSessionSettlement (storeId: string, viewer?: { id: string; 
         currentExtraPrice: (pId, exPid) => catalog.extraPriceIn(pId, exPid, tx as Transaction),
         currentTaxKey: pId => catalog.productTaxKeyIn(pId, tx as Transaction)
       })
-      await TableSessionService.consume(bound, input)
+      return await TableSessionService.consume(bound, input)
     },
     // Sale snapshot of a grouped tab: "Mesa 1 + Mesa 4" (the column holds 100 characters).
     groupName: async (sessionId, tx) => {

@@ -68,7 +68,9 @@ describePg('búsqueda de catálogo — integración PostgreSQL (pg_trgm)', () =>
     await admin.query(`CREATE DATABASE "${DATABASE}"`)
     Object.assign(process.env, {
       DIALECT_DB: 'postgres', HOST_DB: url.hostname, PORT_DB: url.port || '5432', NAME_DB: DATABASE, USE_SSL_CONNECTION: 'false',
-      USER_DB: decodeURIComponent(url.username), PASS_DB: decodeURIComponent(url.password)
+      USER_DB: decodeURIComponent(url.username), PASS_DB: decodeURIComponent(url.password),
+      // Base desechable creada arriba: la única que la guarda de aislamiento deja abrir.
+      POS_DB_ISOLATION_PG_DATABASE: DATABASE
     })
     db = require('@shared/infrastructure/db/sequelize/sequelize.connect').default()
     const { models } = require('@shared/infrastructure/db/sequelize/orm/models')

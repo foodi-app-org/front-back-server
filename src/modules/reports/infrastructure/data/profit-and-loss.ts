@@ -2,8 +2,10 @@ import { randomUUID } from 'node:crypto'
 
 import { conceptAccounts, trialBalance } from '@modules/accounting/application/accounting-queries'
 import { ensureAccountingSchema } from '@modules/accounting/infrastructure/accounting-schema'
+import { loadUnitCosts } from '@modules/inventory_valuation/application/unit-costs'
 import { SequelizeCashRepository } from '@modules/cash_management/infrastructure/repositories/sequelize-cash.repository'
 import connect from '@shared/infrastructure/db/sequelize/sequelize.connect'
+import { DEFAULT_TIMEZONE, getPeriodRange } from '@shared/utils/period-range.utils'
 import { getTenantName } from '@shared/utils/tenant.utils'
 
 import { buildProfitAndLoss, PL_REVENUE_CONCEPTS, type PlRevenueConcept, type ProfitAndLoss } from './report-data.helpers'
@@ -22,7 +24,20 @@ export async function loadProfitAndLoss (storeId: string, from: string, to: stri
       .filter((row): row is typeof row & { concept: PlRevenueConcept } => (PL_REVENUE_CONCEPTS as readonly string[]).includes(row.concept))
     return { balance, conceptByCode: new Map(mapped.map(row => [row.code, row.concept])) }
   })
-  return buildProfitAndLoss(balance.rows, conceptByCode)
+  return buildProfitAndLoss(balance.rows, conceptByCode, { uncostedUnits: await uncostedUnits(storeId, from, to) })
+}
+
+/**
+ * Unidades vendidas netas sin costo congelado en [from, to]. Las fechas contables se fijan en hora de Bogotá
+ * (journal.businessDate), así que el rango de instantes es el de esos días en esa zona. Solo marca el resultado
+ * como incompleto; ningún monto del P&G sale de aquí.
+ */
+async function uncostedUnits (storeId: string, from: string, to: string): Promise<number> {
+  const range = getPeriodRange({ preset: 'custom', from, to, timezone: DEFAULT_TIMEZONE })
+  const costs = await loadUnitCosts(storeId, new Date(range.startAt), new Date(range.endAt))
+  let units = 0
+  for (const total of costs.values()) units += total.unknownQty
+  return units
 }
 
 /** Journal entry that posted a sale collection or a refund (R3.08 drill-down). */

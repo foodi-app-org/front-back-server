@@ -43,6 +43,7 @@ import SequelizeConfigurationEventModel from '@modules/app_configurations/infras
 import { SequelizeEmployeeInvitationModel, SequelizeEmployeeModel } from '@modules/employees/infrastructure/db/sequelize/models/sequelize-employee.model'
 import { SequelizeSecurityEventModel, SequelizeTemporarySessionModel } from '@modules/auth/infrastructure/db/sequelize/models/sequelize-session-audit.models'
 import { SequelizeEmployeeAccessCodeModel } from '@modules/employees/infrastructure/db/sequelize/models/sequelize-employee-access.model'
+import { SequelizeLicenseStateModel } from '@modules/licensing/infrastructure/db/sequelize/license-state.model'
 import { SequelizePasswordResetModel, SequelizeUserIdentityModel, SequelizeUserSecurityModel } from '@modules/auth/infrastructure/db/sequelize/models/sequelize-auth-security.models'
 import { SequelizeStoreMembershipModel } from '@modules/employees/infrastructure/db/sequelize/models/sequelize-store-membership.model'
 import  SequelizeSessionPaymentPolicyModel, { MODEL_SESSION_PAYMENT_POLICY_NAME } from '@modules/cash_management/infrastructure/db/sequelize/models/cash_session_payment_policy'
@@ -122,6 +123,7 @@ export const models = {
   TemporarySession: SequelizeTemporarySessionModel,
   SecurityEvent: SequelizeSecurityEventModel,
   EmployeeAccessCode: SequelizeEmployeeAccessCodeModel,
+  LicenseState: SequelizeLicenseStateModel,
   // Terceros (proveedores)
   ThirdParty: SequelizeThirdPartyModel,
   ThirdPartyTaxProfile: SequelizeThirdPartyTaxProfileModel,

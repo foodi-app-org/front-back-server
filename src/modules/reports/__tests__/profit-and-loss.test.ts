@@ -113,6 +113,33 @@ describe('financial.profit — P&G desde el diario (R3.04)', () => {
     expect(profitAndLossRows(pl).map(r => r.line).filter(l => l.startsWith('Utilidad'))).toEqual(['Utilidad bruta', 'Utilidad operacional', 'Utilidad del periodo'])
   })
 
+  it('un periodo sin movimientos es completo: no hay costo de ventas que esperar y se rotula utilidad', () => {
+    const pl = buildProfitAndLoss([])
+    expect(pl).toMatchObject({ netProfitMinor: 0n, costRecorded: false, grossMarginBasisPoints: null, incompleteReasons: [] })
+    expect(profitAndLossRows(pl).map(r => r.line)).toContain('Utilidad del periodo')
+    expect(profitAndLossRows(pl).map(r => r.line)).toContain('Costo de ventas (6)')
+  })
+
+  it('solo gastos, sin ventas: resultado completo (pérdida) aunque no haya costo de ventas', () => {
+    const pl = buildProfitAndLoss([{ code: '5195', type: 'EXPENSE', debit: '120.00', credit: '0.00' }])
+    expect(pl).toMatchObject({ expensesMinor: 12000n, netProfitMinor: -12000n, incompleteReasons: [] })
+  })
+
+  it('una devolución sin costo en el periodo sigue marcando el resultado como incompleto', () => {
+    const pl = buildProfitAndLoss(trial(refund))
+    expect(pl.incompleteReasons).toEqual(['sin costo de ventas'])
+  })
+
+  it('costo parcial (unidades vendidas sin costo): incompleto y sin margen, que saldría inflado', () => {
+    const rows = [...trial(sale), { code: '6135', type: 'COST', debit: '400.00', credit: '0.00' }]
+    const pl = build(rows, DEFAULT_CONCEPTS, { uncostedUnits: 3 })
+    expect(pl).toMatchObject({ costRecorded: true, grossMarginBasisPoints: null, incompleteReasons: ['unidades vendidas sin costo registrado'] })
+    expect(profitAndLossRows(pl).map(r => r.line)).toContain('Costo de ventas (6)')
+    expect(profitAndLossRows(pl).map(r => r.line).some(l => l.startsWith('Utilidad'))).toBe(false)
+    // Sin unidades pendientes el mismo periodo es completo.
+    expect(build(rows, DEFAULT_CONCEPTS, { uncostedUnits: 0 }).incompleteReasons).toEqual([])
+  })
+
   it('rechaza montos no exactos', () => {
     expect(() => buildProfitAndLoss([{ code: '4135', type: 'INCOME', debit: '1.5', credit: '0.00' }])).toThrow('Monto contable inválido')
   })

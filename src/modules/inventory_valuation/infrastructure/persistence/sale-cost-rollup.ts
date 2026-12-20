@@ -24,6 +24,17 @@ import { SALE_COST_DIRTY, SALE_COST_LINE } from './sale-cost-line.partition'
  */
 export const COST_ROLLUP = { slot: 'sale_cost_rollup_slot', detail: 'sale_cost_rollup', dirty: SALE_COST_DIRTY } as const
 
+/**
+ * Auditoría 2026-12 (rendimiento): índices cubrientes del detalle por unidad y por categoría. La clave primaria
+ * empieza por `slot`: para un rango largo (rentabilidad del año) SQLite recorre el rango y agrupa en un B-tree
+ * temporal (1M líneas de costo, 3M filas de detalle: p50 1,7 s). Con el índice cubriente la misma agrupación sale
+ * ordenada del índice (0,3 s) con resultados idénticos. El planificador no lo elige solo (prefiere el rango de la
+ * clave), así que se usa con INDEXED BY y solo en rangos de al menos LONG_RANGE_SLOTS; uno corto sigue por la clave.
+ */
+export const COST_ROLLUP_INDEX = { unit: 'sale_cost_rollup_by_unit', category: 'sale_cost_rollup_by_category' } as const
+/** ≈ 60 días de franjas de 15 minutos: cruce medido entre el recorrido del rango y el del índice completo. */
+export const LONG_RANGE_SLOTS = 60 * 96
+
 type ReadPort = Pick<SqlPort, 'query' | 'table'>
 interface Window { fromMs: number, toMs: number }
 
@@ -151,6 +162,25 @@ async function plan (port: ReadPort, range: Window): Promise<{ stored: { from: n
   return { stored: { from, to, dirty }, live }
 }
 
+async function hasIndex (port: ReadPort, index: string): Promise<boolean> {
+  const name = port.table(index)
+  if (installed.get(name)) return true
+  try {
+    const rows = await port.query<{ n: number }>('SELECT COUNT(*) AS "n" FROM sqlite_master WHERE "type" = \'index\' AND "name" = :name', { name: name.replace(/^"|"$/g, '') })
+    const found = Number(rows[0]?.n ?? 0) > 0
+    if (found) installed.set(name, true)
+    return found
+  } catch {
+    return false
+  }
+}
+
+/** `INDEXED BY` del índice cubriente cuando el rango es largo y el índice existe; vacío en otro caso (misma respuesta). */
+async function coveringHint (port: ReadPort, stored: { from: number, to: number }, index: string): Promise<string> {
+  if (stored.to - stored.from < LONG_RANGE_SLOTS) return ''
+  return await hasIndex(port, index) ? `INDEXED BY ${port.table(index)}` : ''
+}
+
 const exclude = (dirty: readonly number[]): string => dirty.length ? `AND "slot" NOT IN (${dirty.map(Math.trunc).join(',')})` : ''
 const totalsOf = (row: Record<string, unknown>): CostTotals => ({ qty: Number(row.qty ?? 0), costMinor: big(row.cost), unknownQty: Number(row.unknownQty ?? 0) })
 const AGGREGATES = 'SUM("qty") AS "qty", CAST(SUM("costMinor") AS TEXT) AS "cost", SUM("unknownQty") AS "unknownQty"'
@@ -185,7 +215,7 @@ export async function rollupCostByUnit (port: ReadPort, range: CostRange): Promi
   const rows: CostUnitTotals[] = (await liveCost(port, live, 'unit')).map(row => ({ unitType: row.unitType, unitId: row.unitId, kind: row.kind, qty: row.qty, costMinor: row.costMinor, unknownQty: row.unknownQty }))
   if (stored) {
     const kept = await port.query<Record<string, unknown>>(
-      `SELECT "unitType", "unitId", "kind", ${AGGREGATES} FROM ${port.table(COST_ROLLUP.detail)}
+      `SELECT "unitType", "unitId", "kind", ${AGGREGATES} FROM ${port.table(COST_ROLLUP.detail)} ${await coveringHint(port, stored, COST_ROLLUP_INDEX.unit)}
         WHERE "slot" >= :from AND "slot" < :to ${exclude(stored.dirty)} GROUP BY "unitType", "unitId", "kind"`, { from: stored.from, to: stored.to })
     for (const row of kept) rows.push({ unitType: String(row.unitType), unitId: String(row.unitId), kind: row.kind as CostKind, ...totalsOf(row) })
   }
@@ -199,7 +229,7 @@ export async function rollupCostByCategory (port: ReadPort, range: CostRange): P
   const rows: CostCategoryTotals[] = (await liveCost(port, live, 'category')).map(row => ({ categoryId: row.categoryId, kind: row.kind, qty: row.qty, costMinor: row.costMinor, unknownQty: row.unknownQty }))
   if (stored) {
     const kept = await port.query<Record<string, unknown>>(
-      `SELECT "categoryId", "kind", ${AGGREGATES} FROM ${port.table(COST_ROLLUP.detail)}
+      `SELECT "categoryId", "kind", ${AGGREGATES} FROM ${port.table(COST_ROLLUP.detail)} ${await coveringHint(port, stored, COST_ROLLUP_INDEX.category)}
         WHERE "slot" >= :from AND "slot" < :to ${exclude(stored.dirty)} GROUP BY "categoryId", "kind"`, { from: stored.from, to: stored.to })
     for (const row of kept) rows.push({ categoryId: String(row.categoryId), kind: row.kind as CostKind, ...totalsOf(row) })
   }
@@ -217,6 +247,15 @@ export async function installSaleCostRollup (sql: SqlPort): Promise<void> {
     "slot" INTEGER NOT NULL, "kind" TEXT NOT NULL, "unitType" TEXT NOT NULL, "unitId" TEXT NOT NULL, "categoryId" TEXT NOT NULL,
     "qty" INTEGER NOT NULL, "costMinor" INTEGER NOT NULL, "unknownQty" INTEGER NOT NULL,
     PRIMARY KEY ("slot", "kind", "unitType", "unitId", "categoryId")) WITHOUT ROWID`)
+  await installSaleCostRollupIndexes(sql)
+}
+
+/** Índices cubrientes del detalle (idempotente). Comercios ya instalados: migración 20261219130000. */
+export async function installSaleCostRollupIndexes (sql: SqlPort): Promise<void> {
+  await sql.exec(`CREATE INDEX IF NOT EXISTS ${sql.table(COST_ROLLUP_INDEX.unit)} ON ${sql.table(COST_ROLLUP.detail)}
+    ("unitType", "unitId", "kind", "slot", "qty", "costMinor", "unknownQty")`)
+  await sql.exec(`CREATE INDEX IF NOT EXISTS ${sql.table(COST_ROLLUP_INDEX.category)} ON ${sql.table(COST_ROLLUP.detail)}
+    ("categoryId", "kind", "slot", "qty", "costMinor", "unknownQty")`)
 }
 
 /** Marks every slot holding a cost row (by recognition instant) as dirty: the next refreshes rebuild the rollup. Resumable: the marks persist. */

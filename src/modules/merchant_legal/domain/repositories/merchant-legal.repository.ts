@@ -27,7 +27,9 @@ export interface StoreLegalProfileRepository {
     idStore: string,
     snapshot: StoreFiscalSnapshot,
     meta: { effectiveFrom: Date, actorId: string, reason: string },
-    now: Date
+    now: Date,
+    /** Versión vigente esperada (undefined = sin verificación). Se compara bajo el bloqueo de fila. */
+    expectedVersionId?: string | null
   ): Promise<StoreFiscalChangeResult>
   /**
    * Perfil fiscal de la tienda para su propietario: identidad, estado vigente en `now` y las `limit`

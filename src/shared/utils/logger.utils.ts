@@ -13,12 +13,11 @@ const formatMessage = (msg: unknown): string =>
  * Gets the current timestamp in CO time (UTC-5).
  * @returns The formatted timestamp.
  */
-const getCOTimestamp = (): string => {
-  const now = new Date()
-  const utcTime = now.getTime() + now.getTimezoneOffset() * 60000
-  const COffset = -5 * 60 * 60 * 1000
-  const COTime = new Date(utcTime + COffset)
-  return COTime.toISOString().replace('Z', '-05:00')
+export const getCOTimestamp = (now: Date = new Date()): string => {
+  // getTime() ya es UTC: se resta el desfase fijo de Colombia (sin horario de verano). Antes se sumaba también
+  // getTimezoneOffset(), y en un equipo configurado en Bogotá el registro mostraba la hora UTC con la etiqueta -05:00.
+  const COffset = 5 * 60 * 60 * 1000
+  return new Date(now.getTime() - COffset).toISOString().replace('Z', '-05:00')
 }
 
 /**

@@ -52,11 +52,17 @@ export const QUERY_POLICIES: Record<string, OperationPolicy> = {
   // catalog_images (per entity type read permission checked in the resolver)
   catalogImages: can(['products', 'read'], ['categories', 'read']),
   // accounting
-  ...fill(['accountingAccounts', 'journalEntries', 'journalEntry', 'trialBalance', 'generalLedger', 'profitAndLoss'], can(['finance', 'read'])),
+  ...fill(['accountingAccounts', 'journalEntries', 'journalEntry', 'trialBalance', 'generalLedger', 'moneyAlerts', 'profitAndLoss'], can(['finance', 'read'])),
 
   // app_configurations (feature flags consumed by the whole UI)
   ...fill(['getConfiguration', 'getConfigurations', 'getResolvedConfiguration'], MEMBER),
   getConfigurationEvents: can(['settings', 'read']),
+  // store_setup (first-run checklist shown to whoever can configure the store)
+  storeSetupStatus: can(['settings', 'read']),
+  // Everyone in the store sees whether sales are blocked; billing details are owner-only in the resolver.
+  licenseStatus: MEMBER,
+  licensePlans: OWNER,
+  licenseCheckoutAttempt: OWNER,
   // Printer status for cashiers and admins (workstation print manager).
   printerOverview: can(['settings', 'read'], ORDERS_READ),
   previewReceiptTicket: can(['settings', 'read']),
@@ -140,18 +146,21 @@ export const QUERY_POLICIES: Record<string, OperationPolicy> = {
   // third_parties (proveedores y clientes con documento); las compras también leen proveedores.
   ...fill(['thirdParties', 'thirdParty', 'thirdPartyTaxProfiles'], can(['suppliers', 'read'], ['purchases', 'read'])),
   // purchases (roadmap 07 F3+)
-  ...fill(['purchaseOrders', 'purchaseOrder'], can(['purchases', 'read'])),
+  ...fill(['purchaseOrders', 'purchaseOrder', 'purchaseOrderSummary'], can(['purchases', 'read'])),
   purchaseTrend: can(['purchases', 'read'], ['reports', 'read']),
   supplierProducts: can(['purchases', 'read'], ['suppliers', 'read'], ['inventory', 'read']),
+  supplierProductCounts: can(['purchases', 'read'], ['suppliers', 'read']),
   supplierProductCandidates: can(['purchases', 'update'], ['suppliers', 'update']),
-  ...fill(['goodsReceipts', 'goodsReceipt'], can(['purchases', 'read'])),
+  ...fill(['goodsReceipts', 'goodsReceipt', 'goodsReceiptsSummary', 'goodsReceiptMovements'], can(['purchases', 'read'])),
   inventoryValuations: can(['purchases', 'read'], ['inventory', 'read'], ['finance', 'read']),
   productRecipe: can(['products', 'read'], ['inventory', 'read']),
   // product_imports: el borrador y su historial se leen con el catálogo.
   ...fill(['productImportTemplate', 'productImport', 'productImportRows', 'productImports', 'productImportFailedRows', 'productImportReportFile'], can(['products', 'read'])),
   // Política de socket de la suscripción de progreso de una importación.
   productImportProgress: can(['products', 'read']),
-  ...fill(['supplierInvoices', 'supplierInvoice', 'pendingReceiptLines', 'supplierPayments', 'supplierPayables', 'supplierCreditNotes'], can(['purchases', 'read'], ['finance', 'read'])),
+  ...fill(['supplierInvoices', 'supplierInvoice', 'supplierInvoiceSummary', 'pendingReceiptLines', 'supplierPayments', 'supplierPayables', 'supplierCreditNotes'], can(['purchases', 'read'], ['finance', 'read'])),
+  // Vista previa tributaria del registro de facturas: mismo permiso que registrar.
+  supplierInvoiceTaxPreview: can(['purchases', 'approve']),
   // expenses (plan de proveedores, fase 1)
   ...fill(['expenseCategories', 'expenses', 'expense', 'expenseSummary'], can(['purchases', 'read'], ['finance', 'read'])),
   getOrderWorkflow: can(ORDERS_READ, ['settings', 'read']),
@@ -188,7 +197,7 @@ export const QUERY_POLICIES: Record<string, OperationPolicy> = {
   // sales_cancellations / reconciliation / refunds
   ...fill(['getSaleCancellation', 'getSaleCancellationLedger', 'getSaleCancellationFollowUps'], can(['refunds', 'read'], ORDERS_READ)),
   getSalesReconciliation: can(ORDERS_READ),
-  ...fill(['getSaleRefundPreview', 'getSaleRefunds', 'getSaleRefundKardexAudit', 'quoteSaleRefundCash', 'quoteSaleRefund', 'getRefundCashOptions', 'getSaleRefundByKey'], can(['refunds', 'read'])),
+  ...fill(['getSaleRefundPreview', 'getSaleRefunds', 'getPendingSaleRefunds', 'getSaleRefundKardexAudit', 'quoteSaleRefundCash', 'quoteSaleRefund', 'getRefundCashOptions', 'getSaleRefundByKey'], can(['refunds', 'read'])),
   ...fill(['getSaleRefundAccounting', 'getRefundSettlementLedger'], can(['refunds', 'read'], ['finance', 'read'])),
 
   // schedule_store (open/closed state is shown everywhere)
@@ -270,6 +279,11 @@ export const QUERY_POLICIES: Record<string, OperationPolicy> = {
 }
 
 export const MUTATION_POLICIES: Record<string, OperationPolicy> = {
+  // store_setup: "Configurar después" (any user who can configure the store, not only the owner)
+  dismissStoreSetup: can(['settings', 'update']),
+  setStoreUsesRecipes: can(['settings', 'update']),
+  startLicenseCheckout: OWNER,
+  refreshLicense: OWNER,
   reconcileRewardsChallenge: OWNER,
   redeemRewardsCatalogItem: OWNER,
   ...fill(['registerRewardsSyncInstallation', 'revokeRewardsSyncInstallation'], can(['settings', 'update'])),
@@ -384,7 +398,7 @@ export const MUTATION_POLICIES: Record<string, OperationPolicy> = {
   printReceiptSample: can(['settings', 'update']),
   // Printer administration (workstation config.json). Reading is needed by cashiers to see printer status.
   refreshPrinters: can(['settings', 'read'], ORDERS_READ),
-  ...fill(['savePrinterSettings', 'resetPrinterSettings', 'setDefaultPrinter', 'assignPrinterRole', 'printTestTicket'], can(['settings', 'update'])),
+  ...fill(['savePrinterSettings', 'resetPrinterSettings', 'setDefaultPrinter', 'assignPrinterRole', 'printTestTicket', 'clearPrinterQueue', 'removePrinter', 'setPrinterHidden'], can(['settings', 'update'])),
   sendSaleReceiptWhatsapp: can(ORDERS_READ),
 
   // product_optional_extra

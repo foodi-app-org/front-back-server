@@ -22,10 +22,21 @@ import { QueryTypes, type Sequelize } from 'sequelize'
  * guesses and may walk a whole table: a 416k-row sale_payments without statistics made the employee
  * analytics read every payment of the store (4 s → 7 ms once analysed). Each run first analyses, with
  * the same limit, up to `UNANALYZED_PER_RUN` tables that have an index without statistics.
+ *
+ * Stale statistics: statistics taken while a table was tiny (the first sale of a new store, the
+ * close of the first day) stay until the table grows ~25x AND the closing connection queried it.
+ * With "1 row" statistics the planner walks whole partitions in nested loops: the sales rollup over
+ * 2 000 sales of one quarter took 618 s (0.02 s once analysed) and, running on the connection of
+ * loose queries, it stopped every sale until SQLITE_BUSY (stage-6 load test). Every `statsMs` (60 s), and
+ * shortly after start, each table whose estimate is below `STALE_MAX_ESTIMATE` rows is counted up
+ * to `STALE_GROWTH`x its estimate (a bounded read) and re-analysed when it reached that size. A 10x
+ * margin was not enough: estimates of 219 rows over 2 000 sales still slowed every sale ~10x.
  */
 export interface SqliteMaintenanceOptions {
   checkpointMs?: number
   optimizeMs?: number
+  /** Interval of the stale-statistics check (0 disables it). */
+  statsMs?: number
   analysisLimit?: number
   /** Frames waiting in the WAL (not yet copied to the database) that trigger a warning. */
   walWarnFrames?: number
@@ -60,10 +71,17 @@ export interface SqliteMaintenance {
 
 const DEFAULT_CHECKPOINT_MS = 1_000
 const DEFAULT_OPTIMIZE_MS = 60 * 60_000
+const DEFAULT_STATS_MS = 60_000
+/** First stale-statistics check after start: before the first rollups pile up on stale plans. */
+const STATS_FIRST_MS = 5_000
+/** Tables estimated at or above this many rows are left to PRAGMA optimize. */
+const STALE_MAX_ESTIMATE = 50_000
+/** A table is stale once it holds this many times its estimated rows (and at least STALE_MIN_ROWS). */
+const STALE_GROWTH = 2
+const STALE_MIN_ROWS = 200
 const DEFAULT_ANALYSIS_LIMIT = 400
 const UNANALYZED_PER_RUN = 400
 const quoteIdentifier = (name: string): string => `"${name.replace(/"/g, '""')}"`
-
 /**
  * Tables already analysed by this process. An empty table gets no sqlite_stat1 row, so it would look
  * unanalysed forever and take the place of others in every run; it is analysed once per process.
@@ -74,7 +92,7 @@ const analyzedBy = new WeakMap<Sequelize, Set<string>>()
 async function unanalyzedTables (instance: Sequelize): Promise<string[]> {
   const done = analyzedBy.get(instance) ?? new Set<string>()
   const [stat] = await instance.query<{ name: string }>(
-    `SELECT "name" FROM sqlite_master WHERE "type" = 'table' AND "name" = 'sqlite_stat1'`, { type: QueryTypes.SELECT, logging: false })
+    'SELECT "name" FROM sqlite_master WHERE "type" = \'table\' AND "name" = \'sqlite_stat1\'', { type: QueryTypes.SELECT, logging: false })
   const missing = stat ? 'AND NOT EXISTS (SELECT 1 FROM sqlite_stat1 s WHERE s."idx" = x."name")' : ''
   const rows = await instance.query<{ name: string }>(
     `SELECT DISTINCT x."tbl_name" AS "name" FROM sqlite_master x
@@ -89,6 +107,7 @@ export async function analyzeUnanalyzedTables (instance: Sequelize, analysisLimi
   await instance.query(`PRAGMA analysis_limit = ${Math.trunc(analysisLimit)}`, { logging: false })
   const tables = await unanalyzedTables(instance)
   const done = analyzedBy.get(instance) ?? new Set<string>()
+
   analyzedBy.set(instance, done)
   for (const table of tables) {
     await instance.query(`ANALYZE ${quoteIdentifier(table)}`, { logging: false })
@@ -97,12 +116,49 @@ export async function analyzeUnanalyzedTables (instance: Sequelize, analysisLimi
 
   return tables
 }
+/**
+ * Tables whose planner estimate (first number of sqlite_stat1) is far below their real size.
+ * Each count reads at most max(estimate × STALE_GROWTH, STALE_MIN_ROWS) rows.
+ */
+async function staleTables (instance: Sequelize): Promise<string[]> {
+  const [stat] = await instance.query<{ name: string }>(
+    'SELECT "name" FROM sqlite_master WHERE "type" = \'table\' AND "name" = \'sqlite_stat1\'', { type: QueryTypes.SELECT, logging: false })
+
+  if (!stat) return []
+
+  const estimates = await instance.query<{ tbl: string, rows: number }>(
+    `SELECT "tbl", MAX(CAST("stat" AS INTEGER)) AS "rows" FROM sqlite_stat1
+      WHERE "tbl" NOT LIKE 'sqlite_%' GROUP BY "tbl" HAVING MAX(CAST("stat" AS INTEGER)) < :max ORDER BY "tbl"`,
+    { type: QueryTypes.SELECT, logging: false, replacements: { max: STALE_MAX_ESTIMATE } })
+  const stale: string[] = []
+
+  for (const { tbl, rows } of estimates) {
+    const cap = Math.max(Math.trunc(Number(rows)) * STALE_GROWTH, STALE_MIN_ROWS)
+    // Bounded on purpose (LIMIT): never a full count of a big table.
+    const [row] = await instance.query<{ n: number }>(
+      `SELECT COUNT(*) AS "n" FROM (SELECT 1 FROM ${quoteIdentifier(tbl)} LIMIT ${cap})`, { type: QueryTypes.SELECT, logging: false })
+
+    if (Number(row?.n ?? 0) >= cap) stale.push(tbl)
+  }
+
+  return stale
+}
+
+/** ANALYZE (bounded by `analysisLimit`) of the tables whose statistics are far below their size; returns them. */
+export async function analyzeStaleTables (instance: Sequelize, analysisLimit: number = DEFAULT_ANALYSIS_LIMIT): Promise<string[]> {
+  await instance.query(`PRAGMA analysis_limit = ${Math.trunc(analysisLimit)}`, { logging: false })
+  const tables = await staleTables(instance)
+
+  for (const table of tables) await instance.query(`ANALYZE ${quoteIdentifier(table)}`, { logging: false })
+
+  return tables
+}
+
 // 4 KiB pages: 16 384 frames ≈ 64 MiB (journal_size_limit), 262 144 ≈ 1 GiB.
 const DEFAULT_WAL_WARN_FRAMES = 16_384
 const DEFAULT_WAL_RESTART_FRAMES = 262_144
 const RESTART_EVERY_MS = 60_000
 const WARN_EVERY_MS = 60_000
-
 const positive = (raw: string | undefined, fallback: number): number => {
   const value = Number(raw)
 
@@ -112,6 +168,7 @@ const positive = (raw: string | undefined, fallback: number): number => {
 export const maintenanceSettings = (env: NodeJS.ProcessEnv = process.env): Required<Omit<SqliteMaintenanceOptions, 'onError' | 'onWarning'>> => ({
   checkpointMs: positive(env.SQLITE_CHECKPOINT_INTERVAL_MS, DEFAULT_CHECKPOINT_MS),
   optimizeMs: positive(env.SQLITE_OPTIMIZE_INTERVAL_MS, DEFAULT_OPTIMIZE_MS),
+  statsMs: positive(env.SQLITE_STATS_CHECK_INTERVAL_MS, DEFAULT_STATS_MS),
   analysisLimit: positive(env.SQLITE_ANALYSIS_LIMIT, DEFAULT_ANALYSIS_LIMIT) || DEFAULT_ANALYSIS_LIMIT,
   walWarnFrames: positive(env.SQLITE_WAL_WARN_FRAMES, DEFAULT_WAL_WARN_FRAMES) || DEFAULT_WAL_WARN_FRAMES,
   walRestartFrames: positive(env.SQLITE_WAL_RESTART_FRAMES, DEFAULT_WAL_RESTART_FRAMES) || DEFAULT_WAL_RESTART_FRAMES
@@ -120,6 +177,7 @@ export const maintenanceSettings = (env: NodeJS.ProcessEnv = process.env): Requi
 const every = (ms: number, work: () => void): ReturnType<typeof setInterval> | null => {
   if (ms <= 0) return null
   const timer = setInterval(work, ms)
+
   if (typeof timer.unref === 'function') timer.unref()
 
   return timer
@@ -136,23 +194,25 @@ export function startSqliteMaintenance (instance: Sequelize, options: SqliteMain
   let reading: WalReading | null = null
   let lastWarning = 0
   let lastRestart = 0
-
   const run = async (mode: 'PASSIVE' | 'RESTART'): Promise<{ busy: number, log: number, checkpointed: number } | undefined> => {
     const rows = await instance.query(`PRAGMA wal_checkpoint(${mode})`, { logging: false, type: QueryTypes.SELECT }) as Array<Record<string, unknown>>
     const row = rows[0]
+
     return row ? { busy: Number(row.busy ?? 0), log: Number(row.log ?? 0), checkpointed: Number(row.checkpointed ?? 0) } : undefined
   }
-
   const watch = async (): Promise<void> => {
     let result = await run('PASSIVE')
+
     if (!result || result.log < 0) return
     const now = Date.now()
     const waiting = (r: { log: number, checkpointed: number }): number => r.log - r.checkpointed
+
     if (waiting(result) >= settings.walRestartFrames && now - lastRestart >= RESTART_EVERY_MS) {
       lastRestart = now
       result = await run('RESTART').catch(() => result) ?? result
     }
     const stuck = waiting(result) >= settings.walWarnFrames
+
     reading = {
       at: new Date(now).toISOString(),
       busy: result.busy,
@@ -166,7 +226,6 @@ export function startSqliteMaintenance (instance: Sequelize, options: SqliteMain
         'Una lectura o transacción abierta (otro proceso del servidor, una consulta larga) impide reiniciar el WAL.')
     }
   }
-
   const checkpoint = (): Promise<void> => {
     if (stopped) return Promise.resolve()
     checkpointing ??= watch()
@@ -175,10 +234,20 @@ export function startSqliteMaintenance (instance: Sequelize, options: SqliteMain
 
     return checkpointing
   }
-
   const runOptimize = async (): Promise<void> => {
     await analyzeUnanalyzedTables(instance, settings.analysisLimit)
+    await analyzeStaleTables(instance, settings.analysisLimit)
     await instance.query('PRAGMA optimize', { logging: false })
+  }
+  let refreshing: Promise<void> | null = null
+  const refreshStats = (): Promise<void> => {
+    if (stopped) return Promise.resolve()
+    refreshing ??= analyzeStaleTables(instance, settings.analysisLimit)
+      .then(tables => { if (tables.length) options.onWarning?.(`SQLite: estadísticas desactualizadas, re-analizadas: ${tables.length} tablas`) })
+      .catch(error => { report('statistics', error) })
+      .finally(() => { refreshing = null })
+
+    return refreshing
   }
   const optimize = (): Promise<void> => {
     if (stopped) return Promise.resolve()
@@ -186,8 +255,11 @@ export function startSqliteMaintenance (instance: Sequelize, options: SqliteMain
 
     return optimizing
   }
+  const first = settings.statsMs > 0 ? setTimeout(() => { void refreshStats() }, Math.min(STATS_FIRST_MS, settings.statsMs)) : null
 
-  const timers = [every(settings.checkpointMs, () => { void checkpoint() }), every(settings.optimizeMs, () => { void optimize() })]
+  if (typeof first?.unref === 'function') first.unref()
+
+  const timers = [every(settings.checkpointMs, () => { void checkpoint() }), every(settings.optimizeMs, () => { void optimize() }), every(settings.statsMs, () => { void refreshStats() })]
 
   return {
     checkpoint,
@@ -196,7 +268,8 @@ export function startSqliteMaintenance (instance: Sequelize, options: SqliteMain
     stop: async () => {
       if (stopped) return
       for (const timer of timers) if (timer) clearInterval(timer)
-      await Promise.all([checkpointing, optimizing])
+      if (first) clearTimeout(first)
+      await Promise.all([checkpointing, optimizing, refreshing])
       // "run PRAGMA optimize once, just prior to closing each database connection" (sqlite.org/pragma.html).
       await runOptimize().catch(error => { report('optimize', error) })
       stopped = true

@@ -45,7 +45,7 @@ const context = (patch: Partial<EvaluationContext> = {}): EvaluationContext => (
 })
 
 const run = (raw: Partial<RawRow>, decisions: RowDecisions = {}, ctx: EvaluationContext = context(), rowNumber = 2) => {
-  const { row, issues } = normalizeRow({ name: 'Producto nuevo', barcode: null, sku: null, category: null, salePrice: null, unitCost: null, quantity: null, supplier: null, supplierSku: null, taxCode: null, ...raw })
+  const { row, issues } = normalizeRow({ name: 'Producto nuevo', barcode: null, sku: null, category: null, salePrice: null, unitCost: null, quantity: null, supplier: null, supplierSku: null, taxCode: null, purchaseTaxCode: null, costIncludesTax: null, ...raw })
   return evaluateRow({ rowNumber, row, formatIssues: issues, decisions }, ctx)
 }
 const codes = (result: ReturnType<typeof run>) => result.issues.map(issue => `${issue.level}:${issue.code}`)
@@ -157,7 +157,7 @@ describe('categoría, proveedor e impuesto', () => {
     expect(codes(missing)).toEqual(['WARNING:CATEGORY_UNRESOLVED'])
     expect(run({ category: 'Lácteos', salePrice: '10' }, { createCategory: true })).toMatchObject({ state: 'READY', createCategory: true, categoryId: null })
     expect(run({ category: 'Lácteos', salePrice: '10' }, { categoryId: 'c-bebidas' })).toMatchObject({ state: 'READY', categoryId: 'c-bebidas', createCategory: false })
-    expect(codes(run({ category: 'Lácteos' }, { categoryId: 'nope' }))).toContain('ERROR:CATEGORY_NOT_FOUND')
+    expect(codes(run({ category: 'Lácteos' }, { categoryId: 'nope' }))).toContain('WARNING:CATEGORY_NOT_FOUND')
     expect(codes(run({ category: 'L' }, { createCategory: true }))).toContain('ERROR:CATEGORY_NAME_INVALID')
     expect(codes(run({}, { createCategory: true }))).toContain('ERROR:CATEGORY_NAME_REQUIRED')
     expect(run({ category: 'aseo', salePrice: '10' })).toMatchObject({ state: 'NEEDS_DECISION', issues: [expect.objectContaining({ code: 'CATEGORY_AMBIGUOUS' })] })
@@ -175,8 +175,8 @@ describe('categoría, proveedor e impuesto', () => {
     expect(run({ supplier: 'Nadie SAS', salePrice: '10' }, { linkSupplier: true })).toMatchObject({ state: 'NEEDS_DECISION', linkSupplier: false, issues: [expect.objectContaining({ level: 'WARNING', code: 'SUPPLIER_UNRESOLVED' })] })
     expect(run({ supplier: 'Proveedor Viejo', salePrice: '10' }, { linkSupplier: true })).toMatchObject({ state: 'NEEDS_DECISION' })
     expect(run({ supplier: 'Nadie SAS', salePrice: '10' }, { linkSupplier: true, supplierId: 's-andina' })).toMatchObject({ state: 'READY', supplierId: 's-andina', linkSupplier: true })
-    expect(codes(run({}, { supplierId: 's-viejo' }))).toContain('ERROR:SUPPLIER_INACTIVE')
-    expect(codes(run({}, { supplierId: 'nope' }))).toContain('ERROR:SUPPLIER_NOT_FOUND')
+    expect(codes(run({}, { supplierId: 's-viejo' }))).toContain('WARNING:SUPPLIER_INACTIVE')
+    expect(codes(run({}, { supplierId: 'nope' }))).toContain('WARNING:SUPPLIER_NOT_FOUND')
     // En un producto existente el proveedor no se vincula solo.
     expect(run({ barcode: '0770100', supplier: 'Andina' })).toMatchObject({ supplierId: 's-andina', linkSupplier: false })
     expect(run({ barcode: '0770100', supplier: 'Andina' }, { linkSupplier: true })).toMatchObject({ linkSupplier: true, state: 'READY', issues: [] })
@@ -240,17 +240,32 @@ describe('existencias', () => {
     expect(codes(run({ barcode: '0770100' }, { stockMode: 'ADJUST', quantityMode: 'SET' }))).toEqual(['ERROR:QUANTITY_REQUIRED'])
   })
 
-  it('PURCHASE exige proveedor resuelto, costo y documento del mismo proveedor', () => {
+  it('D-01: PURCHASE exige el impuesto de compra declarado; se completa en la revisión (espera decisión, no se supone cero)', () => {
     const base = { salePrice: '5000', unitCost: '3000', quantity: 2, supplier: 'Andina' }
+    expect(run(base, { stockMode: 'PURCHASE', documentKey: 'F-1' })).toMatchObject({ state: 'NEEDS_DECISION', issues: [expect.objectContaining({ level: 'WARNING', code: 'PURCHASE_TAX_REQUIRED', field: 'purchaseTaxCode' })] })
+    expect(run({ ...base, purchaseTaxCode: 'IVA 16%' }, { stockMode: 'PURCHASE', documentKey: 'F-1' })).toMatchObject({ state: 'NEEDS_DECISION', issues: [expect.objectContaining({ code: 'PURCHASE_TAX_UNKNOWN' })] })
+    expect(run({ ...base, purchaseTaxCode: 'Excluido de IVA' }, { stockMode: 'PURCHASE', documentKey: 'F-1' })).toMatchObject({ state: 'READY', issues: [] })
+    expect(run({ ...base, purchaseTaxCode: 'IVA 19%' }, { stockMode: 'PURCHASE', documentKey: 'F-1', purchaseDestination: 'OTRA' as never })).toMatchObject({ state: 'BLOCKED' })
+    // Fuera de una compra el impuesto de compra no se exige.
+    expect(run(base, {})).toMatchObject({ state: 'READY', stockMode: 'OPENING' })
+  })
+
+  it('PURCHASE exige proveedor resuelto, costo y documento del mismo proveedor', () => {
+    const base = { salePrice: '5000', unitCost: '3000', quantity: 2, supplier: 'Andina', purchaseTaxCode: 'IVA 19%' }
     expect(run(base, { stockMode: 'PURCHASE', documentKey: ' F-1 ' })).toMatchObject({ state: 'READY', stockMode: 'PURCHASE', documentKey: 'F-1', supplierId: 's-andina', unitsIn: 2 })
-    expect(codes(run(base, { stockMode: 'PURCHASE' }))).toEqual(['ERROR:PURCHASE_DOCUMENT_REQUIRED'])
-    expect(codes(run(base, { stockMode: 'PURCHASE', documentKey: 'F-9' }))).toEqual(['ERROR:PURCHASE_DOCUMENT_UNKNOWN'])
+    // La factura se registra en el paso 4: sin ella la fila espera decisión, no se bloquea (no impide avanzar desde el paso 2).
+    expect(run(base, { stockMode: 'PURCHASE' })).toMatchObject({ state: 'NEEDS_DECISION', stockMode: 'PURCHASE', documentKey: null })
+    expect(codes(run(base, { stockMode: 'PURCHASE' }))).toEqual(['WARNING:PURCHASE_DOCUMENT_REQUIRED'])
+    // Un error propio de la revisión sigue bloqueando aunque también falte la factura.
+    expect(run({ ...base, unitCost: null }, { stockMode: 'PURCHASE' })).toMatchObject({ state: 'BLOCKED' })
+    expect(run({ ...base, taxCode: 'IVA 16%' }, { stockMode: 'PURCHASE', documentKey: ' F-1 ' })).toMatchObject({ state: 'NEEDS_DECISION', issues: [expect.objectContaining({ level: 'WARNING', code: 'TAX_UNKNOWN' })] })
+    expect(codes(run(base, { stockMode: 'PURCHASE', documentKey: 'F-9' }))).toEqual(['WARNING:PURCHASE_DOCUMENT_UNKNOWN'])
     expect(run({ ...base, supplier: null }, { stockMode: 'PURCHASE', documentKey: 'F-1' })).toMatchObject({ state: 'NEEDS_DECISION', stockMode: 'PURCHASE', issues: [expect.objectContaining({ level: 'WARNING', code: 'SUPPLIER_UNRESOLVED' })] })
     // La clave de factura en una fila que no es compra se ignora.
     expect(run(base, { documentKey: 'F-9' })).toMatchObject({ state: 'READY', stockMode: 'OPENING', documentKey: null, issues: [] })
     expect(codes(run({ ...base, unitCost: null }, { stockMode: 'PURCHASE', documentKey: 'F-1' }))).toEqual(['ERROR:COST_REQUIRED'])
     const other = context({ documents: new Map([['F-1', { ...DOCUMENT, supplierId: 's-otro' }]]) })
-    expect(codes(run(base, { stockMode: 'PURCHASE', documentKey: 'F-1' }, other))).toEqual(['ERROR:PURCHASE_DOCUMENT_SUPPLIER'])
+    expect(codes(run(base, { stockMode: 'PURCHASE', documentKey: 'F-1' }, other))).toEqual(['WARNING:PURCHASE_DOCUMENT_SUPPLIER'])
   })
 })
 

@@ -5,6 +5,7 @@ import { SUPPLIER_DOC_KINDS } from '@modules/purchases/domain/supplier-invoice'
 import type { TaxProfile } from '@modules/taxes/domain/tax-profile'
 
 import { buildImportReport, type ImportReport } from './import-report'
+import { purchaseLineOf } from './purchase-lines'
 import {
   buildCatalogIndex, buildCategoryIndex, buildCodeIndex, buildSupplierIndex, type CodeIndex, type EvaluationContext, evaluateRow
 } from '../domain/evaluate-row'
@@ -13,7 +14,7 @@ import { normalizeRow, sanitizeRaw } from '../domain/normalize-row'
 import {
   ADJUST_REASON_MAX, CAPABILITY_LABELS, type CatalogCategory, type CatalogProduct, type CatalogSupplier, CLEARABLE_FIELDS, type CostLayer, DECISION_KEYS, DOCUMENT_KEY_MAX,
   foldName, type ImportAction, type ImportCapabilities, type ImportCapability, type ImportDocument, type ImportField, importFail, type ImportJobContext, type IssueLevel, type JobStatus,
-  MAX_PAGE_SIZE, MAX_PATCHES_PER_CALL, MAX_ROWS_PER_APPEND, type NormalizedRow, type ProfitStatus, type QuantityMode, RAW_TEXT_FIELDS,
+  MAX_PAGE_SIZE, MAX_PATCHES_PER_CALL, MAX_ROWS_PER_APPEND, type NormalizedRow, type ProfitStatus, PURCHASE_DESTINATIONS, type QuantityMode, RAW_TEXT_FIELDS,
   type RawRow, requiredCapabilities, type RowDecisions, type RowEvaluation, type RowKind, type RowResult, type RowState, type StockMode, TERMINAL_STATUSES
 } from '../domain/product-import'
 import { type ImportSummary, type SummaryFacts, summarizeImport } from '../domain/profitability'
@@ -142,6 +143,18 @@ export interface ImportCatalogReader {
   taxProfile: () => Promise<TaxProfile>
   /** Nombre visible de quien crea el trabajo; null si no se conoce. */
   userName: (userId: string) => Promise<string | null>
+  /** Vista previa tributaria de la factura con las MISMAS reglas del registro manual (no escribe). */
+  purchaseTaxPreview: (input: PurchaseTaxPreviewInput) => Promise<PurchaseTaxPreviewResult>
+}
+
+export interface PurchaseTaxPreviewInput {
+  thirdPartyId: string
+  docKind: string
+  issueDate: string
+  lines: Array<{ key: string, qty: number, unitPrice: string, taxCode: string | null, taxAmount: string | null, destination: string | null }>
+}
+export interface PurchaseTaxPreviewResult {
+  lines: Array<{ key: string, issue: string | null, destinationRequired: boolean }>
 }
 
 export interface ImportSettings {
@@ -150,9 +163,19 @@ export interface ImportSettings {
 }
 
 export type RowPatch = { id: string, clearFields?: readonly string[] | null } & Partial<Record<typeof RAW_TEXT_FIELDS[number], string | null>> & { quantity?: number | null } & RowDecisions
-export type BulkPatch = { filter: RowFilter, taxCode?: string | null, category?: string | null, supplier?: string | null, clearFields?: readonly string[] | null } & RowDecisions
+export type BulkPatch = { filter: RowFilter, taxCode?: string | null, purchaseTaxCode?: string | null, costIncludesTax?: string | null, category?: string | null, supplier?: string | null, clearFields?: readonly string[] | null } & RowDecisions
 
 const CHUNK = 500
+/** Mensajes de las incidencias de la vista previa tributaria de compras (mismas reglas que el registro manual). */
+const PURCHASE_ISSUE_TEXT: Readonly<Record<string, string>> = {
+  PURCHASE_TAX_SUPPLIER_NOT_RESPONSIBLE: 'el proveedor no es responsable de IVA y no puede cobrarlo en su factura',
+  PURCHASE_TAX_MISMATCH: 'el impuesto declarado no coincide con la tarifa vigente (diferencia mayor a $1)',
+  PURCHASE_LINE_TAX_INVALID: 'el impuesto de compra no es válido',
+  PURCHASE_LINE_PRICE_INVALID: 'el costo no es válido',
+  PURCHASE_LINE_QTY_INVALID: 'la cantidad no es válida',
+  PURCHASE_LINE_TAX_AMOUNT_INVALID: 'el impuesto declarado no es válido',
+  PURCHASE_LINE_DESTINATION_INVALID: 'la destinación no es válida'
+}
 const DRAFT: readonly JobStatus[] = ['PENDING']
 const KEY_PATTERN = /^[A-Za-z0-9_.:-]{8,80}$/
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/
@@ -208,6 +231,11 @@ export function applyPatch (record: Pick<ImportRowRecord, 'raw' | 'decisions'>, 
   if (patch.updateFields != null) decisions.updateFields = [...new Set(patch.updateFields)] as ImportField[]
   if (patch.createCategory != null) decisions.createCategory = patch.createCategory
   if (patch.linkSupplier != null) decisions.linkSupplier = patch.linkSupplier
+  if (patch.purchaseDestination != null) {
+    if (!(PURCHASE_DESTINATIONS as readonly string[]).includes(patch.purchaseDestination)) importFail('PRODUCT_IMPORT_PATCH_INVALID', 'La destinación de la compra no es válida')
+    decisions.purchaseDestination = patch.purchaseDestination
+  }
+  if (clear.includes('purchaseDestination')) decisions.purchaseDestination = null
   const ids: Array<['matchProductId' | 'categoryId' | 'supplierId', number]> = [['matchProductId', 36], ['categoryId', 36], ['supplierId', 36]]
   for (const [key, max] of ids) {
     const value = text(patch[key], max)
@@ -488,6 +516,66 @@ export class ProductImportService {
     if (rows === 0) importFail(empty[0], empty[1])
     const missing = [...needs].filter(need => !capabilities[need])
     if (missing.length > 0) importFail('PRODUCT_IMPORT_FORBIDDEN', `No tienes permiso para ${missing.map(need => CAPABILITY_LABELS[need]).join(', ')}. La importación no se confirmó.`)
+    if (documents.size > 0) await this.checkPurchases(job, selection, [...documents.keys()])
+  }
+
+  /**
+   * D-01: antes de cualquier efecto, cada factura (a) está completa: ninguna de sus filas quedó con error o sin
+   * decidir, ni siquiera con «solo filas válidas»; y (b) pasa la vista previa tributaria del registro manual (impuesto
+   * declarado, tolerancia, proveedor responsable, destinación). Las líneas se arman con `purchaseLineOf`, la misma
+   * función que usa el procesador.
+   */
+  private async checkPurchases (job: ImportJobRecord, selection: RowSelection, documentKeys: readonly string[]): Promise<void> {
+    const wanted = new Set(documentKeys)
+    const ready = new Map<string, ImportRowRecord[]>()
+    for (let after = 0; ;) {
+      const page = await this.store.rowsAfter(job.id, after, CHUNK, selection)
+      for (const row of page) {
+        const key = row.evaluation.documentKey
+        if (row.evaluation.stockMode === 'PURCHASE' && key !== null && wanted.has(key)) ready.set(key, [...(ready.get(key) ?? []), row])
+      }
+      if (page.length < CHUNK) break
+      after = page[page.length - 1].rowNumber
+    }
+    if (selection.state === 'READY') {
+      for (const state of ['BLOCKED', 'NEEDS_DECISION'] as const) {
+        for (let after = 0; ;) {
+          const page = await this.store.rowsAfter(job.id, after, CHUNK, { state })
+          const open = page.find(row => {
+            const key = row.evaluation.documentKey ?? row.decisions.documentKey ?? null
+            return key !== null && wanted.has(key)
+          })
+          if (open) importFail('PRODUCT_IMPORT_DOCUMENT_INCOMPLETE', `La factura «${open.evaluation.documentKey ?? open.decisions.documentKey}» tiene filas sin resolver (fila ${open.rowNumber}). Una factura se registra completa: resuélvelas antes de confirmar.`)
+          if (page.length < CHUNK) break
+          after = page[page.length - 1].rowNumber
+        }
+      }
+    }
+    const documents = new Map(job.documents.map(document => [document.key, document]))
+    const problems: string[] = []
+    for (const [key, rows] of ready) {
+      const document = documents.get(key)
+      if (!document) { problems.push(`faltan los datos de la factura «${key}»`); continue }
+      const lines: PurchaseTaxPreviewInput['lines'] = []
+      for (const row of rows) {
+        try {
+          lines.push({ key: row.id, qty: row.evaluation.unitsIn, ...purchaseLineOf(row.row, row.decisions, row.evaluation.unitsIn, document.issueDate) })
+        } catch (caught) {
+          problems.push(`fila ${row.rowNumber}: ${caught instanceof Error ? caught.message : 'línea inválida'}`)
+        }
+      }
+      if (lines.length < rows.length) continue
+      const preview = await this.catalog.purchaseTaxPreview({ thirdPartyId: document.supplierId, docKind: document.docKind, issueDate: document.issueDate, lines })
+      const numberOf = new Map(rows.map(row => [row.id, row.rowNumber]))
+      for (const line of preview.lines) {
+        const sent = lines.find(item => item.key === line.key)
+        if (line.issue !== null) problems.push(`fila ${numberOf.get(line.key) ?? '?'}: ${PURCHASE_ISSUE_TEXT[line.issue] ?? line.issue}`)
+        else if (line.destinationRequired && (sent?.destination ?? null) === null) problems.push(`fila ${numberOf.get(line.key) ?? '?'}: indica la destinación de la compra (gravada, exenta o excluida); define si el IVA es descontable`)
+      }
+    }
+    if (problems.length > 0) {
+      importFail('PRODUCT_IMPORT_PURCHASE_TAX_INVALID', `No se registró ninguna compra. Revisa el impuesto de compra: ${problems.slice(0, 10).join('; ')}${problems.length > 10 ? ` y ${problems.length - 10} más` : ''}.`)
+    }
   }
 
   private async revalidate (job: ImportJobRecord, actor: ImportActor): Promise<{ convention: DecimalConvention, summary: ImportSummary }> {

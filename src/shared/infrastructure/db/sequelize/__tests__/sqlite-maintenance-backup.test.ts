@@ -4,8 +4,14 @@ import os from 'os'
 import path from 'path'
 import { QueryTypes, Sequelize } from 'sequelize'
 
-import { backupIsDue, backupSettings, backupSqlite, listBackups, verifyBackup } from '../sqlite-backup'
-import { maintenanceSettings, startSqliteMaintenance } from '../sqlite-maintenance'
+import {
+ backupIsDue, backupSettings, backupSqlite, listBackups, verifyBackup
+} from '../sqlite-backup'
+import {
+  analyzeStaleTables,
+  maintenanceSettings,
+  startSqliteMaintenance
+} from '../sqlite-maintenance'
 
 describe('mantenimiento y respaldo de SQLite', () => {
   let dir: string
@@ -15,7 +21,7 @@ describe('mantenimiento y respaldo de SQLite', () => {
   const scalar = async (sql: string): Promise<unknown> => Object.values((await db.query(sql, { type: QueryTypes.SELECT }))[0] as object)[0]
   const fill = async (rows: number): Promise<void> => {
     await db.transaction(async transaction => {
-      for (let i = 0; i < rows; i++) await db.query("INSERT INTO t (v) VALUES (:v)", { transaction, replacements: { v: 'x'.repeat(500) } })
+      for (let i = 0; i < rows; i++) await db.query('INSERT INTO t (v) VALUES (:v)', { transaction, replacements: { v: 'x'.repeat(500) } })
     })
   }
 
@@ -35,13 +41,16 @@ describe('mantenimiento y respaldo de SQLite', () => {
   describe('checkpoint en segundo plano', () => {
     it('vuelca el WAL a la base sin esperar al umbral automático', async () => {
       const maintenance = startSqliteMaintenance(db, { checkpointMs: 0, optimizeMs: 0 })
+
       await fill(300)
       const [before] = await db.query('PRAGMA wal_checkpoint(NOOP)', { type: QueryTypes.SELECT }).catch(() => [null])
+
       void before
       expect(fs.statSync(`${file()}-wal`).size).toBeGreaterThan(100_000)
       await maintenance.checkpoint()
       // Tras un checkpoint completo, la siguiente escritura reutiliza el WAL desde el principio.
       const [state] = await db.query('PRAGMA wal_checkpoint(PASSIVE)', { type: QueryTypes.SELECT }) as Array<{ busy: number, log: number, checkpointed: number }>
+
       expect(state.busy).toBe(0)
       expect(state.checkpointed).toBe(state.log)
       await maintenance.stop()
@@ -51,6 +60,7 @@ describe('mantenimiento y respaldo de SQLite', () => {
       const errors: string[] = []
       const query = jest.spyOn(db, 'query')
       const maintenance = startSqliteMaintenance(db, { checkpointMs: 0, optimizeMs: 0, onError: message => errors.push(message) })
+
       await Promise.all([maintenance.checkpoint(), maintenance.checkpoint(), maintenance.checkpoint()])
       expect(query.mock.calls.filter(call => String(call[0]).includes('wal_checkpoint'))).toHaveLength(1)
 
@@ -64,10 +74,12 @@ describe('mantenimiento y respaldo de SQLite', () => {
     it('avisa cuando una lectura abierta de otra conexión impide reiniciar el WAL, y se recupera al cerrarse', async () => {
       const warnings: string[] = []
       const maintenance = startSqliteMaintenance(db, { checkpointMs: 0, optimizeMs: 0, walWarnFrames: 20, walRestartFrames: 1_000_000, onWarning: message => warnings.push(message) })
+
       await fill(10)
       // Un lector de otra conexión (como el servidor huérfano) fija su instantánea.
       const reader = new Sequelize({ dialect: 'sqlite', storage: file(), logging: false })
       const open = await reader.transaction()
+
       await reader.query('SELECT COUNT(*) FROM t', { transaction: open })
       await fill(300)
       await maintenance.checkpoint()
@@ -85,9 +97,11 @@ describe('mantenimiento y respaldo de SQLite', () => {
 
     it('el temporizador hace checkpoints solo', async () => {
       const maintenance = startSqliteMaintenance(db, { checkpointMs: 10, optimizeMs: 0 })
+
       await fill(200)
       await new Promise(resolve => setTimeout(resolve, 80))
       const [state] = await db.query('PRAGMA wal_checkpoint(PASSIVE)', { type: QueryTypes.SELECT }) as Array<{ log: number, checkpointed: number }>
+
       expect(state.checkpointed).toBe(state.log)
       await maintenance.stop()
     })
@@ -97,15 +111,18 @@ describe('mantenimiento y respaldo de SQLite', () => {
     it('se ejecuta con límite de análisis, también al detenerse, y deja estadísticas', async () => {
       const query = jest.spyOn(db, 'query')
       const maintenance = startSqliteMaintenance(db, { checkpointMs: 0, optimizeMs: 0, analysisLimit: 123 })
+
       await fill(500)
       await db.query('SELECT count(*) FROM t WHERE v = :v', { replacements: { v: 'x' } })
       await maintenance.optimize()
       const statements = query.mock.calls.map(call => String(call[0]))
+
       expect(statements.indexOf('PRAGMA analysis_limit = 123')).toBeGreaterThanOrEqual(0)
       expect(statements.indexOf('PRAGMA optimize')).toBeGreaterThan(statements.indexOf('PRAGMA analysis_limit = 123'))
       query.mockClear()
       await maintenance.stop()
       const onStop = query.mock.calls.map(call => String(call[0]))
+
       expect(onStop[0]).toBe('PRAGMA analysis_limit = 123')
       expect(onStop[onStop.length - 1]).toBe('PRAGMA optimize')
       query.mockRestore()
@@ -116,12 +133,15 @@ describe('mantenimiento y respaldo de SQLite', () => {
       await fill(300)
       await db.query('CREATE TABLE u (id INTEGER PRIMARY KEY, k TEXT)')
       await db.query('CREATE INDEX u_k ON u (k)')
-      await db.query("INSERT INTO u (k) SELECT 'k' || (id % 3) FROM t")
+      await db.query('INSERT INTO u (k) SELECT \'k\' || (id % 3) FROM t')
       const maintenance = startSqliteMaintenance(db, { checkpointMs: 0, optimizeMs: 0, analysisLimit: 100 })
+
       await maintenance.optimize()
       const stats = await db.query<{ idx: string }>('SELECT "idx" FROM sqlite_stat1 ORDER BY "idx"', { type: QueryTypes.SELECT })
+
       expect(stats.map(row => row.idx)).toEqual(expect.arrayContaining(['t_v', 'u_k']))
       const query = jest.spyOn(db, 'query')
+
       await maintenance.optimize()
       expect(query.mock.calls.map(call => String(call[0])).filter(sql => sql.startsWith('ANALYZE'))).toEqual([])
       query.mockRestore()
@@ -132,15 +152,41 @@ describe('mantenimiento y respaldo de SQLite', () => {
       await db.query('CREATE TABLE vacia (id INTEGER PRIMARY KEY, k TEXT)')
       await db.query('CREATE INDEX vacia_k ON vacia (k)')
       const { analyzeUnanalyzedTables } = require('../sqlite-maintenance')
+
       expect(await analyzeUnanalyzedTables(db, 100)).toEqual(expect.arrayContaining(['t', 'vacia']))
       expect(await db.query('SELECT "idx" FROM sqlite_stat1 WHERE "tbl" = \'vacia\'', { type: QueryTypes.SELECT })).toEqual([])
       expect(await analyzeUnanalyzedTables(db, 100)).toEqual([])
     })
 
+    it('re-analiza las tablas cuyas estadísticas se tomaron con muy pocas filas (regresión etapa 6: rollup de 618 s)', async () => {
+
+      await fill(1)
+      await db.query('ANALYZE t')
+      expect(await scalar('SELECT "stat" FROM sqlite_stat1 WHERE "idx" = \'t_v\'')).toMatch(/^1 /)
+      expect(await analyzeStaleTables(db, 100)).toEqual([])
+      await fill(250)
+      expect(await analyzeStaleTables(db, 100)).toEqual(['t'])
+      expect(Number(String(await scalar('SELECT "stat" FROM sqlite_stat1 WHERE "idx" = \'t_v\'')).split(' ')[0])).toBeGreaterThan(100)
+      expect(await analyzeStaleTables(db, 100)).toEqual([])
+    })
+
+    it('la comprobación de estadísticas corre poco después de arrancar y avisa lo que re-analizó', async () => {
+      await fill(1)
+      await db.query('ANALYZE t')
+      await fill(250)
+      const warnings: string[] = []
+      const maintenance = startSqliteMaintenance(db, { checkpointMs: 0, optimizeMs: 0, statsMs: 20, onWarning: message => warnings.push(message) })
+
+      await new Promise(resolve => setTimeout(resolve, 200))
+      await maintenance.stop()
+      expect(warnings.some(message => message.includes('re-analizadas: 1 tablas'))).toBe(true)
+      expect(Number(String(await scalar('SELECT "stat" FROM sqlite_stat1 WHERE "idx" = \'t_v\'')).split(' ')[0])).toBeGreaterThan(100)
+    })
+
     it('lee los intervalos del entorno y nunca deja el análisis sin límite', () => {
-      expect(maintenanceSettings({})).toEqual({ checkpointMs: 1000, optimizeMs: 3_600_000, analysisLimit: 400, walWarnFrames: 16_384, walRestartFrames: 262_144 })
-      expect(maintenanceSettings({ SQLITE_CHECKPOINT_INTERVAL_MS: '0', SQLITE_OPTIMIZE_INTERVAL_MS: '5', SQLITE_ANALYSIS_LIMIT: '0' }))
-        .toEqual({ checkpointMs: 0, optimizeMs: 5, analysisLimit: 400, walWarnFrames: 16_384, walRestartFrames: 262_144 })
+      expect(maintenanceSettings({})).toEqual({ checkpointMs: 1000, optimizeMs: 3_600_000, statsMs: 60_000, analysisLimit: 400, walWarnFrames: 16_384, walRestartFrames: 262_144 })
+      expect(maintenanceSettings({ SQLITE_CHECKPOINT_INTERVAL_MS: '0', SQLITE_OPTIMIZE_INTERVAL_MS: '5', SQLITE_STATS_CHECK_INTERVAL_MS: '0', SQLITE_ANALYSIS_LIMIT: '0' }))
+        .toEqual({ checkpointMs: 0, optimizeMs: 5, statsMs: 0, analysisLimit: 400, walWarnFrames: 16_384, walRestartFrames: 262_144 })
       expect(maintenanceSettings({ SQLITE_CHECKPOINT_INTERVAL_MS: 'x' }).checkpointMs).toBe(1000)
     })
   })
@@ -149,8 +195,10 @@ describe('mantenimiento y respaldo de SQLite', () => {
     it('copia mientras hay una transacción abierta, verifica la copia y la copia se puede restaurar', async () => {
       await fill(400)
       const open = await db.transaction()
-      await db.query("INSERT INTO t (v) VALUES ('sin confirmar')", { transaction: open })
+
+      await db.query('INSERT INTO t (v) VALUES (\'sin confirmar\')', { transaction: open })
       const manifest = await backupSqlite(file(), backups(), { now: () => new Date('2027-01-05T10:00:00Z') })
+
       await open.commit()
 
       expect(manifest).toMatchObject({ file: 'database.auto-20270105-100000.sqlite', quickCheck: 'ok', foreignKeyViolations: 0, tables: 1 })
@@ -158,6 +206,7 @@ describe('mantenimiento y respaldo de SQLite', () => {
       // Restauración: el archivo se abre como base y contiene solo lo confirmado al iniciar la copia.
       const restored = new Sequelize({ dialect: 'sqlite', storage: path.join(backups(), manifest.file), logging: false })
       const [row] = await restored.query('SELECT count(*) AS n, sum(length(v)) AS bytes FROM t', { type: QueryTypes.SELECT }) as Array<{ n: number, bytes: number }>
+
       await restored.close()
       expect(row).toEqual({ n: 400, bytes: 200_000 })
       expect(await scalar('SELECT count(*) FROM t')).toBe(401)
@@ -173,17 +222,20 @@ describe('mantenimiento y respaldo de SQLite', () => {
 
     it('una copia que no pasa la verificación no queda como respaldo ni desplaza a los anteriores', async () => {
       const good = await backupSqlite(file(), backups(), { now: () => new Date('2027-03-01T08:00:00Z') })
+
       await expect(backupSqlite(path.join(dir, 'no-existe.sqlite'), backups(), { now: () => new Date('2027-03-02T08:00:00Z') })).rejects.toThrow()
       expect(listBackups(backups()).map(b => b.file)).toEqual([good.file])
       expect(fs.readdirSync(backups()).some(name => name.endsWith('.partial'))).toBe(false)
 
       const corrupt = path.join(dir, 'corrupta.sqlite')
+
       fs.writeFileSync(corrupt, Buffer.concat([Buffer.from('SQLite format 3\0'), Buffer.alloc(8192, 7)]))
       await expect(verifyBackup(corrupt)).rejects.toThrow()
     })
 
     it('sabe cuándo toca un respaldo nuevo', async () => {
       const day = 24 * 60 * 60_000
+
       expect(backupIsDue(backups(), day)).toBe(true)
       await backupSqlite(file(), backups(), { now: () => new Date('2027-04-01T08:00:00Z') })
       expect(backupIsDue(backups(), day, new Date('2027-04-01T20:00:00Z'))).toBe(false)

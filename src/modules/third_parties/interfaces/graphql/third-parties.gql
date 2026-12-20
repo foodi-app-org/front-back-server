@@ -51,6 +51,9 @@ type ThirdPartyPage {
   code: String
   items: [ThirdParty!]!
   total: Int!
+  "Totales con los mismos filtros, sin limitar al estado seleccionado."
+  activeTotal: Int!
+  archivedTotal: Int!
 }
 
 type ThirdPartyPayload {
@@ -110,7 +113,21 @@ input ThirdPartyTaxProfileInput {
 
 type Query {
   "Terceros activos (o archivados) por nombre, nombre comercial o documento. role: SUPPLIER | CUSTOMER."
-  thirdParties(search: String, role: String, status: String, limit: Int, offset: Int): ThirdPartyPage!
+  thirdParties(
+    search: String
+    role: String
+    status: String
+    "CASH (0 días) | CREDIT (>0 días)."
+    paymentTerm: String
+    "Responsabilidad del perfil vigente: vatResponsible, notVatResponsible, incResponsible, largeTaxpayer, selfWithholder, simpleRegime o invoicingObligation."
+    taxFlag: String
+    "displayName (nombre comercial o razón social) | name (por defecto) | docNumber | paymentTermDays."
+    sortBy: String
+    "ASC (por defecto) | DESC."
+    sortDirection: String
+    limit: Int
+    offset: Int
+  ): ThirdPartyPage!
   thirdParty(id: ID!): ThirdPartyPayload!
   "Historial de responsabilidades tributarias del tercero, de la más antigua a la más reciente."
   thirdPartyTaxProfiles(thirdPartyId: ID!): ThirdPartyProfilesPayload!

@@ -112,6 +112,31 @@ describe('review: correctness and concurrency', () => {
     expect(await m.list()).toEqual(['POS-2'])
     await first
   })
+  it('CUPS clearQueue runs cancel -a on the queue and refuses option-like names', async () => {
+    const { CupsDriver } = await import('../infrastructure/drivers')
+    const calls: Array<[string, string[]]> = []
+    const runner = (async (c: string, a: string[]) => { calls.push([c, a]); return '' }) as never
+    const driver = new CupsDriver(defaultProfile, runner)
+    await driver.clearQueue({ name: 'Cocina', target: 'Cocina', transport: 'cups', profile: defaultProfile })
+    expect(calls).toEqual([['/usr/bin/cancel', ['-a', 'Cocina']]])
+    await expect(driver.clearQueue({ name: '-x', target: '-x', transport: 'cups', profile: defaultProfile })).rejects.toMatchObject({ code: 'QUEUE_CLEAR_UNSUPPORTED' })
+    expect(calls).toHaveLength(1)
+  })
+  it('CUPS removePrinter runs lpadmin -x and refuses option-like names', async () => {
+    const { CupsDriver } = await import('../infrastructure/drivers')
+    const calls: Array<[string, string[]]> = []
+    const driver = new CupsDriver(defaultProfile, (async (c: string, a: string[]) => { calls.push([c, a]); return '' }) as never)
+    await driver.removePrinter({ name: 'Cocina', target: 'Cocina', transport: 'cups', profile: defaultProfile })
+    expect(calls).toEqual([['/usr/sbin/lpadmin', ['-x', 'Cocina']]])
+    await expect(driver.removePrinter({ name: '-x', target: '-x', transport: 'cups', profile: defaultProfile })).rejects.toMatchObject({ code: 'PRINTER_REMOVE_UNSUPPORTED' })
+  })
+  it('CUPS resumeQueue runs cupsenable on the queue', async () => {
+    const { CupsDriver } = await import('../infrastructure/drivers')
+    const calls: Array<[string, string[]]> = []
+    await new CupsDriver(defaultProfile, (async (c: string, a: string[]) => { calls.push([c, a]); return '' }) as never)
+      .resumeQueue({ name: 'Cocina', target: 'Cocina', transport: 'cups', profile: defaultProfile })
+    expect(calls).toEqual([['/usr/sbin/cupsenable', ['Cocina']]])
+  })
   it('CUPS scheduler down is an error, "no destinations" is an empty list', async () => {
     const { CupsDriver, NO_DESTINATIONS } = await import('../infrastructure/drivers')
     const emulate = (stderr: string) => (async (_c: string, _a: string[], _i?: Buffer, _t?: number, re?: RegExp) => {

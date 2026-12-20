@@ -27,7 +27,7 @@ export class UpdateStoreLegalProfileUseCase {
       vatResponsible: typeof input.vatResponsible === 'boolean' ? input.vatResponsible : null,
       exemptProducer: typeof input.exemptProducer === 'boolean' ? input.exemptProducer : null,
       tradeName: input.tradeName?.trim() || null
-    }, { effectiveFrom, actorId, reason: input.reason.trim() }, now)
+    }, { effectiveFrom, actorId, reason: input.reason.trim() }, now, input.expectedVersionId)
   }
 
   /** H5: el propietario anula un cambio programado que aún no rige. */

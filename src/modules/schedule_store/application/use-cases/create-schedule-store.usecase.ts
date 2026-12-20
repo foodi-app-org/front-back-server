@@ -49,6 +49,8 @@ export class CreateScheduleStoreUseCase {
         schHoSta: schedule.schHoSta,
         schHoEnd: schedule.schHoEnd,
         schState: schedule.schState,
+        // Who edited it: the seed leaves id null, so /setup can tell real schedules apart.
+        ...(schedule.id ? { id: schedule.id } : {}),
         updatedAt: new Date()
       })
       if (!updated) {

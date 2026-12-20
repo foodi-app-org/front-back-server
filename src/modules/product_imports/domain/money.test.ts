@@ -87,13 +87,13 @@ describe('aritmética exacta', () => {
 })
 
 describe('normalizeRow', () => {
-  const raw = (patch: Partial<RawRow> = {}): RawRow => ({ name: 'Arroz', barcode: null, sku: null, category: null, salePrice: null, unitCost: null, quantity: null, supplier: null, supplierSku: null, taxCode: null, ...patch })
+  const raw = (patch: Partial<RawRow> = {}): RawRow => ({ name: 'Arroz', barcode: null, sku: null, category: null, salePrice: null, unitCost: null, quantity: null, supplier: null, supplierSku: null, taxCode: null, purchaseTaxCode: null, costIncludesTax: null, ...patch })
   const codes = (patch: Partial<RawRow>, convention: Parameters<typeof normalizeRow>[1] = null) => normalizeRow(raw(patch), convention).issues.map(issue => `${issue.level}:${issue.code}:${issue.field}`)
 
   it('recorta, compacta espacios y conserva el código de barras como texto con ceros iniciales', () => {
     const { row, issues } = normalizeRow(raw({ name: '  Arroz   Diana  500g ', barcode: ' 0007701234 ', sku: ' arr-01 ', category: ' Granos  y  cereales ', salePrice: '$ 3.500', unitCost: '2100,5', quantity: 12, supplier: ' Andina ', supplierSku: ' A-1 ', taxCode: 'iva 19%' }))
     expect(issues).toEqual([])
-    expect(row).toEqual({ name: 'Arroz Diana 500g', barcode: '0007701234', sku: 'ARR-01', category: 'Granos y cereales', salePrice: '3500.00', unitCost: '2100.50', quantity: 12, supplier: 'Andina', supplierSku: 'A-1', taxCode: 'IVA_19' })
+    expect(row).toEqual({ name: 'Arroz Diana 500g', barcode: '0007701234', sku: 'ARR-01', category: 'Granos y cereales', salePrice: '3500.00', unitCost: '2100.50', quantity: 12, supplier: 'Andina', supplierSku: 'A-1', taxCode: 'IVA_19', purchaseTaxCode: null, costIncludesTax: null })
   })
 
   it('un precio o costo ausente es null, nunca cero', () => {
@@ -138,3 +138,19 @@ describe('normalizeRow', () => {
     expect(normalizeRow(cell).issues.map(issue => issue.code)).toEqual(['NAME_TOO_LONG'])
   })
 })
+
+describe('normalizeRow — impuesto de compra (D-01)', () => {
+  const base = { name: 'Arroz', barcode: null, sku: null, category: null, salePrice: null, unitCost: '10000', quantity: 10, supplier: null, supplierSku: null, taxCode: 'IVA 19%' }
+  it('el impuesto de compra es independiente del de venta; vacío = no declarado; la etiqueta o el código valen', () => {
+    expect(normalizeRow({ ...base, purchaseTaxCode: 'IVA 5%', costIncludesTax: null }).row).toMatchObject({ taxCode: 'IVA_19', purchaseTaxCode: 'IVA_5', costIncludesTax: null })
+    expect(normalizeRow({ ...base, purchaseTaxCode: null, costIncludesTax: null }).row.purchaseTaxCode).toBeNull()
+    expect(normalizeRow({ ...base, purchaseTaxCode: 'Excluido de IVA', costIncludesTax: 'No' }).row).toMatchObject({ purchaseTaxCode: 'IVA_EXCLUIDO', costIncludesTax: false })
+    expect(normalizeRow({ ...base, purchaseTaxCode: 'IVA_19', costIncludesTax: 'sí' }).row.costIncludesTax).toBe(true)
+  })
+  it('valores no reconocidos son incidencias, nunca cero ni «sin IVA»', () => {
+    const bad = normalizeRow({ ...base, purchaseTaxCode: 'IVA 16%', costIncludesTax: 'tal vez' })
+    expect(bad.row).toMatchObject({ purchaseTaxCode: null, costIncludesTax: null })
+    expect(bad.issues.map(issue => issue.code)).toEqual(['PURCHASE_TAX_UNKNOWN', 'COST_INCLUDES_TAX_INVALID'])
+  })
+})
+

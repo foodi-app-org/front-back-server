@@ -13,6 +13,8 @@
  * Las tablas de venta salen de `sale-history.partitions.ts` y `20261208090000-sale-index.ts` (no se copian a mano).
  * Generación: índices secundarios al final (carga masiva); la fase `write` mide con todos los índices.
  */
+// Aislamiento antes de cualquier módulo de la app o de abrir SQLite (ver isolate.js).
+require('./isolate').isolate({ requireDb: true })
 if (!process[Symbol.for('ts-node.register.instance')]) require('ts-node').register({ transpileOnly: true, compilerOptions: { module: 'commonjs' } })
 const sqlite3 = require('sqlite3')
 const fs = require('fs')

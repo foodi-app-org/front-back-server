@@ -9,11 +9,20 @@ import os from 'os'
 import path from 'path'
 import { Options, Sequelize } from 'sequelize'
 
+import {
+  assertIsolatedDataPath, assertIsolatedPostgres, shouldLoadDotenv
+} from './db-isolation'
 import { reuseSqliteTransactionConnections } from './sqlite-connection-reuse'
+import { loadDesktopEnv } from '../../../../configs/desktop-env'
 
-dotenv.config({
-  path: path.join(__dirname, '../../../../../.env')
-})
+// Pruebas y benchmarks fijan POS_SKIP_DOTENV=true: el .env del desarrollador no debe decidir a qué base se conectan.
+if (shouldLoadDotenv()) {
+  dotenv.config({
+    path: path.join(__dirname, '../../../../../.env')
+  })
+}
+// Binario de escritorio: configuración no secreta empaquetada (el .env ya no viaja en el binario).
+loadDesktopEnv()
 
 /**
  * Base path where persistent data is stored
@@ -35,6 +44,8 @@ let sequelize: Sequelize | null = null
  */
 function getWritablePath(): string {
   const basePath = path.join(os.homedir(), PATH_EXTERNAL_OS)
+  // Con aislamiento activo (pruebas, benchmarks) una ruta fuera del directorio autorizado se rechaza ANTES de crearla.
+  assertIsolatedDataPath(basePath)
   if (!fs.existsSync(basePath)) {
     fs.mkdirSync(basePath, { recursive: true })
   }
@@ -194,6 +205,7 @@ export function connect(): Sequelize {
       applySqlitePragmas(sequelize)
       serializeSqliteTransactions(sequelize)
     } else {
+      assertIsolatedPostgres(process.env.NAME_DB)
       console.info('🔗 Using PostgreSQL database')
       sequelize = new Sequelize(
         process.env.NAME_DB || '',
@@ -206,6 +218,7 @@ export function connect(): Sequelize {
     installPostgresSchemaIntrospection(sequelize)
     return sequelize
   } catch (error) {
+    if (error instanceof Error && error.name === 'DbIsolationError') throw error
     throw new Error(error instanceof Error ? error.message : 'Database connection error')
   }
 }

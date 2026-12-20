@@ -84,6 +84,39 @@ export function estimatedTaxMinor (taxCode: TaxCode | null, baseMinor: bigint, q
   return percentMinor(baseMinor, version.rate ?? 0, 'half-up', 'tax')
 }
 
+/** Tarifa porcentual como entero escalado a 4 decimales («19» → 190000, «2.5» → 25000). */
+const scaledRate = (rate: number | string): bigint => {
+  const [whole, fraction = ''] = String(rate).trim().split('.')
+  if (!/^\d+$/.test(whole) || !/^\d{0,4}$/.test(fraction)) purchaseFail('PURCHASE_LINE_TAX_INVALID', 'Tarifa de impuesto inválida')
+  return BigInt(whole) * 10_000n + BigInt(fraction.padEnd(4, '0'))
+}
+const divHalfUp = (numerator: bigint, denominator: bigint): bigint => (numerator * 2n + denominator) / (denominator * 2n)
+
+/**
+ * Línea de compra cuyo costo unitario YA incluye el impuesto (D-01): devuelve el precio unitario antes de impuesto y
+ * el impuesto a declarar, de modo que precio × cantidad + impuesto = lo facturado (costo × cantidad). Usa la misma
+ * tarifa vigente que `estimatedTaxMinor`; el residuo de redondeo queda en el impuesto declarado y el registro de la
+ * factura lo valida con su tolerancia (`checkInvoicedTax`). Sin impuesto o familia NONE: el costo ya es la base.
+ */
+export function splitTaxIncluded (taxCode: TaxCode | null, unitGrossMinor: bigint, qty: number, issueDate: Date): { unitPriceMinor: bigint, taxMinor: bigint } {
+  if (unitGrossMinor < 0n || !Number.isInteger(qty) || qty < 1) purchaseFail('PURCHASE_LINE_PRICE_INVALID', 'Costo o cantidad inválidos')
+  if (!taxCode) return { unitPriceMinor: unitGrossMinor, taxMinor: 0n }
+  const category = getTaxCategory(taxCode)
+  const version = rateAt(taxCode, issueDate)
+  if (!version || category.family === 'NONE') return { unitPriceMinor: unitGrossMinor, taxMinor: 0n }
+  const quantity = BigInt(qty)
+  if (category.kind === 'PER_UNIT') {
+    const perUnit = minor(version.amountPerUnit ?? 0, 'tax.perUnit')
+    if (perUnit > unitGrossMinor) purchaseFail('PURCHASE_LINE_PRICE_INVALID', 'El costo con impuesto es menor que el impuesto por unidad')
+    return { unitPriceMinor: unitGrossMinor - perUnit, taxMinor: perUnit * quantity }
+  }
+  const grossMinor = unitGrossMinor * quantity
+  const rate = scaledRate(version.rate ?? 0)
+  const baseMinor = divHalfUp(grossMinor * 1_000_000n, 1_000_000n + rate)
+  const unitPriceMinor = divHalfUp(baseMinor, quantity)
+  return { unitPriceMinor, taxMinor: grossMinor - unitPriceMinor * quantity }
+}
+
 /** Valida y valora las líneas: enteros positivos, precio con máximo dos decimales, una línea por unidad. */
 export function priceLines (lines: readonly PurchaseOrderLineInput[], issueDate: Date): PricedLine[] {
   if (!Array.isArray(lines) || lines.length === 0) purchaseFail('PURCHASE_ORDER_EMPTY', 'Agrega al menos un producto')

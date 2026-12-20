@@ -18,6 +18,12 @@ export interface PrinterDeviceView {
   state: string
   reasons: string[]
   pendingJobs?: number
+  /** The printer can be deleted from the operating system. */
+  removable: boolean
+  /** Network copy detected by the OS (not an installed queue). */
+  transient: boolean
+  /** Hidden by the user from the printer list. */
+  hidden: boolean
   isSystemDefault: boolean
   isConfiguredDefault: boolean
   eligible: boolean
@@ -46,7 +52,7 @@ export interface TestPrintResult { success: boolean; code?: string; message: str
 
 interface RawDetail {
   name: string; alias?: string; transport: string; description: string; protocol: Protocol; model?: string; isDefault: boolean
-  isConfiguredDefault: boolean; roles: Role[]; eligible: boolean; listed: boolean; state: string; reasons: string[]; pendingJobs?: number
+  isConfiguredDefault: boolean; roles: Role[]; eligible: boolean; listed: boolean; state: string; reasons: string[]; pendingJobs?: number; removable: boolean; transient: boolean; hidden: boolean
   profile: PrinterProfile; provenance: Partial<Record<ProfileKey, Provenance>>
 }
 
@@ -76,7 +82,7 @@ export class PrinterSettingsService {
     const configured = this.store.get().devices[d.name]?.profile ?? {}
     return {
       name: d.name, alias: d.alias, transport: d.transport, description: d.description, protocol: d.protocol, model: d.model,
-      state: d.state, reasons: d.reasons, pendingJobs: d.pendingJobs, isSystemDefault: d.isDefault, isConfiguredDefault: d.isConfiguredDefault,
+      state: d.state, reasons: d.reasons, pendingJobs: d.pendingJobs, removable: d.removable, transient: d.transient, hidden: d.hidden, isSystemDefault: d.isDefault, isConfiguredDefault: d.isConfiguredDefault,
       eligible: d.eligible, listed: d.listed, roles: d.roles, profile: d.profile,
       provenance: (Object.entries(d.provenance) as Array<[ProfileKey, Provenance]>).map(([key, source]) => ({ key, source })),
       configuredKeys: (Object.keys(configured) as ProfileKey[]).filter(k => EDITABLE_PROFILE_KEYS.includes(k))
@@ -163,6 +169,42 @@ export class PrinterSettingsService {
       const err = e instanceof PrintError ? e : new PrintError(500, 'PRINT_FAILED', 'Print failed')
       return { success: false, code: err.code, message: err.message, uncertain: err.uncertain }
     }
+  }
+
+  /** Hides or shows a printer in the list. Only network copies can be hidden; showing is always allowed. Nothing is deleted. */
+  async setHidden(name: string, hidden: boolean): Promise<PrinterOverview> {
+    const d = await this.device(name)
+    if (hidden && !d.transient) reject('PRINTER_HIDE_UNSUPPORTED', 'Solo se pueden ocultar las copias de red de una impresora compartida')
+    await this.store.update(config => {
+      const rest = (config.hidden ?? []).filter(item => item !== name)
+      if (hidden) rest.push(name)
+      if (rest.length) config.hidden = rest; else delete config.hidden
+      // A hidden copy must not keep being the default or a role target.
+      if (hidden) {
+        if (config.defaultPrinter === name) delete config.defaultPrinter
+        for (const role of Object.keys(config.roles) as Role[]) if (config.roles[role] === name) delete config.roles[role]
+      }
+      return config
+    })
+    return this.overview()
+  }
+
+  /** Deletes the printer from the OS and drops every reference to it (default, roles, alias/profile). */
+  async removePrinter(name: string): Promise<PrinterOverview> {
+    await this.manager.removePrinter(name)
+    await this.store.update(config => {
+      if (config.defaultPrinter === name) delete config.defaultPrinter
+      for (const role of Object.keys(config.roles) as Role[]) if (config.roles[role] === name) delete config.roles[role]
+      delete config.devices[name]
+      return config
+    })
+    return this.overview()
+  }
+
+  /** Empties the OS queue of one printer (jobs already sent to the spooler). */
+  async clearQueue(name: string): Promise<PrinterOverview> {
+    await this.manager.clearQueue(name)
+    return this.overview()
   }
 
   async refresh(): Promise<PrinterOverview> {

@@ -36,4 +36,22 @@ export class GetSalesIndicatorsUseCase {
 
     return { ...computeSalesIndicators({ cohort, periodRefunds, movements, cutoff, withoutRefunds }), cutoff }
   }
+
+  /**
+   * D-02 (auditoría 2026-12): el periodo AL CORTE (lo que se muestra como indicador del periodo: un periodo cerrado no
+   * cambia después) y el MISMO grupo de ventas actualizado a hoy (neto que dejan las devoluciones confirmadas después),
+   * con una sola lectura de los hechos.
+   */
+  async executeAtCloseAndNow (range: IndicatorsRange): Promise<{ atClose: SalesIndicators & { cutoff: string }, now: SalesIndicators & { cutoff: string } }> {
+    if (!(Date.parse(range.startAt) < Date.parse(range.endAt))) throw new Error('SALES_INDICATORS_RANGE_INVALID')
+    const now = this.clock().toISOString()
+    const close = new Date(Math.min(Date.parse(range.endAt), Date.parse(now))).toISOString()
+    const { cohort, periodRefunds, movements, withoutRefunds } = this.facts.snapshot
+      ? await this.facts.snapshot(range)
+      : { cohort: await this.facts.cohort(range), periodRefunds: await this.facts.periodRefunds(range), movements: await this.facts.movements(range) }
+    return {
+      atClose: { ...computeSalesIndicators({ cohort, periodRefunds, movements, cutoff: close, withoutRefunds }), cutoff: close },
+      now: { ...computeSalesIndicators({ cohort, periodRefunds, movements, cutoff: now, withoutRefunds }), cutoff: now }
+    }
+  }
 }

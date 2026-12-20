@@ -43,6 +43,8 @@ export interface Device {
   reasons?: PrinterReason[]
   /** Unfinished jobs reported by the operating system, when supported. */
   pendingJobs?: number
+  /** Bonjour/DNS-SD destination (e.g. this machine's own shared printer seen again over the network): not a queue that can be deleted. */
+  transient?: boolean
   stateReason?: string
   protocol?: Protocol
   model?: string
@@ -55,6 +57,12 @@ export interface Driver {
   readonly name: string
   list(): Promise<Device[]>
   submit(device: Device, bytes: Buffer, jobId: string): Promise<SubmitResult>
+  /** Cancels every unfinished job of the OS queue. Absent when the transport has no spooler (tcp, virtual). */
+  clearQueue?(device: Device): Promise<void>
+  /** Resumes a paused OS queue (does not touch its jobs: pending ones will print). */
+  resumeQueue?(device: Device): Promise<void>
+  /** Removes the printer (queue) from the operating system. Absent when the transport has no OS registry (tcp, virtual). */
+  removePrinter?(device: Device): Promise<void>
 }
 
 export interface PrintCommand { type: string; payload?: unknown; extraData?: unknown }

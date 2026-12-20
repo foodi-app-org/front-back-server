@@ -488,6 +488,18 @@ describe('Contabilidad de partida doble — integración SQLite', () => {
     expect(ledger.movements.length).toBeGreaterThan(5)
   })
 
+  it('con la lista de movimientos limitada, el saldo final y el conteo siguen saliendo del periodo completo', async () => {
+    const accounts = await read(tx => m.queries.listAccounts(tx, STORE))
+    const cashAccount = accounts.find((a: { concepts: string[] }) => a.concepts.includes('COLLECTION_CASH'))
+    const full = await read(tx => m.queries.generalLedger(tx, STORE, { accountId: cashAccount.id }))
+    const limited = await read(tx => m.queries.generalLedger(tx, STORE, { accountId: cashAccount.id, limit: 2 }))
+    expect(limited.movements).toHaveLength(2)
+    expect(limited.totalMovements).toBe(full.movements.length)
+    expect(limited.closingBalance).toBe(full.closingBalance)
+    // El saldo acumulado de las filas mostradas no es el saldo final cuando faltan movimientos.
+    expect(limited.movements[1].balance).toBe(full.movements[1].balance)
+  })
+
   it('R7.10: cambiar un mapeo afecta solo asientos futuros (replay con el mismo hash) y queda auditado; 2895 se reclasifica con ajuste', async () => {
     const ledger = require('../application/ledger')
     const mappings = require('../application/accounting-mappings')

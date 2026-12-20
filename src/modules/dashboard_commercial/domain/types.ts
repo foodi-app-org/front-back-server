@@ -120,6 +120,8 @@ export interface DashboardSummary {
   fullyRefundedOrders: KpiMetric
   /** Net of effective sales of the period divided by their count (COP). */
   averageTicket: KpiMetric
+  /** D-02: neto de las ventas del periodo actualizado a hoy (sin comparación). */
+  currentNetAverageTicket: KpiMetric
   /** Total catalog products (active). Not a stock/units figure. */
   products: KpiMetric
   /**
@@ -167,6 +169,8 @@ export interface SalesTrend {
   totalGrossOrders: number
   /** Net of effective sales divided by their count (sales-indicators engine). */
   averageTicket: number
+  /** D-02: el mismo ticket actualizado a hoy (descuenta devoluciones confirmadas después del corte). */
+  currentNetAverageTicket: number
   totalDiscounts: number
   totalTaxes: number
   totalTips: number

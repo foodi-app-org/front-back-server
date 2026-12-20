@@ -1,7 +1,7 @@
 import type { PurchaseTransaction } from './purchase-transaction'
 import { randomUUID } from 'node:crypto'
 import { formatMinor, minor } from 'exact-cart-totals'
-import { Op, type Transaction, type WhereOptions } from 'sequelize'
+import { col, fn, literal, Op, type Transaction, where, type WhereOptions } from 'sequelize'
 
 import { postEntry, reverseEntry } from '@modules/accounting/application/ledger'
 import { supplierInvoiceEntry } from '@modules/accounting/domain/purchase-posting-rules'
@@ -14,17 +14,19 @@ import { getTaxCategory, isTaxCode, type TaxCode } from '@modules/taxes/domain/t
 import { isVatResponsible } from '@modules/taxes/domain/tax-profile'
 import { loadTaxProfile } from '@modules/taxes/infrastructure/load-tax-profile'
 import { bogotaDate, isIsoDate, profileAt, type TaxProfileFlags } from '@modules/third_parties/domain/third-party'
-import { SequelizeThirdPartyTaxProfileModel } from '@modules/third_parties/infrastructure/db/sequelize/models/sequelize-third-party.model'
+import { SequelizeThirdPartyModel, SequelizeThirdPartyTaxProfileModel } from '@modules/third_parties/infrastructure/db/sequelize/models/sequelize-third-party.model'
+import connect from '@shared/infrastructure/db/sequelize/sequelize.connect'
 import { getTenantName } from '@shared/utils/tenant.utils'
 
 import { estimatedTaxMinor, type InventoryUnitType, MAX_LINES, MAX_QTY, PurchaseError, purchaseFail, sumMinor } from '../../domain/purchase-order'
 import {
-  type BuyerTaxFacts, checkInvoicedTax, type DeductReason, type Destination, DESTINATIONS, dueDateOf, resolvePurchaseLineTax,
+  type BuyerTaxFacts, checkInvoicedTax, type DeductReason, type Destination, destinationMatters, DESTINATIONS, dueDateOf, resolvePurchaseLineTax,
   splitCostDelta, SUPPLIER_DOC_KINDS, type SupplierDocKind
 } from '../../domain/supplier-invoice'
 import { SequelizeGoodsReceiptLineModel, SequelizeGoodsReceiptModel } from '../db/sequelize/models/sequelize-goods-receipt.models'
 import { SequelizePurchaseOrderLineModel } from '../db/sequelize/models/sequelize-purchase-order.models'
 import { SequelizeSupplierInvoiceLineModel, SequelizeSupplierInvoiceModel } from '../db/sequelize/models/sequelize-supplier-invoice.models'
+import { previewInvoiceTax, type TaxPreview, type TaxPreviewLineInput } from '../../application/invoice-tax-preview'
 import { requestHashOf, SequelizePurchaseOrderRepository } from './sequelize-purchase-order.repository'
 
 type Row = Record<string, unknown>
@@ -83,6 +85,48 @@ export interface SupplierInvoiceView {
     unitPrice: string, base: string, taxCode: string | null, destination: Destination, tax: string, deductible: string, nonRecoverable: string,
     deductReason: DeductReason, provisional: string, costAdjustment: string, soldAdjustment: string
   }>
+}
+
+export type InvoiceDueState = 'OVERDUE' | 'DUE_SOON' | 'CURRENT'
+export type InvoiceSortKey = 'number' | 'issueDate' | 'dueDate' | 'total' | 'balance'
+const DUE_STATES: readonly InvoiceDueState[] = ['OVERDUE', 'DUE_SOON', 'CURRENT']
+/** Ventana de «próximos vencimientos» (días calendario desde hoy, inclusive). */
+export const DUE_SOON_DAYS = 7
+const MAX_SEARCH_PARTIES = 200
+const SORT_COLUMNS: Record<InvoiceSortKey, string> = { number: 'number', issueDate: 'issueDate', dueDate: 'dueDate', total: 'totalMinor', balance: 'totalMinor' }
+/** Saldo abierto en centavos (mismas columnas que `toView`). Identificadores entre comillas: válido en SQLite y PostgreSQL. */
+const BALANCE_SQL = '("totalMinor" - "paidMinor" - "creditedMinor")'
+/** Saldo para ordenar: igual que el mostrado (anuladas = 0). Constante, sin entrada del cliente. */
+const SORT_BALANCE_SQL = `(CASE WHEN "status" = 'POSTED' THEN ${BALANCE_SQL} ELSE 0 END)`
+/** Ajustes de costo de la factura: deltas con signo (precio facturado menor al provisional → negativo). Mismo formato que en recepciones. */
+const signedMinor = (value: bigint): string => value < 0n ? `-${formatMinor(-value)}` : formatMinor(value)
+
+export interface SupplierInvoiceListFilter {
+  purchaseOrderId?: string | null
+  status?: string | null
+  thirdPartyId?: string | null
+  onlyOpen?: boolean | null
+  /** Número interno, documento del proveedor (prefijo/número/CUFE) o proveedor (nombre, razón social, NIT). */
+  search?: string | null
+  dueState?: InvoiceDueState | null
+  /** Fecha contable desde/hasta (AAAA-MM-DD, inclusivas): la misma fecha que agrupa la tendencia de compras. */
+  accountingFrom?: string | null
+  accountingTo?: string | null
+  sortBy?: InvoiceSortKey | null
+  sortDir?: 'ASC' | 'DESC' | null
+  limit?: number | null
+  offset?: number | null
+}
+
+export interface SupplierInvoiceSummary {
+  asOf: string
+  dueSoonDays: number
+  openBalance: string
+  openCount: number
+  overdueBalance: string
+  overdueCount: number
+  dueSoonBalance: string
+  dueSoonCount: number
 }
 
 const INVOICE_ATTRIBUTES = ['id', 'number', 'thirdPartyId', 'docKind', 'docPrefix', 'docNumber', 'cufe', 'issueDate', 'dueDate', 'accountingDate', 'status',
@@ -218,8 +262,8 @@ export class SequelizeSupplierInvoiceRepository {
       if (unitPriceMinor < 0n) purchaseFail('PURCHASE_LINE_PRICE_INVALID', `Línea ${lineNo}: el precio no puede ser negativo`)
       const taxCode = (line.taxCode ?? '').trim() || null
       if (taxCode !== null && !isTaxCode(taxCode)) purchaseFail('PURCHASE_LINE_TAX_INVALID', `Línea ${lineNo}: impuesto desconocido`)
-      const destination = line.destination ?? 'TAXED'
-      if (!DESTINATIONS.includes(destination)) purchaseFail('PURCHASE_LINE_DESTINATION_INVALID', `Línea ${lineNo}: destinación inválida (el uso común con prorrateo aún no está habilitado)`)
+      const chosen = line.destination ?? null
+      if (chosen !== null && !DESTINATIONS.includes(chosen)) purchaseFail('PURCHASE_LINE_DESTINATION_INVALID', `Línea ${lineNo}: destinación inválida (el uso común con prorrateo aún no está habilitado)`)
       const baseMinor = unitPriceMinor * BigInt(line.qty)
       const computed = estimatedTaxMinor(taxCode as TaxCode | null, baseMinor, line.qty, issueAt)
       let taxMinor = computed
@@ -233,6 +277,11 @@ export class SequelizeSupplierInvoiceRepository {
       if (family === 'IVA' && taxMinor > 0n && !supplierProfile.vatResponsible) {
         purchaseFail('PURCHASE_TAX_SUPPLIER_NOT_RESPONSIBLE', `Línea ${lineNo}: el proveedor no es responsable de IVA según su perfil; no puede cobrarlo`)
       }
+      // Sin destinación solo se registra si no cambia el tratamiento del impuesto (entonces el valor guardado es indiferente).
+      if (chosen === null && destinationMatters({ buyer, docKind: header.docKind, family, taxMinor })) {
+        purchaseFail('PURCHASE_LINE_DESTINATION_REQUIRED', `Línea ${lineNo}: indica cómo vendes el producto; de eso depende si el IVA se descuenta o se suma al costo`)
+      }
+      const destination: Destination = chosen ?? 'TAXED'
       const resolved = resolvePurchaseLineTax({ buyer, docKind: header.docKind, family, destination, taxMinor })
       const provisionalMinor = big(receiptLine.unitCostMinor) * BigInt(line.qty)
       const deltaMinor = baseMinor + resolved.nonRecoverableMinor - provisionalMinor
@@ -380,21 +429,152 @@ export class SequelizeSupplierInvoiceRepository {
     })
   }
 
-  async list (filter: { status?: string | null, thirdPartyId?: string | null, onlyOpen?: boolean | null, limit?: number | null, offset?: number | null }): Promise<{ items: SupplierInvoiceView[], total: number }> {
+  /**
+   * Listado paginado en servidor: búsqueda, estado de pago/vencimiento y orden se resuelven en SQL,
+   * de modo que `total` y las páginas son coherentes. Líneas, productos y proveedores se cargan por lote (sin N+1).
+   */
+  async list (filter: SupplierInvoiceListFilter): Promise<{ items: SupplierInvoiceView[], total: number }> {
     return await this.unit.read(async (_port, transaction) => {
-      const where: WhereOptions = { idStore: this.storeId }
-      if (filter.status) Object.assign(where, { status: filter.status })
-      if (filter.thirdPartyId) Object.assign(where, { thirdPartyId: filter.thirdPartyId })
+      const filterWhere = await this.listWhere(filter, transaction)
+      const direction = filter.sortDir === 'ASC' ? 'ASC' : 'DESC'
+      const sortBy = filter.sortBy && Object.hasOwn(SORT_COLUMNS, filter.sortBy) ? filter.sortBy : 'number'
+      const primary = sortBy === 'balance' ? [literal(SORT_BALANCE_SQL), direction] : [SORT_COLUMNS[sortBy], direction]
       const { rows, count } = await this.invoices.findAndCountAll({
-        attributes: INVOICE_ATTRIBUTES, where, order: [['number', 'DESC']], limit: Math.min(Math.max(filter.limit ?? 50, 1), 200), offset: Math.max(filter.offset ?? 0, 0), raw: true, transaction
+        attributes: INVOICE_ATTRIBUTES,
+        where: filterWhere,
+        order: sortBy === 'number' ? [['number', direction]] : [primary as [string, string], ['number', 'DESC']],
+        limit: Math.min(Math.max(filter.limit ?? 50, 1), 200),
+        offset: Math.max(filter.offset ?? 0, 0),
+        raw: true,
+        transaction
       }) as unknown as { rows: Row[], count: number }
-      const items: SupplierInvoiceView[] = []
-      for (const row of rows) items.push(await this.view(row, transaction))
-      return { items: filter.onlyOpen ? items.filter(item => item.status === 'POSTED' && item.balance !== '0.00') : items, total: Number(count) }
+      return { items: await this.views(rows, transaction), total: Number(count) }
     })
   }
 
-  /** Líneas de recepción con unidades por facturar de un proveedor (para armar la factura). */
+  /**
+   * Saldos abiertos de facturas a una fecha (acumulados, no del periodo): por pagar, vencido y por vencer en `dueSoonDays`.
+   * Agregación en la base (SUM/COUNT con CASE): no carga las facturas en memoria.
+   */
+  async summary (asOf: string = bogotaDate(), dueSoonDays = DUE_SOON_DAYS): Promise<SupplierInvoiceSummary> {
+    if (!isIsoDate(asOf)) purchaseFail('PURCHASE_REPORT_RANGE_INVALID', 'Fecha de corte AAAA-MM-DD')
+    const days = Math.min(Math.max(Math.trunc(dueSoonDays), 1), 90)
+    const limit = dueDateOf(asOf, days)
+    return await this.unit.read(async (_port, transaction) => {
+      const sql = connect()
+      const from = sql.escape(asOf)
+      const until = sql.escape(limit)
+      const row = await this.invoices.findOne({
+        attributes: [
+          [fn('COUNT', col('id')), 'openCount'],
+          [fn('SUM', literal(BALANCE_SQL)), 'openMinor'],
+          [fn('SUM', literal(`CASE WHEN "dueDate" < ${from} THEN 1 ELSE 0 END`)), 'overdueCount'],
+          [fn('SUM', literal(`CASE WHEN "dueDate" < ${from} THEN ${BALANCE_SQL} ELSE 0 END`)), 'overdueMinor'],
+          [fn('SUM', literal(`CASE WHEN "dueDate" >= ${from} AND "dueDate" <= ${until} THEN 1 ELSE 0 END`)), 'dueSoonCount'],
+          [fn('SUM', literal(`CASE WHEN "dueDate" >= ${from} AND "dueDate" <= ${until} THEN ${BALANCE_SQL} ELSE 0 END`)), 'dueSoonMinor']
+        ],
+        where: { idStore: this.storeId, status: 'POSTED', [Op.and]: [where(literal(BALANCE_SQL), Op.gt, 0)] },
+        raw: true,
+        transaction
+      }) as unknown as Row | null
+      return {
+        asOf,
+        dueSoonDays: days,
+        openBalance: formatMinor(big(row?.openMinor)),
+        openCount: Number(row?.openCount ?? 0),
+        overdueBalance: formatMinor(big(row?.overdueMinor)),
+        overdueCount: Number(row?.overdueCount ?? 0),
+        dueSoonBalance: formatMinor(big(row?.dueSoonMinor)),
+        dueSoonCount: Number(row?.dueSoonCount ?? 0)
+      }
+    })
+  }
+
+  /** Vista previa tributaria (sin escribir): mismas reglas y perfiles que `register`. */
+  async taxPreview (input: { thirdPartyId?: string | null, docKind: SupplierDocKind, issueDate: string, lines: TaxPreviewLineInput[] }): Promise<TaxPreview> {
+    if (!isIsoDate(input.issueDate)) purchaseFail('PURCHASE_INVOICE_DATE_INVALID', 'Fecha de emisión AAAA-MM-DD')
+    const profile = await loadTaxProfile(this.storeId, undefined, new Date(`${input.issueDate}T12:00:00-05:00`))
+    const buyer: BuyerTaxFacts = { vatResponsible: isVatResponsible(profile), activity: profile.activity, isFranchise: profile.isFranchise === true }
+    const thirdPartyId = input.thirdPartyId ?? null
+    let supplierVatResponsible: boolean | null = null
+    let supplierIssue: string | null = null
+    if (thirdPartyId) {
+      try {
+        supplierVatResponsible = (await this.unit.read(async (_port, transaction) => await this.supplierProfile(thirdPartyId, input.issueDate, transaction))).vatResponsible
+      } catch (error) {
+        // Solo el perfil ausente es un rechazo esperado del registro; cualquier otro error (BD, etc.) se propaga.
+        if (!(error instanceof PurchaseError) || error.code !== 'PURCHASE_SUPPLIER_PROFILE_MISSING') throw error
+        supplierIssue = error.code
+      }
+    }
+    return previewInvoiceTax(input, { buyer, supplierVatResponsible, supplierIssue })
+  }
+
+  private async listWhere (filter: SupplierInvoiceListFilter, transaction: Transaction): Promise<WhereOptions> {
+    const and: unknown[] = []
+    const base: Record<string | symbol, unknown> = { idStore: this.storeId }
+    if (filter.status) base.status = filter.status
+    if (filter.thirdPartyId) base.thirdPartyId = filter.thirdPartyId
+    if (filter.purchaseOrderId) {
+      // Sin asociaciones Sequelize entre estas líneas. IN conserva una factura por documento, aunque incluya
+      // varias entregas de la orden. El filtro se aplica al conteo y a la página antes de cargar las líneas.
+      const db = connect()
+      const generator = db.getQueryInterface().queryGenerator as unknown as { quoteTable: (table: unknown) => string }
+      const store = db.escape(this.storeId)
+      base.id = { [Op.in]: literal(`(
+        SELECT i."invoiceId" FROM ${generator.quoteTable(this.invoiceLines.getTableName())} i
+        JOIN ${generator.quoteTable(this.receiptLines.getTableName())} l ON l."id" = i."receiptLineId" AND l."idStore" = i."idStore"
+        JOIN ${generator.quoteTable(this.receipts.getTableName())} r ON r."id" = l."receiptId" AND r."idStore" = l."idStore"
+        WHERE i."idStore" = ${store} AND r."purchaseOrderId" = ${db.escape(filter.purchaseOrderId)}
+      )`) }
+    }
+    const dueState = filter.dueState ?? null
+    if (dueState !== null && !DUE_STATES.includes(dueState)) purchaseFail('PURCHASE_INVOICE_FILTER_INVALID', 'Filtro de vencimiento inválido')
+    if (filter.onlyOpen || dueState) {
+      // Saldo abierto: solo facturas registradas con total − pagado − acreditado > 0.
+      base.status = 'POSTED'
+      and.push(where(literal(BALANCE_SQL), Op.gt, 0))
+    }
+    if (dueState) {
+      const asOf = bogotaDate()
+      if (dueState === 'OVERDUE') base.dueDate = { [Op.lt]: asOf }
+      if (dueState === 'CURRENT') base.dueDate = { [Op.gte]: asOf }
+      if (dueState === 'DUE_SOON') base.dueDate = { [Op.between]: [asOf, dueDateOf(asOf, DUE_SOON_DAYS)] }
+    }
+    const accountingFrom = filter.accountingFrom ?? null
+    const accountingTo = filter.accountingTo ?? null
+    if ((accountingFrom !== null && !isIsoDate(accountingFrom)) || (accountingTo !== null && !isIsoDate(accountingTo)) || (accountingFrom && accountingTo && accountingTo < accountingFrom)) {
+      purchaseFail('PURCHASE_INVOICE_FILTER_INVALID', 'Rango de fecha contable inválido')
+    }
+    if (accountingFrom && accountingTo) base.accountingDate = { [Op.between]: [accountingFrom, accountingTo] }
+    else if (accountingFrom) base.accountingDate = { [Op.gte]: accountingFrom }
+    else if (accountingTo) base.accountingDate = { [Op.lte]: accountingTo }
+    const term = (filter.search ?? '').trim().slice(0, 60)
+    if (term) {
+      const like = connect().getDialect() === 'postgres' ? Op.iLike : Op.like
+      const clean = term.replace(/[%_\\]/g, '')
+      const pattern = `%${clean}%`
+      const or: unknown[] = [{ docNumber: { [like]: pattern } }, { docPrefix: { [like]: pattern } }, { cufe: { [like]: pattern } }]
+      // «FE-1001» o «FE1001»: prefijo y número del documento del proveedor.
+      const doc = /^([A-Za-z]{1,10})[-\s]?(\d[\w-]*)$/.exec(clean)
+      if (doc) or.push({ docPrefix: { [like]: doc[1] }, docNumber: { [like]: `${doc[2]}%` } })
+      const internal = /^#?(\d{1,9})$/.exec(clean)
+      if (internal) or.push({ number: Number(internal[1]) })
+      // Proveedor por nombre, razón social o documento (lote acotado de terceros del comercio).
+      const parties = await SequelizeThirdPartyModel.schema(this.schema).findAll({
+        attributes: ['id'],
+        where: { idStore: this.storeId, [Op.or]: [{ name: { [like]: pattern } }, { tradeName: { [like]: pattern } }, { docNumber: { [like]: pattern } }] },
+        limit: MAX_SEARCH_PARTIES,
+        raw: true,
+        transaction
+      }) as unknown as Row[]
+      if (parties.length) or.push({ thirdPartyId: { [Op.in]: parties.map(party => String(party.id)) } })
+      and.push({ [Op.or]: or })
+    }
+    if (and.length) base[Op.and] = and
+    return base as WhereOptions
+  }
+
   async pendingReceiptLines (thirdPartyId: string): Promise<Array<{ receiptId: string, receiptNumber: number, receiptLineId: string, unitType: InventoryUnitType, unitId: string, unitName: string | null, pending: number, unitCost: string }>> {
     return await this.unit.read(async (_port, transaction) => {
       const receipts = await this.receipts.findAll({ attributes: ['id', 'number'], where: { idStore: this.storeId, thirdPartyId, status: 'POSTED' }, order: [['number', 'ASC']], raw: true, transaction }) as unknown as Row[]
@@ -414,13 +594,34 @@ export class SequelizeSupplierInvoiceRepository {
   }
 
   private async view (row: Row, transaction: Transaction): Promise<SupplierInvoiceView> {
-    const lines = await this.invoiceLines.findAll({ attributes: INVOICE_LINE_ATTRIBUTES, where: { invoiceId: String(row.id) }, order: [['lineNo', 'ASC']], raw: true, transaction }) as unknown as Row[]
+    return (await this.views([row], transaction))[0]
+  }
+
+  /** Vistas por lote: una consulta de líneas, una de nombres de unidades y una de proveedores para toda la página. */
+  private async views (rows: readonly Row[], transaction: Transaction): Promise<SupplierInvoiceView[]> {
+    if (rows.length === 0) return []
+    const invoiceIds = rows.map(row => String(row.id))
+    const lines = await this.invoiceLines.findAll({ attributes: ['invoiceId', ...INVOICE_LINE_ATTRIBUTES], where: { invoiceId: { [Op.in]: invoiceIds } }, order: [['invoiceId', 'ASC'], ['lineNo', 'ASC']], raw: true, transaction }) as unknown as Row[]
     const names = await this.orders.unitNames(lines.map(line => ({ unitType: line.unitType as InventoryUnitType, unitId: String(line.unitId) })), transaction, false)
-    const supplier = await this.orders.requireSupplier(String(row.thirdPartyId), transaction).catch(() => null)
+    // Nombre del proveedor aunque esté archivado: el histórico no pierde a quién se le debe.
+    const partyIds = [...new Set(rows.map(row => String(row.thirdPartyId)))]
+    const parties = await SequelizeThirdPartyModel.schema(this.schema).findAll({ attributes: ['id', 'name'], where: { id: { [Op.in]: partyIds }, idStore: this.storeId }, raw: true, transaction }) as unknown as Row[]
+    const supplierNames = new Map(parties.map(party => [String(party.id), String(party.name)]))
+    const linesBy = new Map<string, Row[]>()
+    for (const line of lines) {
+      const key = String(line.invoiceId)
+      const bucket = linesBy.get(key) ?? []
+      bucket.push(line)
+      linesBy.set(key, bucket)
+    }
+    return rows.map(row => this.toView(row, linesBy.get(String(row.id)) ?? [], names, supplierNames.get(String(row.thirdPartyId)) ?? null))
+  }
+
+  private toView (row: Row, lines: readonly Row[], names: Map<string, string>, supplierName: string | null): SupplierInvoiceView {
     const total = big(row.totalMinor)
     const paid = big(row.paidMinor)
     return {
-      id: String(row.id), number: Number(row.number), thirdPartyId: String(row.thirdPartyId), supplierName: supplier?.name ?? null,
+      id: String(row.id), number: Number(row.number), thirdPartyId: String(row.thirdPartyId), supplierName,
       docKind: row.docKind as SupplierDocKind, docPrefix: String(row.docPrefix ?? ''), docNumber: String(row.docNumber), cufe: (row.cufe as string | null) ?? null,
       issueDate: String(row.issueDate), dueDate: String(row.dueDate), accountingDate: String(row.accountingDate), status: row.status as 'POSTED' | 'VOIDED',
       subtotal: formatMinor(big(row.subtotalMinor)), tax: formatMinor(big(row.taxMinor)), deductible: formatMinor(big(row.deductibleMinor)),
@@ -432,7 +633,7 @@ export class SequelizeSupplierInvoiceRepository {
         unitName: names.get(`${String(line.unitType)}:${String(line.unitId)}`) ?? null, qty: Number(line.qty), unitPrice: formatMinor(big(line.unitPriceMinor)),
         base: formatMinor(big(line.baseMinor)), taxCode: (line.taxCode as string | null) ?? null, destination: line.destination as Destination, tax: formatMinor(big(line.taxMinor)),
         deductible: formatMinor(big(line.deductibleMinor)), nonRecoverable: formatMinor(big(line.nonRecoverableMinor)), deductReason: line.deductReason as DeductReason,
-        provisional: formatMinor(big(line.provisionalMinor)), costAdjustment: formatMinor(big(line.deltaInStockMinor)), soldAdjustment: formatMinor(big(line.deltaSoldMinor))
+        provisional: formatMinor(big(line.provisionalMinor)), costAdjustment: signedMinor(big(line.deltaInStockMinor)), soldAdjustment: signedMinor(big(line.deltaSoldMinor))
       }))
     }
   }

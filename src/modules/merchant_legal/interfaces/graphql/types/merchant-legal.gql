@@ -51,6 +51,8 @@ input IStoreLegalProfileUpdate {
   "ISO 8601; omitido = inmediato. No se acepta retroactivo"
   effectiveFrom: String
   reason: String!
+  "Versión vigente que vio el formulario (currentVersionId). Si al guardar rige otra, se rechaza: otra sesión cambió el perfil. null = no vio ninguna; omitido = sin verificación"
+  expectedVersionId: ID
 }
 
 "Versión del perfil fiscal: rige desde effectiveFrom hasta la siguiente"
@@ -78,6 +80,8 @@ type StoreTaxProfileVersion {
 type StoreLegalProfileView {
   "NATURAL | JURIDICA"
   personType: String!
+  "Versión del perfil fiscal que rige ahora; null si aún no hay versiones"
+  currentVersionId: ID
   documentType: String!
   businessName: String!
   tradeName: String

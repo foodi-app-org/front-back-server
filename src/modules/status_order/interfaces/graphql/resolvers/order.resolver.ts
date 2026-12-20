@@ -52,6 +52,7 @@ import { SalesServicesFactory } from '@modules/sales/infrastructure/services'
 import { settleSale } from '@modules/sales/domain/sale-settlement'
 import { loadStoreTimezone } from '@modules/app_configurations/infrastructure/store-timezone.reader'
 import { GraphQLError } from 'graphql'
+import { LicensingServices } from '@modules/licensing/main/licensing.factory'
 
 /** Board columns of the store in display order (status columns + derived REFUNDED). */
 const loadBoardColumns = async (storeId: string) => {
@@ -763,10 +764,14 @@ export const orderResolvers = {
       const idStore = new ContextValidator(context).validateUserSession()
       if (!idStore) return toGraphQLResponse(failure('Store not found'))
 
+      // Subscription (ENFORCE): a NEW sale is blocked; charging an open tab or waitlist order only within the grace.
+      const license = await LicensingServices.license.gate(idStore)
+
       const financialEnabled = cashEnabled(idStore)
       const sale = RegisterSaleFactory({
         idStore,
         financialEnabled,
+        license,
         command: args as unknown as RegisterSaleCommand,
         pubsub: context.pubsub,
         cashActor: () => {

@@ -44,6 +44,9 @@ export const printManagerResolvers = {
     setDefaultPrinter: (_: unknown, { name }: { name?: string | null }) => graphql(() => required().setDefault(name ?? null)),
     assignPrinterRole: (_: unknown, { role, name }: { role: string; name?: string | null }) => graphql(() => required().assignRole(role, name ?? null)),
     printTestTicket: (_: unknown, { name }: { name: string }) => graphql(() => required().testPrint(name)),
+    clearPrinterQueue: (_: unknown, { name }: { name: string }) => graphql(() => required().clearQueue(name)),
+    removePrinter: (_: unknown, { name }: { name: string }) => graphql(() => required().removePrinter(name)),
+    setPrinterHidden: (_: unknown, { name, hidden }: { name: string; hidden: boolean }) => graphql(() => required().setHidden(name, hidden)),
     refreshPrinters: () => graphql(() => required().refresh())
   }
 }

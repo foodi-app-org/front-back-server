@@ -53,7 +53,55 @@ export async function listAccounts (tx: TransactionPort, store: string): Promise
 }
 
 export interface TrialBalanceRow { accountId: string, code: string, name: string, type: string, debit: string, credit: string, debitBalance: string, creditBalance: string }
-export interface TrialBalance { from: string, to: string, rows: TrialBalanceRow[], totalDebit: string, totalCredit: string, balanced: boolean }
+export interface TrialBalance { from: string, to: string, rows: TrialBalanceRow[], totalDebit: string, totalCredit: string, balanced: boolean, alerts: MoneyAlert[] }
+
+/**
+ * B-01: avisos de lectura sobre las cuentas de dinero, sin reinterpretar saldos ni escribir.
+ * - BANK_OVERDRAWN: la cuenta del concepto BANK_ACCOUNT con saldo acreedor (hoy solo recibe pagos por banco).
+ * - PENDING_SETTLEMENT: cobros no efectivo en la cuenta puente; son fondos por liquidar, NO saldo bancario disponible.
+ * Ningún aviso suma una cuenta con otra.
+ */
+export type MoneyAlertCode = 'BANK_OVERDRAWN' | 'PENDING_SETTLEMENT'
+export interface MoneyAlert { code: MoneyAlertCode, accountId: string, accountCode: string, balance: string, message: string }
+const BANK_CONCEPTS: readonly string[] = ['BANK_ACCOUNT']
+const SETTLEMENT_CONCEPTS: readonly string[] = ['COLLECTION_CARD', 'COLLECTION_BANK_TRANSFER', 'COLLECTION_DIGITAL_WALLET', 'COLLECTION_OTHER']
+
+function moneyAlertMessage (code: MoneyAlertCode, accountCode: string, balance: string): string {
+  return code === 'BANK_OVERDRAWN'
+    ? `La cuenta ${accountCode} de banco tiene saldo negativo (${balance}): se registraron pagos por banco sin saldo inicial ni ingresos registrados. No representa dinero disponible; la apertura bancaria está pendiente de decisión contable.`
+    : `La cuenta ${accountCode} acumula ${balance} en cobros con tarjeta, transferencia u otros medios aún sin liquidar. Son fondos pendientes, no saldo disponible en bancos.`
+}
+
+/** API: avisos al corte (por defecto, todo el libro) de todas las cuentas de dinero o de una sola. */
+export async function moneyAlertsAt (tx: TransactionPort, store: string, input: { to?: string | null, accountId?: string | null } = {}): Promise<MoneyAlert[]> {
+  await ensure(tx, store)
+  return moneyAlerts(tx, store, range(null, input.to).to, input.accountId ?? undefined)
+}
+
+/** Avisos de dinero al corte `to`, opcionalmente limitados a una cuenta. Saldos = débitos − créditos de cada cuenta por separado. */
+export async function moneyAlerts (tx: TransactionPort, store: string, to: string, onlyAccountId?: string): Promise<MoneyAlert[]> {
+  const kinds = new Map<string, { accountCode: string, code: MoneyAlertCode }>()
+  for (const pair of await conceptAccounts(tx, store)) {
+    if (onlyAccountId !== undefined && pair.accountId !== onlyAccountId) continue
+    if (BANK_CONCEPTS.includes(pair.concept)) kinds.set(pair.accountId, { accountCode: pair.code, code: 'BANK_OVERDRAWN' })
+    else if (SETTLEMENT_CONCEPTS.includes(pair.concept) && !kinds.has(pair.accountId)) kinds.set(pair.accountId, { accountCode: pair.code, code: 'PENDING_SETTLEMENT' })
+  }
+  if (kinds.size === 0) return []
+  const rows = await tx.query<{ accountId: string, net: unknown }>(
+    `SELECT l."accountId", COALESCE(SUM(l."debitMinor"),0) - COALESCE(SUM(l."creditMinor"),0) AS "net"
+     FROM ${tx.table('journal_entry_lines')} l JOIN ${tx.table('journal_entries')} e ON e."id"=l."entryId"
+     WHERE e."idStore"=:store AND e."accountingDate" <= :to AND l."accountId" IN (:ids)
+     GROUP BY l."accountId"`, { store, to, ids: [...kinds.keys()] })
+  const alerts: MoneyAlert[] = []
+  for (const row of rows) {
+    const kind = kinds.get(row.accountId)
+    const net = toBig(row.net)
+    if (!kind || (kind.code === 'BANK_OVERDRAWN' ? net >= 0n : net <= 0n)) continue
+    const balance = formatMinor(net)
+    alerts.push({ code: kind.code, accountId: row.accountId, accountCode: kind.accountCode, balance, message: moneyAlertMessage(kind.code, kind.accountCode, balance) })
+  }
+  return alerts.sort((a, b) => a.code.localeCompare(b.code) || a.accountCode.localeCompare(b.accountCode))
+}
 
 /** Accumulated debits and credits per account within a date range. */
 export async function trialBalance (tx: TransactionPort, store: string, input: { from?: string | null, to?: string | null } = {}): Promise<TrialBalance> {
@@ -82,7 +130,7 @@ export async function trialBalance (tx: TransactionPort, store: string, input: {
       debitBalance: formatMinor(net > 0n ? net : 0n), creditBalance: formatMinor(net < 0n ? -net : 0n)
     }
   })
-  return { from, to, rows: out, totalDebit: formatMinor(totalDebit), totalCredit: formatMinor(totalCredit), balanced: totalDebit === totalCredit }
+  return { from, to, rows: out, totalDebit: formatMinor(totalDebit), totalCredit: formatMinor(totalCredit), balanced: totalDebit === totalCredit, alerts: await moneyAlerts(tx, store, to) }
 }
 
 /**
@@ -303,7 +351,7 @@ export async function getEntry (tx: TransactionPort, store: string, id: string):
 }
 
 export interface LedgerMovement { entryId: string, number: number, accountingDate: string, description: string, debit: string, credit: string, balance: string }
-export interface GeneralLedger { accountId: string, code: string, name: string, normalSide: string, from: string, to: string, openingBalance: string, movements: LedgerMovement[], closingBalance: string }
+export interface GeneralLedger { accountId: string, code: string, name: string, normalSide: string, from: string, to: string, openingBalance: string, movements: LedgerMovement[], closingBalance: string, totalMovements: number, alerts: MoneyAlert[] }
 
 /** General ledger (libro mayor) of one account: opening balance, movements with running balance. */
 export async function generalLedger (tx: TransactionPort, store: string, input: { accountId: string, from?: string | null, to?: string | null, limit?: number | null }): Promise<GeneralLedger> {
@@ -319,6 +367,11 @@ export async function generalLedger (tx: TransactionPort, store: string, input: 
     `SELECT COALESCE(SUM(l."debitMinor"),0) - COALESCE(SUM(l."creditMinor"),0) AS "net"
      FROM ${tx.table('journal_entry_lines')} l JOIN ${tx.table('journal_entries')} e ON e."id"=l."entryId"
      WHERE e."idStore"=:store AND l."accountId"=:id AND e."accountingDate" < :from`, { store, id: account.id, from }))[0]
+  // El saldo final y el conteo salen del periodo completo: la lista de movimientos puede venir limitada.
+  const period = (await tx.query<{ net: unknown, entries: unknown }>(
+    `SELECT COALESCE(SUM(l."debitMinor"),0) - COALESCE(SUM(l."creditMinor"),0) AS "net", COUNT(DISTINCT e."id") AS "entries"
+     FROM ${tx.table('journal_entry_lines')} l JOIN ${tx.table('journal_entries')} e ON e."id"=l."entryId"
+     WHERE e."idStore"=:store AND l."accountId"=:id AND e."accountingDate" BETWEEN :from AND :to`, { store, id: account.id, from, to }))[0]
   const limit = Math.min(Math.max(Number(input.limit ?? PAGE_MAX), 1), 1000)
   const rows = await tx.query<{ entryId: string, number: number, accountingDate: string, description: string, debit: unknown, credit: unknown }>(
     `SELECT e."id" AS "entryId", e."number", e."accountingDate", e."description",
@@ -335,5 +388,10 @@ export async function generalLedger (tx: TransactionPort, store: string, input: 
     running += (d - c) * sign
     return { entryId: row.entryId, number: Number(row.number), accountingDate: row.accountingDate, description: row.description, debit: formatMinor(d), credit: formatMinor(c), balance: formatMinor(running) }
   })
-  return { accountId: account.id, code: account.code, name: account.name, normalSide: account.normalSide, from, to, openingBalance, movements, closingBalance: formatMinor(running) }
+  const closing = toBig(opening?.net) * sign + toBig(period?.net) * sign
+  return {
+    accountId: account.id, code: account.code, name: account.name, normalSide: account.normalSide, from, to,
+    openingBalance, movements, closingBalance: formatMinor(closing), totalMovements: Number(period?.entries ?? 0),
+    alerts: await moneyAlerts(tx, store, to, account.id)
+  }
 }

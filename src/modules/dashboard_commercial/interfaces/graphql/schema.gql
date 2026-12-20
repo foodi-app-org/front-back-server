@@ -56,8 +56,10 @@ type DashboardSummary {
   grossOrders: DashboardKpiMetric!
   "Sales of the period fully refunded."
   fullyRefundedOrders: DashboardKpiMetric!
-  "Net of effective sales divided by their count (COP)."
+  "Ticket del periodo AL CORTE: neto de las ventas efectivas del periodo ÷ su cantidad, con las devoluciones confirmadas hasta el fin del periodo (un periodo cerrado no cambia)."
   averageTicket: DashboardKpiMetric!
+  "Ticket neto ACTUALIZADO A HOY de las ventas del periodo: descuenta también las devoluciones confirmadas después del corte. Sin comparación."
+  currentNetAverageTicket: DashboardKpiMetric!
   products: DashboardKpiMetric!
   activeCustomers: DashboardKpiMetric!
   revenueSparkline: [Float!]!
@@ -116,8 +118,10 @@ type DashboardSalesTrend {
   totalOrders: Int!
   "Ventas concluidas creadas en el periodo (= suma de points.orders)."
   totalGrossOrders: Int!
-  "Neto de las ventas efectivas dividido por su cantidad."
+  "Neto de las ventas efectivas del periodo dividido por su cantidad, AL CORTE del periodo (las devoluciones posteriores cuentan en su propio periodo). 0 si no hubo ventas efectivas."
   averageTicket: Float!
+  "El mismo ticket con las ventas del periodo actualizadas a hoy (descuenta devoluciones confirmadas después del corte)."
+  currentNetAverageTicket: Float!
   totalDiscounts: Float!
   totalTaxes: Float!
   totalTips: Float!

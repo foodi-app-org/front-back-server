@@ -573,3 +573,14 @@ describe('TableSessionService — unificar mesas y separar', () => {
     expect(db.state().sessions.find(s => s.tableId === 't4' && s.status === 'OPEN')).toMatchObject({ assignedTo: 'waiter-1', openedBy: 'waiter-2' })
   })
 })
+
+describe('TableSessionService.consume · apertura de la cuenta (gracia de la licencia)', () => {
+  it('devuelve cuándo se abrió la cuenta que se cobra', async () => {
+    const { db, service } = setup()
+    const view = await service.open({ tableId: 't1' }, actor)
+    const draft = db.state()
+    draft.sessions[0].updatedAt = '2099-01-01T00:00:00.000Z'
+    await expect(TableSessionService.consume(db.txOf(), { sessionId: view.session.sessionId, tableId: 't1' }))
+      .resolves.toEqual({ openedAt: view.session.openedAt })
+  })
+})

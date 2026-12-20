@@ -673,3 +673,73 @@ describe('parseMaxDiscountPercent (D-12)', () => {
     expect([0, 15, '12.5', 0.29, 12.345].map(parseMaxDiscountPercent)).toEqual([0, 15, 12.5, 0.29, 12.34])
   })
 })
+
+describe('RegisterSaleUseCase · licencia (venta nueva bloqueada; orden abierta solo dentro de la gracia)', () => {
+  const blocked = 'Tu suscripción venció'
+  const OPENED = '2027-03-01T10:00:00.000Z'
+  const settle = async () => ({ version: 2 })
+  /** Verdict of a blocked store; `withinGrace` decides orders opened before the cutoff. */
+  const gate = (withinGrace = true) => ({ newSale: blocked, openOrder: jest.fn((_openedAt: Date) => withinGrace ? null : blocked) })
+
+  it('rechaza una venta nueva con LICENSE_REQUIRED sin abrir la transacción', async () => {
+    const { useCase, calls } = harness({ license: gate() })
+    const result = await useCase.execute(command([line('prod-a', 1)], 10000), actor)
+    expect(result).toMatchObject({ success: false, message: blocked })
+    expect(result.errors).toEqual([expect.objectContaining({ type: 'LICENSE_REQUIRED', path: ['license'] })])
+    expect(calls).not.toContain('tx:begin')
+  })
+
+  it('cobra una cuenta de mesa abierta dentro de la gracia, medida desde su apertura', async () => {
+    const license = gate(true)
+    const consume = jest.fn(async () => ({ openedAt: OPENED }))
+    const { useCase } = harness({ license, tableSessions: { consume, settle } })
+    const result = await useCase.execute(command([line('prod-a', 1)], 10000, { tableId: 'table-1', tableSessionId: 'session-1' }), actor)
+    expect(result.success).toBe(true)
+    expect(consume).toHaveBeenCalledWith({ sessionId: 'session-1', tableId: 'table-1' }, 'tx')
+    expect(license.openOrder).toHaveBeenCalledWith(new Date(OPENED))
+  })
+
+  it('fuera de la gracia (o sin fecha de apertura) la cuenta de mesa no se cobra y todo se revierte', async () => {
+    for (const [license, opened] of [[gate(false), { openedAt: OPENED }], [gate(true), undefined]] as const) {
+      const { useCase, isCommitted } = harness({ license, tableSessions: { consume: async () => opened, settle } })
+      const result = await useCase.execute(command([line('prod-a', 1)], 10000, { tableId: 'table-1', tableSessionId: 'session-1' }), actor)
+      expect(result.errors).toEqual([expect.objectContaining({ type: 'LICENSE_REQUIRED' })])
+      expect(isCommitted()).toBe(false)
+    }
+  })
+
+  it('una cuenta de mesa inexistente o cerrada no evade el bloqueo: la venta no se registra', async () => {
+    const consume = jest.fn(async () => { throw Object.assign(new Error('La cuenta ya fue cerrada'), { name: 'TableSessionError', code: 'TABLE_SESSION_CLOSED' }) })
+    const { useCase, isCommitted } = harness({ license: gate(), tableSessions: { consume, settle } })
+    const result = await useCase.execute(command([line('prod-a', 1)], 10000, { tableId: 'table-1', tableSessionId: 'forged' }), actor)
+    expect(result.success).toBe(false)
+    expect(isCommitted()).toBe(false)
+  })
+
+  it('pedido en espera: dentro de la gracia se cobra; fuera, no', async () => {
+    const complete = jest.fn(async () => ({ discountSavedBy: null, openedAt: OPENED }))
+    const inside = gate(true)
+    const ok = await harness({ license: inside, pendingSales: { complete } }).useCase.execute(command([line('prod-a', 1)], 10000, { pendingSaleId: 'pending-1' } as never), actor)
+    expect(ok.success).toBe(true)
+    expect(inside.openOrder).toHaveBeenCalledWith(new Date(OPENED))
+    const late = harness({ license: gate(false), pendingSales: { complete } })
+    const denied = await late.useCase.execute(command([line('prod-a', 1)], 10000, { pendingSaleId: 'pending-1' } as never), actor)
+    expect(denied.errors).toEqual([expect.objectContaining({ type: 'LICENSE_REQUIRED' })])
+    expect(late.isCommitted()).toBe(false)
+  })
+
+  it('un pedido en espera inexistente no evade el bloqueo: la venta no se registra', async () => {
+    const complete = jest.fn(async () => { throw Object.assign(new Error('La orden en espera no existe'), { name: 'PendingSaleError', code: 'NOT_FOUND' }) })
+    const { useCase, isCommitted } = harness({ license: gate(), pendingSales: { complete } })
+    const result = await useCase.execute(command([line('prod-a', 1)], 10000, { pendingSaleId: 'forged' } as never), actor)
+    expect(result.success).toBe(false)
+    expect(isCommitted()).toBe(false)
+  })
+
+  it('sin cableado de pedidos en espera, el id no exime del bloqueo', async () => {
+    const { useCase, calls } = harness({ license: gate() })
+    const result = await useCase.execute(command([line('prod-a', 1)], 10000, { pendingSaleId: 'pending-1' } as never), actor)
+    expect(result.errors).toEqual([expect.objectContaining({ type: 'LICENSE_REQUIRED' })])
+    expect(calls).not.toContain('tx:begin')
+  })
+})

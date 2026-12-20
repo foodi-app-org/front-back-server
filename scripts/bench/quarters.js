@@ -11,6 +11,8 @@
  * flow: integridad (conteos y sumas por trimestre y global), lecturas por las proyecciones y el lector de
  *   producción, escritura en el trimestre actual y cambio de trimestre (creación de tablas en la primera venta).
  */
+// Aislamiento antes de cualquier módulo de la app o de abrir SQLite (ver isolate.js).
+require('./isolate').isolate({ requireDb: true })
 process.env.TS_NODE_TRANSPILE_ONLY = 'true'
 require('ts-node').register({ transpileOnly: true, compilerOptions: { module: 'commonjs' } })
 process.env.TS_NODE_PROJECT = require('path').join(__dirname, '../../tsconfig.json')

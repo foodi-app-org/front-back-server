@@ -504,6 +504,15 @@ implements IDashboardCommercialRepository {
       .execute({ startAt, endAt }, asOf)
   }
 
+  /**
+   * D-02: indicadores del periodo AL CORTE (un periodo cerrado no cambia por devoluciones posteriores, que cuentan en
+   * el periodo de su confirmación) y, aparte, el mismo grupo de ventas actualizado a hoy. Una sola lectura.
+   */
+  private indicatorsAtCloseAndNow (startAt: string, endAt: string): Promise<{ atClose: SalesIndicators, now: SalesIndicators }> {
+    return new GetSalesIndicatorsUseCase(new SequelizeSalesFactsRepository(removeTenantPrefix(this.tenant)))
+      .executeAtCloseAndNow({ startAt, endAt })
+  }
+
   private static cop (minor: bigint): number {
     return Number(minor) / 100
   }
@@ -564,7 +573,7 @@ implements IDashboardCommercialRepository {
 
     const [
       currentOrders,
-      current,
+      currentBoth,
       prev,
       catalogProducts,
       activeClients,
@@ -575,7 +584,7 @@ implements IDashboardCommercialRepository {
         filter.startAt,
         filter.endAt
       ),
-      this.indicators(filter.startAt, filter.endAt),
+      this.indicatorsAtCloseAndNow(filter.startAt, filter.endAt),
       // The comparison period is read as it closed: a refund confirmed today of a sale of
       // that period must not rewrite its count (it already shows in today's refunds).
       this.indicators(previous.startAt, previous.endAt, 'PERIOD_CLOSE'),
@@ -585,6 +594,7 @@ implements IDashboardCommercialRepository {
       this.taxCollectedMinor(previous.startAt, previous.endAt)
     ])
     const cop = SequelizeDashboardCommercialRepository.cop
+    const current = currentBoth.atClose
 
     const { points } = this.bucketTrend(
       currentOrders,
@@ -632,6 +642,12 @@ implements IDashboardCommercialRepository {
         cop(prev.averageTicketMinor)
       ),
 
+      // Neto actualizado a hoy de las ventas del periodo (descuenta devoluciones confirmadas después del corte).
+      currentNetAverageTicket: buildKpiMetric(
+        cop(currentBoth.now.averageTicketMinor),
+        null
+      ),
+
       products: buildKpiMetric(
         catalogProducts,
         null
@@ -670,11 +686,12 @@ implements IDashboardCommercialRepository {
       endAt: filter.endAt
     }, filter.timezone)
 
-    const [events, previousEvents, totals] = await Promise.all([
+    const [events, previousEvents, both] = await Promise.all([
       this.loadRevenueEvents(filter.startAt, filter.endAt),
       this.loadRevenueEvents(previous.startAt, previous.endAt),
-      this.indicators(filter.startAt, filter.endAt)
+      this.indicatorsAtCloseAndNow(filter.startAt, filter.endAt)
     ])
+    const totals = both.atClose
 
     const { points, granularity } = this.bucketTrend(events, filter, now)
     // Same granularity as the current series so both align by index.
@@ -716,6 +733,7 @@ implements IDashboardCommercialRepository {
       totalOrders: totals.effectiveSalesCount,
       totalGrossOrders: totals.grossSalesCount,
       averageTicket: cop(totals.averageTicketMinor),
+      currentNetAverageTicket: cop(both.now.averageTicketMinor),
       totalDiscounts: cop(sum(sale => sale.discountMinor)),
       totalTaxes: cop(sum(sale => sale.taxMinor) - refundedTax),
       totalTips: cop(sum(sale => sale.tipMinor)),

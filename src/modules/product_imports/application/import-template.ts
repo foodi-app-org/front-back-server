@@ -14,7 +14,9 @@ export const TEMPLATE_COLUMNS = [
   { key: 'quantity', header: 'Cantidad', required: false, width: 12, help: 'Unidades que tienes o que entran. Número entero.' },
   { key: 'supplier', header: 'Proveedor', required: false, width: 28, help: 'Nombre o NIT de un proveedor ya registrado (hoja «Opciones»).' },
   { key: 'supplierSku', header: 'Referencia del proveedor', required: false, width: 24, help: 'Código con el que tu proveedor identifica el producto.' },
-  { key: 'taxCode', header: 'Impuesto', required: false, width: 26, help: 'Solo si el producto tiene un impuesto distinto al de su categoría o al del comercio (hoja «Opciones»).' }
+  { key: 'taxCode', header: 'Impuesto', required: false, width: 26, help: 'Impuesto de VENTA: solo si el producto tiene un impuesto distinto al de su categoría o al del comercio (hoja «Opciones»).' },
+  { key: 'purchaseTaxCode', header: 'IVA de compra', required: false, width: 22, help: 'Solo si la fila entra como compra con factura: el impuesto que cobra el proveedor en esa línea (hoja «Opciones»). Sin IVA: elige «Excluido de IVA», «IVA exento (0%)» o «No gravado». No se toma del impuesto de venta.' },
+  { key: 'costIncludesTax', header: 'Costo incluye IVA', required: false, width: 18, help: 'Sí si el costo unitario ya incluye el IVA de compra; No (o vacío) si es antes de IVA.' }
 ] as const
 
 export const REQUIRED_MARK = ' *'
@@ -36,7 +38,7 @@ export function buildTemplate (data: ImportTemplateData, taxes: ReadonlyArray<{ 
   const taxLabels = taxes.map(tax => neutralize(tax.label))
   const example: Record<typeof TEMPLATE_COLUMNS[number]['key'], string> = {
     name: 'Gaseosa cola 400 ml', barcode: '07701234567890', sku: '', category: categories[0] ?? 'Bebidas', salePrice: '3500', unitCost: '2100', quantity: '24',
-    supplier: suppliers[0] ?? '', supplierSku: '', taxCode: ''
+    supplier: suppliers[0] ?? '', supplierSku: '', taxCode: '', purchaseTaxCode: '', costIncludesTax: ''
   }
   const length = Math.max(categories.length, suppliers.length, taxLabels.length)
   return {

@@ -178,7 +178,9 @@ export const saleRefundResolvers = {
         return SaleRefundServicesTenantFactory(actor).refunds.findByKey(args.idempotencyKey, args.saleReference, canApproveRefunds(actor))
       }),
     getSaleRefunds: (_: unknown, args: { saleReference: string }, context: GraphQLContext) =>
-      asGraphql(() => SaleRefundServicesTenantFactory(authorizedCash(context, 'read')).refunds.list(args.saleReference))
+      asGraphql(() => SaleRefundServicesTenantFactory(authorizedCash(context, 'read')).refunds.list(args.saleReference)),
+    getPendingSaleRefunds: (_: unknown, args: { limit?: number | null }, context: GraphQLContext) =>
+      asGraphql(() => SaleRefundServicesTenantFactory(authorizedCash(context, 'read')).refunds.pending(args.limit ?? 100))
   },
   Mutation: {
     requestSaleRefund: (_: unknown, args: { input: RequestSaleRefundInput }, context: GraphQLContext) =>

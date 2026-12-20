@@ -17,6 +17,8 @@
  * Cada medición guarda p50/p95/p99, filas devueltas y el EXPLAIN QUERY PLAN.
  * «frío» = conexión nueva por consulta (caché de páginas de SQLite vacía; la del sistema operativo no se controla).
  */
+// Aislamiento antes de cualquier módulo de la app o de abrir SQLite (ver isolate.js).
+require('./isolate').isolate({ requireDb: true })
 const sqlite3 = require('sqlite3')
 const fs = require('fs')
 const path = require('path')

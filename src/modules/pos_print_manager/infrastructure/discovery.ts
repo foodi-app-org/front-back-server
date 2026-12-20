@@ -53,7 +53,8 @@ export function cupsDevice(name: string, options: Record<string, string>, profil
   let uri = options['device-uri'] ?? ''
   try { uri = decodeURIComponent(uri) } catch { /* malformed escape: keep the raw URI as description text */ }
   const description = [options['printer-info'], options['printer-make-and-model'], uri.replace(/[?#].*$/, '')].filter(v => v && v !== name).join(' ')
-  return { name, target: name, transport: 'cups', profile, description, isDefault: name === defaultName, ...cupsState(options) }
+  const transient = /\._(?:ipps?|printer|pdl-datastream)\._tcp\.local|^dnssd:/i.test(uri)
+  return { name, target: name, transport: 'cups', profile, description, isDefault: name === defaultName, ...(transient ? { transient } : {}), ...cupsState(options) }
 }
 
 // Win32_Printer.PrinterStatus and DetectedErrorState (documented CIM values).

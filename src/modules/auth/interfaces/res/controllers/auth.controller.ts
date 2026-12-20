@@ -4,7 +4,7 @@ import jwt from 'jsonwebtoken'
 
 import { InvalidResetTokenError, PasswordPolicyError, assertPasswordPolicy } from '../../../application/use-cases/password-reset.use-case'
 import { GoogleVerificationError } from '../../../domain/interfaces/google-id-token-verifier.interface'
-import { listUserStores } from '../../../../../shared/infrastructure/authorization/access-resolver'
+import { listUserStores, resolveMembership } from '../../../../../shared/infrastructure/authorization/access-resolver'
 import { StoreServicesPublic } from '../../../../store/infrastructure/services'
 import { issueRefreshTokenForLogin, RefreshTokenError } from '../../../application/use-cases/refresh-token.use-case'
 import { AuthCollaborators, AuthServices, passwordRecoveryOptions } from '../../../infrastructure/services'
@@ -18,6 +18,8 @@ import {
 import { clearAccessLocks, clearLoginAttempts, LOGIN_EMAIL_LIMIT } from '../../../infrastructure/services/access-locks'
 import { desktopHandoff } from '../../../infrastructure/services/desktop-handoff.service'
 import { identityBroker, IdentityBrokerUnavailableError } from '../../../infrastructure/services/identity-broker.service'
+import { LicensingError } from '../../../../licensing/domain/license'
+import { LicensingServices } from '../../../../licensing/main/licensing.factory'
 import { InvitationAcceptanceService } from '../../../../employees/application/invitation-acceptance.service'
 import { BcryptEncrypterService } from '../../../infrastructure/services/encrypter.service'
 import { SequelizeUserSecurityRepository } from '../../../infrastructure/repositories/sequelize-user-security.repository'
@@ -470,6 +472,27 @@ export class AuthController {
         }) })
         return
       }
+      if (body.purpose === 'LICENSE_ENROLL') {
+        // Free trial / plan activation from /setup: owner only, bound to the active store's billing installation.
+        const actorUserId = await requireAccountSession(req)
+        const sessionFamilyId = requireSessionFamily(req, actorUserId)
+        const idStore = typeof body.idStore === 'string' ? body.idStore : ''
+        const membership = await resolveMembership(actorUserId, idStore)
+        if (!membership?.isOwner) {
+          res.status(403).json({ success: false, error: 'Solo el propietario puede activar la suscripción del comercio.' })
+          return
+        }
+        const license = LicensingServices.license
+        if (!license.enabled) {
+          res.status(409).json({ success: false, code: 'LICENSING_DISABLED', error: 'Las suscripciones no están configuradas en este equipo.' })
+          return
+        }
+        res.status(201).json({ success: true, data: await identityBroker.start({
+          purpose: 'LICENSE_ENROLL', actorUserId, sessionFamilyId, storeId: idStore,
+          installationId: license.installationIdFor(idStore), returnOrigin, callbackUrl, callbackSecret
+        }) })
+        return
+      }
       if (body.purpose !== 'LOGIN') {
         res.status(400).json({ success: false, error: 'Tipo de autenticación no válido.' })
         return
@@ -523,7 +546,7 @@ export class AuthController {
         }
         expectedEmail = latest.expectedEmail
       }
-      if (pending.purpose === 'ACCOUNT_SWITCH' || pending.purpose === 'ACCOUNT_LINK') {
+      if (pending.purpose === 'ACCOUNT_SWITCH' || pending.purpose === 'ACCOUNT_LINK' || pending.purpose === 'LICENSE_ENROLL') {
         const actorUserId = await requireAccountSession(req)
         const sessionFamilyId = requireSessionFamily(req, actorUserId)
         const invalidPurposeContext = pending.purpose === 'ACCOUNT_SWITCH' && !pending.targetUserId
@@ -545,6 +568,24 @@ export class AuthController {
       const context = identityBroker.consume(transactionId)
       if (!context) {
         res.status(409).json({ success: false, error: 'El resultado de autenticación ya fue utilizado.' })
+        return
+      }
+      if (context.purpose === 'LICENSE_ENROLL') {
+        const membership = context.actorUserId && context.storeId ? await resolveMembership(context.actorUserId, context.storeId) : null
+        if (!membership?.isOwner || !context.storeId) {
+          res.status(403).json({ success: false, error: 'Solo el propietario puede activar la suscripción del comercio.' })
+          return
+        }
+        try {
+          const status = await LicensingServices.license.completeEnrollment(context.storeId, assertion)
+          await AuthCollaborators.audit.record({
+            type: 'LICENSE_ENROLLED', userId: context.actorUserId, actorId: context.actorUserId, idStore: context.storeId, ip: req.ip ?? null
+          })
+          res.status(200).json({ success: true, data: status })
+        } catch (error) {
+          if (!(error instanceof LicensingError)) throw error
+          res.status(error.code === 'BILLING_UNAVAILABLE' ? 503 : 403).json({ success: false, code: error.code, error: error.message })
+        }
         return
       }
       if (context.purpose === 'ACCOUNT_LINK') {

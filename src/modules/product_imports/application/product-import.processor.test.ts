@@ -9,8 +9,8 @@ const DOCUMENT = { key: 'F-1', supplierId: 's-1', docKind: 'ELECTRONIC_INVOICE',
 
 const row = (rowNumber: number, name: string, evaluation: Partial<RowEvaluation> = {}): ImportRowRecord => ({
   id: `row-${rowNumber}`, jobId: 'job-1', rowNumber, operationKey: `imp-job-1-${rowNumber}`,
-  raw: { name, barcode: null, sku: null, category: null, salePrice: null, unitCost: '100.00', quantity: 2, supplier: null, supplierSku: null, taxCode: null },
-  row: { name, barcode: null, sku: null, category: null, salePrice: '238.00', unitCost: '100.00', quantity: 2, supplier: null, supplierSku: null, taxCode: null },
+  raw: { name, barcode: null, sku: null, category: null, salePrice: null, unitCost: '100.00', quantity: 2, supplier: null, supplierSku: null, taxCode: null, purchaseTaxCode: 'IVA 19%', costIncludesTax: null },
+  row: { name, barcode: null, sku: null, category: null, salePrice: '238.00', unitCost: '100.00', quantity: 2, supplier: null, supplierSku: null, taxCode: null, purchaseTaxCode: 'IVA_19', costIncludesTax: null },
   decisions: {}, evaluation: { ...unvalidated(), state: 'READY', action: 'CREATE', ...evaluation }, validatedHash: null, productId: null, result: null, error: null
 })
 
@@ -56,7 +56,7 @@ function memory (rows: ImportRowRecord[], status: ImportJobRecord['status'] = 'Q
       if (target) { target.evaluation = { ...target.evaluation, state: 'DONE' }; target.productId = input.productId; target.result = input.result }
       return input.result
     },
-    purchase: async input => { calls.push(`purchase:${input.key}:${input.lines.map(line => `${line.qty}x${line.unitCost}`).join('+')}`); return { invoiceId: 'inv-1', stockMovements: input.lines.length, journalEntries: 2 } },
+    purchase: async input => { calls.push(`purchase:${input.key}:${input.lines.map(line => `${line.qty}x${line.unitPrice}`).join('+')}`); return { invoiceId: 'inv-1', stockMovements: input.lines.length, journalEntries: 2 } },
     flush: () => undefined
   }
   return { job, rows, store, writer, calls }

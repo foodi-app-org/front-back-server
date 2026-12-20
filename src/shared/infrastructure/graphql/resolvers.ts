@@ -38,6 +38,8 @@ import { clientResolvers } from '../../../modules/clients/interfaces/graphql/res
 import { previewReceiptTicket, printReceiptSample } from '@modules/pos_print_core/interfaces/graphql/resolvers/receipt-preview.resolver'
 import { printResolvers } from '@modules/pos_print_core/interfaces/graphql/resolvers/pos_print_core.resolver'
 import { printManagerResolvers } from '@modules/pos_print_manager/interfaces/graphql/resolvers/print-manager.resolver'
+import { storeSetupResolvers } from '@modules/store_setup/interfaces/graphql/store-setup.resolver'
+import { licenseResolvers } from '@modules/licensing/interfaces/graphql/license.resolver'
 import { paymentMethodResolvers } from '@modules/payment_method/interfaces/graphql/resolvers/payment-method.resolver'
 import { geolocationsResolvers } from '@modules/geolocations/interfaces/graphql/resolvers/geolocations.resolver'
 import { merchantLegalResolvers } from '@modules/merchant_legal/interfaces/graphql/resolvers/merchant-legal.resolver'
@@ -101,6 +103,7 @@ export default {
     ExtProductFood: inventoryAvailabilityResolvers.ExtProductFood,
     SaleRefundView: saleRefundResolvers.SaleRefundView,
     StoreTaxProfile: taxesResolvers.StoreTaxProfile,
+    StoreLegalProfileView: merchantLegalResolvers.StoreLegalProfileView,
     StoreTaxProfileVersion: merchantLegalResolvers.StoreTaxProfileVersion,
     TableSessionItem: tableSessionsResolvers.TableSessionItem,
 
@@ -134,6 +137,8 @@ export default {
         ...tagsResolvers.Query,
         ...productOptionalExtraResolvers.Query,
         ...printManagerResolvers.Query,
+        ...storeSetupResolvers.Query,
+        ...licenseResolvers.Query,
         previewReceiptTicket,
         ...productSubOptionalExtraResolvers.Query,
         ...productExtraResolvers.Query,
@@ -222,6 +227,8 @@ export default {
         ...rolesResolvers.Mutation,
         ...employeesResolvers.Mutation,
         ...whatsappSessionsResolvers.Mutation,
+        ...storeSetupResolvers.Mutation,
+        ...licenseResolvers.Mutation,
 
     },
     Subscription: {

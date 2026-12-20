@@ -85,6 +85,20 @@ describe('jobs', () => {
     const h = await m.health()
     expect(h.jobs).toMatchObject({ unknown: 1, failed: 1, accepted: 0, errorsByTransport: { cups: 2 } })
   })
+  it('a paused queue is resumed automatically once and then prints; if the OS refuses it fails with the manual instructions', async () => {
+    const devices = [cups('POS', 'POS-80', { state: 'stopped' })]
+    const resumed: string[] = []
+    const d = { ...fakeDriver(devices), resumeQueue: async (device: Device) => { resumed.push(device.name); devices[0] = { ...devices[0], state: 'ready' } } }
+    const m = new PrintManager([d], testConfig(), silent)
+    await expect(m.submit(text('POS'))).resolves.toMatchObject({ ok: true })
+    expect(resumed).toEqual(['POS'])
+    const blocked = [cups('POS', 'POS-80', { state: 'stopped' })]
+    const refused = { ...fakeDriver(blocked), resumeQueue: async () => { throw new PrintError(502, 'DRIVER_FAILED', 'x') } }
+    await expect(new PrintManager([refused], testConfig(), silent).submit(text('POS'))).rejects.toMatchObject({ code: 'PRINTER_STOPPED' })
+    const still = { ...fakeDriver([cups('POS', 'POS-80', { state: 'stopped' })]), resumeQueue: async () => undefined }
+    await expect(new PrintManager([still], testConfig(), silent).submit(text('POS'))).rejects.toMatchObject({ code: 'PRINTER_STOPPED' })
+    expect(refused.jobs).toHaveLength(0)
+  })
   it('paused queue, missing printer and incompatible protocol fail before sending bytes', async () => {
     const d = fakeDriver([cups('POS', 'POS-80', { state: 'stopped' }), cups('TSP143IIIU')])
     const m = new PrintManager([d], testConfig(), silent)

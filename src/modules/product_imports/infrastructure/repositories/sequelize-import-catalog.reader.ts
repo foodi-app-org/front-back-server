@@ -4,14 +4,16 @@ import { col, fn, Op, where as sqlWhere, type WhereOptions } from 'sequelize'
 import { AppConfigurationServices } from '@modules/app_configurations/main/factories/app-configuration-services.factory'
 import { ConfigurationScope } from '@modules/app_configurations/domain/entities/app-configuration.entity'
 import { ConfigurationEventSource } from '@modules/app_configurations/domain/entities/configuration-event.entity'
+import type { Destination, SupplierDocKind } from '@modules/purchases/domain/supplier-invoice'
 import { NAME_FOLDS } from '@modules/purchases/infrastructure/repositories/sequelize-purchase-order.repository'
+import { SequelizeSupplierInvoiceRepository } from '@modules/purchases/infrastructure/repositories/sequelize-supplier-invoice.repository'
 import type { TaxProfile } from '@modules/taxes/domain/tax-profile'
 import { loadCategoryTaxes } from '@modules/taxes/infrastructure/load-category-taxes'
 import { loadTaxProfile } from '@modules/taxes/infrastructure/load-tax-profile'
 import { models } from '@shared/infrastructure/db/sequelize/orm/models'
 import { getTenantName } from '@shared/utils/tenant.utils'
 
-import type { CatalogLookup, ImportCatalogReader, ImportSettings } from '../../application/product-import.service'
+import type { CatalogLookup, ImportCatalogReader, ImportSettings, PurchaseTaxPreviewInput, PurchaseTaxPreviewResult } from '../../application/product-import.service'
 import { parsePercentToBasisPoints } from '../../domain/money'
 import { type CatalogCategory, type CatalogProduct, type CatalogSupplier, type CostLayer, foldName } from '../../domain/product-import'
 
@@ -128,6 +130,15 @@ export class SequelizeImportCatalogReader implements ImportCatalogReader {
       attributes: ['name'], where: { id: userId }, raw: true
     }) as unknown as { name: string | null } | null
     return user?.name?.trim().slice(0, 150) || null
+  }
+
+  /** Vista previa tributaria de compras (mismas reglas que el registro manual de la factura). */
+  async purchaseTaxPreview (input: PurchaseTaxPreviewInput): Promise<PurchaseTaxPreviewResult> {
+    const preview = await new SequelizeSupplierInvoiceRepository(this.storeId).taxPreview({
+      thirdPartyId: input.thirdPartyId, docKind: input.docKind as SupplierDocKind, issueDate: input.issueDate,
+      lines: input.lines.map(line => ({ key: line.key, qty: line.qty, unitPrice: line.unitPrice, taxCode: line.taxCode, taxAmount: line.taxAmount, destination: line.destination as Destination | null }))
+    })
+    return { lines: preview.lines.map(line => ({ key: line.key, issue: line.issue, destinationRequired: line.destinationRequired })) }
   }
 }
 

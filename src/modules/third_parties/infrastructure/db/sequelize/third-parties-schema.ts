@@ -1,12 +1,11 @@
 import { createHash } from 'node:crypto'
 import type { QueryInterface } from 'sequelize'
 
-import { thirdPartyColumns, thirdPartyTaxProfileColumns } from './models/sequelize-third-party.model'
+import { displayNameOrder, thirdPartyColumns, thirdPartyTaxProfileColumns } from './models/sequelize-third-party.model'
 
 /**
  * DDL del maestro de terceros y su perfil tributario versionado (roadmap 07 F2). Tablas nuevas, por tenant.
- * La migración `migrations/ddl/20261209100000-create-third-parties.ts` solo delega aquí (pendiente de crear
- * con el backend detenido: ver «Proveedores - Estado del módulo» en el vault).
+ * La migración de compras 20261209120000-create-suppliers-module delega aquí.
  */
 export async function createThirdPartiesTables (qi: QueryInterface, schemaName: string): Promise<void> {
   if (schemaName === 'public') return
@@ -17,7 +16,10 @@ export async function createThirdPartiesTables (qi: QueryInterface, schemaName: 
     await qi.createTable(parties, thirdPartyColumns, { transaction })
     // Un documento identifica a un solo tercero del comercio.
     await qi.addIndex(parties, ['idStore', 'docType', 'docNumber'], { unique: true, name: `${ix}_document`, transaction })
-    await qi.addIndex(parties, ['idStore', 'status', 'name'], { name: `${ix}_name`, transaction })
+    await qi.addIndex(parties, ['idStore', 'status', 'name', 'id'], { name: `${ix}_name`, transaction })
+    await qi.addIndex(parties, {
+      fields: ['idStore', 'isSupplier', 'status', displayNameOrder(), 'id'], name: `${ix}_display_name`, transaction
+    })
     await qi.createTable(profiles, thirdPartyTaxProfileColumns, { transaction })
     // Una sola versión por fecha de inicio; la vigente se busca por (tercero, validFrom).
     await qi.addIndex(profiles, ['thirdPartyId', 'validFrom'], { unique: true, name: `${ix}_profile`, transaction })

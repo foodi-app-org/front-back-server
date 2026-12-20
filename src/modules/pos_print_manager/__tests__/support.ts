@@ -14,10 +14,12 @@ export const testConfig = (env: NodeJS.ProcessEnv = {}): ManagerConfig => ({ ...
 export const cups = (name: string, description = '', extra: Partial<Device> = {}): Device =>
   ({ name, target: name, transport: 'cups', description, profile: defaultProfile, state: 'ready', ...extra })
 
-export interface FakeDriver extends Driver { jobs: Array<{ device: Device; bytes: Buffer; jobId: string }>; listCalls: number }
+export interface FakeDriver extends Driver { jobs: Array<{ device: Device; bytes: Buffer; jobId: string }>; listCalls: number; cleared: string[]; removed: string[] }
 export function fakeDriver(devices: Device[], opts: { name?: string; delayMs?: number; fail?: (device: Device) => PrintError | undefined } = {}): FakeDriver {
   const driver: FakeDriver = {
-    name: opts.name ?? 'fake', jobs: [], listCalls: 0,
+    name: opts.name ?? 'fake', jobs: [], listCalls: 0, cleared: [], removed: [],
+    async removePrinter(device) { driver.removed.push(device.name) },
+    async clearQueue(device) { driver.cleared.push(device.name) },
     async list() { driver.listCalls++; return devices },
     async submit(device, bytes, jobId): Promise<SubmitResult> {
       if (opts.delayMs) await new Promise(r => setTimeout(r, opts.delayMs))

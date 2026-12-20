@@ -1,3 +1,6 @@
+import { LicensingError } from '@modules/licensing/domain/license'
+import { LicensingServices } from '@modules/licensing/main/licensing.factory'
+
 import { snapshotDiscount } from '../../../domain/pending-sale'
 import { pendingSalesResolvers } from './pending-sales.resolver'
 
@@ -6,7 +9,9 @@ import { pendingSalesResolvers } from './pending-sales.resolver'
  */
 const save = jest.fn(async (input: { id: string }) => ({ id: input.id, ticket: 'ESP-1', status: 'PENDING' }))
 const cap = { value: 10 }
-jest.mock('../../../main/factories/pending-sales.factory', () => ({ PendingSalesFactory: () => ({ save }) }))
+const factoryArgs: unknown[][] = []
+jest.mock('../../../main/factories/pending-sales.factory', () => ({ PendingSalesFactory: (...args: unknown[]) => { factoryArgs.push(args); return { save } } }))
+jest.mock('@modules/licensing/main/licensing.factory', () => ({ LicensingServices: { license: { gate: jest.fn(async () => ({ newSale: null, openOrder: () => null })) } } }))
 jest.mock('../../../infrastructure/realtime/pending-sales-activity', () => ({ publishPendingSalesActivity: jest.fn(async () => undefined) }))
 jest.mock('@modules/cash_management/infrastructure/validators/cash-access', () => ({ sessionActor: () => ({ id: 'waiter-1', storeId: 'store-1' }) }))
 jest.mock('@modules/status_order/infrastructure/max-discount-percent.reader', () => ({ loadMaxDiscountPercent: jest.fn(async () => cap.value) }))
@@ -46,6 +51,23 @@ describe('savePendingSale · D-12 (R1)', () => {
   it('sin access (o de otra tienda) no hay permiso', async () => {
     expect((await run(null, { products: [{ pId: 'p-1', free: true }] })).code).toBe('SALE_DISCOUNT_FORBIDDEN')
     expect((await run({ ...approver, idStore: 'otra' }, { products: [{ pId: 'p-1', free: true }] })).code).toBe('SALE_DISCOUNT_FORBIDDEN')
+  })
+})
+
+describe('savePendingSale · licencia', () => {
+  beforeEach(() => { save.mockClear(); factoryArgs.length = 0 })
+
+  it('el servicio recibe el veredicto de licencia del comercio de la sesión', async () => {
+    await run(cashier, {})
+    const gate = factoryArgs[0]?.[2] as () => Promise<unknown>
+    expect(typeof gate).toBe('function')
+    await gate()
+    expect(LicensingServices.license.gate).toHaveBeenCalledWith('store-1')
+  })
+
+  it('LICENSE_REQUIRED se responde como fallo tipado', async () => {
+    save.mockRejectedValueOnce(new LicensingError('LICENSE_REQUIRED', 'Tu suscripción venció'))
+    await expect(run(cashier, {})).resolves.toMatchObject({ success: false, code: 'LICENSE_REQUIRED', message: 'Tu suscripción venció' })
   })
 })
 

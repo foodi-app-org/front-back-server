@@ -6,6 +6,9 @@ export default {
 
   testMatch: ['**/?(*.)+(test).ts'],
 
+  // Aislamiento de base y entorno antes de cargar cualquier módulo (ver jest.isolation.setup.ts).
+  setupFiles: ['<rootDir>/jest.isolation.setup.ts'],
+
   moduleNameMapper: {
     '^@/(.*)$': '<rootDir>/src/$1',
     // Mirror the tsconfig path aliases so hexagonal modules are testable.

@@ -1,22 +1,23 @@
 import { randomUUID } from 'node:crypto'
-import { Op, UniqueConstraintError, type Transaction, type WhereOptions } from 'sequelize'
+import { col, fn, type IncludeOptions, Op, type Transaction, UniqueConstraintError, where as sqlWhere, type WhereOptions } from 'sequelize'
 
 import { SequelizeCashRepository } from '@modules/cash_management/infrastructure/repositories/sequelize-cash.repository'
+import { foldedNameColumn, foldName } from '@shared/infrastructure/db/sequelize/name-search'
 import connect from '@shared/infrastructure/db/sequelize/sequelize.connect'
 import { getTenantName } from '@shared/utils/tenant.utils'
 
 import {
-  profileAt,
   ThirdPartyError,
   type TaxProfileInput,
   type TaxProfileVersion,
   type ThirdParty,
   type ThirdPartyData,
+  type ThirdPartyPage,
   type ThirdPartyRepository,
   type ThirdPartySearch,
   type ThirdPartyStatus
 } from '../../domain/third-party'
-import { SequelizeThirdPartyModel, SequelizeThirdPartyTaxProfileModel } from '../db/sequelize/models/sequelize-third-party.model'
+import { displayNameOrder, SequelizeThirdPartyModel, SequelizeThirdPartyTaxProfileModel } from '../db/sequelize/models/sequelize-third-party.model'
 
 const PARTY_ATTRIBUTES = [
   'id', 'kind', 'docType', 'docNumber', 'dv', 'name', 'tradeName', 'email', 'phone', 'address', 'municipalityCode',
@@ -48,7 +49,9 @@ const toProfile = (row: PartyRow): TaxProfileVersion => ({
   createdAt: iso(row.createdAt)
 })
 
-const toParty = (row: PartyRow, currentProfile: TaxProfileVersion | null): ThirdParty => ({
+type PartyWithProfile = PartyRow & { taxProfiles: PartyRow | null }
+
+const toParty = (row: PartyWithProfile): ThirdParty => ({
   id: String(row.id),
   kind: row.kind as ThirdParty['kind'],
   docType: row.docType as ThirdParty['docType'],
@@ -69,7 +72,7 @@ const toParty = (row: PartyRow, currentProfile: TaxProfileVersion | null): Third
   createdBy: String(row.createdBy),
   createdAt: iso(row.createdAt),
   updatedAt: iso(row.updatedAt),
-  currentProfile
+  currentProfile: row.taxProfiles?.id ? toProfile(row.taxProfiles) : null
 })
 
 const duplicate = (error: unknown): never => {
@@ -95,45 +98,80 @@ export class SequelizeThirdPartyRepository implements ThirdPartyRepository {
   private get parties () { return SequelizeThirdPartyModel.schema(this.schema) }
   private get versions () { return SequelizeThirdPartyTaxProfileModel.schema(this.schema) }
 
-  private async profilesOf (ids: string[], transaction: Transaction): Promise<Map<string, TaxProfileVersion[]>> {
-    const byParty = new Map<string, TaxProfileVersion[]>()
-    if (!ids.length) return byParty
+  private async profilesOf (id: string, transaction: Transaction): Promise<TaxProfileVersion[]> {
     const rows = await this.versions.findAll({
-      attributes: PROFILE_ATTRIBUTES, where: { thirdPartyId: { [Op.in]: ids } }, order: [['validFrom', 'ASC']], raw: true, transaction
+      attributes: PROFILE_ATTRIBUTES, where: { idStore: this.storeId, thirdPartyId: id }, order: [['validFrom', 'ASC']], raw: true, transaction
     }) as unknown as PartyRow[]
-    for (const row of rows) {
-      const list = byParty.get(String(row.thirdPartyId)) ?? []
-      list.push(toProfile(row))
-      byParty.set(String(row.thirdPartyId), list)
+    return rows.map(toProfile)
+  }
+
+  /** Una sola vigencia por tercero en una fecha. El filtro tributario se aplica antes de paginar. */
+  private currentProfile (today: string, taxFlag?: ThirdPartySearch['taxFlag']): IncludeOptions {
+    const where: WhereOptions = {
+      idStore: this.storeId,
+      validFrom: { [Op.lte]: today },
+      [Op.or]: [{ validTo: null }, { validTo: { [Op.gt]: today } }]
     }
-    return byParty
+    if (taxFlag === 'notVatResponsible') Object.assign(where, { vatResponsible: false })
+    else if (taxFlag) Object.assign(where, { [taxFlag]: true })
+    return {
+      model: this.versions, as: 'taxProfiles', attributes: PROFILE_ATTRIBUTES,
+      where, required: Boolean(taxFlag), duplicating: false
+    }
   }
 
   private async load (id: string, today: string, transaction: Transaction): Promise<ThirdParty | null> {
-    const row = await this.parties.findOne({ attributes: PARTY_ATTRIBUTES, where: { id, idStore: this.storeId }, raw: true, transaction }) as unknown as PartyRow | null
-    if (!row) return null
-    const profiles = (await this.profilesOf([id], transaction)).get(id) ?? []
-    return toParty(row, profileAt(profiles, today))
+    const row = await this.parties.findOne({
+      attributes: PARTY_ATTRIBUTES, where: { id, idStore: this.storeId }, include: [this.currentProfile(today)],
+      raw: true, nest: true, transaction
+    }) as unknown as PartyWithProfile | null
+    return row ? toParty(row) : null
   }
 
-  async search (filter: ThirdPartySearch, today: string): Promise<{ items: ThirdParty[], total: number }> {
+  private matches (term: string): WhereOptions {
+    // Búsqueda literal: % y _ son parte de la razón social, no comodines de LIKE.
+    const contains = connect().getDialect() === 'postgres' ? 'strpos' : 'instr'
+    const folded = foldName(term)
+    const document = term.replace(/[\s.]/g, '').toUpperCase()
+    const matches: WhereOptions[] = [
+      sqlWhere(fn(contains, foldedNameColumn(col('name')), folded), { [Op.gt]: 0 }),
+      sqlWhere(fn(contains, foldedNameColumn(col('tradeName')), folded), { [Op.gt]: 0 })
+    ]
+    if (/^[A-Z0-9-]+$/.test(document)) {
+      matches.push(sqlWhere(fn(contains, col('docNumber'), document), { [Op.gt]: 0 }))
+      const nit = /^(\d+)-(\d)$/.exec(document)
+      if (nit) matches.push({ docType: 'NIT', docNumber: nit[1], dv: nit[2] })
+    }
+    return { [Op.or]: matches }
+  }
+
+  async search (filter: ThirdPartySearch, today: string): Promise<ThirdPartyPage> {
     return await this.unit.read(async (_tx, transaction) => {
-      const where: WhereOptions = { idStore: this.storeId, status: filter.status ?? 'ACTIVE' }
+      const where: WhereOptions = { idStore: this.storeId }
       if (filter.role === 'SUPPLIER') Object.assign(where, { isSupplier: true })
       if (filter.role === 'CUSTOMER') Object.assign(where, { isCustomer: true })
-      const term = (filter.search ?? '').trim()
-      if (term) {
-        const like = connect().getDialect() === 'postgres' ? Op.iLike : Op.like
-        const pattern = `%${term.replace(/[%_\\]/g, '')}%`
-        Object.assign(where, { [Op.or]: [{ name: { [like]: pattern } }, { tradeName: { [like]: pattern } }, { docNumber: { [like]: pattern } }] })
-      }
+      if (filter.paymentTerm === 'CASH') Object.assign(where, { paymentTermDays: 0 })
+      if (filter.paymentTerm === 'CREDIT') Object.assign(where, { paymentTermDays: { [Op.gt]: 0 } })
+      if (filter.search) Object.assign(where, this.matches(filter.search))
+      const profile = this.currentProfile(today, filter.taxFlag)
+      // Una consulta agrupada sustituye al COUNT de findAndCountAll. Solo cruza perfiles al filtrar por RUT.
+      const counts = await this.parties.count({
+        where, group: ['status'], include: filter.taxFlag ? [{ ...profile, attributes: [] }] : undefined, transaction
+      })
+      const activeTotal = Number(counts.find(row => row.status === 'ACTIVE')?.count ?? 0)
+      const archivedTotal = Number(counts.find(row => row.status === 'ARCHIVED')?.count ?? 0)
+      const status = filter.status ?? 'ACTIVE'
+      const total = status === 'ACTIVE' ? activeTotal : archivedTotal
       const limit = Math.min(Math.max(filter.limit ?? 50, 1), 200)
       const offset = Math.max(filter.offset ?? 0, 0)
-      const { rows, count } = await this.parties.findAndCountAll({
-        attributes: PARTY_ATTRIBUTES, where, order: [['name', 'ASC'], ['id', 'ASC']], limit, offset, raw: true, transaction
-      }) as unknown as { rows: PartyRow[], count: number }
-      const profiles = await this.profilesOf(rows.map(row => String(row.id)), transaction)
-      return { items: rows.map(row => toParty(row, profileAt(profiles.get(String(row.id)) ?? [], today))), total: Number(count) }
+      if (offset >= total) return { items: [], total, activeTotal, archivedTotal }
+      const sort = filter.sortBy === 'displayName' ? displayNameOrder() : filter.sortBy ?? 'name'
+      const direction = filter.sortDirection ?? 'ASC'
+      const rows = await this.parties.findAll({
+        attributes: PARTY_ATTRIBUTES, where: { ...where, status }, include: [profile], order: [[sort, direction], ['id', direction]],
+        limit, offset, raw: true, nest: true, transaction
+      }) as unknown as PartyWithProfile[]
+      return { items: rows.map(toParty), total, activeTotal, archivedTotal }
     })
   }
 
@@ -180,18 +218,18 @@ export class SequelizeThirdPartyRepository implements ThirdPartyRepository {
       // Serializa las programaciones del tercero (FOR UPDATE en Postgres; SQLite ya escribe en serie).
       const party = await this.parties.findOne({ attributes: ['id'], where: { id, idStore: this.storeId }, lock: transaction.LOCK.UPDATE, transaction })
       if (!party) throw new ThirdPartyError('THIRD_PARTY_NOT_FOUND', 'El tercero no existe')
-      const current = (await this.profilesOf([id], transaction)).get(id) ?? []
+      const current = await this.profilesOf(id, transaction)
       const last = current[current.length - 1]
       if (last && profile.validFrom <= last.validFrom) {
         throw new ThirdPartyError('THIRD_PARTY_PROFILE_NOT_AFTER', `La nueva vigencia debe empezar después del ${last.validFrom}`)
       }
-      await this.versions.update({ validTo: profile.validFrom }, { where: { thirdPartyId: id, validTo: null }, transaction })
+      await this.versions.update({ validTo: profile.validFrom }, { where: { idStore: this.storeId, thirdPartyId: id, validTo: null }, transaction })
       await this.versions.create({ ...profile, id: randomUUID(), idStore: this.storeId, thirdPartyId: id, validTo: null, actorId, createdAt: new Date() }, { transaction })
-      return (await this.profilesOf([id], transaction)).get(id) ?? []
+      return await this.profilesOf(id, transaction)
     })
   }
 
   async profiles (id: string): Promise<TaxProfileVersion[]> {
-    return await this.unit.read(async (_tx, transaction) => (await this.profilesOf([id], transaction)).get(id) ?? [])
+    return await this.unit.read(async (_tx, transaction) => await this.profilesOf(id, transaction))
   }
 }

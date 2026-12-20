@@ -3,7 +3,7 @@ import { Op } from 'sequelize'
 import { models } from '../../../../shared/infrastructure/db/sequelize/orm/models'
 import { MigrationFolder } from '@shared/infrastructure/db/sequelize/migrations/umzug.config'
 import { EconomicActivity } from '../../domain/entities/economic-activity.entity'
-import { LegalProfileError } from '../../domain/errors/legal-profile.error'
+import { LegalProfileError, TAX_PROFILE_CHANGED_MESSAGE } from '../../domain/errors/legal-profile.error'
 import { StoreFiscalChangeResult, StoreFiscalSnapshot, StoreLegalProfile, StoreLegalProfileView, StoreTaxProfileVersion } from '../../domain/entities/store-legal-profile.entity'
 import {
   EconomicActivityRepository,
@@ -98,7 +98,8 @@ export class SequelizeStoreLegalProfileRepository implements StoreLegalProfileRe
     idStore: string,
     snapshot: StoreFiscalSnapshot,
     meta: { effectiveFrom: Date, actorId: string, reason: string },
-    now: Date
+    now: Date,
+    expectedVersionId?: string | null
   ): Promise<StoreFiscalChangeResult> {
     const Profile = models.StoreLegalProfile.schema(this.tenant)
     const Version = models.StoreTaxProfileVersion.schema(this.tenant)
@@ -118,6 +119,11 @@ export class SequelizeStoreLegalProfileRepository implements StoreLegalProfileRe
         order: [['effectiveFrom', 'DESC'], ['createdAt', 'DESC']],
         transaction
       })
+      // Concurrencia optimista: el formulario partió de otra versión (otra sesión cambió el perfil). Se compara bajo
+      // el bloqueo de la fila del perfil, así dos guardados basados en la misma versión no pasan los dos.
+      if (expectedVersionId !== undefined && (effective ? effective.get('stpvId') as string : null) !== expectedVersionId) {
+        throw new LegalProfileError(TAX_PROFILE_CHANGED_MESSAGE)
+      }
       const effectiveSnapshot = effective ? parseFiscalSnapshot(effective.get('snapshot')) : null
       const previousSnapshot: StoreFiscalSnapshot = effectiveSnapshot ?? {
         taxRegime: current.taxRegime,
@@ -171,6 +177,7 @@ export class SequelizeStoreLegalProfileRepository implements StoreLegalProfileRe
         vatResponsible: (snapshot ? snapshot.vatResponsible : profile.vatResponsible) ?? null,
         exemptProducer: (snapshot ? snapshot.exemptProducer : profile.exemptProducer) ?? null
       },
+      currentVersionId: currentId,
       versions: rows.map(item => {
         const version = item.get({ plain: true }) as StoreTaxProfileVersion
         return {

@@ -67,6 +67,24 @@ describe('CreateScheduleStoreUseCase', () => {
     expect(result.data).toEqual(updatedSchedule)
   })
 
+  it('stamps the editing user on an existing (seeded) schedule', async () => {
+    mockRepository.findByDay.mockResolvedValue(existingSchedule)
+    mockRepository.update.mockResolvedValue(existingSchedule)
+
+    await useCase.execute({ ...baseDTO, id: 'user-9' })
+
+    expect(mockRepository.update).toHaveBeenCalledWith(existingSchedule.schId, expect.objectContaining({ id: 'user-9' }))
+  })
+
+  it('keeps the stored user when the caller is unknown', async () => {
+    mockRepository.findByDay.mockResolvedValue(existingSchedule)
+    mockRepository.update.mockResolvedValue(existingSchedule)
+
+    await useCase.execute(baseDTO)
+
+    expect(mockRepository.update.mock.calls[0][1]).not.toHaveProperty('id')
+  })
+
   it('should return error message if update fails', async () => {
     mockRepository.findByDay.mockResolvedValue(existingSchedule)
     mockRepository.update.mockResolvedValue(null)

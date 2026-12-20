@@ -87,6 +87,8 @@ export class SequelizeProductImportRowModel extends Model {
   declare supplier: string | null
   declare supplierKey: string | null
   declare supplierSku: string | null
+  declare purchaseTaxCode: string | null
+  declare costIncludesTax: boolean | null
   declare taxCode: string | null
   declare decisions: string
   declare kind: string
@@ -145,6 +147,9 @@ export const productImportRowColumns = {
   supplierKey: { type: DataTypes.STRING(300), allowNull: true },
   supplierSku: { type: DataTypes.STRING(60), allowNull: true },
   taxCode: { type: DataTypes.STRING(20), allowNull: true },
+  // D-01: impuesto de la línea de compra y si el costo del archivo lo incluye (null = no declarado).
+  purchaseTaxCode: { type: DataTypes.STRING(20), allowNull: true },
+  costIncludesTax: { type: DataTypes.BOOLEAN, allowNull: true },
   decisions: { type: DataTypes.TEXT, allowNull: false, defaultValue: '{}' },
   kind: { type: DataTypes.STRING(20), allowNull: false, defaultValue: 'NEW' },
   state: { type: DataTypes.STRING(16), allowNull: false, defaultValue: 'NEEDS_DECISION' },

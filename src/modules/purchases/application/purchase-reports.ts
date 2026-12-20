@@ -3,6 +3,9 @@ import { purchaseFail } from '../domain/purchase-order'
 import { formatMinor } from 'exact-cart-totals'
 import { Op } from 'sequelize'
 
+/** Neto del día o del periodo: un día solo con notas crédito es negativo y formatMinor no acepta signo. */
+const signedMinor = (value: bigint): string => value < 0n ? `-${formatMinor(-value)}` : formatMinor(value)
+
 import { sequelizeStockHistoryProbe, tableHasColumns } from '@modules/stock/infrastructure/stock-history-source'
 import { SequelizeThirdPartyModel } from '@modules/third_parties/infrastructure/db/sequelize/models/sequelize-third-party.model'
 import connect from '@shared/infrastructure/db/sequelize/sequelize.connect'
@@ -61,15 +64,19 @@ export class PurchaseReports {
     } }
     add(posted, 'purchases'); add(credits, 'credits')
     let total = 0n
+    let purchasesTotal = 0n
+    let creditsTotal = 0n
     const items: PurchaseTrendPoint[] = []
     for (let at = Date.parse(from+'T12:00:00Z'); at <= Date.parse(to+'T12:00:00Z'); at += 86400000) {
       const date = new Date(at).toISOString().slice(0, 10)
       const row = byDay.get(date) ?? { purchases: 0n, credits: 0n }
       const net = row.purchases - row.credits
       total += net
-      items.push({ date, purchases: formatMinor(row.purchases), credits: formatMinor(row.credits), net: formatMinor(net) })
+      purchasesTotal += row.purchases
+      creditsTotal += row.credits
+      items.push({ date, purchases: formatMinor(row.purchases), credits: formatMinor(row.credits), net: signedMinor(net) })
     }
-    return { items, total: formatMinor(total) }
+    return { items, total: signedMinor(total), purchases: formatMinor(purchasesTotal), credits: formatMinor(creditsTotal) }
   }
 
   /** Facturas de proveedor del periodo con su saldo. */

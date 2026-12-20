@@ -2,10 +2,12 @@ import {
   bogotaDate,
   validateTaxProfile,
   validateThirdParty,
+  validateThirdPartySearch,
   type TaxProfileFlags,
   type TaxProfileVersion,
   type ThirdParty,
   type ThirdPartyInput,
+  type ThirdPartyPage,
   type ThirdPartyRepository,
   type ThirdPartySearch
 } from '../domain/third-party'
@@ -18,8 +20,8 @@ const NO_RESPONSIBILITIES: TaxProfileFlags = {
 export class ThirdPartiesService {
   constructor (private readonly repository: ThirdPartyRepository, private readonly today: () => string = () => bogotaDate()) {}
 
-  async search (filter: ThirdPartySearch): Promise<{ items: ThirdParty[], total: number }> {
-    return await this.repository.search(filter, this.today())
+  async search (filter: ThirdPartySearch): Promise<ThirdPartyPage> {
+    return await this.repository.search(validateThirdPartySearch(filter), this.today())
   }
 
   async get (id: string): Promise<ThirdParty | null> {

@@ -379,6 +379,24 @@ sqliteOnly('Costo de ventas particionado (Parte A) — integración SQLite', () 
       expect(await rollup().reconcileSaleCost(store(), { fromMs: ms('2026-01-01T00:00:00.000Z'), toMs: ms('2027-01-01T00:00:00.000Z') })).toEqual([])
     })
 
+    it('rango largo (año) con el índice cubriente: mismos totales por unidad y categoría que sin índice; rango corto no lo usa', async () => {
+      const year = { fromMs: ms('2026-01-01T00:00:00.000Z'), toMs: ms('2027-01-01T00:00:00.000Z') }
+      const sql = port()
+      const indexes = async () => (await sql.query<{ name: string }>(`SELECT "name" FROM sqlite_master WHERE "type"='index' AND "name" LIKE '%sale_cost_rollup_by_%' ORDER BY "name"`)).map(row => row.name.split('.').pop())
+      expect(await indexes()).toEqual(['sale_cost_rollup_by_category', 'sale_cost_rollup_by_unit'])
+      const withIndex = { unit: sorted(await rollup().rollupCostByUnit(store(), year)), category: sorted(await rollup().rollupCostByCategory(store(), year)) }
+      const planOf = async (from: number, to: number) => (await sql.query<{ detail: string }>(`EXPLAIN QUERY PLAN SELECT "unitType" FROM ${sql.table('sale_cost_rollup')} ${to - from >= rollup().LONG_RANGE_SLOTS ? `INDEXED BY ${sql.table('sale_cost_rollup_by_unit')}` : ''} WHERE "slot" >= :from AND "slot" < :to GROUP BY "unitType", "unitId", "kind"`, { from, to })).map(row => row.detail).join(' | ')
+      expect(await planOf(0, rollup().LONG_RANGE_SLOTS)).toContain('COVERING INDEX')
+      expect(await planOf(0, 4)).toContain('PRIMARY KEY')
+      // Sin los índices (comercio aún no migrado) la consulta cae a la clave primaria con la misma respuesta.
+      await inTx(STORE, async tx => { for (const index of ['sale_cost_rollup_by_unit', 'sale_cost_rollup_by_category']) await tx.exec(`DROP INDEX ${tx.table(index)}`) })
+      // Copia aislada del módulo (sin la caché de índices ya vistos), sin tocar el registro de módulos del resto de la suite.
+      let fresh: typeof import('../infrastructure/persistence/sale-cost-rollup') = rollup()
+      jest.isolateModules(() => { fresh = require('../infrastructure/persistence/sale-cost-rollup') })
+      expect({ unit: sorted(await fresh.rollupCostByUnit(store(), year)), category: sorted(await fresh.rollupCostByCategory(store(), year)) }).toEqual(withIndex)
+      await inTx(STORE, async tx => { await fresh.installSaleCostRollupIndexes(tx) })
+    })
+
     it('bordes parciales y franja sucia se calculan en vivo: una fila nueva se ve sin refrescar', async () => {
       // [T0+5min, T0+50min): bordes parciales de la primera y última franjas.
       const partial = { fromMs: T0 + 5 * 60_000, toMs: T0 + 50 * 60_000 }

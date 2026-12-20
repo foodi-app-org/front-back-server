@@ -18,6 +18,8 @@ export interface LocalConfig {
   roles: Partial<Record<Role, string>>
   devices: Record<string, DeviceConfig>
   models: ModelEntry[]
+  /** Printers the user hid from the list (e.g. network copies of a shared printer). They are not deleted from the OS. */
+  hidden?: string[]
 }
 export const emptyConfig = (): LocalConfig => ({ version: CONFIG_VERSION, roles: {}, devices: {}, models: [] })
 
@@ -51,6 +53,10 @@ export function parseConfig(raw: unknown): LocalConfig {
     if (d.protocol != null) entry.protocol = parseProtocol(d.protocol)
     if (d.profile != null) entry.profile = parseProfilePatch(d.profile)
     out.devices[device] = entry
+  }
+  if (r.hidden != null) {
+    if (!Array.isArray(r.hidden) || r.hidden.length > 64) throw Error('Invalid hidden')
+    out.hidden = [...new Set(r.hidden.map((h, i) => name(h, `hidden[${i}]`)))]
   }
   const models = r.models == null ? [] : r.models
   if (!Array.isArray(models) || models.length > 64) throw Error('Invalid models')

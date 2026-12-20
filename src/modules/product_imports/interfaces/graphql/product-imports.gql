@@ -149,6 +149,12 @@ type ProductImportRow {
   supplier: String
   supplierSku: String
   taxCode: String
+  "Impuesto de la línea de compra (código del catálogo). null = no declarado: la compra no se registra."
+  purchaseTaxCode: String
+  "true: el costo unitario incluye el impuesto de compra; false/null: es antes de impuesto."
+  costIncludesTax: Boolean
+  "Destinación de la línea de compra: TAXED | EXEMPT | EXCLUDED (misma regla que la factura manual)."
+  purchaseDestination: String
   kind: ProductImportRowKind!
   state: ProductImportRowState!
   action: ProductImportAction!
@@ -323,6 +329,10 @@ input ProductImportRowInput {
   supplier: String
   supplierSku: String
   taxCode: String
+  "Celda «IVA de compra» tal como viene del archivo (código o etiqueta)."
+  purchaseTaxCode: String
+  "Celda «Costo incluye IVA»: Sí / No."
+  costIncludesTax: String
 }
 
 "Cambios del usuario sobre una fila; solo se aplican los campos enviados."
@@ -338,6 +348,11 @@ input ProductImportRowPatch {
   supplier: String
   supplierSku: String
   taxCode: String
+  purchaseTaxCode: String
+  "Sí / No"
+  costIncludesTax: String
+  "TAXED | EXEMPT | EXCLUDED"
+  purchaseDestination: String
   action: ProductImportAction
   stockMode: ProductImportStockMode
   quantityMode: ProductImportQuantityMode
@@ -350,7 +365,7 @@ input ProductImportRowPatch {
   documentKey: String
   "Motivo del ajuste de existencias (máx. 500). Obligatorio para bajar existencias."
   adjustReason: String
-  "Campos que deben quedar vacíos: name, barcode, sku, category, salePrice, unitCost, quantity, supplier, supplierSku, taxCode, matchProductId, categoryId, supplierId, documentKey, adjustReason."
+  "Campos que deben quedar vacíos: name, barcode, sku, category, salePrice, unitCost, quantity, supplier, supplierSku, taxCode, purchaseTaxCode, costIncludesTax, matchProductId, categoryId, supplierId, documentKey, adjustReason, purchaseDestination."
   clearFields: [String!]
 }
 
@@ -369,6 +384,10 @@ input ProductImportBulkPatch {
   documentKey: String
   adjustReason: String
   taxCode: String
+  "En filas que no son PURCHASE no tiene efecto económico."
+  purchaseTaxCode: String
+  costIncludesTax: String
+  purchaseDestination: String
   category: String
   supplier: String
   "Misma semántica que en el patch por fila."

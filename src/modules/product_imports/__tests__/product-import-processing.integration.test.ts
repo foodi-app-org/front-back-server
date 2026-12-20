@@ -116,8 +116,8 @@ describe('Importación masiva de productos (parte 2: confirmar y procesar) — i
       { id: rows[6].id, createCategory: true },
       { id: rows[7].id, updateFields: ['SALE_PRICE'] },
       { id: rows[9].id, quantityMode: 'SET', adjustReason: 'Conteo físico' },
-      { id: rows[10].id, stockMode: 'PURCHASE', documentKey: 'F-1' },
-      { id: rows[11].id, stockMode: 'PURCHASE', documentKey: 'F-1' }
+      { id: rows[10].id, stockMode: 'PURCHASE', documentKey: 'F-1', purchaseTaxCode: 'Excluido de IVA' },
+      { id: rows[11].id, stockMode: 'PURCHASE', documentKey: 'F-1', purchaseTaxCode: 'Excluido de IVA' }
     ], [invoice('F-1', '1001')])
     expect(new Set(Object.values(await states(fullJob)))).toEqual(new Set(['READY']))
     // El borrador no tocó nada.
@@ -214,7 +214,7 @@ describe('Importación masiva de productos (parte 2: confirmar y procesar) — i
       { rowNumber: 5, name: 'Caída D', salePrice: '238', unitCost: '100', quantity: 5, supplier: 'Distribuidora Andina' },
       { rowNumber: 6, name: 'Caída E', salePrice: '476', unitCost: '200', quantity: 1, supplier: 'Distribuidora Andina' },
       { rowNumber: 7, name: 'Caída F', salePrice: '1190' }
-    ], rows => [5, 6].map(number => ({ id: rows[number].id, stockMode: 'PURCHASE', documentKey: 'C-1' })), [invoice('C-1', '2001')])
+    ], rows => [5, 6].map(number => ({ id: rows[number].id, stockMode: 'PURCHASE', documentKey: 'C-1', purchaseTaxCode: 'Excluido de IVA' })), [invoice('C-1', '2001')])
     expect(await mutate('confirmProductImport', { jobId })).toMatchObject({ success: true, job: { status: 'QUEUED' } })
 
     // Cae tras 3 unidades de negocio.
@@ -270,9 +270,9 @@ describe('Importación masiva de productos (parte 2: confirmar y procesar) — i
     expect([...bytes.subarray(0, 3)]).toEqual([0xEF, 0xBB, 0xBF])
     const lines = bytes.toString('utf8').replace(/^﻿/, '').trim().split('\r\n')
     expect(lines).toHaveLength(3)
-    expect(lines[0]).toBe('Nombre *;Código de barras;Referencia (SKU);Categoría;Precio de venta;Costo unitario;Cantidad;Proveedor;Referencia del proveedor;Impuesto;Motivo')
+    expect(lines[0]).toBe('Nombre *;Código de barras;Referencia (SKU);Categoría;Precio de venta;Costo unitario;Cantidad;Proveedor;Referencia del proveedor;Impuesto;IVA de compra;Costo incluye IVA;Motivo')
     expect(lines[1].startsWith("'=Galletas();0008888;;;2380;1000;5;;;;")).toBe(true)
-    expect(lines[2].startsWith('Mermelada;;;;5950;2500;2;;;;Pendiente de configuración contable')).toBe(true)
+    expect(lines[2].startsWith('Mermelada;;;;5950;2500;2;;;;;;Pendiente de configuración contable')).toBe(true)
     const report = Buffer.from((await query('productImportReportFile', { jobId })).contentBase64, 'base64').toString('utf8')
     expect(report).toContain('Estado;Completada con errores')
     expect(report).toContain('Filas fallidas;2')
@@ -296,7 +296,7 @@ describe('Importación masiva de productos (parte 2: confirmar y procesar) — i
       .toEqual({ products: 1, kardex: 2, openings: 2, journal: 2 })
     expect((await jobOf(jobId)).report).toMatchObject({ created: 3, failed: 0, unitsIn: 7, inventoryValue: '10000.00', stockMovements: 2, journalEntries: 2 })
     expect(await mutate('retryProductImport', { jobId })).toMatchObject({ success: false, code: 'PRODUCT_IMPORT_NOT_RETRYABLE' })
-    expect((await query('productImportFailedRows', { jobId })).contentBase64).toBe(Buffer.from('﻿Nombre *;Código de barras;Referencia (SKU);Categoría;Precio de venta;Costo unitario;Cantidad;Proveedor;Referencia del proveedor;Impuesto;Motivo\r\n', 'utf8').toString('base64'))
+    expect((await query('productImportFailedRows', { jobId })).contentBase64).toBe(Buffer.from('﻿Nombre *;Código de barras;Referencia (SKU);Categoría;Precio de venta;Costo unitario;Cantidad;Proveedor;Referencia del proveedor;Impuesto;IVA de compra;Costo incluye IVA;Motivo\r\n', 'utf8').toString('base64'))
   })
 
   it('concurrencia: dos procesadores sobre el mismo trabajo no duplican; un cambio de precio o existencias entre validar y confirmar se refleja', async () => {
@@ -332,7 +332,7 @@ describe('Importación masiva de productos (parte 2: confirmar y procesar) — i
       { rowNumber: 2, name: 'Permiso A', salePrice: '1190', unitCost: '600', quantity: 3, supplier: 'Distribuidora Andina' },
       { rowNumber: 3, name: 'Permiso B', salePrice: 'abc' },
       { rowNumber: 4, name: 'Permiso C', salePrice: '1190', quantity: 2 }
-    ], rows => [{ id: rows[2].id, stockMode: 'PURCHASE', documentKey: 'P-1' }], [invoice('P-1', '3001')])
+    ], rows => [{ id: rows[2].id, stockMode: 'PURCHASE', documentKey: 'P-1', purchaseTaxCode: 'Excluido de IVA' }], [invoice('P-1', '3001')])
     const before = await ledger()
     // Quedan una fila con error y otra por decidir.
     expect(await mutate('confirmProductImport', { jobId })).toMatchObject({ success: false, code: 'PRODUCT_IMPORT_HAS_PENDING', message: expect.stringContaining('1 filas con errores y 1 por decidir'), job: null })
@@ -396,13 +396,13 @@ describe('Importación masiva de productos (parte 2: confirmar y procesar) — i
 
     const purchase = { unitCost: '100', quantity: 1, supplier: 'Distribuidora Andina' }
     const twice = await draft([{ rowNumber: 2, name: 'Arroz', barcode: '0770100', ...purchase }, { rowNumber: 3, name: 'Arroz', sku: 'ARR-000001', ...purchase }],
-      rows => [2, 3].map(number => ({ id: rows[number].id, stockMode: 'PURCHASE', documentKey: 'G-1' })), [invoice('G-1', '4001')])
+      rows => [2, 3].map(number => ({ id: rows[number].id, stockMode: 'PURCHASE', documentKey: 'G-1', purchaseTaxCode: 'Excluido de IVA' })), [invoice('G-1', '4001')])
     expect(await states(twice)).toEqual({ 2: 'READY', 3: 'READY' })
     expect(await mutate('confirmProductImport', { jobId: twice })).toMatchObject({ success: false, code: 'PRODUCT_IMPORT_DOCUMENT_INVALID', message: expect.stringContaining('dos filas del mismo producto') })
 
     // Una factura se registra completa (máximo 200 líneas, el de una recepción): no se parte.
     const long = await draft(Array.from({ length: 201 }, (_, index) => ({ rowNumber: index + 2, name: `Línea larga ${index + 1}`, ...purchase })), undefined, [invoice('G-2', '4002')])
-    expect(await mutate('bulkUpdateProductImportRows', { jobId: long, patch: { filter: {}, stockMode: 'PURCHASE', documentKey: 'G-2' } })).toMatchObject({ success: true, job: { summary: { errorRows: 0, decisionRows: 0, purchases: 1 } } })
+    expect(await mutate('bulkUpdateProductImportRows', { jobId: long, patch: { filter: {}, stockMode: 'PURCHASE', documentKey: 'G-2', purchaseTaxCode: 'Excluido de IVA' } })).toMatchObject({ success: true, job: { summary: { errorRows: 0, decisionRows: 0, purchases: 1 } } })
     const before = await ledger()
     expect(await mutate('confirmProductImport', { jobId: long })).toMatchObject({ success: false, code: 'PRODUCT_IMPORT_DOCUMENT_TOO_LARGE' })
     expect([(await jobOf(long)).status, await ledger()]).toEqual(['PENDING', before])

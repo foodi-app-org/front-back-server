@@ -75,9 +75,13 @@ export interface RawRow {
   supplier: string | null
   supplierSku: string | null
   taxCode: string | null
+  /** Impuesto de la factura de compra («IVA 19%», «IVA_5», «Excluido de IVA»). Independiente del impuesto de venta. */
+  purchaseTaxCode: string | null
+  /** «Sí»/«No»: el costo unitario del archivo ya incluye el impuesto de compra. */
+  costIncludesTax: string | null
 }
 
-export const RAW_TEXT_FIELDS = ['name', 'barcode', 'sku', 'category', 'salePrice', 'unitCost', 'supplier', 'supplierSku', 'taxCode'] as const
+export const RAW_TEXT_FIELDS = ['name', 'barcode', 'sku', 'category', 'salePrice', 'unitCost', 'supplier', 'supplierSku', 'taxCode', 'purchaseTaxCode', 'costIncludesTax'] as const
 export type RawTextField = typeof RAW_TEXT_FIELDS[number]
 
 /** Fila interpretada. Montos como decimal canónico con dos decimales ("1250.50"); ausente = null, nunca 0. */
@@ -92,6 +96,13 @@ export interface NormalizedRow {
   supplier: string | null
   supplierSku: string | null
   taxCode: string | null
+  /**
+   * Impuesto de compra de la línea de factura (código del catálogo). null = NO declarado (una compra no se registra
+   * así); un tratamiento sin IVA se declara con un código explícito (IVA_EXCLUIDO, IVA_EXENTO, NO_GRAVADO).
+   */
+  purchaseTaxCode: string | null
+  /** true: `unitCost` incluye el impuesto de compra; false/null: `unitCost` es antes de impuesto (convención de la plantilla). */
+  costIncludesTax: boolean | null
 }
 
 /** Decisiones explícitas del usuario; null/ausente = se aplica la decisión por defecto. */
@@ -108,12 +119,17 @@ export interface RowDecisions {
   documentKey?: string | null
   /** Motivo para bajar existencias (stockMode ADJUST). */
   adjustReason?: string | null
+  /** Destinación de la línea de compra (TAXED | EXEMPT | EXCLUDED), la misma de la factura manual. */
+  purchaseDestination?: PurchaseDestination | null
 }
 
-export const DECISION_KEYS = ['action', 'stockMode', 'quantityMode', 'updateFields', 'matchProductId', 'categoryId', 'createCategory', 'supplierId', 'linkSupplier', 'documentKey', 'adjustReason'] as const
+export const PURCHASE_DESTINATIONS = ['TAXED', 'EXEMPT', 'EXCLUDED'] as const
+export type PurchaseDestination = typeof PURCHASE_DESTINATIONS[number]
+
+export const DECISION_KEYS = ['action', 'stockMode', 'quantityMode', 'updateFields', 'matchProductId', 'categoryId', 'createCategory', 'supplierId', 'linkSupplier', 'documentKey', 'adjustReason', 'purchaseDestination'] as const
 export type DecisionKey = typeof DECISION_KEYS[number]
 /** Campos que un patch puede dejar vacíos con `clearFields`. */
-export const CLEARABLE_FIELDS = ['name', 'barcode', 'sku', 'category', 'salePrice', 'unitCost', 'quantity', 'supplier', 'supplierSku', 'taxCode', 'matchProductId', 'categoryId', 'supplierId', 'documentKey', 'adjustReason'] as const
+export const CLEARABLE_FIELDS = ['name', 'barcode', 'sku', 'category', 'salePrice', 'unitCost', 'quantity', 'supplier', 'supplierSku', 'taxCode', 'purchaseTaxCode', 'costIncludesTax', 'matchProductId', 'categoryId', 'supplierId', 'documentKey', 'adjustReason', 'purchaseDestination'] as const
 
 export interface CatalogProduct {
   id: string

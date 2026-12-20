@@ -102,7 +102,7 @@ export interface TableSessionSettlement {
    * BEFORE any stock decrement: checks the tab belongs to `tableId` and is active and
    * consumes its inventory reservations, so the sale uses the units the tab committed.
    */
-  consume(input: { sessionId: string; tableId: string }, tx: Tx): Promise<void>
+  consume(input: { sessionId: string; tableId: string }, tx: Tx): Promise<{ openedAt: string } | void>
   /**
    * Every table a grouped tab serves ("Mesa 1 + Mesa 4"), for the sale's table snapshot; null when the
    * tab serves one table. Read right after `consume`, before `settle` frees the group.
@@ -218,11 +218,22 @@ export interface RegisterSaleDeps {
     /** An ACTIVE table of this tenant (the tenant comes from the session, never the client), or null. */
     findActive(tableId: string, tx: Tx): Promise<SaleTable | null>
   }
+  /**
+   * Subscription verdicts evaluated by the caller before the transaction (absent = never restricts).
+   * `newSale` blocks a new sale. Charging an open tab or waitlist order goes through `openOrder(openedAt)`
+   * instead (opened before the cutoff, within the grace); consume/complete abort the sale unless it is open.
+   */
+  license?: { newSale: string | null; openOrder: (openedAt: Date) => string | null }
   /** Absent when table sessions are not wired (tests, legacy callers): a session id is then rejected. */
   tableSessions?: TableSessionSettlement
-  /** Marks the charged waitlist order COMPLETED inside the sale transaction (never aborts the sale). */
-  /** `discountSavedBy` (D-12 R2): quién guardó la cortesía/descuento en el pendiente; null si no tenía. */
-  pendingSales?: { complete: (input: { id: string, saleReference: string, actorId: string }, tx: Tx) => Promise<{ discountSavedBy: string | null } | void> }
+  /**
+   * Marks the charged waitlist order COMPLETED inside the sale transaction. Aborts the sale when the order does
+   * not exist (NOT_FOUND), is already closed by another sale or cancelled (CLOSED) or belongs to another employee
+   * (FORBIDDEN); a retry of the same sale is idempotent. The license exemption relies on these aborts.
+   * `discountSavedBy` (D-12 R2): quién guardó la cortesía/descuento en el pendiente; null si no tenía.
+   * `openedAt`: creación de la orden (gracia de la licencia).
+   */
+  pendingSales?: { complete: (input: { id: string, saleReference: string, actorId: string }, tx: Tx) => Promise<{ discountSavedBy: string | null, openedAt?: string } | void> }
   delivery: {
     validateQuote(raw: unknown): DeliveryQuoteInput
     quote(input: DeliveryQuoteInput, tx: Tx): Promise<DeliveryTerms>

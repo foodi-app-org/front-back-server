@@ -5,6 +5,7 @@ import { authorizeCashSubscriber, authorizeSubscriber } from '@modules/cash_mana
 import { QUERY_POLICIES } from '@shared/infrastructure/authorization/operation-policies'
 import { hasPermission } from '@shared/infrastructure/authorization/permission-catalog'
 
+import { rememberStoreWhatsappSessions } from '../../../application/whatsapp-sessions.service'
 import {
   type WhatsappSessionChange,
   type WhatsappSessionChangeEnvelope,
@@ -72,6 +73,8 @@ export const whatsappSessionChanged = {
   subscribe: async (_root: unknown, args: { storeId: string }, ctx: Context): Promise<AsyncIterableIterator<{ whatsappSessionChanged: WhatsappSessionChange }>> => {
     const policy = QUERY_POLICIES.whatsappSessionChanged
     await authorizeCashSubscriber(ctx.connectionParams, args.storeId, policy)
+    // Without it, events of this store are dropped until a session is read (e.g. after a restart).
+    await rememberStoreWhatsappSessions(args.storeId)
     const source = await whatsappSessionStream(ctx.pubsub, args.storeId)
 
     const iterator: AsyncIterableIterator<{ whatsappSessionChanged: WhatsappSessionChange }> = {

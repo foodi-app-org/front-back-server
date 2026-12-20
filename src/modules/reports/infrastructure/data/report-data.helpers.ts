@@ -209,15 +209,21 @@ export const reportSql = {
       ORDER BY "units" DESC;
       `,
   /** F12: ingreso neto por producto del catálogo (mismas reglas que salesByProductBase, agrupado por id). */
+  /**
+   * Ingreso neto por producto para el margen: base sin impuesto y después de descuentos (snapshot fiscal de la línea
+   * y del ítem devuelto), igual que el libro (4135/4175). Ventas anteriores al snapshot fiscal caen al precio × cantidad.
+   */
   marginRevenueBase: (t: string, m: ReportSqlModels): string => `
       SELECT "unitId", MAX("product") AS "product", SUM("units") AS "units", SUM("total") AS "total"
       FROM (
         ${unionPerPartition(m.parts, p => `
-        SELECT l."productId" AS "unitId", COALESCE(l."name", 'Producto') AS "product", l."quantity" AS "units", l."unitPrice" * l."quantity" AS "total"
+        SELECT l."productId" AS "unitId", COALESCE(l."name", 'Producto') AS "product", l."quantity" AS "units",
+          COALESCE(l."taxBase", l."unitPrice" * l."quantity") AS "total"
         ${salesOfPeriod(t, m, p, `INNER JOIN ${p.line} l ON l."saleNo" = i."saleNo"`)}`, none('unitId,product,units,total'))}
         UNION ALL
         ${unionPerPartition(m.refundParts, p => `
-        SELECT l."productId" AS "unitId", COALESCE(l."name", 'Producto') AS "product", -ri."quantity" AS "units", -(l."unitPrice" * ri."quantity") AS "total"
+        SELECT l."productId" AS "unitId", COALESCE(l."name", 'Producto') AS "product", -ri."quantity" AS "units",
+          -COALESCE(ri."taxBaseMinor" / 100.0, l."unitPrice" * ri."quantity") AS "total"
         ${refundsOfPeriod(t, m, p)}
         INNER JOIN "${t}.sale_refund_items" ri ON ri."refundId" = r."id"
         INNER JOIN ${p.line} l ON l."lineId" = ri."shoppingCartId"
@@ -520,11 +526,13 @@ export interface ProfitAndLoss {
   incompleteReasons: string[]
 }
 
-/** H10: motivo de un P&G incompleto mientras no exista costo de ventas registrado (R7.04). */
+/** H10: motivo de un P&G incompleto: hubo ventas en el periodo y ninguna tiene costo registrado (R7.04). */
 export const PL_REASON_NO_COST = 'sin costo de ventas'
+/** Hay costo de ventas, pero parte de las unidades vendidas no lo tiene: el costo está subestimado. */
+export const PL_REASON_UNCOSTED = 'unidades vendidas sin costo registrado'
 
-/** H10: rótulos de los totales del P&G; sin costo registrado no se llaman "Utilidad". */
-export const profitAndLossLabels = (costRecorded: boolean): { gross: string, operating: string, net: string } => costRecorded
+/** H10: rótulos de los totales del P&G; mientras el resultado esté incompleto no se llaman "Utilidad". */
+export const profitAndLossLabels = (complete: boolean): { gross: string, operating: string, net: string } => complete
   ? { gross: 'Utilidad bruta', operating: 'Utilidad operacional', net: 'Utilidad del periodo' }
   : {
       gross: 'Ingresos netos (sin costo de ventas)',
@@ -570,7 +578,8 @@ export type PlRevenueConcept = typeof PL_REVENUE_CONCEPTS[number]
  */
 export const buildProfitAndLoss = (
   rows: readonly LedgerAccountTotals[],
-  conceptByCode: ReadonlyMap<string, PlRevenueConcept>
+  conceptByCode: ReadonlyMap<string, PlRevenueConcept>,
+  options: { uncostedUnits?: number } = {}
 ): ProfitAndLoss => {
   let operatingRevenue = 0n
   let salesReturns = 0n
@@ -596,6 +605,13 @@ export const buildProfitAndLoss = (
   const netRevenue = operatingRevenue - salesReturns
   const grossProfit = netRevenue - cost
   const operatingProfit = grossProfit - expenses
+  // Sin ventas ni devoluciones no hay costo de ventas que esperar: un periodo vacío o solo con gastos es completo.
+  const soldInPeriod = operatingRevenue !== 0n || salesReturns !== 0n
+  const incompleteReasons = !soldInPeriod
+    ? []
+    : !costRecorded
+        ? [PL_REASON_NO_COST]
+        : (options.uncostedUnits ?? 0) > 0 ? [PL_REASON_UNCOSTED] : []
   return {
     operatingRevenueMinor: operatingRevenue,
     salesReturnsMinor: salesReturns,
@@ -607,19 +623,21 @@ export const buildProfitAndLoss = (
     operatingProfitMinor: operatingProfit,
     otherIncomeMinor: otherIncome,
     netProfitMinor: operatingProfit + otherIncome,
-    grossMarginBasisPoints: costRecorded && netRevenue !== 0n ? basisPoints(grossProfit, netRevenue) : null,
-    incompleteReasons: costRecorded ? [] : [PL_REASON_NO_COST]
+    // Un margen con costo parcial sería mayor que el real: solo se informa con el costo completo.
+    grossMarginBasisPoints: incompleteReasons.length === 0 && costRecorded && netRevenue !== 0n ? basisPoints(grossProfit, netRevenue) : null,
+    incompleteReasons
   }
 }
 
 /** Report rows of the P&G (financial.profit), in pesos; deductions shown negative. */
 export const profitAndLossRows = (pl: ProfitAndLoss): Array<{ line: string, amount: number }> => {
-  const label = profitAndLossLabels(pl.costRecorded)
+  const label = profitAndLossLabels(pl.incompleteReasons.length === 0)
+  const missingCost = pl.incompleteReasons.includes(PL_REASON_NO_COST)
   return [
     { line: 'Ingresos operacionales (ventas y domicilios)', amount: minorToNumber(pl.operatingRevenueMinor) },
     { line: 'Devoluciones en ventas', amount: minorToNumber(-pl.salesReturnsMinor) },
     { line: 'Ingresos operacionales netos', amount: minorToNumber(pl.netRevenueMinor) },
-    { line: pl.costRecorded ? 'Costo de ventas (6)' : 'Costo de ventas (6) — sin costo registrado', amount: minorToNumber(-pl.costOfSalesMinor) },
+    { line: missingCost ? 'Costo de ventas (6) — sin costo registrado' : 'Costo de ventas (6)', amount: minorToNumber(-pl.costOfSalesMinor) },
     { line: label.gross, amount: minorToNumber(pl.grossProfitMinor) },
     { line: 'Gastos (5, incluye redondeo 5395)', amount: minorToNumber(-pl.expensesMinor) },
     { line: label.operating, amount: minorToNumber(pl.operatingProfitMinor) },

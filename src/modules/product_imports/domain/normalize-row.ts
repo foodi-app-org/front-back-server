@@ -35,6 +35,15 @@ export function resolveTaxCode (value: string | null): TaxCode | null {
   return TAX_CODES.find(code => code.toLowerCase() === key || foldName(TAX_CATALOG[code].label) === key || code.toLowerCase().replace(/_/g, ' ') === key) ?? null
 }
 
+/** «Sí»/«No» de una celda (también si/no, x, true/false, 1/0). null si está vacía o no se entiende. */
+export function parseYesNo (value: string | null): boolean | null {
+  const key = foldName(value)
+  if (key === '') return null
+  if (['si', 'sí', 'yes', 'true', '1', 'x', 'incluido', 'incluye'].includes(key)) return true
+  if (['no', 'false', '0', 'sin iva', 'antes de iva'].includes(key)) return false
+  return null
+}
+
 const MONEY_LABEL = { salePrice: 'precio de venta', unitCost: 'costo' } as const
 
 function money (raw: string | null, field: keyof typeof MONEY_LABEL, convention: DecimalConvention, issues: Issue[]): string | null {
@@ -96,6 +105,14 @@ export function normalizeRow (raw: RawRow, convention: DecimalConvention = null)
   const taxCode = resolveTaxCode(taxText)
   if (taxText !== null && taxCode === null) issues.push(error('TAX_UNKNOWN', 'taxCode', `No reconocemos el impuesto «${taxText}». Elige uno de la lista de la plantilla o deja la celda vacía.`))
 
+  // Impuesto de COMPRA: no se deriva del de venta. Vacío = no declarado (distinto de «Excluido de IVA», que es explícito).
+  const purchaseTaxText = squeeze(raw.purchaseTaxCode)
+  const purchaseTaxCode = resolveTaxCode(purchaseTaxText)
+  if (purchaseTaxText !== null && purchaseTaxCode === null) issues.push(error('PURCHASE_TAX_UNKNOWN', 'purchaseTaxCode', `No reconocemos el impuesto de compra «${purchaseTaxText}». Elige uno de la lista de la plantilla.`))
+  const includesText = squeeze(raw.costIncludesTax)
+  const costIncludesTax = parseYesNo(includesText)
+  if (includesText !== null && costIncludesTax === null) issues.push(error('COST_INCLUDES_TAX_INVALID', 'costIncludesTax', `«${includesText}» no es una respuesta válida para «Costo incluye IVA». Escribe Sí o No.`))
+
   return {
     row: {
       name,
@@ -107,7 +124,9 @@ export function normalizeRow (raw: RawRow, convention: DecimalConvention = null)
       quantity,
       supplier: squeeze(raw.supplier),
       supplierSku,
-      taxCode
+      taxCode,
+      purchaseTaxCode,
+      costIncludesTax
     },
     issues
   }

@@ -8,7 +8,7 @@ import { getTenantName } from '../../../shared/utils/tenant.utils'
 import { rememberWhatsappSession } from '../infrastructure/realtime/whatsapp-session-events'
 import type { CampaignFailureReason, RemoteSessionPhase, RemoteSessionState, SendFailureReason, WhatsappGatewayPort } from '../domain/whatsapp-gateway.port'
 import { ReceivedImage, validateOutgoingContent } from '../domain/outgoing-image'
-import { LogInfo } from '../../../shared/utils/logger.utils'
+import { LogInfo, LogWarning } from '../../../shared/utils/logger.utils'
 import {
   SequelizeWhatsappSessionModel,
   WhatsappSessionScope
@@ -135,6 +135,28 @@ const forbidden = (message = 'No tienes acceso a esta sesión de WhatsApp.'): ne
  * Deterministic, opaque id for the microservice. Never exposes the tenant or
  * the user, and the same owner always maps to the same LocalAuth folder.
  */
+/**
+ * Loads the store's sessions into the event relay's directory. The relay only
+ * routes events of sessions it knows, and it learns them when a session is
+ * read: after a backend restart nobody had read them yet, so every notice was
+ * dropped until someone opened the WhatsApp screen. Called when a client
+ * subscribes to the store's channel. A failure only leaves routing as before.
+ * @param idStore Store whose channel was subscribed.
+ */
+export const rememberStoreWhatsappSessions = async (idStore: string): Promise<void> => {
+  try {
+    const rows = await SequelizeWhatsappSessionModel.schema(getTenantName(idStore)).findAll({
+      attributes: ['id', 'idStore', 'scope', 'ownerUserId', 'remoteSessionId'],
+      where: { idStore }
+    })
+    for (const row of rows) {
+      rememberWhatsappSession(row.remoteSessionId, { idStore: row.idStore, sessionId: row.id, scope: row.scope, ownerUserId: row.ownerUserId })
+    }
+  } catch (error) {
+    LogWarning(`[whatsapp-events] no se pudieron cargar las sesiones del comercio: ${error instanceof Error ? error.message : String(error)}`)
+  }
+}
+
 export const remoteSessionIdFor = (
   idStore: string,
   scope: WhatsappSessionScope,

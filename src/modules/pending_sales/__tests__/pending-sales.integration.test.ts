@@ -61,6 +61,19 @@ describe('Lista de espera (pending_sales) — integración SQLite', () => {
     expect(await service.list({ search: 'no-existe' })).toHaveLength(0)
   })
 
+  it('licencia: crear es venta nueva (el id lo genera el cliente); editar una existente, solo dentro de la gracia', async () => {
+    const created = await PendingSalesFactory(STORE).save(input('order_lic_0001', 'ESP-L1'), 'cashier-1')
+    const openOrder = jest.fn((_openedAt: Date) => null as string | null)
+    const blocked = PendingSalesFactory(STORE, undefined, async () => ({ newSale: 'Tu suscripción venció', openOrder }))
+    await expect(code(blocked.save(input('order_lic_0002', 'ESP-L2'), 'cashier-1'))).resolves.toBe('LICENSE_REQUIRED')
+    expect((await blocked.list()).map(sale => sale.id)).not.toContain('order_lic_0002')
+    await expect(blocked.save({ ...input('order_lic_0001', 'ESP-L1'), customerName: 'Beto' }, 'cashier-1'))
+      .resolves.toMatchObject({ id: 'order_lic_0001', customerName: 'Beto', version: 2 })
+    expect(openOrder).toHaveBeenCalledWith(new Date(created.createdAt))
+    openOrder.mockReturnValue('Tu suscripción venció')
+    await expect(code(blocked.save({ ...input('order_lic_0001', 'ESP-L1'), customerName: 'Caro' }, 'cashier-1'))).resolves.toBe('LICENSE_REQUIRED')
+  })
+
   it('alcance OWN: la lista solo trae las propias y no se puede tomar una ajena (FORBIDDEN)', async () => {
     await PendingSalesFactory(STORE).save(input('order_own_0001', 'ESP-O1'), 'cashier-own-1')
     await PendingSalesFactory(STORE).save(input('order_own_0002', 'ESP-O2'), 'cashier-own-2')

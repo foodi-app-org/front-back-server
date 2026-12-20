@@ -1,7 +1,7 @@
 import { isSuperAdmin } from '../../../cash_management/application/use-cases/cash-operations'
 import { MAX_SALE_LINES } from '../../../status_order/domain/sale-limits'
 import { createHash, randomUUID } from 'node:crypto'
-import type { SaleRefundsRepository, RefundSaleSnapshot, RefundWork, RestockBlock, RestockUnit, SoldRefundLine, StoredRefund } from '../../domain/repositories/sale-refunds.repository'
+import type { PendingRefundSummary, SaleRefundsRepository, RefundSaleSnapshot, RefundWork, RestockBlock, RestockUnit, SoldRefundLine, StoredRefund } from '../../domain/repositories/sale-refunds.repository'
 import type { RequestSaleRefundInput, ConfirmExternalSaleRefundInput, CancelSaleRefundInput, SaleRefund, SaleRefundItem, RefundLineRequest } from '../../domain/refund.entity'
 import { refundCashIneligibility, revealRefundCashBalance, type RefundCashIneligibleReason } from '../../domain/refund-cash-eligibility'
 import { allocateMerchandise, ensure, extraDelta, qty, refundDelta, refundTaxDelta, roundedCashRefund } from '../../domain/refund-math'
@@ -419,6 +419,17 @@ export class ManageSaleRefundsUseCase {
       const refund = await work.findByKey(key)
       return refund && refund.saleReference === reference && (refund.requestedBy === this.actor.id || canApprove) ? refund : null
     })
+  }
+
+  /**
+   * R-01: devoluciones externas pendientes del comercio con su antigüedad. Solo lectura: no vencen, no se confirman
+   * ni se reconoce un pasivo automáticamente (no hay regla aprobada); sirven para encontrarlas y atenderlas.
+   */
+  async pending(limit = 100): Promise<Array<PendingRefundSummary & { ageDays: number }>> {
+    const bounded = Math.min(Math.max(Number.isInteger(limit) ? limit : 100, 1), 500)
+    const at = Date.parse(now())
+    return this.repository.read(async work => (await work.listPendingRefunds(bounded))
+      .map(item => ({ ...item, ageDays: Math.max(0, Math.floor((at - Date.parse(item.requestedAt)) / 86_400_000)) })))
   }
 
   async list(saleReference: string): Promise<StoredRefund[]> {

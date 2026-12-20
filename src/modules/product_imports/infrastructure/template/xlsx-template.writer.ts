@@ -7,7 +7,7 @@ export const TEMPLATE_SHEETS = { products: 'Productos', options: 'Opciones', ins
 export const BARCODE_TEXT_ROWS = 2000
 
 /** Columnas de «Productos» con lista desplegable y la columna de «Opciones» que la alimenta. */
-const LISTS = [{ key: 'category', options: 0 }, { key: 'supplier', options: 1 }, { key: 'taxCode', options: 2 }] as const
+const LISTS = [{ key: 'category', options: 0 }, { key: 'supplier', options: 1 }, { key: 'taxCode', options: 2 }, { key: 'purchaseTaxCode', options: 2 }] as const
 /** Elementos que el esquema de una hoja exige DESPUÉS de `dataValidations` (CT_Worksheet): el bloque va antes del primero. */
 const AFTER_VALIDATIONS = [
   'hyperlinks', 'printOptions', 'pageMargins', 'pageSetup', 'headerFooter', 'rowBreaks', 'colBreaks', 'customProperties', 'cellWatches', 'ignoredErrors',

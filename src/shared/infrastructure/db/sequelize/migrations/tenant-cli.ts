@@ -27,5 +27,6 @@ export async function runTenantMigrationsCli (): Promise<number> {
 }
 
 if (require.main === module) {
-  runTenantMigrationsCli().then(code => process.exit(code))
+  // runTenantMigrationsCli captura sus errores y devuelve el código de salida; no puede rechazar.
+  void runTenantMigrationsCli().then(code => process.exit(code))
 }

@@ -1,0 +1,364 @@
+import { generateKeyPairSync, sign, type KeyObject } from 'crypto'
+
+import { LicensingError, saleVerdict, type LicensingMode } from '../domain/license'
+import type { LicenseDecision } from '../domain/permit'
+import { BillingHttpError, CLOCK_SKEW_MESSAGE, type BillingApi } from '../infrastructure/billing-client'
+import type { DeviceIdentity } from '../infrastructure/device-identity'
+
+import { LicenseService, type LicenseRepository, type LicenseRow, type LicenseRowPatch } from './license.service'
+
+const ISSUER = 'https://billing.test'
+const KID = 'k1'
+const STORE = 'store-local-1'
+const BILLING_STORE = '11111111-1111-4111-8111-111111111111'
+const INSTALLATION = '22222222-2222-4222-8222-222222222222'
+const PRICE = '33333333-3333-4333-8333-333333333333'
+const ATTEMPT = '44444444-4444-4444-8444-444444444444'
+const T0 = Date.parse('2027-03-01T14:00:00.000Z')
+const DAY = 86_400_000
+
+const b64 = (v: unknown): string => Buffer.from(JSON.stringify(v)).toString('base64url')
+const signer = generateKeyPairSync('ed25519')
+const jwks = { keys: [{ ...signer.publicKey.export({ format: 'jwk' }), kid: KID }] as Array<Record<string, unknown>> }
+
+const permit = (over: Record<string, unknown> = {}, key: KeyObject = signer.privateKey): string => {
+  const iat = Math.floor(T0 / 1000)
+  const claims = {
+    typ: 'pos-entitlement', v: 1, iss: ISSUER, aud: 'pos', sub: BILLING_STORE, ins: INSTALLATION,
+    seq: 1, iat, nbf: iat - 60, exp: iat + 7 * 86_400, mode: 'ENFORCE', allowed: true, status: 'TRIALING', reason: null,
+    entitledUntil: new Date(T0 + 5 * DAY).toISOString(), trialEndsAt: new Date(T0 + 5 * DAY).toISOString(), coverageEndsAt: null,
+    refreshAfter: new Date(T0 + 3_600_000).toISOString(), offlineUntil: new Date(T0 + 7 * DAY).toISOString(),
+    openOrdersGraceSeconds: 7200, plan: { code: null, limits: {}, features: [] }, ...over
+  }
+  const input = `${b64({ alg: 'EdDSA', kid: KID })}.${b64(claims)}`
+  return `${input}.${sign(null, Buffer.from(input), key).toString('base64url')}`
+}
+
+const assertion = b64({ alg: 'RS256' }) + '.' + b64({ aud: INSTALLATION, sub: 'google-sub', email: 'Dueno@Test.co' }) + '.sig'
+
+class MemoryRepo implements LicenseRepository {
+  rows = new Map<string, LicenseRow>()
+  async find (idStore: string) { return this.rows.get(idStore) ?? null }
+  async save (idStore: string, patch: LicenseRowPatch) {
+    const base: LicenseRow = this.rows.get(idStore) ?? {
+      idStore, installationId: null, billingStoreId: null, ownerEmail: null, permit: null, permitSeq: null, permitIat: null,
+      maxTrustedTimeMs: 0, lastRefreshAt: null, lastError: null
+    }
+    const row = { ...base, ...patch }
+    this.rows.set(idStore, row)
+    return row
+  }
+}
+
+const identity: DeviceIdentity = { installationId: INSTALLATION, publicKeyPem: 'pem', signJws: payload => `proof.${b64(payload)}.sig` }
+
+const setup = (options: { mode?: LicensingMode, now?: number, billing?: Partial<BillingApi> } = {}) => {
+  let now = options.now ?? T0
+  const repo = new MemoryRepo()
+  const billing = {
+    jwks: jest.fn(async () => jwks),
+    plans: jest.fn(async () => []),
+    enroll: jest.fn(async () => ({ storeId: BILLING_STORE, ownerId: 'owner-1' })),
+    activateTrial: jest.fn(async () => ({ permit: permit() })),
+    entitlement: jest.fn(async () => ({ permit: permit() })),
+    portalLink: jest.fn(async () => ({ code: 'link-code-0123456789' })),
+    exchangePortalLink: jest.fn(async () => ({ token: 'owner-token', expiresAt: new Date(now + 300_000).toISOString(), storeId: BILLING_STORE, scope: 'PAY' })),
+    owner: jest.fn(),
+    ...options.billing
+  } as unknown as jest.Mocked<BillingApi>
+  const service = new LicenseService({
+    billing, repo, identityFor: () => identity, storeName: async () => 'Remo comidas',
+    config: { issuer: ISSUER, trustedJwks: jwks, allowRemoteJwks: false, mode: options.mode ?? 'ENFORCE' },
+    now: () => new Date(now)
+  })
+  return { service, repo, billing, advance: (ms: number) => { now += ms } }
+}
+
+const decision = (over: Partial<LicenseDecision>): LicenseDecision =>
+  ({ state: 'ACTIVE', commercialAllowed: true, enforced: true, cutoffAt: null, refreshDue: false, ...over })
+
+describe('saleVerdict', () => {
+  const blocked = decision({ state: 'BLOCKED_TRIAL_EXPIRED', commercialAllowed: false })
+  it('blocks only with local ENFORCE and billing ENFORCE', () => {
+    expect(saleVerdict('ENFORCE', blocked)).toEqual({ allowed: false, wouldBlock: true, message: expect.stringContaining('prueba gratis terminó') })
+    expect(saleVerdict('OBSERVE', blocked)).toMatchObject({ allowed: true, wouldBlock: true })
+    expect(saleVerdict('ENFORCE', { ...blocked, enforced: false })).toMatchObject({ allowed: true, wouldBlock: true })
+    expect(saleVerdict('OFF', blocked)).toEqual({ allowed: true, wouldBlock: false, message: null })
+    expect(saleVerdict('ENFORCE', decision({}))).toEqual({ allowed: true, wouldBlock: false, message: null })
+  })
+})
+
+describe('LicenseService', () => {
+  it('never restricts when billing is not configured', async () => {
+    const service = new LicenseService(null)
+    await expect(service.assertSale(STORE)).resolves.toBeUndefined()
+    expect((await service.status(STORE, { isOwner: true })).licensing).toBe('DISABLED')
+  })
+
+  it('blocks new sales of a store that never activated the trial', async () => {
+    const { service } = setup()
+    await expect(service.assertSale(STORE)).rejects.toMatchObject({ code: 'LICENSE_REQUIRED', message: expect.stringContaining('Activa tu prueba gratis') })
+    const status = await service.status(STORE, { isOwner: true })
+    expect(status).toMatchObject({ enrolled: false, state: 'BLOCKED_NO_LICENSE', salesBlocked: true })
+  })
+
+  it('OBSERVE only counts what it would have blocked', async () => {
+    const { service } = setup({ mode: 'OBSERVE' })
+    await expect(service.assertSale(STORE)).resolves.toBeUndefined()
+    expect(service.observedBlocks).toBe(1)
+  })
+
+  it('enrolls with a proof of possession, starts the 5-day trial and allows sales until it ends', async () => {
+    const { service, billing, repo, advance } = setup()
+    const status = await service.completeEnrollment(STORE, assertion)
+    expect(billing.enroll).toHaveBeenCalledWith(identity, expect.objectContaining({
+      assertion, store: { localStoreId: STORE, name: 'Remo comidas' }
+    }))
+    const proof = (billing.enroll.mock.calls[0][1] as { deviceProof: string }).deviceProof
+    expect(JSON.parse(Buffer.from(proof.split('.')[1], 'base64url').toString())).toMatchObject({ iss: INSTALLATION, aud: 'billing-enroll', sub: 'google-sub' })
+    expect(status).toMatchObject({ enrolled: true, state: 'TRIALING', salesBlocked: false, trialEndsAt: new Date(T0 + 5 * DAY).toISOString(), ownerEmail: 'dueno@test.co' })
+    expect(repo.rows.get(STORE)).toMatchObject({ billingStoreId: BILLING_STORE, installationId: INSTALLATION, permitSeq: 1 })
+    await expect(service.assertSale(STORE)).resolves.toBeUndefined()
+
+    // Offline, on day 5 the cutoff applies with the data already on the device.
+    billing.entitlement.mockRejectedValue(new Error('offline'))
+    advance(5 * DAY)
+    await expect(service.assertSale(STORE)).rejects.toMatchObject({ code: 'LICENSE_REQUIRED', message: expect.stringContaining('prueba gratis terminó') })
+  })
+
+  it('hides owner details from other members', async () => {
+    const { service } = setup()
+    await service.completeEnrollment(STORE, assertion)
+    expect(await service.status(STORE, { isOwner: false })).toMatchObject({ ownerEmail: null, lastError: null, state: 'TRIALING' })
+  })
+
+  it('rejects an assertion addressed to another installation', async () => {
+    const { service, billing } = setup()
+    const other = b64({}) + '.' + b64({ aud: 'otra', sub: 'x' }) + '.s'
+    await expect(service.completeEnrollment(STORE, other)).rejects.toMatchObject({ code: 'FORBIDDEN' })
+    expect(billing.enroll).not.toHaveBeenCalled()
+  })
+
+  it('rejects permits signed by another key or for another store, and ignores older ones', async () => {
+    const forged = generateKeyPairSync('ed25519').privateKey
+    const { service, billing } = setup({ billing: { activateTrial: jest.fn(async () => ({ permit: permit({}, forged) })) } })
+    billing.entitlement.mockRejectedValueOnce(new Error('offline'))
+    await service.completeEnrollment(STORE, assertion)
+    // Forged trial permit rejected: nothing accepted yet.
+    expect((await service.status(STORE, { isOwner: true })).state).toBe('BLOCKED_NO_LICENSE')
+    await service.refresh(STORE)
+    expect((await service.status(STORE, { isOwner: true })).state).toBe('TRIALING')
+
+    billing.entitlement.mockResolvedValueOnce({ permit: permit({ sub: '99999999-9999-4999-8999-999999999999' }) })
+    await expect(service.refresh(STORE)).rejects.toMatchObject({ code: 'BILLING_UNAVAILABLE' })
+
+    billing.entitlement.mockResolvedValueOnce({ permit: permit({ seq: 5, status: 'ACTIVE', coverageEndsAt: new Date(T0 + 30 * DAY).toISOString(), entitledUntil: new Date(T0 + 30 * DAY).toISOString() }) })
+    await service.refresh(STORE)
+    billing.entitlement.mockResolvedValueOnce({ permit: permit({ seq: 2, allowed: false, reason: 'UNPAID' }) })
+    await service.refresh(STORE)
+    expect((await service.status(STORE, { isOwner: true })).state).toBe('ACTIVE')
+  })
+
+  it('unlinks the store when billing revoked the installation', async () => {
+    const { service, billing, repo } = setup()
+    await service.completeEnrollment(STORE, assertion)
+    billing.entitlement.mockRejectedValueOnce(new BillingHttpError(403, 'INSTALLATION_REVOKED', 'revoked'))
+    await expect(service.refresh(STORE)).rejects.toMatchObject({ code: 'LICENSE_REQUIRED' })
+    expect(repo.rows.get(STORE)).toMatchObject({ billingStoreId: null, permit: null })
+    expect((await service.status(STORE, { isOwner: true })).state).toBe('BLOCKED_NO_LICENSE')
+  })
+
+  it('starts a checkout with the server amount and refuses unsafe payment URLs', async () => {
+    const owner = jest.fn(async () => ({
+      attemptId: ATTEMPT, amountCents: 2_990_000, currency: 'COP', status: 'CREATED', expiresAt: new Date(T0 + 3_600_000).toISOString(),
+      price: { label: 'Mensual' }, checkout: { kind: 'REDIRECT', url: 'https://checkout.wompi.co/p/?ref=abc' }
+    }))
+    const { service, billing } = setup({ billing: { owner: owner as unknown as BillingApi['owner'] } })
+    await expect(service.checkout(STORE, PRICE, 'idem-key-0001')).rejects.toMatchObject({ code: 'INVALID_STATE' })
+    await service.completeEnrollment(STORE, assertion)
+    const result = await service.checkout(STORE, PRICE, 'idem-key-0001')
+    expect(result).toMatchObject({ attemptId: ATTEMPT, amountCents: 2_990_000, currency: 'COP', url: 'https://checkout.wompi.co/p/?ref=abc' })
+    expect(owner).toHaveBeenCalledWith('owner-token', 'POST', `/owner/stores/${BILLING_STORE}/checkout`, { priceId: PRICE }, 'idem-key-0001')
+    expect(billing.portalLink).toHaveBeenCalledWith(identity, 'PAY')
+
+    owner.mockResolvedValueOnce({ ...(await owner()), checkout: { kind: 'REDIRECT', url: 'javascript:alert(1)' } })
+    await expect(service.checkout(STORE, PRICE, 'idem-key-0002')).rejects.toMatchObject({ code: 'BILLING_UNAVAILABLE' })
+  })
+
+  it('renews the permit as soon as the payment is approved', async () => {
+    const owner = jest.fn(async () => ({ attemptId: ATTEMPT, status: 'APPROVED', coverageEndsAt: new Date(T0 + 35 * DAY).toISOString() }))
+    const { service, billing } = setup({ billing: { owner: owner as unknown as BillingApi['owner'] } })
+    await service.completeEnrollment(STORE, assertion)
+    billing.entitlement.mockResolvedValueOnce({ permit: permit({ seq: 2, status: 'ACTIVE', coverageEndsAt: new Date(T0 + 35 * DAY).toISOString(), entitledUntil: new Date(T0 + 35 * DAY).toISOString() }) })
+    expect(await service.attempt(STORE, ATTEMPT)).toMatchObject({ status: 'APPROVED' })
+    expect((await service.status(STORE, { isOwner: true })).state).toBe('ACTIVE')
+  })
+})
+
+describe('LicenseService · audit fixes', () => {
+  const flush = async () => await new Promise(resolve => setTimeout(resolve, 0))
+  const blockedPermit = (seq: number) => permit({ seq, allowed: false, status: 'CANCELED', reason: 'CANCELED' })
+
+  it('persists the trusted time (bounded) so a restart with the clock set back offline cannot extend the permit', async () => {
+    const { service, repo, billing, advance } = setup()
+    await service.completeEnrollment(STORE, assertion)
+    billing.entitlement.mockRejectedValue(new Error('offline'))
+    const save = jest.spyOn(repo, 'save')
+    advance(30_000)
+    await service.assertSale(STORE)
+    await flush()
+    expect(save).not.toHaveBeenCalledWith(STORE, expect.objectContaining({ maxTrustedTimeMs: expect.any(Number) }))
+    advance(6 * DAY)
+    await expect(service.assertSale(STORE)).rejects.toMatchObject({ code: 'LICENSE_REQUIRED' })
+    await flush()
+    expect(repo.rows.get(STORE)?.maxTrustedTimeMs).toBe(T0 + 30_000 + 6 * DAY)
+
+    // Restart: a new service over the same rows, with the device clock set back to day 1.
+    const restarted = new LicenseService({
+      billing, repo, identityFor: () => identity, storeName: async () => 'Remo comidas',
+      config: { issuer: ISSUER, trustedJwks: jwks, allowRemoteJwks: false, mode: 'ENFORCE' },
+      now: () => new Date(T0 + DAY)
+    })
+    await expect(restarted.assertSale(STORE)).rejects.toMatchObject({ code: 'LICENSE_REQUIRED' })
+  })
+
+  it('a store still blocked after a fresh permit does not call billing on every sale', async () => {
+    const { service, billing, advance } = setup()
+    await service.completeEnrollment(STORE, assertion)
+    billing.entitlement.mockResolvedValue({ permit: blockedPermit(2) })
+    advance(2 * 3_600_000)
+    await service.assertSale(STORE)
+    await flush()
+    expect(billing.entitlement).toHaveBeenCalledTimes(1)
+    for (let i = 0; i < 5; i++) {
+      await expect(service.assertSale(STORE)).rejects.toMatchObject({ code: 'LICENSE_REQUIRED' })
+      await service.status(STORE, { isOwner: true })
+    }
+    await flush()
+    expect(billing.entitlement).toHaveBeenCalledTimes(1)
+    advance(5 * 60_000 + 1)
+    await expect(service.assertSale(STORE)).rejects.toMatchObject({ code: 'LICENSE_REQUIRED' })
+    await flush()
+    expect(billing.entitlement).toHaveBeenCalledTimes(2)
+  })
+
+  it('records why the enrollment ended without a permit', async () => {
+    const { service, billing } = setup({
+      billing: {
+        activateTrial: jest.fn(async () => { throw new BillingHttpError(503, null, 'Servicio de suscripciones ocupado') }),
+        entitlement: jest.fn(async () => { throw new BillingHttpError(503, null, 'Servicio de suscripciones ocupado') })
+      }
+    })
+    const status = await service.completeEnrollment(STORE, assertion)
+    expect(status).toMatchObject({ enrolled: true, lastError: 'Servicio de suscripciones ocupado' })
+    expect(billing.entitlement).toHaveBeenCalledTimes(1)
+  })
+
+  it('starts the trial on refresh when the enrollment ended without it (NO_TRIAL)', async () => {
+    const noTrial = permit({ allowed: false, status: 'NONE', reason: 'NO_TRIAL' })
+    const { service, billing } = setup({
+      billing: {
+        activateTrial: jest.fn(async () => { throw new BillingHttpError(503, null, 'busy') }),
+        entitlement: jest.fn(async () => ({ permit: noTrial }))
+      }
+    })
+    expect((await service.completeEnrollment(STORE, assertion)).state).toBe('BLOCKED_NO_LICENSE')
+    billing.activateTrial.mockResolvedValue({ permit: permit({ seq: 2 }) })
+    await service.refresh(STORE)
+    expect(billing.activateTrial).toHaveBeenCalledTimes(2)
+    await expect(service.assertSale(STORE)).resolves.toBeUndefined()
+    expect((await service.status(STORE, { isOwner: true })).state).toBe('TRIALING')
+  })
+
+  it('two concurrent first calls load the store row once', async () => {
+    const { service, repo } = setup()
+    const find = jest.spyOn(repo, 'find')
+    await Promise.all([service.status(STORE, { isOwner: true }), service.status(STORE, { isOwner: true })])
+    expect(find).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('LicenseService · audit round 2', () => {
+  const flush = async () => await new Promise(resolve => setTimeout(resolve, 0))
+  const HOUR = 3_600_000
+  const secs = (ms: number) => Math.floor(ms / 1000)
+
+  it('a clock that jumped one year ahead blocks, and once corrected a fresh cloud permit re-anchors it', async () => {
+    const { service, repo, billing, advance } = setup()
+    await service.completeEnrollment(STORE, assertion)
+    billing.entitlement.mockRejectedValue(new Error('offline'))
+    advance(365 * DAY)
+    await expect(service.assertSale(STORE)).rejects.toMatchObject({ code: 'LICENSE_REQUIRED' })
+    await flush()
+    expect(repo.rows.get(STORE)?.maxTrustedTimeMs).toBe(T0 + 365 * DAY)
+    advance(-365 * DAY + HOUR)
+    await expect(service.assertSale(STORE)).rejects.toMatchObject({ code: 'LICENSE_REQUIRED' })
+    const iat = secs(T0 + HOUR)
+    billing.entitlement.mockResolvedValue({ permit: permit({ seq: 2, iat, nbf: iat - 60 }) })
+    await service.refresh(STORE)
+    expect(repo.rows.get(STORE)?.maxTrustedTimeMs).toBe(T0 + HOUR)
+    await expect(service.assertSale(STORE)).resolves.toBeUndefined()
+  })
+
+  it('open orders of a blocked store: only opened before the cutoff and within openOrdersGraceSeconds (2 h)', async () => {
+    const { service, billing, advance } = setup()
+    await service.completeEnrollment(STORE, assertion)
+    billing.entitlement.mockRejectedValue(new Error('offline'))
+    const cutoff = T0 + 5 * DAY // entitledUntil of the trial permit
+    advance(5 * DAY + HOUR)
+    const gate = await service.gate(STORE)
+    expect(gate.newSale).toMatch(/prueba gratis terminó/)
+    expect(gate.openOrder(new Date(cutoff - DAY))).toBeNull()
+    expect(gate.openOrder(new Date(cutoff + 10 * 60_000))).toBe(gate.newSale)
+    advance(HOUR + 1000)
+    expect((await service.gate(STORE)).openOrder(new Date(cutoff - DAY))).toBe(gate.newSale)
+  })
+
+  it('OBSERVE never blocks open orders nor new sales', async () => {
+    const { service } = setup({ mode: 'OBSERVE' })
+    const gate = await service.gate(STORE)
+    expect(gate.newSale).toBeNull()
+    expect(gate.openOrder(new Date(0))).toBeNull()
+  })
+
+  it('a technical failure of our own never stops the register (logged, sale allowed)', async () => {
+    const { service, repo } = setup()
+    jest.spyOn(repo, 'find').mockRejectedValue(new Error('db down'))
+    const error = jest.spyOn(console, 'error').mockImplementation(() => undefined)
+    await expect(service.assertSale(STORE)).resolves.toBeUndefined()
+    expect((await service.gate(STORE)).openOrder(new Date(0))).toBeNull()
+    expect(error).toHaveBeenCalledWith(expect.stringContaining('licensing'), 'db down')
+    error.mockRestore()
+  })
+
+  it('stores the clock-skew message when billing rejects the device token for the clock', async () => {
+    const { service, repo, billing } = setup()
+    await service.completeEnrollment(STORE, assertion)
+    billing.entitlement.mockRejectedValue(new LicensingError('CONFLICT', CLOCK_SKEW_MESSAGE))
+    await expect(service.refresh(STORE)).rejects.toMatchObject({ message: CLOCK_SKEW_MESSAGE })
+    expect(repo.rows.get(STORE)?.lastError).toBe(CLOCK_SKEW_MESSAGE)
+  })
+
+  it('an approved payment that this device could not reflect says so (never offer to pay again)', async () => {
+    const owner = jest.fn(async () => ({ attemptId: ATTEMPT, status: 'APPROVED', coverageEndsAt: null }))
+    const { service, billing, repo } = setup({ billing: { owner: owner as unknown as BillingApi['owner'] } })
+    await service.completeEnrollment(STORE, assertion)
+    billing.entitlement.mockRejectedValueOnce(new BillingHttpError(503, null, 'ocupado'))
+    expect(await service.attempt(STORE, ATTEMPT)).toMatchObject({ status: 'APPROVED', licenseRenewed: false, renewalError: 'ocupado' })
+    billing.entitlement.mockResolvedValueOnce({ permit: permit({ seq: 3, allowed: false, status: 'CANCELED', reason: 'CANCELED' }) })
+    const stale = await service.attempt(STORE, ATTEMPT)
+    expect(stale).toMatchObject({ licenseRenewed: false, renewalError: expect.stringContaining('No pagues de nuevo') })
+    expect(repo.rows.get(STORE)?.lastError).toBe(stale.renewalError)
+    billing.entitlement.mockResolvedValueOnce({ permit: permit({ seq: 4 }) })
+    expect(await service.attempt(STORE, ATTEMPT)).toMatchObject({ licenseRenewed: true, renewalError: null })
+  })
+})
+
+describe('LicenseService · enrollment with the clock off', () => {
+  it('keeps the clock-skew message as lastError', async () => {
+    const { service, repo, billing } = setup()
+    billing.enroll.mockRejectedValueOnce(new LicensingError('CONFLICT', CLOCK_SKEW_MESSAGE))
+    await expect(service.completeEnrollment(STORE, assertion)).rejects.toMatchObject({ message: CLOCK_SKEW_MESSAGE })
+    expect(repo.rows.get(STORE)?.lastError).toBe(CLOCK_SKEW_MESSAGE)
+  })
+})

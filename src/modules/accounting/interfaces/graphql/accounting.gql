@@ -70,6 +70,23 @@ type TrialBalance {
   totalCredit: String!
   "True when total debits equal total credits."
   balanced: Boolean!
+  "Avisos de las cuentas de dinero al corte (banco en negativo, fondos pendientes de liquidación). Nunca suman cuentas entre sí."
+  alerts: [MoneyAlert!]!
+}
+
+"BANK_OVERDRAWN: banco con saldo negativo. PENDING_SETTLEMENT: cobros no efectivo sin liquidar (no es saldo bancario disponible)."
+enum MoneyAlertCode {
+  BANK_OVERDRAWN
+  PENDING_SETTLEMENT
+}
+
+type MoneyAlert {
+  code: MoneyAlertCode!
+  accountId: ID!
+  accountCode: String!
+  "Débitos menos créditos de esa cuenta al corte."
+  balance: String!
+  message: String!
 }
 
 type GeneralLedgerMovement {
@@ -91,8 +108,14 @@ type GeneralLedger {
   from: String!
   to: String!
   openingBalance: String!
+  "Primeros movimientos del periodo (limit, por defecto 200), del más antiguo al más reciente."
   movements: [GeneralLedgerMovement!]!
+  "Saldo al cierre del periodo completo, aunque la lista de movimientos venga limitada."
   closingBalance: String!
+  "Asientos del periodo que mueven la cuenta; mayor que movements.length si la lista está limitada."
+  totalMovements: Int!
+  "Avisos de esta cuenta al cierre del periodo, si es de banco o de fondos pendientes."
+  alerts: [MoneyAlert!]!
 }
 
 extend type Query {
@@ -105,6 +128,8 @@ extend type Query {
   trialBalance(from: String, to: String): TrialBalance!
   "General ledger (libro mayor) of one account."
   generalLedger(accountId: ID!, from: String, to: String, limit: Int): GeneralLedger!
+  "B-01: avisos de las cuentas de dinero al corte (sin sumar fondos pendientes al banco). Con accountId, solo esa cuenta."
+  moneyAlerts(to: String, accountId: ID): [MoneyAlert!]!
 }
 
 "R7.10: cambia la cuenta de un concepto. Solo afecta asientos futuros; queda en la bitácora de mapeos."

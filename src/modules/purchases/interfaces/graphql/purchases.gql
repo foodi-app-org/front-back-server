@@ -66,6 +66,26 @@ type PurchaseOrderPayload {
   order: PurchaseOrder
 }
 
+type PurchaseOrderSummary {
+  asOf: String!
+  total: Int!
+  draft: Int!
+  approved: Int!
+  partiallyReceived: Int!
+  received: Int!
+  closed: Int!
+  cancelled: Int!
+  "Aprobadas o parciales con fecha esperada anterior al día del comercio."
+  overdue: Int!
+}
+
+type PurchaseOrderSummaryPayload {
+  success: Boolean!
+  message: String
+  code: String
+  summary: PurchaseOrderSummary
+}
+
 type PurchaseOrderPage {
   success: Boolean!
   message: String
@@ -81,6 +101,19 @@ type SupplierProductPayload {
   supplierProduct: SupplierProduct
 }
 
+type SupplierProductCount {
+  thirdPartyId: ID!
+  "Artículos (productos y complementos) asociados al proveedor en este comercio."
+  total: Int!
+}
+
+type SupplierProductCountList {
+  success: Boolean!
+  message: String
+  code: String
+  items: [SupplierProductCount!]!
+}
+
 type SupplierProductList {
   success: Boolean!
   message: String
@@ -92,6 +125,8 @@ type SupplierProductList {
 enum SupplierProductSearchMode {
   NAME
   CODE
+  """Prefijo de nombre o SKU/código de barras exacto."""
+  ANY
 }
 
 type SupplierProductCandidate {
@@ -100,6 +135,10 @@ type SupplierProductCandidate {
   sku: String
   barcode: String
   linked: Boolean!
+  """Nombre de archivo de la imagen; null si no tiene."""
+  image: String
+  categoryId: ID
+  categoryName: String
 }
 
 type SupplierProductCandidatePage {
@@ -146,12 +185,16 @@ input SupplierProductInput {
 }
 
 type Query {
-  purchaseOrders(status: String, thirdPartyId: ID, limit: Int, offset: Int): PurchaseOrderPage!
+  purchaseOrders(status: String, thirdPartyId: ID, search: String, overdueOnly: Boolean, limit: Int, offset: Int): PurchaseOrderPage!
+  "Totales por estado antes de paginar, restringidos por búsqueda y proveedor."
+  purchaseOrderSummary(thirdPartyId: ID, search: String): PurchaseOrderSummaryPayload!
   purchaseOrder(id: ID!): PurchaseOrderPayload!
   "Por proveedor, o por unidad (unitType + unitId) para ver a quién se le compra. Sin limit devuelve hasta 500 filas; total cuenta todas las coincidencias."
   supplierProducts(thirdPartyId: ID, unitType: String, unitId: ID, unitIds: [ID!], search: String, limit: Int, offset: Int): SupplierProductList!
-  "Productos activos para asociar, paginados de 25 en 25."
-  supplierProductCandidates(thirdPartyId: ID!, search: String!, mode: SupplierProductSearchMode, after: String): SupplierProductCandidatePage!
+  "Cantidad de artículos asociados por proveedor (hasta 200 identificadores por consulta)."
+  supplierProductCounts(thirdPartyIds: [ID!]!): SupplierProductCountList!
+  "Productos activos para asociar, paginados de 25 en 25. search vacío explora el catálogo en orden alfabético."
+  supplierProductCandidates(thirdPartyId: ID!, search: String!, mode: SupplierProductSearchMode, after: String, categoryId: ID): SupplierProductCandidatePage!
 }
 
 type Mutation {
@@ -169,5 +212,6 @@ type Mutation {
 }
 
 type PurchaseTrendPoint { date: String!, purchases: String!, credits: String!, net: String! }
-type PurchaseTrendPayload { success: Boolean!, message: String, code: String, total: String!, items: [PurchaseTrendPoint!]! }
+"total = compras − notas crédito del periodo; purchases y credits son sus componentes."
+type PurchaseTrendPayload { success: Boolean!, message: String, code: String, total: String!, purchases: String!, credits: String!, items: [PurchaseTrendPoint!]! }
 extend type Query { purchaseTrend(from: String!, to: String!, thirdPartyId: ID): PurchaseTrendPayload! }

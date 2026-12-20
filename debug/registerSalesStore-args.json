@@ -1,28 +1,46 @@
 {
   "input": [
     {
-      "pId": "d242f331-823f-46fe-a257-1d4a0ff80eab",
-      "shoppingCartRefCode": "C-T-SEED4KCTJ",
+      "id": "",
+      "pId": "ccbd416d-0a38-4500-ae6d-fe2cac9c4b87",
+      "shoppingCartRefCode": "REF-TEyS4oC2mmmPrzG9ZCgpADaR5oBjVoCNe5aU",
       "comments": "",
-      "cantProducts": 1,
-      "refCodePid": "R-T-SEED4KCTJ",
+      "ProPrice": 85680,
+      "totalExtra": 0,
+      "cantProducts": 4,
+      "refCodePid": "pY7skruZTBYxjKt9rvkj",
+      "free": false,
       "dataExtra": [],
       "dataOptional": []
     }
   ],
-  "pCodeRef": "T-SEED4KCTJ",
+  "id": "",
+  "tableId": "",
+  "discount": {
+    "type": "PERCENT",
+    "value": 10
+  },
+  "pCodeRef": "T-00030946",
   "change": 0,
-  "shoppingCartRefCode": "C-T-SEED4KCTJ",
-  "payId": "17a9ae8a-2c5b-4b2f-95fd-87813d7a867f",
-  "totalProductsPrice": 10000,
+  "shoppingCartRefCode": "REF-TEyS4oC2mmmPrzG9ZCgpADaR5oBjVoCNe5aU",
+  "payId": "2f74765b-db2b-4a65-915c-b1bba5655c90",
+  "pickUp": 1,
+  "totalProductsPrice": 85680,
   "valueDelivery": 0,
-  "cashSessionId": "8f7bc28b-7d4d-49f7-8763-1ab99700dc91",
+  "tip": 0,
+  "delivery": {
+    "methodId": "1c2bdb97-64a3-46d8-ad09-6329980e359c",
+    "expectedRevision": 1
+  },
+  "expectedCheckoutTotal": "85680.00",
+  "cashSessionId": "2498434d-6bdc-470d-9474-809501e4f010",
   "paymentInput": {
-    "methodId": "17a9ae8a-2c5b-4b2f-95fd-87813d7a867f",
-    "amountApplied": "10000.00",
-    "cashTendered": "10000.00",
-    "expectedChange": "0.00",
-    "idempotencyKey": "pay-T-SEED4KCTJ",
-    "confirmed": true
+    "methodId": "2f74765b-db2b-4a65-915c-b1bba5655c90",
+    "amountApplied": "85680.00",
+    "cashTendered": null,
+    "expectedChange": null,
+    "idempotencyKey": "payment:T-00030946",
+    "confirmed": true,
+    "authorizationReference": "TRF-AUD-1"
   }
 }

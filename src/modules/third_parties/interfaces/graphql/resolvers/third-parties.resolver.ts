@@ -23,7 +23,7 @@ export const thirdPartiesResolvers = {
   Query: {
     thirdParties: async (_: unknown, args: ThirdPartySearch, context: GraphQLContext) => {
       const { storeId } = sessionActor(context)
-      return await guard({ items: [], total: 0 }, async () => await service(storeId).search(args))
+      return await guard({ items: [], total: 0, activeTotal: 0, archivedTotal: 0 }, async () => await service(storeId).search(args))
     },
     thirdParty: async (_: unknown, args: { id: string }, context: GraphQLContext) => {
       const { storeId } = sessionActor(context)

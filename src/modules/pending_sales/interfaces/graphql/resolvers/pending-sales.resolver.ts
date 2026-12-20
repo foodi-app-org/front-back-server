@@ -1,3 +1,5 @@
+import { LicensingError } from '@modules/licensing/domain/license'
+import { LicensingServices } from '@modules/licensing/main/licensing.factory'
 import { CashError } from '@modules/cash_management/domain/services/cash-money'
 import { sessionActor } from '@modules/cash_management/infrastructure/validators/cash-access'
 import { canApproveDiscount, visibilityScope } from '@shared/infrastructure/authorization/visibility-scope'
@@ -18,7 +20,9 @@ const actorOf = (context: GraphQLContext) => {
   return { id: actor.id, storeId: actor.storeId, scope: visibilityScope(context.access, actor.storeId, 'orders') }
 }
 
-const serviceFor = (actor: ReturnType<typeof actorOf>) => PendingSalesFactory(actor.storeId, { id: actor.id, scope: actor.scope })
+// A NEW waitlist order is a new sale (blocked like registerSalesStore); editing an existing one only within the grace.
+const serviceFor = (actor: ReturnType<typeof actorOf>) =>
+  PendingSalesFactory(actor.storeId, { id: actor.id, scope: actor.scope }, () => LicensingServices.license.gate(actor.storeId))
 
 const toGraphQL = (sale: PendingSale, actorId: string) => ({
   ...sale,
@@ -63,7 +67,7 @@ const mutate = async (
     })
     return { success: true, message, code: null, pendingSale: sale ? toGraphQL(sale, actor.id) : null }
   } catch (error) {
-    if (error instanceof PendingSaleError || error instanceof CashError) {
+    if (error instanceof PendingSaleError || error instanceof CashError || error instanceof LicensingError) {
       return { success: false, message: error.message, code: error.code, pendingSale: null }
     }
     LogDanger(`pending sale mutation failed: ${error instanceof Error ? error.message : String(error)}`)

@@ -43,7 +43,8 @@ describe('Venta real cobrando una cuenta de mesa — integración SQLite', () =>
     pId, cantProducts: quantity, refCodePid: `ref-${pId}-${++counter}`, shoppingCartRefCode: `cart-${counter}`, ProPrice: 1000, comments: '', dataOptional: [],
     dataExtra: extras.map(extra => ({ pId, exPid: extra.exPid, exState: 1, extraName: 'Queso', extraPrice: 100, quantity: extra.quantity, newExtraPrice: 100 * extra.quantity }))
   })
-  const sell = async (input: ReturnType<typeof line>[], total: number, extra: Record<string, unknown> = {}, pCodeRef = `T-IT-${++counter}`) => {
+  const sell = async (input: ReturnType<typeof line>[], total: number, extra: Record<string, unknown> = {}, pCodeRef = `T-IT-${++counter}`,
+    license?: { newSale: string | null; openOrder: (openedAt: Date) => string | null }) => {
     const tableEvents: unknown[] = []
     const command = { input, pCodeRef, shoppingCartRefCode: `REF-IT-${counter}`, totalProductsPrice: total, change: 0, valueDelivery: 0, tip: 0, ...extra }
     const sale = RegisterSaleFactory({
@@ -53,6 +54,7 @@ describe('Venta real cobrando una cuenta de mesa — integración SQLite', () =>
       command: command as never,
       publish: async () => undefined,
       tableSessions: () => tableSessionSettlement(STORE),
+      ...(license ? { license } : {}),
       publishTableSale: async event => { tableEvents.push(event) }
     })
     const result = await sale.execute(command as never, { userId: 'owner-1' })
@@ -213,5 +215,19 @@ describe('Venta real cobrando una cuenta de mesa — integración SQLite', () =>
     expect([T1, T2].map(id => floor.find(entry => entry.table.tableId === id)?.status)).toEqual(['AVAILABLE', 'AVAILABLE'])
     // Los eventos de la venta incluyen la liberación de la mesa unida, con su propia mesa.
     expect(JSON.stringify(charged.tableEvents)).toContain(T2)
+  })
+
+  it('licencia: comercio bloqueado cobra la cuenta abierta antes del corte (gracia desde su apertura real) y no una venta directa', async () => {
+    const { models } = await import('@shared/infrastructure/db/sequelize/orm/models')
+    await models.Product.schema(sandbox.db.tenant).create({ pId: 'tea', idStore: STORE, pName: 'Té', pCode: 'TE1', pState: 1, sTateLogistic: 1, ProPrice: 1000, stock: 5, manageStock: true } as never)
+    const opened = (await service().open({ tableId: T1 }, actor)).session
+    await service().addItems({ sessionId: opened.sessionId, items: [{ pId: 'tea', quantity: 1 }] }, actor)
+    const seen: Date[] = []
+    const license = { newSale: 'Tu suscripción venció', openOrder: (openedAt: Date) => { seen.push(openedAt); return null } }
+    const direct = await sell([line('tea', 1)], 1000, {}, undefined, license)
+    expect(direct.result.errors).toEqual([expect.objectContaining({ type: 'LICENSE_REQUIRED' })])
+    const charged = await sell([line('tea', 1)], 1000, { tableId: T1, tableSessionId: opened.sessionId }, undefined, license)
+    expect(charged.result).toMatchObject({ success: true })
+    expect(seen).toEqual([new Date(opened.openedAt)])
   })
 })

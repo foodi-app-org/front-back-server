@@ -106,8 +106,90 @@ type PendingReceiptLinesPayload {
   items: [PendingReceiptLine!]!
 }
 
+"Saldos abiertos de facturas a una fecha (acumulados, no del periodo)."
+type SupplierInvoiceSummary {
+  asOf: String!
+  dueSoonDays: Int!
+  openBalance: String!
+  openCount: Int!
+  overdueBalance: String!
+  overdueCount: Int!
+  dueSoonBalance: String!
+  dueSoonCount: Int!
+}
+
+type SupplierInvoiceSummaryPayload {
+  success: Boolean!
+  message: String
+  code: String
+  summary: SupplierInvoiceSummary
+}
+
+input SupplierInvoiceTaxPreviewLineInput {
+  key: String!
+  qty: Int!
+  unitPrice: String!
+  taxCode: String
+  taxAmount: String
+  destination: String
+}
+
+input SupplierInvoiceTaxPreviewInput {
+  thirdPartyId: ID
+  docKind: String!
+  issueDate: String!
+  lines: [SupplierInvoiceTaxPreviewLineInput!]!
+}
+
+"Vista previa tributaria de una línea con las reglas del registro (no escribe)."
+type SupplierInvoiceTaxPreviewLine {
+  key: String!
+  base: String!
+  computed: String!
+  declared: String
+  tax: String!
+  difference: String!
+  withinTolerance: Boolean!
+  deductible: String!
+  nonRecoverable: String!
+  deductReason: String!
+  "La destinación cambia el tratamiento del impuesto: el registro la exige."
+  destinationRequired: Boolean!
+  "Código de rechazo del registro; con rechazo el impuesto de la línea no entra a los totales."
+  issue: String
+}
+
+type SupplierInvoiceTaxPreview {
+  tolerance: String!
+  subtotal: String!
+  "Impuestos válidos (sin los de líneas rechazadas)."
+  tax: String!
+  deductible: String!
+  nonRecoverable: String!
+  "Impuesto válido cuyo tratamiento espera la destinación."
+  pendingTax: String!
+  "Impuesto de líneas que el registro rechazaría; no suma al total."
+  excludedTax: String!
+  total: String!
+  "Hay rechazos o destinaciones pendientes: el total no es definitivo."
+  provisional: Boolean!
+  "Responsabilidad de IVA del proveedor a la fecha de emisión; null sin proveedor o sin perfil."
+  supplierVatResponsible: Boolean
+  lines: [SupplierInvoiceTaxPreviewLine!]!
+}
+
+type SupplierInvoiceTaxPreviewPayload {
+  success: Boolean!
+  message: String
+  code: String
+  preview: SupplierInvoiceTaxPreview
+}
+
 extend type Query {
-  supplierInvoices(status: String, thirdPartyId: ID, onlyOpen: Boolean, limit: Int, offset: Int): SupplierInvoicesPayload!
+  "search: número interno, documento del proveedor o proveedor (nombre, razón social, NIT). dueState: OVERDUE | DUE_SOON | CURRENT. accountingFrom/accountingTo: fecha contable AAAA-MM-DD inclusiva. sortBy: number | issueDate | dueDate | total | balance."
+  supplierInvoices(status: String, thirdPartyId: ID, purchaseOrderId: ID, onlyOpen: Boolean, search: String, dueState: String, accountingFrom: String, accountingTo: String, sortBy: String, sortDir: String, limit: Int, offset: Int): SupplierInvoicesPayload!
+  supplierInvoiceSummary(asOf: String, dueSoonDays: Int): SupplierInvoiceSummaryPayload!
+  supplierInvoiceTaxPreview(input: SupplierInvoiceTaxPreviewInput!): SupplierInvoiceTaxPreviewPayload!
   supplierInvoice(id: ID!): SupplierInvoicePayload!
   pendingReceiptLines(thirdPartyId: ID!): PendingReceiptLinesPayload!
 }

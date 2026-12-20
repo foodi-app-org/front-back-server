@@ -41,6 +41,12 @@ type PrinterDevice {
   reasons: [String!]!
   "Trabajos pendientes informados por la cola del sistema, si está disponible."
   pendingJobs: Int
+  "Se puede eliminar del sistema operativo (no aplica a copias detectadas por red ni a TCP/virtual)."
+  removable: Boolean!
+  "Copia de red de una impresora compartida detectada por el sistema (no es una cola instalada)."
+  transient: Boolean!
+  "Oculta por el usuario en la lista."
+  hidden: Boolean!
   isSystemDefault: Boolean!
   isConfiguredDefault: Boolean!
   "Compatible con tickets ESC/POS."
@@ -116,5 +122,11 @@ type Mutation {
   setDefaultPrinter(name: String): PrinterOverview!
   assignPrinterRole(role: String!, name: String): PrinterOverview!
   printTestTicket(name: String!): PrinterTestResult!
+  "Cancela los trabajos pendientes de la cola del sistema de una impresora."
+  clearPrinterQueue(name: String!): PrinterOverview!
+  "Elimina la impresora del sistema operativo y sus asignaciones."
+  removePrinter(name: String!): PrinterOverview!
+  "Oculta o muestra una copia de red en la lista; no la elimina del sistema."
+  setPrinterHidden(name: String!, hidden: Boolean!): PrinterOverview!
   refreshPrinters: PrinterOverview!
 }

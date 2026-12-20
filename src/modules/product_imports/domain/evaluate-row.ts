@@ -4,7 +4,7 @@ import type { TaxProfile } from '@modules/taxes/domain/tax-profile'
 import {
   ADJUST_REASON_MAX, type CatalogCategory, type CatalogProduct, type CatalogSupplier, CATEGORY_NAME_MAX, CATEGORY_NAME_MIN, type CostLayer, error,
   foldName, type ImportAction, type ImportDocument, type ImportField, IMPORT_FIELDS, type Issue, type MatchReason,
-  type NormalizedRow, type RowDecisions, type RowEvaluation, type RowKind, type RowMatch, type StockMode, warning
+  type NormalizedRow, PURCHASE_DESTINATIONS, type RowDecisions, type RowEvaluation, type RowKind, type RowMatch, type StockMode, warning
 } from './product-import'
 import { computeRowProfit, type TaxTreatment } from './profitability'
 
@@ -105,6 +105,17 @@ const toMatch = (product: CatalogProduct, reason: MatchReason, exact: boolean): 
   ({ productId: product.id, name: product.name, sku: product.sku, barcode: product.barcode, reason, exact, stock: product.stock, salePrice: product.salePrice })
 
 const fiscalKey = (category: CatalogCategory | null | undefined): string => `${category?.taxCode ?? ''}|${category?.activityCode ?? ''}`
+
+/**
+ * Incidencias que se resuelven en un paso posterior del asistente: proveedor y categoría elegidos (paso 3), factura de
+ * compra e impuesto (paso 4). No bloquean la fila (BLOCKED impediría llegar al paso donde se corrigen): la dejan en espera
+ * de decisión (NEEDS_DECISION), que `confirm` sigue exigiendo resolver u omitir antes de importar.
+ */
+export const DEFERRED_ISSUES: ReadonlySet<string> = new Set([
+  'SUPPLIER_NOT_FOUND', 'SUPPLIER_INACTIVE', 'CATEGORY_NOT_FOUND', 'PURCHASE_DOCUMENT_REQUIRED', 'PURCHASE_DOCUMENT_UNKNOWN', 'PURCHASE_DOCUMENT_SUPPLIER', 'TAX_UNKNOWN',
+  // Impuesto de compra: se completa en la revisión (paso de inventario e impuestos) antes de confirmar.
+  'PURCHASE_TAX_REQUIRED', 'PURCHASE_TAX_UNKNOWN', 'COST_INCLUDES_TAX_INVALID'
+])
 
 /** Campo del producto al que pertenece cada celda: sus errores de formato solo bloquean si ese campo se va a escribir. */
 const FIELD_OF_CELL: Readonly<Record<string, ImportField>> = { name: 'NAME', salePrice: 'SALE_PRICE', taxCode: 'TAX' }
@@ -342,6 +353,12 @@ export function evaluateRow (input: RowInput, context: EvaluationContext): RowEv
     if (documentKey === null) issues.push(error('PURCHASE_DOCUMENT_REQUIRED', null, 'Indica a qué factura del proveedor pertenece esta compra.'))
     else if (!document) issues.push(error('PURCHASE_DOCUMENT_UNKNOWN', null, `Faltan los datos de la factura «${documentKey}».`))
     else if (supplier && document.supplierId !== supplier.id) issues.push(error('PURCHASE_DOCUMENT_SUPPLIER', null, `La factura «${documentKey}» es de otro proveedor.`))
+    // D-01: el impuesto de la factura se declara; nunca se supone cero ni se toma el de venta.
+    if (row.purchaseTaxCode === null && !formatFailed('purchaseTaxCode')) {
+      issues.push(error('PURCHASE_TAX_REQUIRED', 'purchaseTaxCode', 'Indica el impuesto de compra de esta línea de la factura (por ejemplo IVA 19%, IVA 5% o Excluido de IVA).'))
+    }
+    const destination = decisions.purchaseDestination ?? null
+    if (destination !== null && !PURCHASE_DESTINATIONS.includes(destination)) issues.push(error('PURCHASE_DESTINATION_INVALID', null, 'La destinación de la compra no es válida.'))
   }
 
   // Proveedor: solo hace falta para una compra o para vincularlo. Sin resolver, la fila espera la decisión (no se bloquea).
@@ -353,6 +370,14 @@ export function evaluateRow (input: RowInput, context: EvaluationContext): RowEv
     } else if (unresolvedSupplier !== null) issues.push(warning('SUPPLIER_UNRESOLVED', 'supplier', `El proveedor «${unresolvedSupplier}» no está registrado: la fila se importa sin proveedor. Elige uno de los tuyos si quieres vincularlo.`))
   }
   const linkSupplier = active && supplier !== null && (decisions.linkSupplier ?? creating)
+
+  // Lo que se resuelve en un paso posterior no bloquea la fila: la deja en espera de decisión (ver DEFERRED_ISSUES).
+  for (const [index, issue] of issues.entries()) {
+    if (issue.level === 'ERROR' && DEFERRED_ISSUES.has(issue.code)) {
+      issues[index] = { ...issue, level: 'WARNING' }
+      pending = true
+    }
+  }
 
   // Importes de la fila: por las unidades que trae para ingresar (la cantidad en ADD, la diferencia en SET), también
   // mientras la entrada espera decisión; cero si se decidió no ingresar o es un ajuste a la baja.

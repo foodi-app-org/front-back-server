@@ -38,6 +38,7 @@ import {
   minorToNumber,
   productMarginRows,
   profitAndLossRows,
+  PL_REASON_NO_COST,
   profitAndLossLabels,
   reportSql,
   ReportSqlModels,
@@ -49,7 +50,7 @@ import { sequelizeStockHistoryProbe, tableHasColumns } from '@modules/stock/infr
 import { PurchaseReports } from '@modules/purchases/application/purchase-reports'
 import { SequelizeSupplierPaymentRepository } from '@modules/purchases/infrastructure/repositories/sequelize-supplier-payment.repository'
 import { loadEntriesBySale, loadProfitAndLoss } from './profit-and-loss'
-import { queryTaxReport, queryTaxReportUnclassified, TAX_REPORT_CONCLUDED_STATE, taxReportRange } from '@modules/taxes/infrastructure/tax-report.query'
+import { queryTaxReport, queryTaxReportUnclassified, TAX_REPORT_CONCLUDED_STATE, TAX_REPORT_TIMEZONE, taxReportRange } from '@modules/taxes/infrastructure/tax-report.query'
 
 /** Model/table names passed to the shared SQL builders. */
 const TABLE_MODELS: Omit<ReportSqlModels, 'parts' | 'refundParts'> = {
@@ -68,6 +69,20 @@ type ReportTableData = Pick<ReportTable, 'rows'> & Partial<Pick<ReportTable, 'su
 
 /** Order state that marks a concluded/confirmed sale. */
 const ORDER_STATE_CONCLUDED = 4
+/**
+ * Fecha y hora en la hora legal de Colombia (la del periodo fiscal del reporte), con el
+ * mismo formato para ventas y devoluciones: 'AAAA-MM-DD HH:mm:ss'. NaN (fecha ilegible) → ''.
+ */
+const BOGOTA_DATE_TIME = new Intl.DateTimeFormat('en-US', { timeZone: TAX_REPORT_TIMEZONE, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' })
+
+/** Se arma por partes: el binario empaquetado (Node sin ICU completo) ignora el orden de otros locales. */
+export const bogotaDateTime = (ms: number): string => {
+  if (!Number.isFinite(ms)) return ''
+  const part = Object.fromEntries(BOGOTA_DATE_TIME.formatToParts(ms).map(p => [p.type, p.value]))
+
+  return `${part.year}-${part.month}-${part.day} ${part.hour === '24' ? '00' : part.hour}:${part.minute}:${part.second}`
+}
+
 /** Default low-stock threshold for the low-stock report. */
 /** Etiquetas del estado de inventario (misma regla que listados y detalle). */
 const STOCK_STATUS_LABEL: Record<StockStatus, string> = {
@@ -243,7 +258,10 @@ export class ReportDataService {
     const unclassified = await queryTaxReportUnclassified(this.sequelize, this.tenant, removeTenantPrefix(this.tenant), startDate, endDate).catch(() => null)
     const purchases = new PurchaseReports(removeTenantPrefix(this.tenant))
     const purchaseRows = await purchases.ready() ? await purchases.vatDeductible(startDate, endDate) : []
-    const purchaseVat = purchaseRows.reduce((total, row) => total + minor(String(row.deductible), 'deductible'), 0n)
+    // La fila de notas crédito trae el IVA descontable revertido en negativo: se suma con su signo
+    // (minor() solo admite no negativos; antes, una nota crédito en el periodo tumbaba toda la exportación).
+    const signedMinor = (value: unknown): bigint => { const text = String(value); return text.startsWith('-') ? -minor(text.slice(1), 'deductible') : minor(text, 'deductible') }
+    const purchaseVat = purchaseRows.reduce((total, row) => total + signedMinor(row.deductible), 0n)
     return {
       rows: report.rows.map(r => ({ ...r })),
       summary: [
@@ -282,7 +300,7 @@ export class ReportDataService {
       ...sales.map(r => ({
         at: new Date(r.date instanceof Date ? r.date : String(r.date).trim().replace(' ', 'T').replace(/ ?\+00:00$/, 'Z')).getTime(),
         row: {
-          kind: 'Venta', date: String(r.date instanceof Date ? r.date.toISOString() : r.date), code: r.code ?? '', label: label(r.taxCode),
+          kind: 'Venta', date: '', code: r.code ?? '', label: label(r.taxCode),
           rate: Number(r.rate), base: Number(r.base), tax: Number(r.tax), saleId: r.saleId,
           entries: numbers(e => e.saleId === r.saleId && e.sourceType === 'SALE_PAYMENT')
         }
@@ -290,12 +308,12 @@ export class ReportDataService {
       ...refunds.map(r => ({
         at: new Date(r.date).getTime(),
         row: {
-          kind: 'Devolución', date: String(r.date instanceof Date ? r.date.toISOString() : r.date), code: r.code ?? '', label: label(r.taxCode),
+          kind: 'Devolución', date: '', code: r.code ?? '', label: label(r.taxCode),
           rate: Number(r.rate), base: -minorToNumber(BigInt(String(r.baseMinor))), tax: -minorToNumber(BigInt(String(r.taxMinor))), saleId: r.saleId,
           entries: numbers(e => e.sourceType === 'REFUND_PAYMENT' && e.sourceId === r.paymentId)
         }
       }))
-    ].sort((a, b) => a.at - b.at).map(r => r.row)
+    ].sort((a, b) => a.at - b.at).map(r => ({ ...r.row, date: bogotaDateTime(r.at) }))
     return {
       rows,
       note: 'Detalle de "Impuestos por tarifa": ventas por fecha de creación y devoluciones por fecha de confirmación (hora legal de Colombia). "Asientos" = número del asiento en el libro diario.'
@@ -370,14 +388,16 @@ export class ReportDataService {
     return {
       rows: profitAndLossRows(pl),
       summary: [
-        { label: profitAndLossLabels(pl.costRecorded).net, value: minorToNumber(pl.netProfitMinor) },
+        { label: profitAndLossLabels(pl.incompleteReasons.length === 0).net, value: minorToNumber(pl.netProfitMinor) },
         { label: 'Margen bruto', value: pl.grossMarginBasisPoints == null ? 'No disponible' : `${formatMinor(pl.grossMarginBasisPoints)} %` },
         // H10: el exporte lleva el mismo estado que la query profitAndLoss (incomplete / incompleteReasons).
         { label: 'Resultado incompleto', value: pl.incompleteReasons.length > 0 ? `Sí: ${pl.incompleteReasons.join('; ')}` : 'No' }
       ],
-      note: (pl.costRecorded
+      note: (pl.incompleteReasons.length === 0
         ? 'Desde el libro diario. Impuestos (2408/2495) y propinas (2380) no son ingreso.'
-        : 'Desde el libro diario. Sin costo registrado: la utilidad no descuenta costo de ventas y el margen no está disponible. Impuestos (2408/2495) y propinas (2380) no son ingreso.') +
+        : pl.incompleteReasons.includes(PL_REASON_NO_COST)
+          ? 'Desde el libro diario. Sin costo registrado: la utilidad no descuenta costo de ventas y el margen no está disponible. Impuestos (2408/2495) y propinas (2380) no son ingreso.'
+          : 'Desde el libro diario. Costo de ventas parcial: hay unidades vendidas sin costo, la utilidad no descuenta todo el costo y el margen no está disponible. Impuestos (2408/2495) y propinas (2380) no son ingreso.') +
         ' Ingresos clasificados por concepto contable (ventas y domicilios = operacionales). ' +
         'Clasificación del domicilio como ingreso operacional pendiente de validación del contador.'
     }

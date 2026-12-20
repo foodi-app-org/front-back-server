@@ -64,7 +64,7 @@ describe('Importación masiva y métricas financieras — integración SQLite', 
     await importRows([
       { rowNumber: 2, name: 'Lentejas 500g', barcode: '0001234', salePrice: '5950' },
       { rowNumber: 3, name: 'Panela 1kg', barcode: '0005555', salePrice: '5950', unitCost: '3000', quantity: 20 },
-      { rowNumber: 4, name: 'Azúcar 1kg', barcode: '0007777', salePrice: '4760', unitCost: '3000', quantity: 10, supplier: 'Distribuidora Andina' }
+      { rowNumber: 4, name: 'Azúcar 1kg', barcode: '0007777', salePrice: '4760', unitCost: '3000', quantity: 10, supplier: 'Distribuidora Andina', purchaseTaxCode: 'Excluido de IVA' }
     ], byRow => [{ id: byRow[4].id, stockMode: 'PURCHASE', documentKey: 'F-1' }],
     [{ key: 'F-1', supplierId, docKind: 'ELECTRONIC_INVOICE', docPrefix: 'FE', docNumber: '1001', issueDate: '2026-12-01', dueDate: '2026-12-31' }])
     expect((await product('Panela 1kg')).stock).toBe(20)

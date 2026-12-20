@@ -3,7 +3,7 @@ import { authorizedCash } from '../../../../cash_management/infrastructure/valid
 import { resolveCash } from '../../../../cash_management/interfaces/graphql/resolvers/cash.resolver'
 import { SequelizeCashRepository } from '../../../../cash_management/infrastructure/repositories/sequelize-cash.repository'
 import type { TransactionPort } from '../../../../cash_management/domain/repositories/cash.repository'
-import { generalLedger, getEntry, listAccounts, listEntries, trialBalance } from '../../../application/accounting-queries'
+import { generalLedger, getEntry, listAccounts, listEntries, moneyAlertsAt, trialBalance } from '../../../application/accounting-queries'
 import { reclassifyUnclassifiedCharges, updateAccountingMapping } from '../../../application/accounting-mappings'
 import { decimalMinor } from '../../../../cash_management/domain/services/cash-money'
 
@@ -42,7 +42,9 @@ export const accountingResolvers = {
     trialBalance: (_: unknown, args: Range, context: GraphQLContext) =>
       readLedger(context, 'trialBalance', (tx, store) => trialBalance(tx, store, args)),
     generalLedger: (_: unknown, args: Range & { accountId: string, limit?: number | null }, context: GraphQLContext) =>
-      readLedger(context, 'generalLedger', (tx, store) => generalLedger(tx, store, args))
+      readLedger(context, 'generalLedger', (tx, store) => generalLedger(tx, store, args)),
+    moneyAlerts: (_: unknown, args: { to?: string | null, accountId?: string | null }, context: GraphQLContext) =>
+      readLedger(context, 'moneyAlerts', (tx, store) => moneyAlertsAt(tx, store, args))
   },
   Mutation: {
     updateAccountingMapping: (_: unknown, args: { input: { concept: string, accountId: string, reason: string } }, context: GraphQLContext) =>

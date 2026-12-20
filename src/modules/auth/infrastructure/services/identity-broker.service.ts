@@ -9,7 +9,7 @@ const SECRET = /^[A-Za-z0-9_-]{40,100}$/
 interface PendingIdentity {
   sessionFamilyId: string | null
   installationId: string
-  purpose: 'LOGIN' | 'INVITATION' | 'ACCOUNT_SWITCH' | 'ACCOUNT_LINK'
+  purpose: 'LOGIN' | 'INVITATION' | 'ACCOUNT_SWITCH' | 'ACCOUNT_LINK' | 'LICENSE_ENROLL'
   actorUserId: string | null
   targetUserId: string | null
   storeId: string | null
@@ -21,7 +21,7 @@ interface PendingIdentity {
 }
 
 export interface ClaimedIdentityContext {
-  purpose: 'LOGIN' | 'INVITATION' | 'ACCOUNT_SWITCH' | 'ACCOUNT_LINK'
+  purpose: 'LOGIN' | 'INVITATION' | 'ACCOUNT_SWITCH' | 'ACCOUNT_LINK' | 'LICENSE_ENROLL'
   actorUserId: string | null
   targetUserId: string | null
   storeId: string | null
@@ -87,7 +87,7 @@ export class IdentityBrokerService {
     : randomUUID()
 
   async start(input: {
-    purpose: 'LOGIN' | 'INVITATION' | 'ACCOUNT_SWITCH' | 'ACCOUNT_LINK'
+    purpose: 'LOGIN' | 'INVITATION' | 'ACCOUNT_SWITCH' | 'ACCOUNT_LINK' | 'LICENSE_ENROLL'
     actorUserId?: string | null
     sessionFamilyId?: string | null
     targetUserId?: string | null
@@ -98,6 +98,8 @@ export class IdentityBrokerService {
     returnOrigin: string
     callbackUrl?: string
     callbackSecret?: string
+    /** LICENSE_ENROLL: the assertion is addressed (aud) to the store's billing installation. */
+    installationId?: string
   }): Promise<{ transactionId: string, authorizationUrl: string, expiresAt: string }> {
     this.prune()
     if (this.pending.size >= 2_000) throw new Error('Hay demasiados inicios de sesión pendientes. Intenta nuevamente.')
@@ -111,7 +113,7 @@ export class IdentityBrokerService {
     try {
       response = await requestJson<BrokerReply>(`${brokerUrl}/api/v1/transactions`, {
         transactionId,
-        installationId: this.installationId,
+        installationId: input.installationId ?? this.installationId,
         nonce: oidcNonce,
         returnOrigin: input.returnOrigin,
         ...(input.callbackUrl ? { callbackUrl: input.callbackUrl, callbackSecret: input.callbackSecret } : {})
@@ -146,7 +148,7 @@ export class IdentityBrokerService {
       throw new IdentityBrokerUnavailableError('El broker devolvió una dirección de autenticación no permitida.')
     }
     this.pending.set(transactionId, {
-      sessionFamilyId: input.sessionFamilyId ?? null, installationId: this.installationId,
+      sessionFamilyId: input.sessionFamilyId ?? null, installationId: input.installationId ?? this.installationId,
       purpose: input.purpose, actorUserId: input.actorUserId ?? null, targetUserId: input.targetUserId ?? null,
       storeId: input.storeId ?? null, invitationRef: input.invitationRef ?? null,
       expectedEmail: input.expectedEmail ?? null, invitationToken: input.invitationToken ?? null,

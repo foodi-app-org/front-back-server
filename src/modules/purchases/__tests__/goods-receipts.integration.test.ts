@@ -161,4 +161,117 @@ describe('Recepciones de mercancía y valoración — integración SQLite', () =
     await sandbox.db.models.Product.schema(sandbox.db.tenant).update({ manageStock: true }, { where: { pId: rice } })
     expect(await stockOf(rice)).toBe(4)
   })
+
+  it('consulta: filtros, búsqueda sin tildes, orden determinista, resumen agregado y kardex de la recepción', async () => {
+    const dairy = (await parties().Mutation.createThirdParty(null, {
+      input: { kind: 'JURIDICA', docType: 'NIT', docNumber: '900123456', name: 'Lácteos Ñuñoa', isSupplier: true, isCustomer: false }
+    }, context())).thirdParty.id
+    const cheese = String((await sandbox.db.models.Product.schema(sandbox.db.tenant).create({ pName: 'Queso', pCode: 'Queso', ProPrice: 9000, pState: 1, idStore: STORE, manageStock: true, stock: 0 })).get('pId'))
+    const created = await purchases().Mutation.createPurchaseOrder(null, { idempotencyKey: 'gr-po-0900', input: { thirdPartyId: dairy, lines: [{ unitType: 'PRODUCT', taxCode: 'IVA_19', unitId: cheese, qty: 10, unitPrice: '50' }] } }, context())
+    const po = (await purchases().Mutation.approvePurchaseOrder(null, { id: created.order.id }, context())).order
+    const received = (await purchases().Mutation.receiveGoods(null, { idempotencyKey: 'gr-key-0900', input: {
+      thirdPartyId: dairy, purchaseOrderId: po.id, lines: [{ purchaseOrderLineId: po.lines[0].id, unitType: 'PRODUCT', unitId: cheese, qty: 8 }]
+    } }, context())).receipt
+    expect(received).toMatchObject({ supplierName: 'Lácteos Ñuñoa', purchaseOrderNumber: po.number, units: 8, pendingUnits: 8, billingStatus: 'NOT_INVOICED', lines: [{ qtyOrdered: 10, qtyPending: 8 }] })
+    expect(await purchases().Mutation.returnGoodsToSupplier(null, { idempotencyKey: 'gr-ret-0900', receiptLineId: received.lines[0].id, qty: 2, reason: 'Vencido' }, context())).toMatchObject({ success: true })
+
+    const list = async (args: Record<string, unknown>) => await purchases().Query.goodsReceipts(null, { limit: 200, ...args }, context())
+    const all = await list({})
+    expect(all.success).toBe(true)
+    expect(all.items.length).toBe(all.total)
+
+    // Resumen = agregación de la misma lista (sin cargarla en el servidor).
+    const summary = (await purchases().Query.goodsReceiptsSummary(null, {}, context())).summary
+    const posted = all.items.filter((item: { status: string }) => item.status === 'POSTED')
+    expect(summary).toMatchObject({ total: all.total, posted: posted.length, reversed: all.total - posted.length })
+    expect(summary.pendingUnits).toBe(posted.reduce((sum: number, item: { pendingUnits: number }) => sum + item.pendingUnits, 0))
+    expect(Number(summary.receivedValue)).toBeCloseTo(posted.reduce((sum: number, item: { cost: string }) => sum + Number(item.cost), 0), 2)
+
+    // Búsqueda: proveedor sin tildes ni mayúsculas, número de recepción y número de OC.
+    expect((await list({ search: 'LACTEOS ÑUÑOA' })).items.map((item: { id: string }) => item.id)).toEqual([received.id])
+    expect((await list({ search: `#${received.number}` })).items.map((item: { id: string }) => item.id)).toContain(received.id)
+    expect((await list({ search: String(po.number) })).items.map((item: { id: string }) => item.id)).toContain(received.id)
+    expect((await list({ search: '%' })).total).toBe(0)
+
+    // Pendientes por facturar: solo registradas con saldo; el resumen respeta el filtro.
+    const pending = await list({ pendingInvoice: true })
+    expect(pending.items.every((item: { status: string, pendingUnits: number }) => item.status === 'POSTED' && item.pendingUnits > 0)).toBe(true)
+    expect((await list({ pendingInvoice: true, thirdPartyId: dairy })).items[0]).toMatchObject({ id: received.id, pendingUnits: 6, returnedUnits: 2 })
+    expect((await purchases().Query.goodsReceiptsSummary(null, { thirdPartyId: dairy }, context())).summary).toMatchObject({ total: 1, posted: 1, pendingUnits: 6, pendingValue: '300.00', receivedValue: '400.00' })
+    expect((await list({ thirdPartyId: dairy })).items[0]).toMatchObject({ pendingValue: '300.00', lines: [{ qtyPending: 6, pendingValue: '300.00' }] })
+    // Misma regla que el resumen: la suma por recepción coincide con summary.pendingValue (lista completa) y una revertida vale 0.00.
+    const reversedItems = all.items.filter((item: { status: string }) => item.status === 'REVERSED')
+    expect(reversedItems.length).toBeGreaterThan(0)
+    expect(reversedItems.every((item: { pendingValue: string, lines: Array<{ pendingValue: string }> }) => item.pendingValue === '0.00' && item.lines.every(row => row.pendingValue === '0.00'))).toBe(true)
+    const pendingMinor = posted.reduce((sum: number, item: { pendingValue: string }) => sum + Math.round(Number(item.pendingValue) * 100), 0)
+    expect(Math.round(Number(summary.pendingValue) * 100)).toBe(pendingMinor)
+
+    // Fechas y validaciones.
+    expect((await list({ from: '2999-01-01' })).total).toBe(0)
+    expect(await list({ from: '2026-13-01' })).toMatchObject({ success: false, code: 'PURCHASE_RECEIPT_FILTER_INVALID' })
+    expect(await list({ status: 'DRAFT' })).toMatchObject({ success: false, code: 'PURCHASE_RECEIPT_FILTER_INVALID' })
+    expect(await list({ sort: 'supplier' })).toMatchObject({ success: false, code: 'PURCHASE_RECEIPT_FILTER_INVALID' })
+    expect(await list({ from: '2026-02-01', to: '2026-01-01' })).toMatchObject({ success: false, code: 'PURCHASE_RECEIPT_FILTER_INVALID' })
+    expect(await list({ to: '18/12/2026' })).toMatchObject({ success: false, code: 'PURCHASE_RECEIPT_FILTER_INVALID' })
+    expect(await list({ status: 'REVERSED', pendingInvoice: true })).toMatchObject({ success: false, code: 'PURCHASE_RECEIPT_FILTER_INVALID' })
+    expect(await list({ search: 'a'.repeat(101) })).toMatchObject({ success: false, code: 'PURCHASE_RECEIPT_FILTER_INVALID' })
+    expect(await list({ direction: 'down' })).toMatchObject({ success: false, code: 'PURCHASE_RECEIPT_FILTER_INVALID', message: 'Dirección de orden no válida' })
+    expect(await list({ direction: 'asc' })).toMatchObject({ success: false, code: 'PURCHASE_RECEIPT_FILTER_INVALID' })
+    expect((await list({ direction: 'DESC' })).success).toBe(true)
+
+    // Orden por costo ascendente con desempate estable, y paginación sin solapes.
+    const byCost = (await list({ sort: 'COST', direction: 'ASC' })).items.map((item: { cost: string }) => Number(item.cost))
+    expect(byCost).toEqual([...byCost].sort((a, b) => a - b))
+    const first = await list({ limit: 2, offset: 0 })
+    const second = await list({ limit: 2, offset: 2 })
+    expect(first.items.map((item: { id: string }) => item.id).filter((id: string) => second.items.some((item: { id: string }) => item.id === id))).toEqual([])
+
+    // Kardex: entrada y devolución al proveedor con su referencia.
+    const movements = await purchases().Query.goodsReceiptMovements(null, { id: received.id }, context())
+    expect(movements.items).toEqual([
+      expect.objectContaining({ kind: 'RECEIPT', unitName: 'Queso', delta: 8, unitCost: '50.00', value: '400.00' }),
+      expect.objectContaining({ kind: 'RETURN', unitName: 'Queso', delta: -2, value: '-100.00', note: 'Vencido' })
+    ])
+    expect(await purchases().Query.goodsReceiptMovements(null, { id: 'no-existe' }, context())).toMatchObject({ success: false, code: 'PURCHASE_RECEIPT_NOT_FOUND' })
+  })
+
+  it('saldo por facturar en cero, empate de costo y proveedor de otro comercio', async () => {
+    const supplier = (await parties().Mutation.createThirdParty(null, {
+      input: { kind: 'JURIDICA', docType: 'NIT', docNumber: '901555777', name: 'Granos Foráneos', isSupplier: true, isCustomer: false }
+    }, context())).thirdParty.id
+    const cheese = String((await sandbox.db.models.Product.schema(sandbox.db.tenant).findOne({ attributes: ['pId'], where: { pCode: 'Queso' }, raw: true }) as { pId: string }).pId)
+    const receive = async (key: string, qty: number, unitCost: string) =>
+      (await purchases().Mutation.receiveGoods(null, { idempotencyKey: key, input: { thirdPartyId: supplier, lines: [{ unitType: 'PRODUCT', unitId: cheese, qty, unitCost }] } }, context())).receipt
+    // Mismo costo total (20.00): la #a queda sin saldo por facturar (devuelta completa), la #b con 1 unidad pendiente.
+    const settled = await receive('gr-key-0950', 2, '10')
+    const open = await receive('gr-key-0951', 1, '20')
+    expect(await purchases().Mutation.returnGoodsToSupplier(null, { idempotencyKey: 'gr-ret-0950', receiptLineId: settled.lines[0].id, qty: 2, reason: 'Rechazado' }, context())).toMatchObject({ success: true })
+    const list = async (args: Record<string, unknown>) => await purchases().Query.goodsReceipts(null, { limit: 200, thirdPartyId: supplier, ...args }, context())
+    const ids = (result: { items: Array<{ id: string }> }) => result.items.map(item => item.id)
+
+    // Pendiente exactamente 0: no cuenta como por facturar ni suma al resumen.
+    expect(ids(await list({ pendingInvoice: true }))).toEqual([open.id])
+    const byId = new Map((await list({})).items.map((item: { id: string }) => [item.id, item]))
+    expect(byId.get(open.id)).toMatchObject({ pendingUnits: 1, pendingValue: '20.00', lines: [{ qtyPending: 1, pendingValue: '20.00' }] })
+    expect(byId.get(settled.id)).toMatchObject({ pendingUnits: 0, pendingValue: '0.00', lines: [{ qtyPending: 0, pendingValue: '0.00' }] })
+    expect((await purchases().Query.goodsReceiptsSummary(null, { thirdPartyId: supplier }, context())).summary)
+      .toEqual({ total: 2, posted: 2, reversed: 0, receivedValue: '40.00', pendingUnits: 1, pendingValue: '20.00' })
+
+    // Empate de costo: desempate por número descendente en ambas direcciones.
+    expect(open.number).toBeGreaterThan(settled.number)
+    expect(ids(await list({ sort: 'COST', direction: 'ASC' }))).toEqual([open.id, settled.id])
+    expect(ids(await list({ sort: 'COST', direction: 'DESC' }))).toEqual([open.id, settled.id])
+
+    // Un tercero de otro comercio con nombre coincidente no hace aparecer recepciones por búsqueda.
+    expect(ids(await list({ search: 'granos foraneos' }))).toEqual([open.id, settled.id])
+    const { SequelizeThirdPartyModel } = require('@modules/third_parties/infrastructure/db/sequelize/models/sequelize-third-party.model')
+    await SequelizeThirdPartyModel.schema(sandbox.db.tenant).update({ idStore: 'store-gr-other' }, { where: { id: supplier } })
+    expect((await list({ search: 'granos foraneos' })).total).toBe(0)
+  })
+
+  it('aislamiento: otro comercio no ve las recepciones ni su resumen', async () => {
+    const other = () => ({ ...context(), restaurant: 'store-gr-other', User: { id: actor.id, restaurant: { idStore: 'store-gr-other' } } })
+    const result = await purchases().Query.goodsReceipts(null, {}, other()).catch((error: Error) => ({ error }))
+    expect('items' in result ? result.items : []).toEqual([])
+  })
 })

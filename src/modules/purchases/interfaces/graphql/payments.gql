@@ -68,6 +68,31 @@ type SupplierPayable {
   ledgerPayable: String!
   ledgerAdvances: String!
   reconciled: Boolean!
+  tradeName: String
+  "Tipo y número de documento (p. ej. NIT 900123456-7)."
+  document: String
+  "Saldo vencido: suma de los tramos 1–30 a +90."
+  overdue: String!
+  "Facturas de proveedor con saldo (se pagan desde Cuentas por pagar)."
+  invoiceCount: Int!
+  "Gastos a crédito con saldo (se pagan desde Gastos)."
+  expenseCount: Int!
+  oldestDueDate: String
+}
+
+"Totales de toda la cartera del comercio; no dependen de la búsqueda, el filtro ni la página."
+type SupplierPayablesSummary {
+  current: String!
+  days1to30: String!
+  days31to60: String!
+  days61to90: String!
+  over90: String!
+  total: String!
+  overdue: String!
+  advances: String!
+  suppliersWithBalance: Int!
+  suppliersWithAdvances: Int!
+  unreconciled: Int!
 }
 
 type SupplierPayablesPayload {
@@ -75,11 +100,14 @@ type SupplierPayablesPayload {
   message: String
   code: String
   items: [SupplierPayable!]!
+  total: Int!
+  summary: SupplierPayablesSummary
 }
 
 extend type Query {
   supplierPayments(thirdPartyId: ID, limit: Int, offset: Int): SupplierPaymentsPayload!
-  supplierPayables(asOf: String): SupplierPayablesPayload!
+  "bucket: CURRENT | OVERDUE | D1_30 | D31_60 | D61_90 | OVER_90 | ADVANCES | UNRECONCILED. search: nombre, nombre comercial o documento."
+  supplierPayables(asOf: String, search: String, bucket: String, thirdPartyId: ID, limit: Int, offset: Int): SupplierPayablesPayload!
 }
 
 extend type Mutation {

@@ -4,12 +4,16 @@ import type { GraphQLContext } from '@shared/types/context'
 // The resolver module only needs its pure actor helper here: no database or printer.
 jest.mock('../../../main/factories/table-sessions.factory', () => ({ TableSessionsFactory: jest.fn() }))
 jest.mock('../../../infrastructure/print/table-ticket.printer', () => ({ printTableTicket: jest.fn() }))
+jest.mock('@modules/licensing/main/licensing.factory', () => ({ LicensingServices: { license: { assertSale: jest.fn(), gate: jest.fn() } } }))
 jest.mock('@shared/infrastructure/authorization/access-resolver', () => ({
   ...jest.requireActual('@shared/infrastructure/authorization/access-resolver'),
   resolveMembership: jest.fn()
 }))
 
 import { resolveMembership } from '@shared/infrastructure/authorization/access-resolver'
+
+import { LicensingError } from '@modules/licensing/domain/license'
+import { LicensingServices } from '@modules/licensing/main/licensing.factory'
 
 import { TableSessionsFactory } from '../../../main/factories/table-sessions.factory'
 import { actorOf, tableSessionsResolvers } from './table-sessions.resolver'
@@ -59,5 +63,47 @@ describe('assignTableSession (destinatario válido)', () => {
     jest.mocked(resolveMembership).mockResolvedValue({ idStore: 'store-1', userId: 'w2', isOwner: false, eId: 'e2', role: { idRole: 'r2', name: 'Mesero' }, permissions: { tables: ['read'] } })
     await run('w2')
     expect(assign).toHaveBeenCalledWith(expect.objectContaining({ assignee: 'w2' }), expect.objectContaining({ id: 'owner-1' }))
+  })
+})
+
+describe('openTableSession · licencia (abrir una cuenta es una venta nueva)', () => {
+  const context = { restaurant: 'store-1', User: { id: 'owner-1' }, access: { idStore: 'store-1', isOwner: true, permissions: {} } } as unknown as GraphQLContext
+  const open = jest.fn(async () => null)
+  const addItems = jest.fn(async () => null)
+  const assertSale = jest.mocked(LicensingServices.license.assertSale)
+
+  beforeEach(() => {
+    jest.mocked(TableSessionsFactory).mockReturnValue({ open, addItems } as never)
+    open.mockClear(); addItems.mockClear(); assertSale.mockReset()
+  })
+
+  it('comercio bloqueado (ENFORCE) → LICENSE_REQUIRED sin abrir la cuenta', async () => {
+    assertSale.mockRejectedValue(new LicensingError('LICENSE_REQUIRED', 'Tu suscripción venció'))
+    await expect(tableSessionsResolvers.Mutation.openTableSession({}, { input: { tableId: 't1' } } as never, context))
+      .resolves.toMatchObject({ success: false, code: 'LICENSE_REQUIRED', message: 'Tu suscripción venció' })
+    expect(assertSale).toHaveBeenCalledWith('store-1')
+    expect(open).not.toHaveBeenCalled()
+  })
+
+  it('agregar a una cuenta abierta: comercio habilitado no lee la cuenta; bloqueado, solo dentro de la gracia', async () => {
+    const get = jest.fn(async () => ({ session: { openedAt: '2027-03-01T10:00:00.000Z' } }))
+    jest.mocked(TableSessionsFactory).mockReturnValue({ open, addItems, get } as never)
+    const gate = jest.mocked(LicensingServices.license.gate)
+    const add = () => tableSessionsResolvers.Mutation.addTableSessionItems({}, { input: { sessionId: 's1' } } as never, context)
+
+    gate.mockResolvedValue({ newSale: null, openOrder: () => null })
+    await expect(add()).resolves.toMatchObject({ success: true })
+    expect(get).not.toHaveBeenCalled()
+
+    const openOrder = jest.fn((_openedAt: Date) => null as string | null)
+    gate.mockResolvedValue({ newSale: 'Tu suscripción venció', openOrder })
+    await expect(add()).resolves.toMatchObject({ success: true })
+    expect(openOrder).toHaveBeenCalledWith(new Date('2027-03-01T10:00:00.000Z'))
+    expect(addItems).toHaveBeenCalledTimes(2)
+
+    openOrder.mockReturnValue('Tu suscripción venció')
+    await expect(add()).resolves.toMatchObject({ success: false, code: 'LICENSE_REQUIRED' })
+    expect(addItems).toHaveBeenCalledTimes(2)
+    expect(assertSale).not.toHaveBeenCalled()
   })
 })

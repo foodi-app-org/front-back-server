@@ -824,11 +824,13 @@ export class TableSessionService {
    * decremented: checks the tab and consumes its reservations, so the sale takes
    * the units this tab already committed instead of competing for them.
    */
-  static async consume (tx: SessionTx, input: { sessionId: string; tableId: string }): Promise<void> {
+  static async consume (tx: SessionTx, input: { sessionId: string; tableId: string }): Promise<{ openedAt: string }> {
     const session = await tx.lockSession(input.sessionId)
     assertActive(session)
     if (session.tableId !== input.tableId) failSession('TABLE_SESSION_TABLE_MISMATCH', 'La cuenta pertenece a otra mesa')
     await tx.consumeSession(session.sessionId)
+    // When the tab was opened: the license grace for charging it is measured from there.
+    return { openedAt: session.openedAt }
   }
 
   /* ----------------------------- helpers ----------------------------- */

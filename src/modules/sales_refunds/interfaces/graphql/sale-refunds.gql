@@ -42,6 +42,19 @@ type SaleRefundItemView {
   "Impuesto revertido en unidades menores"
   taxAmountMinor: String
 }
+"Devolución externa pendiente de confirmar (R-01). El dinero, el inventario y el libro no cambian hasta confirmarla."
+type PendingSaleRefund {
+  id: ID!
+  saleId: ID!
+  saleReference: String!
+  amountMinor: String!
+  reason: String!
+  requestedBy: ID!
+  requestedAt: String!
+  "Días completos desde la solicitud."
+  ageDays: Int!
+}
+
 type SaleRefundView {
   id: ID!
   saleId: ID!
@@ -163,6 +176,8 @@ extend type Query {
   quoteSaleRefund(input: SaleRefundQuoteInput!): SaleRefundQuote!
   quoteSaleRefundCash(input: SaleRefundCashQuoteInput!): SaleRefundCashQuote!
   getSaleRefunds(saleReference: String!): [SaleRefundView!]!
+  "R-01: devoluciones externas pendientes del comercio (la más antigua primero, máx. 500). No vencen ni se confirman solas."
+  getPendingSaleRefunds(limit: Int): [PendingSaleRefund!]!
   getRefundCashOptions(saleReference: String!, scope: SaleRefundScope!, items: [SaleRefundLineInput!], defaultDisposition: SaleRefundDisposition): [RefundCashOption!]!
   "Devolución creada con esta llave de idempotencia en esa venta; null si no existe, es de otra venta o no es visible para el actor. Espera al request en curso de la venta (mismo candado) antes de responder."
   getSaleRefundByKey(idempotencyKey: String!, saleReference: String!): SaleRefundView

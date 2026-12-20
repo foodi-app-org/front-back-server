@@ -1,4 +1,4 @@
-import { checkInvoicedTax, dueDateOf, resolvePurchaseLineTax, signedDivHalfUp, splitCostDelta } from './supplier-invoice'
+import { checkInvoicedTax, destinationMatters, dueDateOf, resolvePurchaseLineTax, signedDivHalfUp, splitCostDelta } from './supplier-invoice'
 
 const retail = { vatResponsible: true, activity: 'RETAIL_IVA' as const, isFranchise: false }
 
@@ -13,6 +13,16 @@ describe('factura de proveedor — reglas', () => {
     expect(resolvePurchaseLineTax({ ...base, buyer: { ...retail, activity: 'RESTAURANT_INC', isFranchise: true } }).reason).toBe('DEDUCTIBLE')
     expect(resolvePurchaseLineTax({ ...base, destination: 'EXCLUDED' }).reason).toBe('EXCLUDED_DESTINATION')
     expect(resolvePurchaseLineTax({ ...base, taxMinor: 0n }).reason).toBe('NO_TAX')
+  })
+
+  it('la destinación solo se exige cuando cambia el tratamiento del impuesto', () => {
+    const buyer = { vatResponsible: true, activity: 'RETAIL_IVA' as const, isFranchise: false }
+    expect(destinationMatters({ buyer, docKind: 'ELECTRONIC_INVOICE', family: 'IVA', taxMinor: 100n })).toBe(true)
+    expect(destinationMatters({ buyer, docKind: 'ELECTRONIC_INVOICE', family: 'IVA', taxMinor: 0n })).toBe(false)
+    expect(destinationMatters({ buyer, docKind: 'POS_TICKET', family: 'IVA', taxMinor: 100n })).toBe(false)
+    expect(destinationMatters({ buyer, docKind: 'ELECTRONIC_INVOICE', family: 'INC', taxMinor: 100n })).toBe(false)
+    expect(destinationMatters({ buyer: { ...buyer, vatResponsible: false }, docKind: 'ELECTRONIC_INVOICE', family: 'IVA', taxMinor: 100n })).toBe(false)
+    expect(destinationMatters({ buyer: { ...buyer, activity: 'RESTAURANT_INC' }, docKind: 'ELECTRONIC_INVOICE', family: 'IVA', taxMinor: 100n })).toBe(false)
   })
 
   it('tolerancia de impuesto por línea', () => {

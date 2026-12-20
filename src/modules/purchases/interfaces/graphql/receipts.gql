@@ -7,11 +7,17 @@ type GoodsReceiptLine {
   unitId: ID!
   unitName: String
   qty: Int!
+  "Cantidad pedida en la línea de la OC (null en recepción directa)."
+  qtyOrdered: Int
   "Costo unitario antes de impuestos descontables; provisional hasta la factura."
   unitCost: String!
   cost: String!
   qtyInvoiced: Int!
   qtyReturned: Int!
+  "Recibido − facturado − devuelto (0 si la recepción fue revertida)."
+  qtyPending: Int!
+  "Valor por facturar de la línea: qtyPending × unitCost (0.00 si la recepción fue revertida)."
+  pendingValue: String!
   lotCode: String
   expiresAt: String
 }
@@ -22,7 +28,16 @@ type GoodsReceipt {
   thirdPartyId: ID!
   supplierName: String
   purchaseOrderId: ID
+  purchaseOrderNumber: Int
   status: String!
+  units: Int!
+  invoicedUnits: Int!
+  returnedUnits: Int!
+  pendingUnits: Int!
+  "Valor por facturar: suma de qtyPending × unitCost de las líneas (0.00 si no está POSTED); misma regla de goodsReceiptsSummary.pendingValue."
+  pendingValue: String!
+  "NOT_INVOICED | PARTIALLY_INVOICED | INVOICED | RETURNED | NOT_APPLICABLE (derivado de las líneas)."
+  billingStatus: String!
   receivedAt: String!
   accountingDate: String!
   notes: String
@@ -66,6 +81,47 @@ type GoodsReceiptsPayload {
   total: Int!
 }
 
+type GoodsReceiptsSummary {
+  total: Int!
+  posted: Int!
+  reversed: Int!
+  "Costo de las recepciones registradas."
+  receivedValue: String!
+  pendingUnits: Int!
+  "Pendiente por facturar valorado al costo de recepción."
+  pendingValue: String!
+}
+
+type GoodsReceiptsSummaryPayload {
+  success: Boolean!
+  message: String
+  code: String
+  summary: GoodsReceiptsSummary
+}
+
+"Fila de kardex ligada a la recepción: entrada, reverso o devolución al proveedor previa a la factura. Las devoluciones con nota crédito se consultan en la factura."
+type GoodsReceiptMovement {
+  id: ID!
+  "RECEIPT | REVERSAL | RETURN"
+  kind: String!
+  unitType: String
+  unitId: ID!
+  unitName: String
+  delta: Int!
+  unitCost: String
+  value: String
+  createdAt: String!
+  reference: Int
+  note: String
+}
+
+type GoodsReceiptMovementsPayload {
+  success: Boolean!
+  message: String
+  code: String
+  items: [GoodsReceiptMovement!]!
+}
+
 type InventoryValuation {
   unitType: String!
   unitId: ID!
@@ -106,7 +162,12 @@ type InventoryOpeningPayload {
 }
 
 extend type Query {
-  goodsReceipts(status: String, thirdPartyId: ID, purchaseOrderId: ID, limit: Int, offset: Int): GoodsReceiptsPayload!
+  "search: número de recepción, número de OC o proveedor. from/to: fecha contable AAAA-MM-DD. sort: NUMBER | DATE | COST; direction: ASC | DESC."
+  goodsReceipts(status: String, thirdPartyId: ID, purchaseOrderId: ID, search: String, from: String, to: String, pendingInvoice: Boolean, sort: String, direction: String, limit: Int, offset: Int): GoodsReceiptsPayload!
+  "Indicadores con los mismos filtros de goodsReceipts, sin estado (cuenta cada estado)."
+  goodsReceiptsSummary(thirdPartyId: ID, purchaseOrderId: ID, search: String, from: String, to: String, pendingInvoice: Boolean): GoodsReceiptsSummaryPayload!
+  "Kardex de la recepción: entrada, reverso y devoluciones previas a la factura. Las devoluciones con nota crédito no se incluyen: se consultan en la factura."
+  goodsReceiptMovements(id: ID!): GoodsReceiptMovementsPayload!
   goodsReceipt(id: ID!): GoodsReceiptPayload!
   inventoryValuations(units: [InventoryUnitInput!]!): InventoryValuationsPayload!
 }

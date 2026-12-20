@@ -16,6 +16,8 @@
  *   5. tamaño de la base y del WAL; EXPLAIN QUERY PLAN de las consultas por rango.
  * Para varios millones: `--sales 5000000` (necesita ~1,1 GB por millón de ventas con 3 líneas; no se ejecuta por defecto).
  */
+// Aislamiento antes de cualquier módulo de la app o de abrir SQLite (ver isolate.js).
+require('./isolate').isolate({ requireDb: true })
 process.env.TS_NODE_TRANSPILE_ONLY = 'true'
 require('ts-node').register({ transpileOnly: true, compilerOptions: { module: 'commonjs' } })
 process.env.TS_NODE_PROJECT = require('path').join(__dirname, '../../tsconfig.json')

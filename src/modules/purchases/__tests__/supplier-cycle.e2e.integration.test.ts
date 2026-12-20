@@ -33,7 +33,7 @@ describe('Ciclo de proveedor de punta a punta (F15)', () => {
   }
   const invoice = async (thirdPartyId: string, receiptLineId: string, qty: number, unitPrice: string) => {
     const result = await purchases().Mutation.registerSupplierInvoice(null, { idempotencyKey: key('inv'), input: {
-      thirdPartyId, docKind: 'ELECTRONIC_INVOICE', docNumber: key('F'), issueDate: '2026-12-01', lines: [{ receiptLineId, qty, unitPrice, taxCode: 'IVA_19' }]
+      thirdPartyId, docKind: 'ELECTRONIC_INVOICE', docNumber: key('F'), issueDate: '2026-12-01', lines: [{ receiptLineId, qty, unitPrice, taxCode: 'IVA_19', destination: 'TAXED' }]
     } }, context())
     expect(result).toMatchObject({ success: true })
     return result.invoice

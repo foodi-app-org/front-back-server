@@ -141,7 +141,9 @@ export class PendingSalesService {
     private readonly uow: PendingSalesUnitOfWork,
     private readonly clock: () => Date = () => new Date(),
     /** Visibility policy of the caller (GraphQL). Omitted = internal caller: unrestricted. */
-    private readonly viewer?: { id: string, scope: 'ALL' | 'OWN' }
+    private readonly viewer?: { id: string, scope: 'ALL' | 'OWN' },
+    /** Subscription verdicts (new sale / open order), evaluated before the transaction. Absent = never restricts. */
+    private readonly licenseGate?: () => Promise<{ newSale: string | null, openOrder: (openedAt: Date) => string | null }>
   ) {}
 
   /** OWN scope only reaches orders the viewer parked or has taken (anti-IDOR on every write). */
@@ -190,12 +192,17 @@ export class PendingSalesService {
   async save (raw: SavePendingSaleInput, actorId: string): Promise<PendingSale> {
     const input = normalizeSaveInput(raw)
     const now = this.clock()
+    // Evaluated before the transaction (no extra I/O while the tenant lock is held). Creating is a new sale (the id
+    // comes from the client, so its presence proves nothing); editing an existing order only within the grace.
+    const license = this.licenseGate ? await this.licenseGate() : null
 
     return await this.uow.transaction(async tx => {
       const existing = await lockById(tx, input.id)
       this.assertVisible(existing)
       if (existing) {
         assertWritable(existing, actorId, now.getTime())
+        const denied = license?.newSale ? license.openOrder(new Date(existing.createdAt)) : null
+        if (denied) throw new PendingSaleError('LICENSE_REQUIRED', denied)
         // Dos empleados editando la misma orden: no se pisa en silencio.
         if (raw.expectedVersion != null && Number(raw.expectedVersion) !== existing.version) {
           throw new PendingSaleError('CONFLICT', `La orden ${existing.ticket} cambió en otro dispositivo. Revisa los cambios antes de guardar.`)
@@ -217,6 +224,7 @@ export class PendingSalesService {
         })
       }
 
+      if (license?.newSale) throw new PendingSaleError('LICENSE_REQUIRED', license.newSale)
       const [duplicate] = await tx.query<Row>(
         `SELECT "id" FROM ${tx.table('pending_sales')} WHERE "ticket"=:ticket`, { ticket: input.ticket })
       if (duplicate) throw new PendingSaleError('CONFLICT', 'Ya existe una orden con ese ticket. Intenta de nuevo.')
@@ -307,13 +315,13 @@ export class PendingSalesService {
    * NOT_FOUND; cerrada por otra venta o cancelada → CLOSED. Con alcance OWN
    * aborta (FORBIDDEN) cuando la orden la atiende otro empleado.
    */
-  static async complete (tx: TransactionPort, input: { id: string, storeId: string, saleReference: string, actorId: string, now?: Date, scope?: 'ALL' | 'OWN' }): Promise<{ discountSavedBy: string | null }> {
+  static async complete (tx: TransactionPort, input: { id: string, storeId: string, saleReference: string, actorId: string, now?: Date, scope?: 'ALL' | 'OWN' }): Promise<{ discountSavedBy: string | null, openedAt: string }> {
     const sale = await lockById(tx, input.id)
     if (!sale) throw new PendingSaleError('NOT_FOUND', 'La orden en espera no existe: la venta no se registró.')
     // D-12 (R2): quien guardó el carrito con la cortesía o el descuento (guardarlo ya exige el permiso).
     const saved = snapshotDiscount(sale.snapshot)
     const discountSavedBy = saved.hasFree || saved.discount ? sale.updatedBy : null
-    if (sale.status === 'COMPLETED' && sale.saleReference === input.saleReference) return { discountSavedBy }
+    if (sale.status === 'COMPLETED' && sale.saleReference === input.saleReference) return { discountSavedBy, openedAt: sale.createdAt }
     if (!ACTIVE_STATUSES.includes(sale.status)) {
       throw new PendingSaleError('CLOSED', `La orden ${sale.ticket} ya fue cobrada o cancelada: la venta no se registró.`)
     }
@@ -332,6 +340,7 @@ export class PendingSalesService {
       throw new PendingSaleError('CLOSED', `La orden ${sale.ticket} la cobró otro cajero: la venta no se registró.`)
     }
     await new InventoryLedger(tx, input.storeId).consumeSession(sale.id)
-    return { discountSavedBy }
+    // `openedAt`: the license grace for charging the order is measured from its creation.
+    return { discountSavedBy, openedAt: sale.createdAt }
   }
 }

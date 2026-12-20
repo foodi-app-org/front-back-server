@@ -22,14 +22,14 @@ type Row = Record<string, unknown>
 
 const JOB_ATTRIBUTES = ['id', 'status', 'fileName', 'idempotencyKey', 'totalRows', 'processedRows', 'failedRows', 'moneyConvention', 'summary', 'documents', 'report', 'error', 'createdBy', 'createdByName', 'validatedAt', 'context', 'startedAt', 'confirmedAt', 'finishedAt', 'createdAt', 'updatedAt']
 const ROW_ATTRIBUTES = [
-  'id', 'jobId', 'rowNumber', 'operationKey', 'raw', 'name', 'barcode', 'sku', 'category', 'salePrice', 'unitCost', 'quantity', 'supplier', 'supplierSku', 'taxCode',
+  'id', 'jobId', 'rowNumber', 'operationKey', 'raw', 'name', 'barcode', 'sku', 'category', 'salePrice', 'unitCost', 'quantity', 'supplier', 'supplierSku', 'taxCode', 'purchaseTaxCode', 'costIncludesTax',
   'decisions', 'kind', 'state', 'action', 'stockMode', 'quantityMode', 'updateFields', 'matchProductId', 'categoryId', 'createCategory', 'supplierId', 'linkSupplier',
   'documentKey', 'adjustReason', 'currentStock', 'resultingStock', 'unitsIn', 'issues', 'matches', 'profit', 'unresolvedCategory', 'unresolvedSupplier',
   'validatedHash', 'productId', 'result', 'error', 'createdAt'
 ]
 /** Columnas que reescribe una validación; `id`, `jobId`, `rowNumber`, `operationKey` y `createdAt` no cambian. */
 const SAVED_COLUMNS = [
-  'raw', 'name', 'nameKey', 'barcode', 'sku', 'category', 'categoryKey', 'salePrice', 'unitCost', 'quantity', 'supplier', 'supplierKey', 'supplierSku', 'taxCode',
+  'raw', 'name', 'nameKey', 'barcode', 'sku', 'category', 'categoryKey', 'salePrice', 'unitCost', 'quantity', 'supplier', 'supplierKey', 'supplierSku', 'taxCode', 'purchaseTaxCode', 'costIncludesTax',
   'decisions', 'kind', 'state', 'action', 'stockMode', 'quantityMode', 'updateFields', 'matchProductId', 'categoryId', 'createCategory', 'supplierId', 'linkSupplier',
   'documentKey', 'adjustReason', 'currentStock', 'resultingStock', 'unitsIn', 'issues', 'errorCount', 'warningCount', 'matches', 'profit', 'profitStatus',
   'unresolvedCategory', 'unresolvedSupplier', 'validatedHash', 'updatedAt'
@@ -45,6 +45,7 @@ const date = (value: unknown): Date | null => (value === null || value === undef
 const text = (value: unknown): string | null => (value === null || value === undefined ? null : String(value))
 const int = (value: unknown): number | null => (value === null || value === undefined ? null : Number(value))
 const bool = (value: unknown): boolean => value === true || value === 1 || value === '1'
+const nullableBool = (value: unknown): boolean | null => (value === null || value === undefined ? null : bool(value))
 
 const toJob = (row: Row): ImportJobRecord => ({
   id: String(row.id),
@@ -70,15 +71,19 @@ const toJob = (row: Row): ImportJobRecord => ({
   updatedAt: date(row.updatedAt) ?? new Date(0)
 })
 
+const EMPTY_RAW: RawRow = { name: null, barcode: null, sku: null, category: null, salePrice: null, unitCost: null, quantity: null, supplier: null, supplierSku: null, taxCode: null, purchaseTaxCode: null, costIncludesTax: null }
+
 const toRecord = (row: Row): ImportRowRecord => ({
   id: String(row.id),
   jobId: String(row.jobId),
   rowNumber: Number(row.rowNumber),
   operationKey: String(row.operationKey),
-  raw: json<RawRow>(row.raw, { name: null, barcode: null, sku: null, category: null, salePrice: null, unitCost: null, quantity: null, supplier: null, supplierSku: null, taxCode: null }),
+  // Filas guardadas antes de D-01 no traen las celdas de compra: se completan con null.
+  raw: { ...EMPTY_RAW, ...json<Partial<RawRow>>(row.raw, {}) },
   row: {
     name: text(row.name), barcode: text(row.barcode), sku: text(row.sku), category: text(row.category), salePrice: text(row.salePrice),
-    unitCost: text(row.unitCost), quantity: int(row.quantity), supplier: text(row.supplier), supplierSku: text(row.supplierSku), taxCode: text(row.taxCode)
+    unitCost: text(row.unitCost), quantity: int(row.quantity), supplier: text(row.supplier), supplierSku: text(row.supplierSku), taxCode: text(row.taxCode),
+    purchaseTaxCode: text(row.purchaseTaxCode), costIncludesTax: nullableBool(row.costIncludesTax)
   },
   decisions: json<RowDecisions>(row.decisions, {}),
   evaluation: {
@@ -420,7 +425,7 @@ export class SequelizeProductImportRepository implements ImportJobStore, Process
       raw: JSON.stringify(record.raw),
       name: row.name, nameKey: foldName(row.name) || null, barcode: row.barcode, sku: row.sku, category: row.category, categoryKey: foldName(row.category) || null,
       salePrice: row.salePrice, unitCost: row.unitCost, quantity: row.quantity, supplier: row.supplier, supplierKey: foldName(row.supplier) || null,
-      supplierSku: row.supplierSku, taxCode: row.taxCode,
+      supplierSku: row.supplierSku, taxCode: row.taxCode, purchaseTaxCode: row.purchaseTaxCode, costIncludesTax: row.costIncludesTax,
       decisions: JSON.stringify(record.decisions),
       kind: evaluation.kind, state: evaluation.state, action: evaluation.action, stockMode: evaluation.stockMode, quantityMode: evaluation.quantityMode,
       updateFields: JSON.stringify(evaluation.updateFields), matchProductId: evaluation.matchProductId, categoryId: evaluation.categoryId,

@@ -1,10 +1,10 @@
 /* eslint-disable no-console */
 /**
- * Registra ventas en un comercio REAL con el flujo completo de la app (RegisterSaleFactory: venta, kardex, pago,
+ * Registra ventas en un comercio de una base SINTÉTICA (--data-dir dentro de POS_BENCH_ROOT; nunca la base del POS) con el flujo completo de la app (RegisterSaleFactory: venta, kardex, pago,
  * movimiento de caja y asiento contable en una transacción), fechadas con un reloj virtual repartido en trimestres.
  *
  *   node -r ts-node/register -r tsconfig-paths/register scripts/bench/app-sales.ts \
- *     --store <idStore> --quarters 2026Q3:500000,2026Q4:500000 [--until 2026-12-08T18:00:00Z] [--limit N]
+ *     --data-dir <dir con database.sqlite> --store <idStore> --quarters 2026Q3:500000,2026Q4:500000 [--until 2026-12-08T18:00:00Z] [--limit N]
  *
  * Requisitos: la app cerrada (nadie más con la base abierta), respaldo hecho, una caja abierta en el comercio y
  * un producto con stock gestionado. Reanudable: las ventas llevan la referencia BQ-<n> y se continúa desde la última.
@@ -13,6 +13,10 @@
  * adelanta su inicio (lo que habría hecho la activación con esas ventas).
  */
 import { QueryTypes, type Transaction } from 'sequelize'
+
+// Aislamiento antes de cargar módulos de la app o abrir SQLite (ver isolate.js).
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+require('./isolate').isolate({ dataDirArg: true })
 
 const arg = (name: string, fallback?: string): string | undefined => { const i = process.argv.indexOf(`--${name}`); return i > 0 ? process.argv[i + 1] : fallback }
 const STORE = String(arg('store'))

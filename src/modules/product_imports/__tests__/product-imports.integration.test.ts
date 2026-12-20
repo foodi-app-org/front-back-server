@@ -338,8 +338,8 @@ describe('Importación masiva de productos (parte 1: borrador) — integración 
 
   it('setProductImportDocuments: la compra exige proveedor, costo y la factura de ese proveedor', async () => {
     const lentils = await rowAt(jobId, 2)
-    await mutate('updateProductImportRows', { jobId, patches: [{ id: lentils.id, stockMode: 'PURCHASE', documentKey: 'F-1' }] })
-    expect(codes(await rowAt(jobId, 2)).sort()).toEqual(['ERROR:PURCHASE_DOCUMENT_UNKNOWN', 'WARNING:SUPPLIER_UNRESOLVED'])
+    await mutate('updateProductImportRows', { jobId, patches: [{ id: lentils.id, stockMode: 'PURCHASE', documentKey: 'F-1', purchaseTaxCode: 'IVA 19%' }] })
+    expect(codes(await rowAt(jobId, 2)).sort()).toEqual(['WARNING:PURCHASE_DOCUMENT_UNKNOWN', 'WARNING:SUPPLIER_UNRESOLVED'])
     const document = { key: 'F-1', supplierId, docKind: 'ELECTRONIC_INVOICE', docPrefix: 'FE', docNumber: '1001', issueDate: '2026-12-01', dueDate: '2026-12-31' }
     for (const bad of [{ ...document, issueDate: '2026-02-30' }, { ...document, dueDate: '2026-11-30' }, { ...document, docKind: 'RECIBO' }, { ...document, supplierId: 'nope' }, { ...document, docNumber: '' }, { ...document, key: 'k'.repeat(121) }]) {
       expect(await mutate('setProductImportDocuments', { jobId, documents: [bad] })).toMatchObject({ success: false, code: 'PRODUCT_IMPORT_DOCUMENT_INVALID' })
@@ -434,13 +434,15 @@ describe('Importación masiva de productos (parte 1: borrador) — integración 
     expect(listed.slice(0, 2)).toEqual([['D2:D2001', ['Opciones!', 'A', '2:', 'A', String(lastCategory)].join('$')], ['H2:H2001', ['Opciones!', 'B', '2:', 'B', '2'].join('$')]])
     expect(listed[2][0]).toBe('J2:J2001')
     expect(listed[2][1].startsWith(['Opciones!', 'C', '2:', 'C', ''].join('$'))).toBe(true)
-    expect(listed).toHaveLength(3)
-    expect(sheetXml.indexOf('</sheetData>')).toBeLessThan(sheetXml.indexOf('<dataValidations count="3">'))
-    expect(sheetXml.indexOf('<dataValidations count="3">')).toBeLessThan(sheetXml.includes('<ignoredErrors') ? sheetXml.indexOf('<ignoredErrors') : sheetXml.indexOf('</worksheet>'))
+    // D-01: la columna «IVA de compra» (K) usa la misma lista de impuestos.
+    expect(listed[3]).toEqual(['K2:K2001', listed[2][1]])
+    expect(listed).toHaveLength(4)
+    expect(sheetXml.indexOf('</sheetData>')).toBeLessThan(sheetXml.indexOf('<dataValidations count="4">'))
+    expect(sheetXml.indexOf('<dataValidations count="4">')).toBeLessThan(sheetXml.includes('<ignoredErrors') ? sheetXml.indexOf('<ignoredErrors') : sheetXml.indexOf('</worksheet>'))
     const grid =(name: string) => XLSX.utils.sheet_to_json<string[]>(book.Sheets[name], { header: 1, defval: '', blankrows: false })
     const [headers, example] = grid('Productos')
-    expect(headers).toEqual(['Nombre *', 'Código de barras', 'Referencia (SKU)', 'Categoría', 'Precio de venta', 'Costo unitario', 'Cantidad', 'Proveedor', 'Referencia del proveedor', 'Impuesto'])
-    expect(example).toEqual(['Gaseosa cola 400 ml', '07701234567890', '', "'=CMD()", '3500', '2100', '24', 'Distribuidora Andina', '', ''])
+    expect(headers).toEqual(['Nombre *', 'Código de barras', 'Referencia (SKU)', 'Categoría', 'Precio de venta', 'Costo unitario', 'Cantidad', 'Proveedor', 'Referencia del proveedor', 'Impuesto', 'IVA de compra', 'Costo incluye IVA'])
+    expect(example).toEqual(['Gaseosa cola 400 ml', '07701234567890', '', "'=CMD()", '3500', '2100', '24', 'Distribuidora Andina', '', '', '', ''])
     // La columna de código de barras va como texto: la celda de ejemplo y las filas por llenar.
     for (const address of ['B2', 'B3', 'B500', 'B2001']) expect(book.Sheets.Productos[address]).toMatchObject({ t: 's', z: '@' })
     expect(book.Sheets.Productos.B2.v).toBe('07701234567890')
@@ -468,8 +470,8 @@ describe('Importación masiva de productos (parte 1: borrador) — integración 
     const bytes = Buffer.from(csv.contentBase64, 'base64')
     expect([...bytes.subarray(0, 3)]).toEqual([0xEF, 0xBB, 0xBF])
     const lines = bytes.toString('utf8').replace(/^﻿/, '').trim().split('\r\n')
-    expect(lines[0]).toBe('Nombre *;Código de barras;Referencia (SKU);Categoría;Precio de venta;Costo unitario;Cantidad;Proveedor;Referencia del proveedor;Impuesto')
-    expect(lines[1]).toBe("Gaseosa cola 400 ml;07701234567890;;'=CMD();3500;2100;24;Distribuidora Andina;;")
+    expect(lines[0]).toBe('Nombre *;Código de barras;Referencia (SKU);Categoría;Precio de venta;Costo unitario;Cantidad;Proveedor;Referencia del proveedor;Impuesto;IVA de compra;Costo incluye IVA')
+    expect(lines[1]).toBe("Gaseosa cola 400 ml;07701234567890;;'=CMD();3500;2100;24;Distribuidora Andina;;;;")
   })
 
   it('un comercio que creó las tablas con una versión anterior recibe las columnas que le faltan', async () => {
