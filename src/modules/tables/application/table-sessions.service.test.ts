@@ -34,6 +34,7 @@ function memory (tables: FloorTableRow[]) {
     lockSession: async id => clone(draft.sessions.find(s => s.sessionId === id) ?? null),
     findSession: async id => clone(draft.sessions.find(s => s.sessionId === id) ?? null),
     findActiveByTable: async id => clone(draft.sessions.find(s => s.tableId === id && (s.status === 'OPEN' || s.status === 'PAYMENT_PENDING')) ?? null),
+    lockClient: async () => true,
     listActiveSessions: async () => clone(draft.sessions.filter(s => s.status === 'OPEN' || s.status === 'PAYMENT_PENDING')),
     listHistory: async (id, limit, handler) => clone(draft.sessions.filter(s => (!id || s.tableId === id) && (!handler || handlesTab(s, handler))).slice(0, limit)),
     insertSession: async session => { const next = [...draft.sessions, clone(session)]; assertUnique(next); draft.sessions = next },

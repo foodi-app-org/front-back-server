@@ -72,7 +72,7 @@ interface LiveRow extends CostTotals { slot: number, kind: CostKind, unitType: s
 const GROUP_BY: Record<Grouping, readonly string[]> = {
   slot: ['slot', 'kind'],
   unit: ['kind', 'unitType', 'unitId'],
-  category: ['kind', 'categoryId'],
+  category: ['kind', 'categoryId', 'unitType'],
   detail: ['slot', 'kind', 'unitType', 'unitId', 'categoryId']
 }
 const EXPRESSIONS: Record<string, string> = {
@@ -226,15 +226,22 @@ export async function rollupCostByUnit (port: ReadPort, range: CostRange): Promi
 /** Cost per sold category ('' = none) and kind recognized in [fromMs, toMs). Exact. */
 export async function rollupCostByCategory (port: ReadPort, range: CostRange): Promise<CostCategoryTotals[]> {
   const { stored, live } = await plan(port, range)
-  const rows: CostCategoryTotals[] = (await liveCost(port, live, 'category')).map(row => ({ categoryId: row.categoryId, kind: row.kind, qty: row.qty, costMinor: row.costMinor, unknownQty: row.unknownQty }))
+  const rows: CostCategoryTotals[] = (await liveCost(port, live, 'category')).map(row => ({ categoryId: row.categoryId, kind: row.kind, qty: row.qty, costMinor: row.costMinor, unknownQty: row.unknownQty, extraQty: row.unitType === 'EXTRA' ? row.qty : 0 }))
   if (stored) {
     const kept = await port.query<Record<string, unknown>>(
-      `SELECT "categoryId", "kind", ${AGGREGATES} FROM ${port.table(COST_ROLLUP.detail)} ${await coveringHint(port, stored, COST_ROLLUP_INDEX.category)}
+      `SELECT "categoryId", "kind", ${AGGREGATES}, SUM(CASE WHEN "unitType" = 'EXTRA' THEN "qty" ELSE 0 END) AS "extraQty" FROM ${port.table(COST_ROLLUP.detail)} ${await coveringHint(port, stored, COST_ROLLUP_INDEX.category)}
         WHERE "slot" >= :from AND "slot" < :to ${exclude(stored.dirty)} GROUP BY "categoryId", "kind"`, { from: stored.from, to: stored.to })
-    for (const row of kept) rows.push({ categoryId: String(row.categoryId), kind: row.kind as CostKind, ...totalsOf(row) })
+    for (const row of kept) rows.push({ categoryId: String(row.categoryId), kind: row.kind as CostKind, ...totalsOf(row), extraQty: Number(row.extraQty ?? 0) })
   }
 
-  return merge(rows, row => `${row.categoryId}|${row.kind}`)
+  const out = new Map<string, CostCategoryTotals>()
+  for (const row of rows) {
+    const key = `${row.categoryId}|${row.kind}`
+    const acc = out.get(key)
+    if (acc) { acc.qty += row.qty; acc.costMinor += row.costMinor; acc.unknownQty += row.unknownQty; acc.extraQty += row.extraQty } else out.set(key, { ...row })
+  }
+
+  return [...out.values()]
 }
 
 /** Creates the rollup tables (idempotent). The dirty table and the triggers come with each partition. */

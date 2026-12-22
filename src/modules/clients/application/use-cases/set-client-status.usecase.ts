@@ -1,4 +1,4 @@
-import { CLIENT_STATUS, ClientStatus } from '../../domain/entities/clients.entity'
+import { CLIENT_STATUS, ClientStatus, isDefaultClient } from '../../domain/entities/clients.entity'
 import { ClientsRepository } from '../../domain/repositories/clients.repository'
 import { ClientResult, fail, ok } from './client-result'
 
@@ -28,8 +28,16 @@ export class SetClientStatusUseCase {
       return ok(target === CLIENT_STATUS.ACTIVE ? 'El cliente ya está activo' : 'El cliente ya está inactivo', undefined)
     }
 
+    if (target !== CLIENT_STATUS.ACTIVE && isDefaultClient(current)) {
+      return fail('DEFAULT_CLIENT', 'Es el cliente predeterminado: lo usan las ventas sin cliente y no se puede desactivar.')
+    }
+
     const changed = await this.clientsRepository.setStatus(cliId, idStore, target)
     if (!changed) return fail('NOT_FOUND', 'Cliente no encontrado')
+
+    if (target !== CLIENT_STATUS.ACTIVE && await this.clientsRepository.countOpenOrdersReferencing(cliId, idStore) > 0) {
+      return ok('Cliente desactivado. Tiene mesas abiertas o pedidos en espera: puedes cobrarlos con normalidad.', undefined)
+    }
 
     return ok(
       target === CLIENT_STATUS.ACTIVE ? 'Cliente reactivado con éxito' : 'Cliente desactivado con éxito',

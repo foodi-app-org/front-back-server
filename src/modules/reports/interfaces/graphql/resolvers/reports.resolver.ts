@@ -79,6 +79,8 @@ export const reportsResolvers = {
           costRecorded: pl.costRecorded,
           grossProfit: formatMinor(pl.grossProfitMinor),
           expenses: formatMinor(pl.expensesMinor),
+          recordedExpenses: formatMinor(pl.expensesMinor + pl.productionTransferMinor),
+          productionTransfer: formatMinor(pl.productionTransferMinor),
           operatingProfit: formatMinor(pl.operatingProfitMinor),
           otherIncome: formatMinor(pl.otherIncomeMinor),
           netProfit: formatMinor(pl.netProfitMinor),

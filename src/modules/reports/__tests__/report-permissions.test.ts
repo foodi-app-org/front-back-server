@@ -1,10 +1,14 @@
 /** @jest-environment node */
 const mockCreate = jest.fn(async (job: Record<string, unknown>) => ({ id: 'job-1', ...job }))
 const mockFindById = jest.fn()
+const mockUpdate = jest.fn()
+const mockExists = jest.fn()
+const mockRemove = jest.fn()
+
 jest.mock('../infrastructure/repositories/sequelize-report-job.repository', () => ({
-  SequelizeReportJobRepository: jest.fn(() => ({ create: mockCreate, update: jest.fn(async () => null), findById: mockFindById }))
+  SequelizeReportJobRepository: jest.fn(() => ({ create: mockCreate, update: mockUpdate, findById: mockFindById }))
 }))
-jest.mock('../infrastructure/storage/report-storage.service', () => ({ ReportStorageService: jest.fn(() => ({ exists: () => true })) }))
+jest.mock('../infrastructure/storage/report-storage.service', () => ({ ReportStorageService: jest.fn(() => ({ exists: mockExists, remove: mockRemove })) }))
 jest.mock('../application/report-notification.service', () => ({ ReportNotificationService: jest.fn(() => ({ publish: jest.fn() })) }))
 jest.mock('../application/report-queue.service', () => ({
   ReportQueueService: { getInstance: () => ({ start: jest.fn(), registerTenant: jest.fn(), enqueue: jest.fn(), processNow: jest.fn() }) }
@@ -29,7 +33,13 @@ describe('permisos por informe', () => {
   const input = (reportIds: string[]) =>
     ({ reportIds, format: 'XLSX', startDate: '2026-11-01', endDate: '2026-11-30' }) as never
 
-  beforeEach(() => { mockCreate.mockClear(); mockFindById.mockReset() })
+  beforeEach(() => {
+    mockCreate.mockClear()
+    mockFindById.mockReset()
+    mockUpdate.mockReset().mockResolvedValue(null)
+    mockExists.mockReset().mockReturnValue(true)
+    mockRemove.mockReset().mockResolvedValue(undefined)
+  })
 
   it('financial.* exige finance.read', () => {
     for (const id of ['financial.profit', 'financial.taxesDetail', 'financial.taxes']) {
@@ -77,5 +87,56 @@ describe('permisos por informe', () => {
     mockFindById.mockResolvedValue({ id: 'j', idStore: 'st-1', idUser: 'u-1', status: 'FAILED', reportIds: ['financial.profit'] })
     expect(await service(exporter).retry('j')).toMatchObject({ success: false })
     expect(mockCreate).not.toHaveBeenCalled()
+  })
+
+  describe('descarga, cancelación y reintento', () => {
+    const completed = { id: 'j', idStore: 'st-1', idUser: 'u-1', status: 'COMPLETED', fileName: 'f.xlsx', reportIds: ['financial.profit'], expiresAt: null }
+
+    it('archivo ausente: vence el job solo si sigue COMPLETED', async () => {
+      mockFindById.mockResolvedValue(completed)
+      mockExists.mockReturnValue(false)
+
+      expect(await service(accountant).resolveDownload('j')).toEqual({ success: false, message: 'El archivo ya no existe en el servidor.' })
+      expect(mockUpdate).toHaveBeenCalledWith('j', { status: 'EXPIRED', fileName: null }, 'COMPLETED')
+    })
+
+    it('vencido por TTL: vence el job solo si sigue COMPLETED', async () => {
+      mockFindById.mockResolvedValue({ ...completed, expiresAt: new Date(Date.now() - 60_000) })
+
+      expect(await service(accountant).resolveDownload('j')).toEqual({ success: false, message: 'El archivo ha expirado.' })
+      expect(mockUpdate).toHaveBeenCalledWith('j', { status: 'EXPIRED', fileName: null }, 'COMPLETED')
+      expect(mockRemove).not.toHaveBeenCalled()
+    })
+
+    it('vencido por TTL: al marcarlo EXPIRED borra el archivo', async () => {
+      mockFindById.mockResolvedValue({ ...completed, expiresAt: new Date(Date.now() - 60_000) })
+      mockUpdate.mockResolvedValue({ ...completed, status: 'EXPIRED', fileName: null })
+
+      expect(await service(accountant).resolveDownload('j')).toEqual({ success: false, message: 'El archivo ha expirado.' })
+      expect(mockRemove).toHaveBeenCalledWith('f.xlsx')
+    })
+
+    it('cancelar con carrera perdida no reporta éxito ni pisa el estado leído', async () => {
+      mockFindById.mockResolvedValue({ ...completed, status: 'PROCESSING', fileName: null })
+
+      expect(await service(accountant).cancel('j')).toEqual({ success: false, message: 'La solicitud cambió de estado. Actualiza el historial.' })
+      expect(mockUpdate).toHaveBeenCalledWith('j', expect.objectContaining({ status: 'CANCELLED' }), 'PROCESSING')
+    })
+
+    it('reintento de un fallido crea un job nuevo con los mismos parámetros', async () => {
+      const failed = {
+        ...completed, status: 'FAILED', fileName: null, format: 'CSV', startDate: '2026-11-01', endDate: '2026-11-30',
+        timezone: 'America/Bogota', filters: { channel: 'POS' }
+      }
+
+      mockFindById.mockResolvedValue(failed)
+
+      expect(await service(accountant).retry('j')).toMatchObject({ success: true, message: 'Reintento en proceso.' })
+      expect(mockCreate).toHaveBeenCalledTimes(1)
+      expect(mockCreate).toHaveBeenCalledWith(expect.objectContaining({
+        idStore: 'st-1', idUser: 'u-1', reportIds: ['financial.profit'], format: 'CSV',
+        startDate: '2026-11-01', endDate: '2026-11-30', filters: { channel: 'POS' }, status: 'PENDING'
+      }))
+    })
   })
 })

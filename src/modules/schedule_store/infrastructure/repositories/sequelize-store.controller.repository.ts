@@ -6,6 +6,8 @@ import { models } from '../../../../shared/infrastructure/db/sequelize/orm/model
 import { ScheduleStore } from '../../domain/entities/schedule_store.entity'
 import { ScheduleStoreRepository } from '../../domain/repositories/schedule_store.repository'
 
+const SCHEDULE_ATTRIBUTES = ['schId', 'id', 'idStore', 'schDay', 'schHoSta', 'schHoEnd', 'schState', 'createdAt', 'updatedAt']
+
 export class SequelizeScheduleStoreRepository implements ScheduleStoreRepository {
   private readonly tenant: string = MigrationFolder.Public
 
@@ -29,7 +31,8 @@ export class SequelizeScheduleStoreRepository implements ScheduleStoreRepository
 
   async findByDay(day: number): Promise<ScheduleStore | null> {
     try {
-      const scheduleStore = models.ScheduleStore.schema(this.tenant).findOne({
+      const scheduleStore = await models.ScheduleStore.schema(this.tenant).findOne({
+        attributes: SCHEDULE_ATTRIBUTES,
         where: { schDay: Number(day) }
       })
       return scheduleStore
@@ -54,7 +57,7 @@ export class SequelizeScheduleStoreRepository implements ScheduleStoreRepository
         }
       )
       if (updated[0] === 0) return null
-      return (await models.ScheduleStore.schema(this.tenant).findOne({ where: { schId } }))
+      return (await models.ScheduleStore.schema(this.tenant).findOne({ attributes: SCHEDULE_ATTRIBUTES, where: { schId } }))
     } catch (error) {
       throw new Error(error instanceof Error ? error.message : String(error))
     }
@@ -63,6 +66,7 @@ export class SequelizeScheduleStoreRepository implements ScheduleStoreRepository
   async getAll(idStore: string): Promise<ScheduleStore[]> {
     try {
       const scheduleStores = await models.ScheduleStore.schema(this.tenant).findAll({
+        attributes: SCHEDULE_ATTRIBUTES,
         where: {
           [Op.or]: [
             {

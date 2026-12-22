@@ -9,7 +9,8 @@ import {
   type ThirdPartyInput,
   type ThirdPartyPage,
   type ThirdPartyRepository,
-  type ThirdPartySearch
+  type ThirdPartySearch,
+  assertProfileDateReasonable
 } from '../domain/third-party'
 
 const NO_RESPONSIBILITIES: TaxProfileFlags = {
@@ -34,23 +35,30 @@ export class ThirdPartiesService {
     const initial = validateTaxProfile({
       ...NO_RESPONSIBILITIES, ...(profile ?? {}), validFrom: profile?.validFrom ?? this.today(), reason: 'Registro del tercero'
     })
+    assertProfileDateReasonable(initial.validFrom, this.today())
     return await this.repository.create(data, initial, actorId, this.today())
   }
 
-  async update (id: string, input: ThirdPartyInput, actorId: string): Promise<ThirdParty> {
-    return await this.repository.update(id, validateThirdParty(input), actorId, this.today())
+  async update (id: string, input: ThirdPartyInput, actorId: string, expectedUpdatedAt?: string | null): Promise<ThirdParty> {
+    return await this.repository.update(id, validateThirdParty(input), actorId, this.today(), expectedUpdatedAt)
   }
 
-  async archive (id: string, actorId: string): Promise<ThirdParty> {
-    return await this.repository.setStatus(id, 'ARCHIVED', actorId, this.today())
+  /** Con deuda, anticipos, órdenes o mercancía sin factura exige confirmarlo (`confirmPending`). */
+  async archive (id: string, actorId: string, confirmPending = false): Promise<ThirdParty> {
+    return await this.repository.setStatus(id, 'ARCHIVED', actorId, this.today(), confirmPending)
   }
 
   async restore (id: string, actorId: string): Promise<ThirdParty> {
     return await this.repository.setStatus(id, 'ACTIVE', actorId, this.today())
   }
 
-  async scheduleProfile (id: string, input: TaxProfileFlags & { validFrom: string, reason: string }, actorId: string): Promise<TaxProfileVersion[]> {
-    return await this.repository.scheduleProfile(id, validateTaxProfile(input), actorId)
+  /** Sin `correctsVersionId` programa una versión nueva; con él corrige la última, si ninguna factura la usó. */
+  async scheduleProfile (id: string, input: TaxProfileFlags & { validFrom: string, reason: string }, actorId: string, correctsVersionId?: string | null): Promise<TaxProfileVersion[]> {
+    const profile = validateTaxProfile(input)
+    assertProfileDateReasonable(profile.validFrom, this.today())
+    return correctsVersionId
+      ? await this.repository.correctProfile(id, correctsVersionId, profile, actorId)
+      : await this.repository.scheduleProfile(id, profile, actorId)
   }
 
   async profiles (id: string): Promise<TaxProfileVersion[]> {

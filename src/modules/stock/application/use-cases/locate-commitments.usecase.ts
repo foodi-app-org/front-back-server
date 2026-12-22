@@ -19,6 +19,8 @@ export interface CommitmentLocatorView {
   onHand: number
   reserved: number
   available: number
+  /** Units set aside from sale in a lot (damage, expiry). */
+  held: number
   managed: boolean
   /** Committed units exceed physical stock (INCONSISTENT_RESERVED_STOCK): administrative review. */
   inconsistent: boolean
@@ -88,7 +90,7 @@ export const loadCommitmentRows = async (tx: TransactionPort, storeId: string, u
          LEFT JOIN ${tx.table('clients')} AS c ON c."cliId"=s."clientId" AND c."idStore"=r."idStore"
          LEFT JOIN ${tx.table('pending_sales')} AS p ON p."id"=r."sessionId" AND p."idStore"=r."idStore" AND r."sourceType"='PENDING_SALE_LINE'
         WHERE r."idStore"=:store AND r."status"='ACTIVE' AND r."unitType"=:unitType AND r."unitId"=:unitId
-          AND (r."quantity"-r."consumedQty"-r."releasedQty")>0
+          AND r."sourceType"<>'LOT_HOLD' AND (r."quantity"-r."consumedQty"-r."releasedQty")>0
         ORDER BY r."createdAt",r."sessionId"`, { store: storeId, unitType, unitId })
   return rows.map((row): CommitmentRow => ({
       sessionId: String(row.sessionId),
@@ -133,12 +135,15 @@ export class LocateCommitmentsUseCase {
     const unitId = String(input.unitId ?? '').trim()
     if (!UNIT_ID.test(unitId)) throw new CommitmentLocatorError('INVALID_UNIT', 'Producto no válido.')
 
-    const { rows, stock } = await this.read(async tx => {
+    const { rows, stock, held } = await this.read(async tx => {
       const rows = await loadCommitmentRows(tx, this.storeId, unitType, unitId)
       const [stock] = unitType === 'PRODUCT'
         ? await tx.query<Row>(`SELECT "stock","manageStock" FROM ${tx.table('product_models')} WHERE "pId"=:unitId`, { unitId })
         : await tx.query<Row>(`SELECT "stock","manageStock" FROM ${tx.table('products_extras')} WHERE "exPid"=:unitId`, { unitId })
-      return { rows, stock }
+      // Unidades apartadas de un lote (daño, vencimiento): no son de ninguna cuenta, pero tampoco se pueden vender.
+      const [hold] = await tx.query<Row>(`SELECT COALESCE(SUM("quantity"-"consumedQty"-"releasedQty"),0) AS "held" FROM ${tx.table('inventory_reservations')}
+        WHERE "idStore"=:store AND "status"='ACTIVE' AND "sourceType"='LOT_HOLD' AND "unitType"=:unitType AND "unitId"=:unitId`, { store: this.storeId, unitType, unitId })
+      return { rows, stock, held: Number(hold?.held ?? 0) }
     })
 
     const entries = locateCommitments(rows, viewer)
@@ -154,7 +159,8 @@ export class LocateCommitmentsUseCase {
       unitId,
       onHand,
       reserved: totalOutstanding,
-      available: onHand - totalOutstanding,
+      held,
+      available: onHand - totalOutstanding - held,
       managed,
       inconsistent: managed && totalOutstanding > onHand,
       totalOutstanding,

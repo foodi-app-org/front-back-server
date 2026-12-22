@@ -34,6 +34,15 @@ const MAX_PAGE_SIZE = 100
 
 export type InvitationSender = 'USER' | 'STORE'
 
+/** Invitation states whose token can still be accepted. */
+const LIVE_INVITATION = [InvitationStatus.PENDING, InvitationStatus.SENT, InvitationStatus.FAILED]
+
+interface DeliveryRoute {
+  senderType: InvitationSenderType
+  senderSessionId: string | null
+  remoteSessionId: string | null
+}
+
 export interface InviteEmployeeInput {
   name: string
   email: string
@@ -425,9 +434,20 @@ export class EmployeesService {
     // Before touching the employee: a rejected send must not leave an
     // "invited" employee without invitation in the list.
     await this.assertWithinLimits(employee?.eId ?? null, input.channel)
+    // FV-04: same for the sender (WhatsApp not linked or disconnected, unknown channel).
+    const route = await this.resolveRoute(input.channel, input.sender ?? null)
 
     if (employee) {
-      await employee.update({ name, ePhone: phone, idRole: role.idRole, status: EmployeeStatus.INVITED, invitedBy: this.access.userId })
+      // Compare-and-set: if the invitee accepted between the read above and this write, the employee is active
+      // and must not go back to INVITED nor get a role without `changeAccessAfterCashClose`.
+      const [marked] = await this.employees.update(
+        { name, ePhone: phone, idRole: role.idRole, status: EmployeeStatus.INVITED, invitedBy: this.access.userId },
+        { where: { eId: employee.eId, idStore: this.access.idStore, status: [EmployeeStatus.INVITED, EmployeeStatus.REVOKED], eState: 1 } }
+      )
+      if (marked !== 1) {
+        throw new EmployeeError('EMPLOYEE_ALREADY_ACTIVE', 'Este correo ya pertenece a un empleado del comercio.')
+      }
+      await employee.reload()
     } else {
       employee = await this.employees.create({
         idStore: this.access.idStore,
@@ -441,7 +461,7 @@ export class EmployeesService {
       })
     }
 
-    const delivery = await this.issueAndDeliver(employee, role, input.channel, input.sender ?? null, true)
+    const delivery = await this.issueAndDeliver(employee, role, input.channel, input.sender ?? null, route)
     await this.record('EMPLOYEE_INVITED', employee, { role: role.name, channel: input.channel, delivery: delivery.status })
     return { eId: employee.eId, delivery }
   }
@@ -481,8 +501,17 @@ export class EmployeesService {
       throw new EmployeeError('EMPLOYEE_ALREADY_ACTIVE', 'La invitación ya fue aceptada.')
     }
 
+    // FV-06: compare-and-set. If the invitee accepted between the read above and this write, the revocation
+    // fails instead of silently overwriting (or being overwritten by) the activation.
+    const [revoked] = await this.employees.update(
+      { status: EmployeeStatus.REVOKED },
+      { where: { eId: employee.eId, idStore: this.access.idStore, status: EmployeeStatus.INVITED } }
+    )
+    if (revoked !== 1) {
+      throw new EmployeeError('EMPLOYEE_ALREADY_ACTIVE', 'La invitación ya fue aceptada.')
+    }
+    await employee.reload()
     await this.revokePending(employee.eId)
-    await employee.update({ status: EmployeeStatus.REVOKED })
     await unindexPendingInvitation(this.access.idStore, employee.eId)
     await this.record('EMPLOYEE_INVITATION_REVOKED', employee)
     return true
@@ -624,8 +653,39 @@ export class EmployeesService {
   private async revokePending (eId: string): Promise<void> {
     await this.invitations.update(
       { status: InvitationStatus.REVOKED },
-      { where: { eId, status: [InvitationStatus.PENDING, InvitationStatus.SENT, InvitationStatus.FAILED] } }
+      { where: { eId, status: LIVE_INVITATION } }
     )
+  }
+
+  /**
+   * Sender of a delivery, resolved and authorized before anything is written (employee, token or invitation).
+   * Throws SENDER_NOT_AVAILABLE / BAD_USER_INPUT.
+   */
+  private async resolveRoute (channel: InvitationChannel, sender: InvitationSender | null): Promise<DeliveryRoute> {
+    if (!Object.values(InvitationChannel).includes(channel)) {
+      throw new EmployeeError('BAD_USER_INPUT', 'Canal de invitación no válido.')
+    }
+    if (channel !== InvitationChannel.WHATSAPP) {
+      return { senderType: InvitationSenderType.SYSTEM, senderSessionId: null, remoteSessionId: null }
+    }
+
+    const scope = sender === 'STORE' ? WhatsappSessionScope.STORE : WhatsappSessionScope.USER
+    const resolved = await this.deps.whatsapp.resolveSender(scope)
+
+    if (!resolved.row) {
+      throw new EmployeeError('SENDER_NOT_AVAILABLE', scope === WhatsappSessionScope.STORE
+        ? 'No tienes acceso al WhatsApp del comercio o no está vinculado.'
+        : 'Primero vincula tu WhatsApp.')
+    }
+    if (!resolved.ready) {
+      throw new EmployeeError('SENDER_NOT_AVAILABLE', 'El WhatsApp seleccionado no está conectado. Escanea el QR o usa el correo.')
+    }
+
+    return {
+      senderType: scope === WhatsappSessionScope.STORE ? InvitationSenderType.STORE : InvitationSenderType.USER,
+      senderSessionId: resolved.row.id,
+      remoteSessionId: resolved.row.remoteSessionId
+    }
   }
 
   private async issueAndDeliver (
@@ -633,39 +693,14 @@ export class EmployeesService {
     role: RoleRow,
     channel: InvitationChannel,
     sender: InvitationSender | null,
-    /** invite() already checked the limits before creating the employee. */
-    limitsChecked = false
+    /** invite() already checked the limits and resolved the sender before creating the employee. */
+    resolved?: DeliveryRoute
   ): Promise<DeliveryResult> {
-    if (!Object.values(InvitationChannel).includes(channel)) {
-      throw new EmployeeError('BAD_USER_INPUT', 'Canal de invitación no válido.')
-    }
-
     // Limits first: never prepare a sender or a token for a send that fails.
-    if (!limitsChecked) await this.assertWithinLimits(employee.eId, channel)
+    if (!resolved) await this.assertWithinLimits(employee.eId, channel)
 
     // Resolve and authorize the sender before creating a token.
-    let senderType = InvitationSenderType.SYSTEM
-    let senderSessionId: string | null = null
-    let remoteSessionId: string | null = null
-
-    if (channel === InvitationChannel.WHATSAPP) {
-      const scope = sender === 'STORE' ? WhatsappSessionScope.STORE : WhatsappSessionScope.USER
-      const resolved = await this.deps.whatsapp.resolveSender(scope)
-
-      if (!resolved.row) {
-        throw new EmployeeError('SENDER_NOT_AVAILABLE', scope === WhatsappSessionScope.STORE
-          ? 'No tienes acceso al WhatsApp del comercio o no está vinculado.'
-          : 'Primero vincula tu WhatsApp.')
-      }
-
-      senderType = scope === WhatsappSessionScope.STORE ? InvitationSenderType.STORE : InvitationSenderType.USER
-      senderSessionId = resolved.row.id
-      remoteSessionId = resolved.row.remoteSessionId
-
-      if (!resolved.ready) {
-        throw new EmployeeError('SENDER_NOT_AVAILABLE', 'El WhatsApp seleccionado no está conectado. Escanea el QR o usa el correo.')
-      }
-    }
+    const { senderType, senderSessionId, remoteSessionId } = resolved ?? await this.resolveRoute(channel, sender)
 
     await this.revokePending(employee.eId)
 
@@ -686,6 +721,70 @@ export class EmployeesService {
       expiresAt,
       createdBy: this.access.userId
     })
+
+    // FV-07 (best effort): a concurrent send may have issued its token between `revokePending` above and this
+    // insert. Only the newest link stays valid; on an exact timestamp tie the greater `idInvitation` wins, so
+    // exactly one survives. `createdAt` comes from each process clock: skewed clocks can still pick the "wrong"
+    // survivor, and without a partial unique index two live links remain possible between these statements.
+    await this.invitations.update(
+      { status: InvitationStatus.REVOKED },
+      {
+        where: {
+          eId: employee.eId,
+          status: LIVE_INVITATION,
+          [Op.or]: [
+            { createdAt: { [Op.lt]: invitation.createdAt } },
+            { createdAt: invitation.createdAt, idInvitation: { [Op.lt]: invitation.idInvitation } }
+          ]
+        }
+      }
+    )
+    // Same order seen from the losing side: a live link that outranks this one may not have seen it (its own
+    // revocation ran before this insert landed), so this one steps aside.
+    const outranked = await this.invitations.count({
+      where: {
+        eId: employee.eId,
+        status: LIVE_INVITATION,
+        [Op.or]: [
+          { createdAt: { [Op.gt]: invitation.createdAt } },
+          { createdAt: invitation.createdAt, idInvitation: { [Op.gt]: invitation.idInvitation } }
+        ]
+      }
+    })
+    if (outranked > 0) {
+      await this.invitations.update(
+        { status: InvitationStatus.REVOKED },
+        { where: { idInvitation: invitation.idInvitation, status: InvitationStatus.PENDING } }
+      )
+    }
+    // The employee was read before these writes: the invitee may have accepted the previous link, or the store
+    // revoked the invitation, meanwhile. A link for someone who is no longer INVITED is dead: it is withdrawn.
+    const current = await this.employees.findOne({
+      attributes: ['status', 'eState'], where: { eId: employee.eId, idStore: this.access.idStore }, raw: true
+    }) as { status: EmployeeStatus, eState: number } | null
+    let stillInvited = current?.status === EmployeeStatus.INVITED && Number(current.eState) === 1
+    // ACTIVE without an accepted invitation is an acceptance in progress (`activate` claims the employee before
+    // consuming the token). Its link was revoked above or is this very one: if it fails it goes back to INVITED
+    // and needs this link, so it is not withdrawn.
+    if (current?.status === EmployeeStatus.ACTIVE && Number(current.eState) === 1) {
+      const accepted = await this.invitations.count({ where: { eId: employee.eId, status: InvitationStatus.ACCEPTED } })
+      if (accepted === 0) stillInvited = true
+    }
+    if (!stillInvited) {
+      await this.invitations.update(
+        { status: InvitationStatus.REVOKED },
+        { where: { idInvitation: invitation.idInvitation, status: InvitationStatus.PENDING } }
+      )
+    }
+    await invitation.reload()
+
+    // Superseded, revoked or accepted before sending: its link is not delivered and the pending index (already
+    // written by the send that won, or cleared by the revocation or the acceptance) is left alone.
+    if (invitation.status !== InvitationStatus.PENDING) {
+      const joined = current?.status === EmployeeStatus.ACTIVE || current?.status === EmployeeStatus.SUSPENDED
+      const status = stillInvited ? invitation.status : joined ? InvitationStatus.ACCEPTED : InvitationStatus.REVOKED
+      return { channel, senderType, status, error: null, inviteUrl: invitationUrl(token), expiresAt }
+    }
 
     // Lets the invitee find it after signing in (e.g. /merchant) without the link.
     await indexPendingInvitation({ email: employee.eEmail, idStore: this.access.idStore, eId: employee.eId, expiresAt })
@@ -715,8 +814,15 @@ export class EmployeesService {
       error = cause instanceof Error ? cause.message.slice(0, 250) : 'No fue posible enviar la invitación.'
     }
 
-    const status = error ? InvitationStatus.FAILED : InvitationStatus.SENT
-    await invitation.update({ status, error, sentAt: error ? null : this.now() })
+    // FV-05: the provider answered after an external wait. The invitation may have been revoked, replaced or even
+    // accepted meanwhile: the delivery result is written only while it is still PENDING, never over a final state.
+    const delivered = error ? InvitationStatus.FAILED : InvitationStatus.SENT
+    const [written] = await this.invitations.update(
+      { status: delivered, error, sentAt: error ? null : this.now() },
+      { where: { idInvitation: invitation.idInvitation, status: InvitationStatus.PENDING } }
+    )
+    await invitation.reload()
+    const status = written === 1 ? delivered : invitation.status
 
     return { channel, senderType, status, error, inviteUrl: message.url, expiresAt }
   }

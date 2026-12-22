@@ -11,6 +11,7 @@ jest.setTimeout(120_000)
 const resolvers = () => require('../interfaces/graphql/resolvers/third-parties.resolver').thirdPartiesResolvers
 const context = (store = STORE) => ({ restaurant: store, User: { id: actor.id, restaurant: { idStore: store } }, pubsub: { publish: jest.fn(async () => undefined) } })
 const supplier = { kind: 'JURIDICA', docType: 'NIT', docNumber: '800197268', name: 'Distribuidora Andina S.A.S.', isSupplier: true, isCustomer: false, paymentTermDays: 30 }
+const NEXT_YEAR = new Date().getFullYear() + 1
 const flags = { vatResponsible: true, incResponsible: false, largeTaxpayer: false, selfWithholder: false, simpleRegime: false, invoicingObligation: true }
 
 describe('Terceros (proveedores) — integración', () => {
@@ -45,14 +46,14 @@ describe('Terceros (proveedores) — integración', () => {
   it('programa un perfil futuro: cierra la vigencia anterior y no admite fechas anteriores', async () => {
     const [{ id }] = (await resolvers().Query.thirdParties(null, { role: 'SUPPLIER' }, context())).items
     const scheduled = await resolvers().Mutation.scheduleThirdPartyTaxProfile(null, {
-      thirdPartyId: id, input: { ...flags, simpleRegime: true, validFrom: '2099-01-01', reason: 'Pasa al régimen SIMPLE' }
+      thirdPartyId: id, input: { ...flags, simpleRegime: true, validFrom: `${NEXT_YEAR}-06-01`, reason: 'Pasa al régimen SIMPLE' }
     }, context())
     expect(scheduled.success).toBe(true)
-    expect(scheduled.profiles.map((p: { validTo: string | null }) => p.validTo)).toEqual(['2099-01-01', null])
+    expect(scheduled.profiles.map((p: { validTo: string | null }) => p.validTo)).toEqual([`${NEXT_YEAR}-06-01`, null])
     // Hoy sigue vigente el perfil original.
     expect((await resolvers().Query.thirdParty(null, { id }, context())).thirdParty.currentProfile.simpleRegime).toBe(false)
     const backwards = await resolvers().Mutation.scheduleThirdPartyTaxProfile(null, {
-      thirdPartyId: id, input: { ...flags, validFrom: '2098-12-31', reason: 'x' }
+      thirdPartyId: id, input: { ...flags, validFrom: `${NEXT_YEAR}-05-31`, reason: 'x' }
     }, context())
     expect(backwards).toMatchObject({ success: false, code: 'THIRD_PARTY_PROFILE_NOT_AFTER' })
   })
@@ -91,12 +92,12 @@ describe('Terceros (proveedores) — integración', () => {
     const first = await add('901', flags)
     const second = await add('902', flags)
     const credit = await add('903', { ...flags, vatResponsible: false, selfWithholder: true }, 60)
-    const future = await add('904', { ...flags, vatResponsible: false, validFrom: '2099-01-01' })
+    const future = await add('904', { ...flags, vatResponsible: false, validFrom: `${NEXT_YEAR}-06-01` })
     await add('905', flags, 0, false)
     const archived = await add('906', flags)
     await resolvers().Mutation.archiveThirdParty(null, { id: archived }, context())
     await resolvers().Mutation.scheduleThirdPartyTaxProfile(null, {
-      thirdPartyId: first, input: { ...flags, simpleRegime: true, validFrom: '2099-01-01', reason: 'Cambio futuro' }
+      thirdPartyId: first, input: { ...flags, simpleRegime: true, validFrom: `${NEXT_YEAR}-06-01`, reason: 'Cambio futuro' }
     }, context())
     const filter = { search: 'palma', paymentTerm: 'CASH', taxFlag: 'vatResponsible', sortBy: 'displayName', limit: 1 }
     const ids = [first, second].sort()

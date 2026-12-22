@@ -1,11 +1,14 @@
 import { Op, UniqueConstraintError } from 'sequelize'
 
+import { SequelizeCashRepository } from '@modules/cash_management/infrastructure/repositories/sequelize-cash.repository'
+import { removeTenantPrefix } from '@shared/utils/tenant.utils'
+
 import { MigrationFolder } from '../../../../shared/infrastructure/db/sequelize/migrations/umzug.config'
 import { models } from '../../../../shared/infrastructure/db/sequelize/orm/models'
 import { GenericService } from '../../../../shared/infrastructure/persistence'
 import { SequelizeCategoryProductModel } from '../db/sequelize/models/sequelize-model'
 import { ProductCategory } from '../../domain/entities/category_products.entity'
-import { CategoryProductRepository, CategoryProductsPage } from '../../domain/repositories/category_products.repository'
+import { CategoryChanges, CategoryProductRepository, CategoryProductsPage, DuplicateCategoryError } from '../../domain/repositories/category_products.repository'
 import type { PaginationOptions } from '../../../../shared/infrastructure/persistence/generic-service/pagination/types'
 
 /**
@@ -33,14 +36,20 @@ export class SequelizeCategoryProductRepository implements CategoryProductReposi
 
   async create(data: ProductCategory): Promise<ProductCategory> {
     try {
-      const created = await models.CategoryProduct.schema(this.tenant).create({
-        ...data,
-        createdAt: new Date(),
-        pName: data.pName,
-        ProDescription: data.ProDescription
+      // `pName` no tiene índice único: se comprueba y se crea en la misma transacción, así dos envíos a la vez no la duplican.
+      return await new SequelizeCashRepository(removeTenantPrefix(this.tenant)).transaction(async (_port, transaction) => {
+        const taken = await models.CategoryProduct.schema(this.tenant).findOne({ attributes: ['carProId'], where: { pName: data.pName }, transaction })
+        if (taken) throw new DuplicateCategoryError()
+        const created = await models.CategoryProduct.schema(this.tenant).create({
+          ...data,
+          createdAt: new Date(),
+          pName: data.pName,
+          ProDescription: data.ProDescription
+        }, { transaction })
+        return toEntity(created)
       })
-      return toEntity(created)
     } catch (e) {
+      if (e instanceof DuplicateCategoryError) throw e
       if (e instanceof UniqueConstraintError) {
         throw new Error(`Duplicate entry: ${e.errors?.[0]?.message ?? 'Unique constraint violated'}`)
       }
@@ -111,13 +120,16 @@ export class SequelizeCategoryProductRepository implements CategoryProductReposi
     }
   }
 
-  async update(carProId: string, data: { pName: string, ProDescription: string, taxCode?: string | null, eaId?: string | null }): Promise<boolean> {
+  async update(carProId: string, data: CategoryChanges, expected: CategoryChanges = {}): Promise<boolean> {
     try {
-      // R5.01/R5.02: taxCode/eaId solo si vienen (undefined = no se tocan).
-      const fiscal = Object.fromEntries(Object.entries({ taxCode: data.taxCode, eaId: data.eaId }).filter(([, value]) => value !== undefined))
+      // Solo lo que viene (undefined = no se toca), y solo si cada campo sigue como se leyó.
+      const { pName, ProDescription, taxCode, eaId } = data
+      const values = Object.fromEntries(Object.entries({ pName, ProDescription, taxCode, eaId }).filter(([, value]) => value !== undefined))
+      const unchanged = Object.fromEntries(Object.entries(expected).filter(([, value]) => value !== undefined)
+        .map(([field, value]) => [field, value === null || value === '' ? { [Op.or]: [{ [Op.is]: null }, { [Op.eq]: '' }] } : value]))
       const [affected] = await models.CategoryProduct.schema(this.tenant).update(
-        { pName: data.pName, ProDescription: data.ProDescription, ...fiscal, updatedAt: new Date() },
-        { where: { carProId } }
+        { ...values, updatedAt: new Date() },
+        { where: { ...unchanged, carProId } }
       )
       return affected > 0
     } catch (e) {

@@ -102,9 +102,45 @@ export const loadAccess = async (
     idStore
   )
 
+  if (membership && context.req) {
+    await assertDeviceAdmitted(context, idStore, membership.isOwner)
+  }
+
   context.access = membership
 
   return membership
+}
+
+/**
+ * Stores that require paired devices reject operations from an unpaired network device, also
+ * for sessions opened before the requirement or before a revocation (short cache in the service).
+ * Loaded lazily: the module depends on auth services that import this file.
+ */
+const assertDeviceAdmitted = async (context: GraphQLContext, idStore: string, isOwner: boolean): Promise<void> => {
+  const [{ devicePairing, announceEmployeeEntry }, { deviceOriginOf }, { DevicePairingError }] = await Promise.all([
+    import('../../../modules/device_pairing/main/device-pairing.factory'),
+    import('../../../modules/device_pairing/interfaces/http/device-origin'),
+    import('../../../modules/device_pairing/domain/device-pairing')
+  ])
+  const origin = deviceOriginOf(context.req)
+  try {
+    await devicePairing().assertAllowed(idStore, origin)
+    // Who is working in which store from this browser (device list); memory only.
+    const userId = context?.User?.id
+    if (userId) {
+      devicePairing().notePresence(origin, String(userId), idStore)
+      // An employee switching into this store from another one of the same account: tell the store.
+      const previous = devicePairing().rememberStore(origin, String(userId), idStore)
+      if (previous !== undefined && previous !== idStore) {
+        void announceEmployeeEntry({ idStore, isOwner, user: { id: String(userId) }, origin, via: 'SWITCH' })
+      }
+    }
+  } catch (error) {
+    if (error instanceof DevicePairingError) {
+      throw new GraphQLError(error.message, { extensions: { code: 'DEVICE_NOT_PAIRED' } })
+    }
+    throw error
+  }
 }
 
 /**

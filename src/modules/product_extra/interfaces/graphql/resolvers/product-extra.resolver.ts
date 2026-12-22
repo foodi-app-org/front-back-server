@@ -1,12 +1,18 @@
 import { CatalogImagesServiceFactory } from '../../../../catalog_images/main/catalog-images.factory'
 import { SequelizeCashRepository } from '@modules/cash_management/infrastructure/repositories/sequelize-cash.repository'
 import { InventoryLedger } from '@modules/stock/infrastructure/reservations/inventory-ledger'
-import { publishInventoryRemoval, scheduleInventoryFlush } from '@modules/stock/infrastructure/outbox/inventory-outbox.relay'
+import { COST_REQUIRED_MESSAGE, wouldLoseCost } from '@modules/stock/infrastructure/uncosted-entry.guard'
+import { publishCatalogUpdated, publishInventoryRemoval, scheduleInventoryFlush } from '@modules/stock/infrastructure/outbox/inventory-outbox.relay'
 import { GraphQLResolveInfo } from 'graphql'
+import { randomUUID } from 'node:crypto'
+import { STOCK_SWITCH_OFF, STOCK_SWITCH_ON } from '@modules/stock/domain/stock-movement'
+import { models } from '@shared/infrastructure/db/sequelize/orm/models'
+import { hasPermission } from '@shared/infrastructure/authorization/permission-catalog'
+import { getTenantName } from '@shared/utils/tenant.utils'
 
 import { GraphQLContext } from '../../../../../shared/types/context'
 import { ExtraStockServicesTenantFactory } from '../../../infrastructure/inventory/extra-stock.factory'
-import { productExtraSchema } from '../../../infrastructure/validators/product-extra.validator'
+import { productExtraEditSchema, productExtraSchema } from '../../../infrastructure/validators/product-extra.validator'
 import { ProductExtraServicesTenantFactory } from '../../../main/factories/product-extra-services.factory'
 import { ContextValidator } from '@shared/utils/context-validator'
 
@@ -17,6 +23,12 @@ type CreateStatusTypeOrderInput = {
   pId: string,
   manageStock?: boolean,
   stock?: number
+}
+
+/** Mismo permiso que exige desactivar un producto con unidades comprometidas. */
+const canApproveInventory = (context: GraphQLContext): boolean => {
+  const access = context.access
+  return Boolean(access && access.idStore === context.restaurant && (access.isOwner || hasPermission(access.permissions, 'inventory', 'approve')))
 }
 
 export const productExtraResolvers = {
@@ -97,12 +109,12 @@ export const productExtraResolvers = {
     ) => {
       const validator = new ContextValidator(context)
       const idStore = validator.validateUserSession()
-      const values = args.inputLineItems.setData.map(item => ({
+      const values: CreateStatusTypeOrderInput[] = []
+      for (const val of args.inputLineItems.setData.map(item => ({
         ...item,
         idStore: idStore ?? ''
-      }))
-      for (const val of values) {
-        const { error } = productExtraSchema.validate(
+      }))) {
+        const { error, value } = productExtraSchema.validate(
           val,
           { abortEarly: false }
         )
@@ -119,27 +131,33 @@ export const productExtraResolvers = {
             }))
           }
         }
+        values.push(value)
       }
 
       const services = ProductExtraServicesTenantFactory(context.restaurant ?? '')
-      const result = await services.create.execute(values, context.restaurant ?? '')
+      const extraStock = ExtraStockServicesTenantFactory(context.restaurant ?? '', context.pubsub)
+      let result = { success: false, message: 'No product extras were created', errors: [], data: [] } as Awaited<ReturnType<typeof services.create.execute>>
+      try {
+        // Complementos y su entrada inicial en el kardex: todo o nada.
+        await new SequelizeCashRepository(context.restaurant ?? '').transaction(async (_tx, transaction) => {
+          result = await services.create.execute(values, context.restaurant ?? '', transaction)
+          if (!result.success) throw new Error(result.message)
+          for (const extra of (Array.isArray(result.data) ? result.data : []) as Array<{ exPid?: string, manageStock?: boolean, stock?: number }>) {
+            const units = Number(extra.stock) || 0
+            if (extra.manageStock && units > 0 && extra.exPid && !result.replayed?.includes(String(extra.exPid))) {
+              await extraStock.registerInitialStock(extra.exPid, units, transaction, context.User?.id ?? null)
+            }
+          }
+        })
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Unexpected error'
+        result = result.success ? { success: false, message, errors: [{ message }], data: [] } : result
+      }
       if (result.success) {
-        // Inventario: registra el movimiento inicial (IN) en el kardex
-        // (stock_history) por cada complemento creado que maneje stock,
-        // tratándolo como un producto real.
-        const createdExtras = Array.isArray(result.data) ? result.data : []
-        const extraStock = ExtraStockServicesTenantFactory(context.restaurant ?? '', context.pubsub)
-        await Promise.all(
-          createdExtras.map((extra: any) => {
-            const stockValue = Number(extra?.stock) || 0
-            if (!extra?.manageStock || stockValue <= 0 || !extra?.exPid) return null
-            return extraStock.registerInitialStock(extra.exPid, stockValue)
-          })
-        )
         return {
           success: result.success,
           message: result.message,
-          data: createdExtras
+          data: Array.isArray(result.data) ? result.data : []
         }
       }
       return {
@@ -151,7 +169,7 @@ export const productExtraResolvers = {
     },
     deleteExtraProduct: async (
       _: GraphQLResolveInfo,
-      args: { id: string, state: number },
+      args: { id: string, state: number, confirmOpenAccounts?: boolean | null },
       context: GraphQLContext
     ) => {
       const validator = new ContextValidator(context)
@@ -163,7 +181,11 @@ export const productExtraResolvers = {
       }
       try {
         const services = ProductExtraServicesTenantFactory(idStore ?? '')
-        const result = await services.delete.execute({ id, state })
+        const result = await services.delete.execute({
+          id, state,
+          ...(args?.confirmOpenAccounts ? { confirmOpenAccounts: true } : {}),
+          ...(canApproveInventory(context) ? { canApprove: true } : {})
+        })
         // Tiempo real: las demás sesiones (edición, punto de venta) lo quitan de inmediato.
         // Solo al eliminar (state 1 → INACTIVE); cualquier otro state lo reactiva.
         if ((result as { success?: boolean } | null)?.success && id && Number(state) === 1) {
@@ -180,50 +202,67 @@ export const productExtraResolvers = {
     },
     editExtraProductFoods: async (
       _: GraphQLResolveInfo,
-      args: { exPid: string; extraName: string; extraPrice: number; manageStock?: boolean; stock?: number },
+      args: {
+        exPid: string, extraName?: string | null, extraPrice?: number | null, manageStock?: boolean | null, stock?: number | null
+        expectedName?: string | null, expectedPrice?: number | null, expectedStock?: number | null
+      },
       context: GraphQLContext
     ) => {
-      const { exPid, extraName, extraPrice, manageStock, stock } = args
+      const { exPid, expectedName, expectedPrice, expectedStock } = args
       try {
-        const services = ProductExtraServicesTenantFactory(context.restaurant ?? '')
-        // 1) Update catalog fields (name, price, manageStock flag). The stock
-        //    column itself is applied via the inventory service below so the
-        //    kardex stays consistent (single movement, no double counting).
-        const result = await services.update.execute({ exPid, extraName, extraPrice, manageStock, stock }) as any
-        if (!result?.success) {
-          return result
-        }
+        const storeId = context.restaurant ?? ''
+        const { error, value } = productExtraEditSchema.validate({
+          extraName: args.extraName ?? undefined, extraPrice: args.extraPrice ?? undefined, stock: args.stock ?? undefined
+        })
+        if (error) return { success: false, message: error.details[0].message, data: null }
+        const { extraName, extraPrice, stock } = value as { extraName?: string, extraPrice?: number, stock?: number }
+        const services = ProductExtraServicesTenantFactory(storeId)
+        const extraStock = ExtraStockServicesTenantFactory(storeId, context.pubsub)
+        const actorId = context.User?.id ?? null
+        const unit = { unitType: 'EXTRA' as const, unitId: String(exPid) }
 
-        // 2) Apply the stock change through the inventory service when the
-        //    complement manages stock and a target stock was provided.
-        //    Raising the stock of an existing complement is an INVENTORY ENTRY,
-        //    so we register ONLY the positive difference as a RESTOCK (IN) move
-        //    via `restock(delta)`. `restock` adds exactly `delta` to the stock
-        //    and writes a single RESTOCK row to stock_history (meta.kind=EXTRA),
-        //    so the physical stock and the kardex stay consistent with no
-        //    duplicate movements. The edit UI already prevents lowering the
-        //    stock; we additionally guard here and never decrement from edit
-        //    (delta <= 0 produces no movement). Reservations, sales (DECREMENT)
-        //    and releases are untouched. When manageStock is false we do NOT
-        //    touch inventory (the extra is not stock-controlled).
-        const change = result?.stockChange
-        // Stock control switched: commit the units already ordered in open tabs (on) or
-        // release them (off), atomically with an outbox row; then every device updates.
-        if (change?.managementChanged) {
-          const storeId = context.restaurant ?? ''
-          await new SequelizeCashRepository(storeId).transaction(async tx =>
-            new InventoryLedger(tx, storeId).syncManagement({ unitType: 'EXTRA', unitId: exPid }, Boolean(change.manageStock)))
-          scheduleInventoryFlush(storeId)
-        }
-        if (change?.manageStock && change?.targetStock !== undefined) {
-          const target = Number(change.targetStock)
-          const previous = Number(change.previousStock ?? 0)
-          const delta = target - previous
-          if (Number.isFinite(delta) && delta > 0) {
-            const extraStock = ExtraStockServicesTenantFactory(context.restaurant ?? '', context.pubsub)
-            await extraStock.restock(exPid, delta)
-            scheduleInventoryFlush(context.restaurant ?? '')
+        // Todo en UNA transacción con el complemento bloqueado: la diferencia de existencia se calcula sobre lo que
+        // hay en ese momento, así dos envíos iguales no suman dos veces.
+        const result = await new SequelizeCashRepository(storeId).transaction(async (tx, transaction) => {
+          const ledger = new InventoryLedger(tx, storeId)
+          await ledger.lock([unit])
+          const row = (await ledger.stock([unit])).get(`EXTRA:${unit.unitId}`)
+          const onHand = row?.onHand ?? 0
+          const managed = args.manageStock ?? row?.managed ?? false
+          if (managed && row && stock !== undefined && expectedStock != null && Number(expectedStock) !== onHand && stock !== onHand) {
+            const message = `La existencia cambió: ahora hay ${onHand}. Revisa la cantidad y confirma de nuevo.`
+            return { success: false, message, data: null, errors: [{ type: 'INVENTORY_STOCK_CHANGED', message, path: ['stock'] }] }
           }
+          // Units without cost never enter an extra whose cost is known.
+          const raises = managed && row !== undefined && stock !== undefined && stock > onHand
+          if (raises && await wouldLoseCost(transaction, storeId, unit, onHand)) {
+            return { success: false, message: COST_REQUIRED_MESSAGE, data: null }
+          }
+          // Catalog fields (name, price, manageStock flag). Lowering the stock is rejected here.
+          const updated = await services.update.execute({
+            exPid: unit.unitId, extraName, extraPrice, stock, manageStock: args.manageStock ?? undefined,
+            expected: { extraName: expectedName, extraPrice: expectedPrice }
+          }, transaction) as Awaited<ReturnType<typeof services.update.execute>> & { stockChange?: { managementChanged: boolean, manageStock: boolean } }
+          if (!updated?.success) return updated
+
+          // Stock control switched: commit the units already ordered in open tabs (on) or release them (off).
+          if (updated.stockChange?.managementChanged) {
+            await ledger.syncManagement(unit, updated.stockChange.manageStock)
+            // El interruptor queda en el kardex con quién lo movió; no cambia unidades (la columna se conserva).
+            await models.StockHistory.schema(getTenantName(storeId)).create({
+              id: randomUUID(), pId: unit.unitId, delta: 0, type: 'ADJUST',
+              meta: JSON.stringify({ reason: updated.stockChange.manageStock ? STOCK_SWITCH_ON : STOCK_SWITCH_OFF, previous: onHand, target: onHand, actorId, kind: 'EXTRA', exPid: unit.unitId }),
+              createdAt: new Date(), updatedAt: new Date()
+            }, { transaction, returning: false })
+          }
+          // Raising the stock is an inventory entry: one RESTOCK row with the difference.
+          if (raises) await extraStock.restock(unit.unitId, stock - onHand, transaction, { actorId })
+          return updated
+        })
+        if (result?.success) {
+          scheduleInventoryFlush(storeId)
+          // Las cajas releen el catálogo: el POS vuelve a poner precio a las líneas abiertas de este complemento.
+          publishCatalogUpdated(storeId, [unit])
         }
 
         return result

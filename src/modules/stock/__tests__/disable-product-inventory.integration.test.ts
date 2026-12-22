@@ -212,6 +212,43 @@ describe('Desactivar producto con inventario — integración SQLite', () => {
     expect(await adjustments()).toHaveLength(2)
   })
 
+  it('WRITE_OFF asienta la pérdida de lo que se da de baja, del producto y de sus extras, y conserva el valor de lo reservado', async () => {
+    const layer = async (unitId: string) => (await query(`SELECT "qtyOnHand","valueMinor" FROM ${table('inventory_cost_layers')} WHERE "unitId"=:unitId`, { unitId }))[0]
+    const losses = async () => (await query<{ account: string, net: number }>(`SELECT a."code" AS "account", SUM(l."debitMinor"-l."creditMinor") AS "net"
+      FROM ${table('journal_entry_lines')} l JOIN ${table('journal_entries')} e ON e."id"=l."entryId" JOIN ${table('accounting_accounts')} a ON a."id"=l."accountId"
+      WHERE e."sourceId" LIKE 'writeoff:%' GROUP BY a."code" ORDER BY a."code"`)).map(row => [row.account, Number(row.net)])
+    await exec(`DELETE FROM ${table('inventory_cost_layers')}`)
+    const { InventoryValuation } = await import('../../inventory_valuation/application/inventory-valuation')
+    await new SequelizeCashRepository(STORE).transaction(async (_port, transaction) => {
+      const valuation = new InventoryValuation(STORE, transaction)
+      for (const [unitType, unitId, qty, value] of [['PRODUCT', 'combo', 10, 100_000n], ['EXTRA', 'ex-queso', 5, 1_000n]] as const) {
+        await valuation.open(await valuation.lock({ unitType, unitId }, qty), qty, value)
+      }
+    })
+    await reserve('PRODUCT', 'combo', 3, 'item-cost')
+    // Si falla la segunda baja, tampoco queda el asiento ni la salida de capa de la primera.
+    const real = new SequelizeCashRepository(STORE)
+    let inserts = 0
+    const failing = { idStore: STORE, transaction: <T>(fn: (tx: never) => Promise<T>) => real.transaction(async tx => {
+      const port = Object.create(tx) as typeof tx
+      port.exec = async (sql, params) => {
+        if (/INSERT INTO .*stock_history/.test(sql) && ++inserts === 2) throw new Error('fallo simulado')
+        return await tx.exec(sql, params)
+      }
+      return await fn(port as never)
+    }) } as unknown as InstanceType<typeof SequelizeCashRepository>
+    await expect(new DisableProductInventoryUseCase(STORE, failing).execute({ pId: 'combo', inventory: 'WRITE_OFF', reason: 'x' }, admin)).rejects.toThrow('fallo simulado')
+    expect(await losses()).toEqual([])
+    expect(await layer('combo')).toEqual({ qtyOnHand: 10, valueMinor: 100_000 })
+
+    await useCase().execute({ pId: 'combo', inventory: 'WRITE_OFF', reason: 'Descontinuado' }, admin)
+    // 7 de 10 unidades a 100,00 = 700,00 y los 5 extras a 2,00 = 10,00.
+    expect(await losses()).toEqual([['1435', -71_000], ['519530', 71_000]])
+    expect(await layer('combo')).toEqual({ qtyOnHand: 3, valueMinor: 30_000 })
+    expect(await layer('ex-queso')).toEqual({ qtyOnHand: 0, valueMinor: 0 })
+    expect((await adjustments()).map(row => JSON.parse(row.meta).costMinor)).toEqual(['70000', '1000'])
+  })
+
   it('WRITE_OFF con reservas mayores al stock no baja nada de esa unidad', async () => {
     await reserve('PRODUCT', 'combo', 12, 'item-big')
     const result = await useCase().execute({ pId: 'combo', inventory: 'WRITE_OFF', reason: 'x' }, admin)

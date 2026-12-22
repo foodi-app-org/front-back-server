@@ -46,7 +46,7 @@ export const ProductServicesTenantFactory = (tenant: string) => {
       categoryProductsRepository
     ),
 
-    edit: new EditProductUseCase(productRepository),
+    edit: new EditProductUseCase(productRepository, categoryProductsRepository),
 
     /** R2.07/R4.01: lecturas fiscales del catálogo (historial y sin clasificar). */
     repository: productRepository,

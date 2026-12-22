@@ -24,6 +24,8 @@ export interface RawDashboardFilterInput {
   sortBy?: string | null
   sortDirection?: string | null
   granularity?: string | null
+  statusStates?: Array<number | null> | null
+  after?: string | null
 }
 
 /** Validation failure for dashboard filter input. */
@@ -40,6 +42,9 @@ const MAX_IDS = 200
 const MAX_SEARCH_LENGTH = 120
 const MAX_PAGE_SIZE = 100
 const DEFAULT_PAGE_SIZE = 10
+/** Persisted order states (order_status_types.state): 0 WAITING … 5 REJECTED. */
+const MAX_ORDER_STATE = 5
+const MAX_CURSOR_LENGTH = 200
 /** Allowlist of recent-orders sortable fields mapped to their physical columns. */
 export const RECENT_ORDERS_SORT_ALLOWLIST: Record<string, string> = {
   createdAt: 'createdAt',
@@ -156,6 +161,23 @@ export const normalizeDashboardFilter = (
     throw new DashboardFilterError(`Invalid granularity: ${String(raw.granularity)}`)
   }
 
+  let statusStates: number[] | undefined
+
+  if (Array.isArray(raw.statusStates)) {
+    const states = raw.statusStates.filter((state): state is number => state !== null && state !== undefined)
+
+    if (states.some(state => !Number.isInteger(state) || state < 0 || state > MAX_ORDER_STATE)) {
+      throw new DashboardFilterError(`statusStates must be integers between 0 and ${MAX_ORDER_STATE}`)
+    }
+    statusStates = states.length ? [...new Set(states)].sort((a, b) => a - b) : undefined
+  }
+
+  const after = typeof raw.after === 'string' && raw.after.trim() ? raw.after.trim() : undefined
+
+  if (after && after.length > MAX_CURSOR_LENGTH) {
+    throw new DashboardFilterError('after cursor is too long')
+  }
+
   return {
     startAt: range.startAt,
     endAt: range.endAt,
@@ -167,6 +189,8 @@ export const normalizeDashboardFilter = (
     pageSize,
     sortBy,
     sortDirection: sortDirection as 'ASC' | 'DESC',
-    ...(granularity ? { granularity } : {})
+    ...(granularity ? { granularity } : {}),
+    ...(statusStates ? { statusStates } : {}),
+    ...(after ? { after } : {})
   }
 }

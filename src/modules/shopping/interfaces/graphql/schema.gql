@@ -84,6 +84,8 @@ input IShoppingCart {
   cantProducts: Int
   priceProduct: Float
   refCodePid: String
+  # Origen elegido: LOT:<id>, SUPPLIER:<proveedor>, GROUP:OWN, GROUP:SUPPLIER o GROUP:OTHER. Ausente = orden de entrada.
+  stockOrigin: String
   # Marca el producto como cortesía/gratis. Cuando es true el backend fuerza el
   # precio de la línea a 0 (producto y complementos) para que NO sume en
   # contaduría, reportes, venta del día ni venta general de la tienda, sin

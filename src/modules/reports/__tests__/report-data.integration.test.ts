@@ -274,7 +274,7 @@ describe('sales.byProduct (REAL SQL): refunded lines are subtracted in the perio
       ('r3','sale-1','CANCELLED',NULL),
       ('r-old','sale-1','COMPLETED','2025-12-31T23:59:59.000Z');`)
     await db.query(`INSERT INTO "${T}.sale_refund_items" VALUES
-      ('i1','r1','c1',1,14000), ('i2','r2','c1',1,14000), ('i3','r3','c1',1,14000), ('i-old','r-old','c1',1,14000);`)
+      ('i1','r1','c1',1,1400000), ('i2','r2','c1',1,1400000), ('i3','r3','c1',1,1400000), ('i-old','r-old','c1',1,1400000);`)
   })
   afterAll(async () => {
     await db.query(`DELETE FROM "${T}.sale_refund_items";`)

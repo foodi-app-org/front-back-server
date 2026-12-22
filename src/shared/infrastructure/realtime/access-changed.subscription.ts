@@ -12,6 +12,8 @@ import { type AccessEvent, accessTopic } from './access-events'
 interface SocketContext {
   pubsub: PubSub
   connectionParams?: { authorization?: string, restaurant?: string }
+  /** Hash of the browser's device cookie, read from the WebSocket handshake (null when none). */
+  deviceSecretHash?: string | null
 }
 
 /** Authenticated user of the socket (access token, not refresh). */
@@ -67,7 +69,10 @@ const filtered = withFilter(
     },
     (payload?: unknown, args?: { storeId: string }, context?: SocketContext) => {
       const event = (payload as { accessChanged?: AccessEvent } | undefined)?.accessChanged
-      if (!event || !args?.storeId || event.idStore !== args.storeId) return false
+      if (!event || !args?.storeId) return false
+      // A revoked device ends every session of that browser, whatever store it is working in.
+      if (event.deviceSecretHash) return event.deviceSecretHash === context?.deviceSecretHash
+      if (event.idStore !== args.storeId) return false
       // Session-scoped events (temporary session revoked) reach only that session.
       return !event.sessionId || event.sessionId === socketSessionId(context?.connectionParams)
     }

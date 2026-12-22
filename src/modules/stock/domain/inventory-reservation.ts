@@ -113,13 +113,21 @@ export function firstShortfall (
   return null
 }
 
-/** «Solo hay 5 unidades disponibles de X. Otras 7 están comprometidas en pedidos activos.» */
-export function shortfallMessage (shortfall: Pick<Shortfall, 'available' | 'reserved' | 'name'>): string {
+/**
+ * «Solo hay 5 unidades disponibles de X. Otras 7 están comprometidas en pedidos activos.» `blocked` es la parte de
+ * `reserved` apartada por daño o vencimiento: se dice aparte, porque ninguna cuenta la espera.
+ */
+export function shortfallMessage (shortfall: Pick<Shortfall, 'available' | 'reserved' | 'name'> & { blocked?: number }): string {
   const base = shortfall.available === 0
     ? `${shortfall.name} no tiene unidades disponibles.`
     : `Solo hay ${shortfall.available} ${shortfall.available === 1 ? 'unidad disponible' : 'unidades disponibles'} de ${shortfall.name}.`
 
-  return shortfall.reserved > 0
-    ? `${base} Otras ${shortfall.reserved} están comprometidas en pedidos activos.`
-    : base
+  const blocked = Math.max(0, shortfall.blocked ?? 0)
+  const accounts = shortfall.reserved - blocked
+
+  return [
+    base,
+    ...(accounts > 0 ? [`Otras ${accounts} están comprometidas en pedidos activos.`] : []),
+    ...(blocked > 0 ? [blocked === 1 ? 'Hay 1 apartada por daño o vencimiento.' : `Hay ${blocked} apartadas por daño o vencimiento.`] : [])
+  ].join(' ')
 }

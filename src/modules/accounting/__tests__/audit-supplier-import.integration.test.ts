@@ -142,7 +142,8 @@ describe('Fase 4 — equivalencia manual vs masiva', () => {
     const out = await runImport([
       { rowNumber: 2, name: 'Sumar', sku: await codeOf(add), unitCost: '10000', quantity: 10 },
       { rowNumber: 3, name: 'Fijar', sku: await codeOf(set), unitCost: '10000', quantity: 10 }
-    ], rows => [{ id: rows[3].id, quantityMode: 'SET', adjustReason: 'Conteo' }])
+    ], // Con existencias, sumar o fijar se decide en cada fila (no hay suma automática).
+    rows => [{ id: rows[2].id, quantityMode: 'ADD' }, { id: rows[3].id, quantityMode: 'SET', adjustReason: 'Conteo' }])
     observedSetAdd = { done: out.done?.status, rows: (out.list ?? []).map(r => ({ n: r.rowNumber, state: r.state, issues: r.issues })), ledger: delta(before, await balances()) }
     expect(out.done).toMatchObject({ status: 'COMPLETED', failedRows: 0 })
     expect(await stockOf(add)).toBe(17)

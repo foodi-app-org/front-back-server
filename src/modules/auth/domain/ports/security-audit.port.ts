@@ -27,6 +27,12 @@ export type SecurityEventType =
   | 'EMPLOYEE_REACTIVATED'
   | 'EMPLOYEE_REMOVED'
   | 'EMPLOYEE_ACCESS_UNLOCKED'
+  | 'DEVICE_PAIRING_CODE_CREATED'
+  | 'DEVICE_PAIRED'
+  | 'DEVICE_RENAMED'
+  | 'DEVICE_REVOKED'
+  | 'DEVICE_PAIRING_REQUIREMENT_CHANGED'
+  | 'DEVICE_ACCESS_DENIED'
 
 export interface SecurityEventInput {
   type: SecurityEventType

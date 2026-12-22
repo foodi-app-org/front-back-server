@@ -65,6 +65,8 @@ export type ProfitStatus = 'LOSS' | 'ZERO' | 'BELOW_TARGET' | 'OK' | 'UNKNOWN'
 
 /** Celdas tal como llegaron del archivo (texto), sin interpretar. */
 export interface RawRow {
+  /** Texto original de una cantidad que no es un número entero («2,5»); null si la cantidad es válida o está vacía. */
+  quantityText?: string | null
   name: string | null
   barcode: string | null
   sku: string | null
@@ -79,9 +81,11 @@ export interface RawRow {
   purchaseTaxCode: string | null
   /** «Sí»/«No»: el costo unitario del archivo ya incluye el impuesto de compra. */
   costIncludesTax: string | null
+  /** «Preparado» / «Comprado». Opcional: no se pregunta ni bloquea la fila. */
+  supplyType?: string | null
 }
 
-export const RAW_TEXT_FIELDS = ['name', 'barcode', 'sku', 'category', 'salePrice', 'unitCost', 'supplier', 'supplierSku', 'taxCode', 'purchaseTaxCode', 'costIncludesTax'] as const
+export const RAW_TEXT_FIELDS = ['name', 'barcode', 'sku', 'category', 'salePrice', 'unitCost', 'supplier', 'supplierSku', 'taxCode', 'purchaseTaxCode', 'costIncludesTax', 'supplyType'] as const
 export type RawTextField = typeof RAW_TEXT_FIELDS[number]
 
 /** Fila interpretada. Montos como decimal canónico con dos decimales ("1250.50"); ausente = null, nunca 0. */

@@ -8,7 +8,7 @@ jest.mock('../../../main/factories/products-services.factory', () => ({
     create: { execute: create },
     edit: { execute: edit },
     updateStatusProduct: { execute: updateStatus },
-    repository: { findById }
+    repository: { findById, findByProductAndStore: async () => null }
   }),
   ProductServicesPublicFactory: {}
 }))
@@ -102,6 +102,16 @@ describe('resolver de productos: validación y avisos en tiempo real', () => {
       create.mockResolvedValue({ success: false, message: 'x', data: null })
       await Mutation.updateProductFoods({}, { input: { ...valid, pId: 'p-1' } }, context)
       expect(publish).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('createKey del alta', () => {
+    it('un UUID llega al caso de uso; otro valor se rechaza', async () => {
+      const createKey = '3f0c7a52-6f0e-4a53-9d0b-0c2f7f4f9a11'
+      await Mutation.updateProductFoods({}, { input: { pName: 'A', ProPrice: 1, createKey } }, context)
+      expect((create.mock.calls[0] as unknown[])[0]).toMatchObject({ createKey })
+      expect(await Mutation.updateProductFoods({}, { input: { pName: 'A', ProPrice: 1, createKey: 'x' } }, context)).toMatchObject({ success: false })
+      expect(create).toHaveBeenCalledTimes(1)
     })
   })
 

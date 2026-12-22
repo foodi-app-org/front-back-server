@@ -16,6 +16,8 @@ export interface ProfitInput {
   /** Precio de venta que tendrá el producto (decimal canónico) o null. */
   salePrice: string | null
   unitCost: string | null
+  /** Costo total con que una compra entra al inventario (base + IVA no recuperable), en centavos. Prevalece sobre `unitCost`. */
+  purchaseCostMinor?: bigint | null
   /** Unidades que la fila trae para ingresar al inventario. */
   units: number
   tax: TaxTreatment
@@ -34,7 +36,8 @@ export const NO_TAX_LABEL = 'Sin impuesto'
 export function computeRowProfit (input: ProfitInput): RowProfit {
   const units = BigInt(Math.max(0, input.units))
   const priceMinor = input.salePrice === null ? null : minor(input.salePrice, 'salePrice')
-  const costMinor = input.unitCost === null ? null : minor(input.unitCost, 'unitCost')
+  const purchaseCostMinor = units > 0n ? input.purchaseCostMinor ?? null : null
+  const costMinor = purchaseCostMinor !== null ? divideHalfUp(purchaseCostMinor, units) : input.unitCost === null ? null : minor(input.unitCost, 'unitCost')
 
   let baseMinor: bigint | null = null
   let taxMinor: bigint | null = null
@@ -70,7 +73,7 @@ export function computeRowProfit (input: ProfitInput): RowProfit {
     // Promedio ponderado tras la entrada; sin costo en la fila el promedio vigente no cambia.
     valuedMinor = costMinor === null
       ? divideHalfUp(input.layer.valueMinor, onHand)
-      : divideHalfUp(input.layer.valueMinor + units * costMinor, onHand + units)
+      : divideHalfUp(input.layer.valueMinor + (purchaseCostMinor ?? units * costMinor), onHand + units)
   }
 
   const grossMinor = baseMinor !== null && costMinor !== null ? baseMinor - costMinor : null
@@ -97,7 +100,7 @@ export function computeRowProfit (input: ProfitInput): RowProfit {
     valuedUnitCost: valuedMinor === null ? null : formatMinor(valuedMinor),
     grossProfitUnit: status === 'UNKNOWN' || grossMinor === null ? null : formatSignedMinor(grossMinor),
     marginPercent: status === 'UNKNOWN' || marginBps === null ? null : formatBasisPoints(marginBps),
-    investment: costMinor === null ? null : formatMinor(costMinor * units),
+    investment: costMinor === null ? null : formatMinor(purchaseCostMinor ?? costMinor * units),
     potentialSale: priceMinor === null ? null : formatMinor(priceMinor * units),
     potentialProfit: status === 'UNKNOWN' || grossMinor === null ? null : formatSignedMinor(grossMinor * units)
   }
@@ -224,7 +227,9 @@ export function summarizeImport (rows: Iterable<SummaryFacts>, targetMarginBps: 
     if (!profit) continue
     if (profit.status === 'LOSS') count.loss += 1
     const units = BigInt(entering)
-    if (profit.unitCost !== null) investment += signedMinor(profit.unitCost) * units
+    // En una compra el total es exacto; el costo por unidad redondeado perdería centavos.
+    if (row.stockMode === 'PURCHASE' && profit.investment !== null) investment += signedMinor(profit.investment)
+    else if (profit.unitCost !== null) investment += signedMinor(profit.unitCost) * units
     if (profit.salePrice !== null) potentialSale += signedMinor(profit.salePrice) * units
     if (profit.saleBase !== null && profit.taxAmount !== null) {
       const key = profit.taxCode ?? ''

@@ -1,6 +1,8 @@
 import { CatalogImagesServiceFactory } from '../../../../catalog_images/main/catalog-images.factory'
-import { GraphQLResolveInfo, Kind, SelectionSetNode } from 'graphql'
+import { GraphQLResolveInfo } from 'graphql'
+import { collectFieldNodes } from '@shared/infrastructure/graphql/selection-set'
 import { resolveStockStatus, type StockSnapshot } from '../../../domain/services/stock-status.service'
+import { parseInventoryStatusFilter } from '../../../domain/services/inventory-summary.service'
 import { loadLowStockThreshold } from '../../../infrastructure/low-stock-threshold.reader'
 
 import { GraphQLContext } from '../../../../../shared/types/context'
@@ -12,12 +14,14 @@ import { CreateMultipleProducts, CreateStatusTypeOrderInput } from '../inputs'
 import { QueryProductFoodsAllArgs } from 'generated/graphql'
 import { IProduct } from '@modules/products/domain'
 import { ContextValidator } from '@shared/utils/context-validator'
+import { hasPermission } from '@shared/infrastructure/authorization/permission-catalog'
 import { canManageStoreSettings } from '@shared/infrastructure/authorization/authorize'
 import { loadTaxProfile } from '@modules/taxes/infrastructure/load-tax-profile'
 import { GraphQLError } from 'graphql'
 import { diffProductTax } from '../../../domain/services/product-tax-audit'
 import { PRODUCT_TAX_FORBIDDEN_MESSAGE } from '../../../application/use-cases/edit-products.usecase'
-import { publishInventoryRemoval, scheduleInventoryFlush } from '@modules/stock/infrastructure/outbox/inventory-outbox.relay'
+import { publishCatalogUpdated, publishInventoryRemoval, scheduleInventoryFlush } from '@modules/stock/infrastructure/outbox/inventory-outbox.relay'
+import { CATEGORY_NOT_FOUND_MESSAGE, isCategoryUsable } from '../../../domain/services/product-rules'
 import { InventoryLedger } from '@modules/stock/infrastructure/reservations/inventory-ledger'
 import { SequelizeCashRepository } from '@modules/cash_management/infrastructure/repositories/sequelize-cash.repository'
 import { LogDanger } from '@shared/utils/logger.utils'
@@ -74,6 +78,34 @@ const assertCanSetProductTax = (inputs: Array<Record<string, unknown>>, context:
   if (inputs.some(input => diffProductTax(null, input).length > 0) && !canManageStoreSettings(context)) forbidProductTax()
 }
 
+/** Sacar del catálogo un producto con unidades en cuentas abiertas: mismo permiso que `disableProductWithInventory`. */
+const canApproveInventory = (context: GraphQLContext): boolean => {
+  const access = context.access
+  return Boolean(access && access.idStore === context.restaurant && (access.isOwner || hasPermission(access.permissions, 'inventory', 'approve')))
+}
+const canChangeProductState = (context: GraphQLContext): boolean => {
+  const access = context.access
+  return Boolean(access && (access.isOwner || hasPermission(access.permissions, 'products', 'update') || hasPermission(access.permissions, 'products', 'delete')))
+}
+
+type ProductServices = ReturnType<typeof ProductServicesTenantFactory>
+
+/** Producto que ya tiene el `pId` enviado, en cualquier estado; null = es un alta. */
+const existingProduct = async (services: ProductServices, input: unknown, store: string): Promise<{ pId: string, pState: number } | null> => {
+  const pId = String((input as { pId?: unknown } | undefined)?.pId ?? '').trim()
+  if (!pId) return null
+  const row = await services.repository.findById(pId) ?? await services.repository.findByProductAndStore(pId, store)
+  return row ? { pId, pState: Number((row as { pState?: unknown }).pState) } : null
+}
+
+/** Avisa a las cajas solo si el estado cambió de verdad. */
+const notifyStateChange = async (store: string, before: { pId: string, pState: number }, after: unknown): Promise<void> => {
+  const pState = Number((after as { pState?: unknown } | null | undefined)?.pState ?? (before.pState === 1 ? 0 : before.pState))
+  if (pState === before.pState) return
+  notifyProductDisabled(store, { pId: before.pId, pState })
+  if (pState === 1) await notifyProductRestored(store, before.pId)
+}
+
 const blankToNull = (value: unknown): string | null => typeof value === 'string' && value.trim() ? value.trim() : null
 
 /**
@@ -104,28 +136,6 @@ const pageArgs = (args: { page?: number | null, max?: number | null }) => ({
   max: Math.min(100, Math.max(1, Math.trunc(Number(args.max) || 20)))
 })
 import type { ProductListMetricsSelection } from '../../../domain/repositories/products.repository'
-
-/**
- * selectionSets de los campos `name` (por nombre, no alias) de un selectionSet,
- * expandiendo fragments inline y con nombre.
- */
-const collectFieldNodes = (
-  selectionSet: SelectionSetNode | undefined,
-  info: GraphQLResolveInfo,
-  name: string
-): SelectionSetNode[] => {
-  const found: SelectionSetNode[] = []
-  for (const selection of selectionSet?.selections ?? []) {
-    if (selection.kind === Kind.FIELD) {
-      if (selection.name.value === name) found.push(selection.selectionSet ?? { kind: Kind.SELECTION_SET, selections: [] })
-    } else if (selection.kind === Kind.INLINE_FRAGMENT) {
-      found.push(...collectFieldNodes(selection.selectionSet, info, name))
-    } else {
-      found.push(...collectFieldNodes(info.fragments?.[selection.name.value]?.selectionSet, info, name))
-    }
-  }
-  return found
-}
 
 /**
  * Métricas de `productFoodsAll` que el cliente pidió bajo `data`. Sin `info`
@@ -212,6 +222,22 @@ export const productResolvers = {
     }
   },
   Query: {
+    /** Indicadores del catálogo con los filtros del listado (búsqueda, categorías, fiscal). */
+    productInventorySummary: async (
+      _: unknown,
+      args: { search?: string | null, categories?: Array<string | null> | null, taxUnclassified?: boolean | null },
+      context: GraphQLContext
+    ) => {
+      const store = context.restaurant ?? ''
+      const repository = ProductServicesTenantFactory(store).repository
+
+      if (typeof repository.getInventorySummary !== 'function') throw new GraphQLError('Indicadores no disponibles')
+
+      return await repository.getInventorySummary(store, args.search?.trim() || undefined, {
+        categories: (args.categories ?? []).filter(Boolean) as string[],
+        taxUnclassified: args.taxUnclassified === true
+      })
+    },
     /** R2.07: historial de cambios de taxCode/priceIncludesTax del producto. */
     productTaxChanges: async (_: unknown, args: { pId: string, page?: number, max?: number }, context: GraphQLContext) => {
       const repository = ProductServicesTenantFactory(context.restaurant ?? '').repository
@@ -290,6 +316,7 @@ export const productResolvers = {
         priceMax?: number | null
         orderBy?: Array<string | null> | null
         taxUnclassified?: boolean | null
+        stockStatus?: string | null
       },
       context: GraphQLContext,
       info?: GraphQLResolveInfo
@@ -304,7 +331,8 @@ export const productResolvers = {
           priceMin,
           priceMax,
           orderBy,
-          taxUnclassified
+          taxUnclassified,
+          stockStatus
         } = args ?? {}
         const pagination = {
           max, // Máximo número de registros por página
@@ -322,7 +350,8 @@ export const productResolvers = {
             priceMin: typeof priceMin === 'number' ? priceMin : undefined,
             priceMax: typeof priceMax === 'number' ? priceMax : undefined,
             orderBy: (orderBy ?? []).filter(Boolean) as string[],
-            taxUnclassified: taxUnclassified === true
+            taxUnclassified: taxUnclassified === true,
+            stockStatus: parseInventoryStatusFilter(stockStatus)
           },
           requestedListMetrics(info)
         )
@@ -341,6 +370,7 @@ export const productResolvers = {
       args: {
         pId: string
         pState?: number | null
+        expectedState?: number | null
       },
       context: GraphQLContext
     ) => {
@@ -385,8 +415,9 @@ export const productResolvers = {
 
         const updated = await services.updateStatusProduct.execute({
           pId,
-          pState
-        })
+          pState,
+          ...(typeof args.expectedState === 'number' ? { expectedState: args.expectedState } : {})
+        }, { canApprove: canApproveInventory(context) })
         if ((updated as { success?: boolean } | null)?.success === true) {
           notifyProductDisabled(store, { pId, pState })
           if (pState === 1) await notifyProductRestored(store, pId)
@@ -430,25 +461,23 @@ export const productResolvers = {
         }
       }
       const services = ProductServicesTenantFactory(context.restaurant ?? '')
-      // Con un pId existente esta mutación alterna el estado (así se elimina desde la edición).
-      // El estado se lee ANTES: la respuesta no es fiable (en SQLite la actualización no
-      // devuelve la fila nueva) y un producto ya deshabilitado puede no ser legible después.
-      const togglePId = String((args.input as { pId?: unknown } | undefined)?.pId ?? '').trim()
-      const before = togglePId ? await services.repository.findById(togglePId).catch(() => null) : null
-      const wasActive = before !== null && before !== undefined && Number((before as { pState?: unknown }).pState) === 1
-      const created = await services.create.execute(value, { actorId: context.User?.id ?? null, source: 'CREATE' })
-      if (created?.success === true && wasActive) {
-        notifyProductDisabled(context.restaurant ?? '', { pId: togglePId, pState: 0 })
+      // Con un pId existente esta mutación cambia el estado (así se elimina desde la edición).
+      const existing = await existingProduct(services, args.input, context.restaurant ?? '')
+      // Crear no da derecho a sacar del catálogo, ni a devolver a él, un producto que ya existe.
+      if (existing && !canChangeProductState(context)) {
+        return { success: false, data: null, message: `No tienes permiso para ${existing.pState === 1 ? 'desactivar' : 'restaurar'} productos.` }
       }
+      const created = await services.create.execute(value, { actorId: context.User?.id ?? null, source: 'CREATE', canApprove: canApproveInventory(context) })
+      if (existing && created?.success === true) await notifyStateChange(context.restaurant ?? '', existing, created.data)
       return created
     },
     editProductFoods: async (
       _: GraphQLResolveInfo,
-      args: { input: CreateStatusTypeOrderInput & { pId?: string } },
+      args: { input: CreateStatusTypeOrderInput & { pId?: string, expected?: Record<string, unknown> | null } },
       context: GraphQLContext
     ) => {
       try {
-        const { pId, ...rest } = args.input ?? {}
+        const { pId, expected, ...rest } = args.input ?? {}
         if (!pId) {
           return {
             success: false,
@@ -475,14 +504,22 @@ export const productResolvers = {
         const services = ProductServicesTenantFactory(context.restaurant ?? '')
         const result = await services.edit.execute({ pId, ...changes }, {
           actorId: context.User?.id ?? null,
-          canEditTax: canManageStoreSettings(context)
+          canEditTax: canManageStoreSettings(context),
+          canApprove: canApproveInventory(context),
+          expected
         })
         if (result?.code === 'FORBIDDEN') forbidProductTax()
         // El formulario reenvía pState: si la edición deja el producto no activo, se avisa.
         if (result?.success === true) notifyProductDisabled(context.restaurant ?? '', { pId, pState: sanitized.pState })
+        // Ya confirmado: las demás sesiones (otros equipos) releen el catálogo y el POS reprecia las
+        // líneas abiertas de este producto. Mejor esfuerzo: si se pierde, el back rechaza el cobro
+        // desactualizado (pricing.mismatch) y el POS refresca entonces.
+        if (result?.success === true) publishCatalogUpdated(context.restaurant ?? '', [{ unitType: 'PRODUCT', unitId: String(pId) }])
+
         return {
           success: result?.success ?? false,
-          message: result?.message ?? 'No se pudo actualizar el producto'
+          message: result?.message ?? 'No se pudo actualizar el producto',
+          code: result?.code ?? null
         }
       } catch (err) {
         if (err instanceof GraphQLError) throw err
@@ -549,14 +586,14 @@ export const productResolvers = {
           continue
         }
         try {
-          // Igual que updateProductFoods: con un pId existente y activo la fila alterna el estado (1→0).
-          const togglePId = String((product as { pId?: unknown }).pId ?? '').trim()
-          const before = togglePId ? await services.repository.findById(togglePId).catch(() => null) : null
-          const wasActive = before !== null && before !== undefined && Number((before as { pState?: unknown }).pState) === 1
-          const response = await services.create.execute(value, { actorId: context.User?.id ?? null, source: 'BULK' })
-          if (response?.success === true && wasActive) {
-            notifyProductDisabled(context.restaurant ?? '', { pId: togglePId, pState: 0 })
+          // Igual que updateProductFoods: con un pId existente la fila cambia su estado.
+          const existing = await existingProduct(services, product, context.restaurant ?? '')
+          if (existing && !canChangeProductState(context)) {
+            results.push({ success: false, data: null, message: `No tienes permiso para ${existing.pState === 1 ? 'desactivar' : 'restaurar'} productos.`, errors: null })
+            continue
           }
+          const response = await services.create.execute(value, { actorId: context.User?.id ?? null, source: 'BULK', canApprove: canApproveInventory(context) })
+          if (existing && response?.success === true) await notifyStateChange(context.restaurant ?? '', existing, response.data)
           results.push({
             success: Boolean(response?.success && response?.data),
             message: response?.message ?? '',
@@ -677,14 +714,14 @@ export const productResolvers = {
         const categoryServices = CategoryProductRepositoryServicesTenantFactory(store)
         const category = await categoryServices.getOne.execute(carProId)
 
-        if (!category) {
+        if (!isCategoryUsable(category)) {
           return {
             success: false,
             data: null,
-            message: 'La categoría no existe',
+            message: CATEGORY_NOT_FOUND_MESSAGE,
             errors: [
               {
-                message: 'No se encontró una categoría con ese carProId',
+                message: 'No se encontró una categoría activa con ese carProId',
                 path: ['carProId'],
                 type: 'not_found'
               }
@@ -696,6 +733,8 @@ export const productResolvers = {
         // product, so updating the category is just updating that column.
         const productServices = ProductServicesTenantFactory(store)
         const result = await productServices.edit.execute({ pId, carProId })
+        // El impuesto puede heredarse de la categoría: las cajas releen el producto, igual que al editarlo.
+        if (result?.success === true) publishCatalogUpdated(store, [{ unitType: 'PRODUCT', unitId: String(pId) }])
 
         return {
           success: result?.success ?? false,

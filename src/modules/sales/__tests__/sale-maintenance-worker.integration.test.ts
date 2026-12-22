@@ -72,4 +72,33 @@ describe('Mantenimiento en segundo plano de agregados de ventas (SQLite)', () =>
     expect(maintenance.last()[STORE].indexMismatches).toBe(1)
     await maintenance.stop()
   })
+  it('rollupSourceTable: solo el índice de ventas y las particiones del trimestre en curso', () => {
+    const { rollupSourceTable } = lazy().worker
+    const now = new Date('2026-12-20T07:00:00Z')
+
+    expect(['t.sale_index', 't.sale_p_2026_q4', 't.sale_line_p_2026_q4', 't.sale_line_extra_p_2026_q4'].every(name => rollupSourceTable(name, now))).toBe(true)
+    expect(['t.sale_p_2026_q3', 't.sale_line_optional_p_2026_q4', 't.sale_payments', 't.sale_index_x'].some(name => rollupSourceTable(name, now))).toBe(false)
+    // Trimestre en la zona del negocio (America/Bogota), como se nombran las particiones: 31-mar 20:00 local = 1-abr 01:00 UTC.
+    const edge = new Date('2026-04-01T01:00:00Z')
+
+    expect(rollupSourceTable('t.sale_p_2026_q1', edge)).toBe(true)
+    expect(rollupSourceTable('t.sale_p_2026_q2', edge)).toBe(false)
+  })
+
+  it('antes de cada recálculo re-analiza sus tablas fuente si crecieron (regresión etapa 6: estadísticas de «1 fila»)', async () => {
+    const { seedSale } = lazy().seed
+
+    await db().query('ANALYZE')
+    const index = `${sandbox.db.tenant}.sale_index`
+    const before = Number(String((await db().query(`SELECT "stat" FROM sqlite_stat1 WHERE "tbl" = '${index}' LIMIT 1`, { plain: true }) as { stat: string }).stat).split(' ')[0])
+
+    for (let i = 0; i < 2 * Math.max(before, 200); i++) await seedSale(STORE, { pCodeRef: `MW-S${i}`, idStatus: done, createdAt: new Date(), totalProductsPrice: 1, netTotal: 1 })
+    const maintenance = lazy().worker.startSaleMaintenance({ db: db(), stores: async () => [STORE], rollupMs: 0, reconcileMs: 0 })
+
+    await maintenance.rollup()
+    await maintenance.stop()
+    const after = Number(String((await db().query(`SELECT "stat" FROM sqlite_stat1 WHERE "tbl" = '${index}' LIMIT 1`, { plain: true }) as { stat: string }).stat).split(' ')[0])
+
+    expect(after).toBeGreaterThan(before * 2)
+  })
 })

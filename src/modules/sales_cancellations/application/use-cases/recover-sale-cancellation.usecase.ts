@@ -60,12 +60,18 @@ export class RecoverSaleCancellationUseCase {
     return result
   }
 
-  /** Supervisor action: link the refund if it exists, otherwise discard the stuck operation. */
+  /** Supervisor action: link the refund if it exists, otherwise discard the stuck operation; also closes a manual review. */
   async resolve (input: RecoverCancellationInput): Promise<{ outcome: CancellationRecoveryOutcome; operation: CancellationOperation }> {
     const operationId = mandatoryText(input.operationId, 'Operación', 100)
     const reason = mandatoryText(input.reason, 'Motivo', 970)
     const op = await this.operations.byId(operationId)
     assertCancellation(op !== null, 'CANCELLATION_NOT_FOUND', 'Operación no encontrada')
+    // Manual review: nothing was ever charged back or restocked by it; closing it frees the sale.
+    if (op!.kind === 'MANUAL_REVIEW') {
+      await this.operations.closeManualReview(op!.id, this.actor.id, 'Revisión cerrada por supervisor: ' + reason)
+
+      return { outcome: 'DISCARDED', operation: (await this.operations.byId(operationId))! }
+    }
     assertCancellation(op!.kind === 'PAID_REFUND' && op!.refundId === null && RECOVERABLE_PHASES.includes(op!.phase),
       'CANCELLATION_NOT_RECOVERABLE', 'La cancelación no está atascada')
 

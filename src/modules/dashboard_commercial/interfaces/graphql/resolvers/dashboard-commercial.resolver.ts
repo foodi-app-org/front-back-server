@@ -14,7 +14,9 @@ import type { ProfitabilityDimension, ProfitabilityOrder, SalesTrend } from '../
 import { requirePermission } from '@shared/infrastructure/authorization/authorize'
 import { hasPermission } from '@shared/infrastructure/authorization/permission-catalog'
 import { ContextValidator } from '@shared/utils/context-validator'
-import { loadStoreTimezoneSetting } from '@modules/app_configurations/infrastructure/store-timezone.reader'
+import { DEFAULT_STORE_TIMEZONE, loadStoreTimezoneSetting } from '@modules/app_configurations/infrastructure/store-timezone.reader'
+import { zoneOffsetMs } from '@shared/domain/zoned-calendar'
+import { lastZonedMonths } from '../../../infrastructure/metrics/product-profitability-trend'
 
 interface DashboardArgs {
   filter?: RawDashboardFilterInput | null
@@ -35,6 +37,24 @@ const MAX_METRICS = 40
 const PROFIT_ORDERS: readonly ProfitabilityOrder[] = ['PROFIT_DESC', 'PROFIT_ASC', 'MARGIN_ASC', 'MARGIN_DESC']
 const DEFAULT_PROFIT_LIMIT = 50
 const MAX_PROFIT_LIMIT = 200
+
+/** Días del periodo por defecto del diagnóstico de un producto. */
+export const PRODUCT_PROFITABILITY_DAYS = 90
+const isoDay = (date: Date): string => date.toISOString().slice(0, 10)
+/** Últimos días en fecha civil del comercio (no UTC: en Colombia, después de las 19:00 el día UTC ya es mañana). */
+export const defaultProductProfitabilityFilter = (now: Date, timeZone: string | null, days: number = PRODUCT_PROFITABILITY_DAYS): RawDashboardFilterInput => {
+  const local = now.getTime() + zoneOffsetMs(now.getTime(), timeZone ?? DEFAULT_STORE_TIMEZONE)
+
+  return { preset: 'custom', from: isoDay(new Date(local - (days - 1) * 86_400_000)), to: isoDay(new Date(local)) }
+}
+
+/** Meses de la tendencia de rentabilidad de un producto (por defecto 6, máximo 12: una computación por mes). */
+export const PRODUCT_TREND_MONTHS = 6
+const MAX_PRODUCT_TREND_MONTHS = 12
+/** Días del periodo por defecto de la alerta de productos no rentables. */
+export const UNPROFITABLE_DAYS = 30
+const DEFAULT_UNPROFITABLE_LIMIT = 10
+const MAX_UNPROFITABLE_LIMIT = 100
 
 const badInput = (message: string): GraphQLError => new GraphQLError(message, { extensions: { code: 'BAD_USER_INPUT', http: { status: 400 } } })
 
@@ -175,6 +195,61 @@ export const dashboardCommercialResolvers = {
         await resolveFilter(args, String(idStore)),
         { dimension: dimension as ProfitabilityDimension, order, limit, offset }
       )
+    },
+
+    getProductProfitability: async (
+      _root: GraphQLResolveInfo,
+      args: DashboardArgs & { productId: string },
+      context: GraphQLContext
+    ) => {
+      const validator = new ContextValidator(context)
+      const idStore = validator.validateUserSession()
+      requirePermission(context, 'finance', 'read')
+      const productId = String(args.productId ?? '').trim()
+      if (!productId || productId.length > 64) throw badInput('Producto inválido.')
+      const filter = args.filter ?? defaultProductProfitabilityFilter(new Date(), await loadStoreTimezoneSetting(String(idStore)))
+
+      return await repositoryFromContext(String(idStore)).getProductProfitability(await resolveFilter({ filter }, String(idStore)), productId)
+    },
+
+    getProductOriginProfitability: async (_root: GraphQLResolveInfo, args: DashboardArgs & { productId: string }, context: GraphQLContext) => {
+      const idStore = String(new ContextValidator(context).validateUserSession())
+      requirePermission(context, 'finance', 'read')
+      const productId = String(args.productId ?? '').trim()
+      if (!productId || productId.length > 64) throw badInput('Producto inválido.')
+      const filter = args.filter ?? defaultProductProfitabilityFilter(new Date(), await loadStoreTimezoneSetting(idStore))
+
+      return await repositoryFromContext(idStore).getProductOriginProfitability(await resolveFilter({ filter }, idStore), productId)
+    },
+
+    getProductProfitabilityTrend: async (
+      _root: GraphQLResolveInfo,
+      args: { productId: string, months?: number | null },
+      context: GraphQLContext
+    ) => {
+      const validator = new ContextValidator(context)
+      const idStore = validator.validateUserSession()
+      requirePermission(context, 'finance', 'read')
+      const productId = String(args.productId ?? '').trim()
+      if (!productId || productId.length > 64) throw badInput('Producto inválido.')
+      const months = Math.min(Math.max(Math.trunc(args.months ?? PRODUCT_TREND_MONTHS), 1), MAX_PRODUCT_TREND_MONTHS)
+      const timeZone = await loadStoreTimezoneSetting(String(idStore)) ?? DEFAULT_STORE_TIMEZONE
+
+      return await repositoryFromContext(String(idStore)).getProductProfitabilityTrend(productId, lastZonedMonths(new Date(), months, timeZone))
+    },
+
+    getUnprofitableProducts: async (
+      _root: GraphQLResolveInfo,
+      args: DashboardArgs & { limit?: number | null },
+      context: GraphQLContext
+    ) => {
+      const validator = new ContextValidator(context)
+      const idStore = validator.validateUserSession()
+      requirePermission(context, 'finance', 'read')
+      const limit = Math.min(Math.max(Math.trunc(args.limit ?? DEFAULT_UNPROFITABLE_LIMIT), 1), MAX_UNPROFITABLE_LIMIT)
+      const filter = args.filter ?? defaultProductProfitabilityFilter(new Date(), await loadStoreTimezoneSetting(String(idStore)), UNPROFITABLE_DAYS)
+
+      return await repositoryFromContext(String(idStore)).getUnprofitableProducts(await resolveFilter({ filter }, String(idStore)), limit)
     },
 
     getDashboardSalesByCategory: async (

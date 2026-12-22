@@ -124,9 +124,12 @@ export class StockService {
     // Every channel sells from what is AVAILABLE: units committed to open tabs are not for sale.
     // A tab being charged consumes its own reservations first, so it never competes with itself.
     const reserved = this.repo.reservedQuantity ? await this.repo.reservedQuantity(pId, transaction) : 0
-    const available = Math.max(0, currentStock - reserved)
+    // Its own units are honoured against what is physically there: after an approved shortage the reservations of the
+    // other tabs may exceed the stock, and each tab still charges what it reserved while units last.
+    const own = this.repo.takeConsumedUnits?.(pId, quantity, transaction) ?? 0
+    const available = Math.max(0, currentStock - reserved, Math.min(own, currentStock))
     if (!cfg.allowNegativeStock && quantity > available) {
-      throw new InsufficientStockError(pId, quantity, available, { onHand: currentStock, reserved })
+      throw new InsufficientStockError(pId, quantity, available, { onHand: currentStock, reserved, blocked: await this.repo.blockedQuantity?.(pId, transaction) ?? 0 })
     }
 
     const newStock = currentStock - quantity
@@ -211,6 +214,7 @@ export class StockService {
     pId: string,
     quantity: number,
     transaction?: Transaction,
+    _options?: Partial<StockServiceOptions>
   ): Promise<{ pId: string; restocked: number; remaining: number }> => {
     if (!pId) throw new StockValidationError('pId is required')
     if (!Number.isFinite(quantity) || quantity <= 0) throw new StockValidationError('quantity must be a positive number')
@@ -221,7 +225,7 @@ export class StockService {
     const currentStock = Number(row.stock ?? 0)
     const newStock = currentStock + quantity
     await this.repo.updateStock(pId, newStock, currentStock, transaction)
-    await this.repo.createStockHistory({ pId, delta: quantity, type: StockEventType.RESTOCK, meta: { by: 'manual' } }, transaction)
+    await this.repo.createStockHistory({ pId, delta: quantity, type: StockEventType.RESTOCK, meta: { by: 'manual', ...(_options?.actorId ? { actorId: _options.actorId } : {}) } }, transaction)
     // More units on hand ⇒ availability changed for every device (outbox, same transaction).
     await this.repo.recordAvailabilityChange?.(pId, undefined, transaction)
     // R5: un restock revertido nunca se anuncia (mismo patrón que decrementStock).

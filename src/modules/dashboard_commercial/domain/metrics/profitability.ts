@@ -1,4 +1,7 @@
 import { percentOf } from './metric-registry'
+import {
+ classifyOutcome, grossOutcome, type ProfitVerdict
+} from './profitability-engine'
 
 /**
  * Rentabilidad bruta por producto o categoría, desde acumulados exactos en centavos. Puro: los datos
@@ -16,6 +19,9 @@ export interface DimensionFacts {
   saleUnknownQty: number
   returnCostMinor: bigint
   returnUnknownQty: number
+  /** Parte de `saleCostMinor` y `saleUnknownQty` que es de los complementos del producto. */
+  extraSaleCostMinor: bigint
+  extraSaleUnknownQty: number
 }
 
 export interface ProfitRowCalc {
@@ -28,7 +34,12 @@ export interface ProfitRowCalc {
   markupPct: number | null
   profitSharePct: number | null
   unknownCostUnits: number
+  /** Unidades vendidas brutas y su costo congelado sin complementos (null si alguna venta no tiene costo): base del costo unitario histórico. */
+  saleUnits: number
+  saleCost: bigint | null
   belowCost: boolean
+  /** Veredicto del motor único (`profitability-engine`), el mismo del diagnóstico del producto. */
+  verdict: ProfitVerdict
 }
 
 export type Order = 'PROFIT_DESC' | 'PROFIT_ASC' | 'MARGIN_ASC' | 'MARGIN_DESC'
@@ -38,28 +49,34 @@ export type Order = 'PROFIT_DESC' | 'PROFIT_ASC' | 'MARGIN_ASC' | 'MARGIN_DESC'
  * repartido por línea sin su impuesto: solo si el periodo no tiene impuestos el ingreso sin impuestos de
  * una dimensión es exacto; con impuestos queda null (no se estima).
  */
-export function calculateRows (facts: readonly DimensionFacts[], salesTaxMinor: bigint): ProfitRowCalc[] {
+export function calculateRows (facts: readonly DimensionFacts[], salesTaxMinor: bigint, targetMarginPct: number | null = null): ProfitRowCalc[] {
   const exact = salesTaxMinor === 0n
   const rows = facts.map((fact): ProfitRowCalc => {
     const revenueExTax = exact ? fact.saleNetMinor - fact.refundExTaxMinor : null
     const known = fact.saleUnknownQty <= 0 && fact.returnUnknownQty <= 0
     const cost = known ? fact.saleCostMinor - fact.returnCostMinor : null
-    const profit = revenueExTax !== null && cost !== null ? revenueExTax - cost : null
+    const outcome = grossOutcome(revenueExTax, cost)
+    const units = fact.saleUnits - fact.refundUnits
+    const verdict = classifyOutcome(outcome, targetMarginPct, units)
 
     return {
       key: fact.key,
-      units: fact.saleUnits - fact.refundUnits,
+      units,
       revenueExTax,
       cost,
-      profit,
-      marginPct: profit !== null && revenueExTax !== null ? percentOf(profit, revenueExTax) : null,
-      markupPct: profit !== null && cost !== null ? percentOf(profit, cost) : null,
+      profit: outcome.profit,
+      marginPct: outcome.marginPct,
+      markupPct: outcome.markupPct,
       profitSharePct: null,
       unknownCostUnits: Math.round(fact.saleUnknownQty),
-      belowCost: profit !== null && profit < 0n
+      saleUnits: fact.saleUnits,
+      saleCost: fact.saleUnknownQty - fact.extraSaleUnknownQty <= 0 ? fact.saleCostMinor - fact.extraSaleCostMinor : null,
+      belowCost: verdict === 'LOSS',
+      verdict
     }
   })
   const totalProfit = rows.reduce((sum, row) => sum + (row.profit ?? 0n), 0n)
+
   for (const row of rows) row.profitSharePct = row.profit === null ? null : percentOf(row.profit, totalProfit)
 
   return rows
@@ -73,6 +90,7 @@ export function sortRows (rows: readonly ProfitRowCalc[], order: Order): ProfitR
   return [...rows].sort((a, b) => {
     const x = value(a)
     const y = value(b)
+
     if (x === null && y === null) return a.key.localeCompare(b.key)
     if (x === null) return 1
     if (y === null) return -1
@@ -86,6 +104,7 @@ export function sortRows (rows: readonly ProfitRowCalc[], order: Order): ProfitR
 export function amountCoverage (rows: readonly ProfitRowCalc[]): number | null {
   let known = 0n
   let all = 0n
+
   for (const row of rows) {
     if (row.revenueExTax === null || row.revenueExTax <= 0n) continue
     all += row.revenueExTax

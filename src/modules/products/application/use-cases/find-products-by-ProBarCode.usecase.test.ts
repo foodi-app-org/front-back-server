@@ -17,7 +17,7 @@ describe('FindProductByBarcodeUseCase', () => {
     getAllByCategoryId: jest.fn(),
     update: jest.fn(),
     findByProductAndStore: jest.fn(),
-    createAvailableProduct: jest.fn(),
+    registerAvailableDays: jest.fn(),
     getAvailableProductsByProduct: jest.fn(),
     syncAvailableProductSchedule: jest.fn(),
     createProductSold: jest.fn(),

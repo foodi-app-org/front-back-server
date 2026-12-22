@@ -63,10 +63,11 @@ export function buildSupplierIndex (suppliers: readonly CatalogSupplier[]): Supp
   return index
 }
 
-export interface CodeIndex { barcode: Map<string, number>, sku: Map<string, number> }
-/** Primera fila del archivo (menor número) que trae cada código de barras o referencia. */
-export function buildCodeIndex (rows: Iterable<{ rowNumber: number, barcode: string | null, sku: string | null }>): CodeIndex {
-  const index: CodeIndex = { barcode: new Map(), sku: new Map() }
+/** `name`: primera fila con ese nombre y primera que lo trae sin código (null si todas tienen). */
+export interface CodeIndex { barcode: Map<string, number>, sku: Map<string, number>, name: Map<string, { first: number, uncoded: number | null }> }
+/** Primera fila del archivo (menor número) que trae cada código de barras, referencia o nombre. */
+export function buildCodeIndex (rows: Iterable<{ rowNumber: number, barcode: string | null, sku: string | null, name?: string | null }>): CodeIndex {
+  const index: CodeIndex = { barcode: new Map(), sku: new Map(), name: new Map() }
   const keep = (map: Map<string, number>, code: string | null, rowNumber: number): void => {
     if (code === null) return
     const first = map.get(code)
@@ -75,6 +76,16 @@ export function buildCodeIndex (rows: Iterable<{ rowNumber: number, barcode: str
   for (const row of rows) {
     keep(index.barcode, row.barcode, row.rowNumber)
     keep(index.sku, row.sku, row.rowNumber)
+    const key = foldName(row.name)
+
+    if (key === '') continue
+    const seen = index.name.get(key)
+    const uncoded = row.barcode === null && row.sku === null ? row.rowNumber : null
+
+    index.name.set(key, {
+      first: Math.min(seen?.first ?? row.rowNumber, row.rowNumber),
+      uncoded: seen?.uncoded == null ? uncoded : uncoded === null ? seen.uncoded : Math.min(seen.uncoded, uncoded)
+    })
   }
   return index
 }
@@ -99,6 +110,8 @@ export interface RowInput {
   /** Incidencias de formato de `normalizeRow`. */
   formatIssues: readonly Issue[]
   decisions: RowDecisions
+  /** Costo total de la compra según su factura (base + IVA no recuperable); null o ausente = aún no se conoce. */
+  purchaseCostMinor?: bigint | null
 }
 
 const toMatch = (product: CatalogProduct, reason: MatchReason, exact: boolean): RowMatch =>
@@ -117,6 +130,10 @@ export const DEFERRED_ISSUES: ReadonlySet<string> = new Set([
   'PURCHASE_TAX_REQUIRED', 'PURCHASE_TAX_UNKNOWN', 'COST_INCLUDES_TAX_INVALID'
 ])
 
+/** Preguntas sobre un producto que ya existe; las responde el usuario en la revisión (paso 2). */
+export const EXISTING_STOCK_DECISION = 'EXISTING_STOCK_DECISION'
+export const EXISTING_PRICE_DECISION = 'EXISTING_PRICE_DECISION'
+
 /** Campo del producto al que pertenece cada celda: sus errores de formato solo bloquean si ese campo se va a escribir. */
 const FIELD_OF_CELL: Readonly<Record<string, ImportField>> = { name: 'NAME', salePrice: 'SALE_PRICE', taxCode: 'TAX' }
 
@@ -124,7 +141,8 @@ const FIELD_OF_CELL: Readonly<Record<string, ImportField>> = { name: 'NAME', sal
  * Clasifica una fila contra el catálogo, aplica las decisiones (las del usuario o las de defecto) y calcula
  * incidencias, existencias resultantes y rentabilidad. Pura: no lee base de datos ni reloj.
  *
- * Decisiones por defecto: NEW → CREATE; EXISTING → UPDATE sin campos (no cambia nada del producto);
+ * Decisiones por defecto: NEW → CREATE; EXISTING → UPDATE sin campos; si el archivo trae otro precio, o cantidad para un
+ * producto con existencias, espera decisión (sumar o reemplazar, cambiar o conservar el precio);
  * AMBIGUOUS → espera decisión (nunca fusiona ni crea sola); cantidad ADD; con cantidad > 0, entrada OPENING si
  * hay costo y, si no, espera decisión; el proveedor se vincula por defecto solo en productos nuevos.
  * La decisión del usuario reclasifica: elegir un producto → EXISTING; «es un producto nuevo» (CREATE) → NEW, salvo
@@ -232,6 +250,12 @@ export function evaluateRow (input: RowInput, context: EvaluationContext): RowEv
   const updateFields = updating ? IMPORT_FIELDS.filter(field => (decisions.updateFields ?? []).includes(field)) : []
   const writes = (field: ImportField): boolean => creating || updateFields.includes(field)
   const active = creating || updating
+  // Mismo nombre en otra fila y alguna sin código: se crearían dos productos iguales. Con códigos distintos son variantes.
+  const repeatedName = creating && row.name !== null ? context.codes.name.get(foldName(row.name)) : undefined
+
+  if (repeatedName && repeatedName.first < rowNumber && ((row.barcode === null && row.sku === null) || (repeatedName.uncoded !== null && repeatedName.uncoded < rowNumber))) {
+    issues.push(warning('DUPLICATE_NAME_IN_FILE', 'name', `«${row.name}» también está en la fila ${repeatedName.first} y se crearían dos productos con el mismo nombre. Si es el mismo, omite una de las dos filas.`))
+  }
 
   // Los errores de formato de una celda que no se va a escribir no bloquean la fila.
   for (const issue of input.formatIssues) {
@@ -246,6 +270,12 @@ export function evaluateRow (input: RowInput, context: EvaluationContext): RowEv
     else if (updateFields.includes('SALE_PRICE')) issues.push(error('PRICE_REQUIRED', 'salePrice', 'Pediste actualizar el precio, pero la fila no trae precio de venta.'))
   }
   const salePrice = writes('SALE_PRICE') ? row.salePrice : target?.salePrice ?? null
+
+  // Nunca se descarta en silencio un precio distinto: el usuario decide si lo cambia o conserva el del catálogo.
+  if (updating && target && decisions.updateFields == null && decisions.action !== 'CREATE' && row.salePrice !== null && row.salePrice !== target.salePrice) {
+    pending = true
+    issues.push(warning(EXISTING_PRICE_DECISION, null, target.salePrice === null ? 'El producto no tiene precio y el archivo trae uno. Elige si quieres usarlo.' : 'El precio del archivo es distinto al de tu catálogo. Elige si lo cambias o conservas el actual.'))
+  }
 
   // Código de barras de un producto existente.
   if (updateFields.includes('BARCODE') && target) {
@@ -316,6 +346,8 @@ export function evaluateRow (input: RowInput, context: EvaluationContext): RowEv
   let unitsIn = 0
   let resultingStock: number | null = active ? onHand : currentStock
   let documentKey: string | null = null
+  // Sumar o reemplazar cambia el inventario y su valor: con existencias previas no se supone ninguna de las dos.
+  const stockUndecided = updating && decisions.action !== 'CREATE' && explicit === null && decisions.quantityMode == null && onHand !== 0 && row.quantity !== null && row.quantity > 0
   const adjustReason = (decisions.adjustReason ?? '').trim() || null
   const adjust = (): void => {
     stockMode = 'ADJUST'
@@ -325,12 +357,18 @@ export function evaluateRow (input: RowInput, context: EvaluationContext): RowEv
       issues.push(warning('ADJUST_REASON_REQUIRED', 'quantity', `Las existencias bajarán de ${onHand} a ${row.quantity}. Escribe el motivo del ajuste.`))
     } else if (adjustReason.length > ADJUST_REASON_MAX) issues.push(error('ADJUST_REASON_TOO_LONG', 'quantity', `El motivo del ajuste no puede tener más de ${ADJUST_REASON_MAX} caracteres.`))
   }
-  if (active && explicit === 'ADJUST') {
+
+  if (stockUndecided) {
+    pending = true
+    issues.push(warning(EXISTING_STOCK_DECISION, null, `Tienes ${onHand} en existencia y el archivo trae ${row.quantity}. Elige si se suman o si ${row.quantity} es el total.`))
+  } else if (active && explicit === 'ADJUST') {
     if (!updating) issues.push(error('STOCK_ADJUST_INVALID', 'quantity', 'Ajustar existencias solo aplica a productos que ya están en tu catálogo.'))
     else if (row.quantity === null) issues.push(error('QUANTITY_REQUIRED', 'quantity', 'Indica la cantidad que debe quedar.'))
     else if (quantityMode !== 'SET') issues.push(error('STOCK_ADJUST_INVALID', 'quantity', 'Para ajustar existencias indica que la cantidad es el total que debe quedar.'))
     else if (delta >= 0) issues.push(error('STOCK_ADJUST_INVALID', 'quantity', 'Ajustar solo sirve para bajar existencias. Para subirlas registra una entrada.'))
     else adjust()
+  } else if (updating && explicit === 'OPENING' && quantityMode === 'SET' && row.quantity !== null && delta === 0) {
+    // El total del archivo ya es lo que hay: no entra nada y no es un error.
   } else if (active && (explicit === 'OPENING' || explicit === 'PURCHASE')) {
     if (delta < 0) issues.push(error('STOCK_DECREASE_INVALID', 'quantity', `La cantidad (${row.quantity}) es menor que las existencias actuales (${onHand}). Una entrada no puede bajarlas: elige «Ajustar existencias».`))
     else if (delta === 0) issues.push(error('QUANTITY_REQUIRED', 'quantity', 'Indica una cantidad mayor que cero para ingresar existencias.'))
@@ -383,7 +421,7 @@ export function evaluateRow (input: RowInput, context: EvaluationContext): RowEv
   // mientras la entrada espera decisión; cero si se decidió no ingresar o es un ajuste a la baja.
   const rowUnits = active && explicit !== 'NONE' && stockMode !== 'ADJUST' && delta > 0 ? delta : 0
   const profit = active
-    ? computeRowProfit({ salePrice, unitCost: row.unitCost, units: rowUnits, tax, layer: target ? context.layers.get(target.id) ?? null : null, targetMarginBps: context.targetMarginBps })
+    ? computeRowProfit({ salePrice, unitCost: row.unitCost, purchaseCostMinor: stockMode === 'PURCHASE' ? input.purchaseCostMinor : null, units: rowUnits, tax, layer: target ? context.layers.get(target.id) ?? null : null, targetMarginBps: context.targetMarginBps })
     : null
   if (profit?.status === 'LOSS') issues.push(warning('COST_ABOVE_PRICE', 'unitCost', 'El costo es mayor que el precio de venta sin impuestos: cada unidad se vendería con pérdida.'))
   if (updating && !pending && updateFields.length === 0 && stockMode === 'NONE' && !linkSupplier && !issues.some(issue => issue.level === 'ERROR')) {

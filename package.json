@@ -21,6 +21,7 @@
     "cookie-parser": "1.4.7",
     "cookie-session": "2.1.1",
     "cors": "2.8.5",
+    "dataloader": "2.2.3",
     "dotenv": "17.2.2",
     "electron-squirrel-startup": "1.0.1",
     "esc-pos-printer": "1.0.11",
@@ -58,6 +59,7 @@
     "puppeteer": "24.29.1",
     "react": "19.2.0",
     "react-dom": "19.2.0",
+    "rxjs": "7.8.2",
     "sequelize": "6.37.7",
     "serialport": "13.0.0",
     "sharp": "0.34.5",
@@ -162,6 +164,9 @@
     "test:financial:reconciliation": "jest --runInBand --forceExit rt02-reference rt02-posting-matrix rt03-tax-report tax-report.reconciliation stock-reconciliation src/modules/sales_reconciliation brief-cases.integration",
     "test:financial:stress": "RT05_STRESS=${RT05_STRESS:-10000} RT05_SEQS=${RT05_SEQS:-500} RT05_STEPS=${RT05_STEPS:-8} RT05_SEED=${RT05_SEED:-20261201} jest --runInBand --forceExit rt05-model-stress",
     "test:financial:properties": "npm --prefix ../exact-cart-totals run test:properties:redteam && jest --runInBand --forceExit 'money\\.redteam'",
+    "formal": "node formal/run.mjs",
+    "formal:install": "npm --prefix formal install --no-audit --no-fund",
+    "test:formal": "FORMAL_VERIFY=1 jest --runInBand formal-models",
     "codegen": "graphql-codegen --config codegen.ts",
     "rewards:audit": "node -r ts-node/register -r tsconfig-paths/register src/modules/rewards/infrastructure/cli/rewards-audit.cli.ts"
   },
@@ -170,7 +175,8 @@
       "build/**/*",
       "node_modules/**/*",
       "**/*",
-      "!**/*.map"
+      "!**/*.map",
+      "!formal/**/*"
     ],
     "extraResources": [
       {
@@ -194,7 +200,8 @@
       "build/**/*",
       "node_modules/**/*",
       "**/*",
-      "!**/*.map"
+      "!**/*.map",
+      "!formal/**/*"
     ],
     "targets": [
       "node16-win-x64"

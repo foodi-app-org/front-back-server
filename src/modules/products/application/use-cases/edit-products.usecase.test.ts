@@ -30,6 +30,12 @@ describe('EditProductUseCase', () => {
     expect(repository.update).toHaveBeenLastCalledWith('p-1', { taxCode: null, priceIncludesTax: null })
   })
 
+  it('maxStock null quita el máximo; minStock se guarda y el inventario no se toca desde aquí', async () => {
+    const repository = repoWith({ pId: 'p-1', pName: 'X' } as Product)
+    await new EditProductUseCase(repository).execute({ pId: 'p-1', minStock: 3, maxStock: null, manageStock: false, stock: 9 } as any)
+    expect(repository.update).toHaveBeenCalledWith('p-1', { minStock: 3, maxStock: null })
+  })
+
   it("H8: taxCode '' o blancos = null (vuelve a heredar), no se rechaza", async () => {
     const repository = repoWith({ pId: 'p-1', pName: 'X' } as Product)
     const result = await new EditProductUseCase(repository).execute({ pId: 'p-1', taxCode: '  ' } as any)

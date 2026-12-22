@@ -1,0 +1,63 @@
+"Device admitted in the store's local network with a pairing code."
+type PairedDevice {
+  id: ID!
+  name: String!
+  "Readable browser and system, from the User-Agent at pairing."
+  userAgent: String
+  lastSeenAt: DateTime
+  lastIp: String
+  revokedAt: DateTime
+  createdAt: DateTime!
+  "The device making this request."
+  current: Boolean!
+  "Accounts with a live session on this device right now (empty when revoked)."
+  activeUsers: [PairedDeviceUser!]!
+}
+
+type MainComputer {
+  "The device making this request is the main computer."
+  current: Boolean!
+  users: [PairedDeviceUser!]!
+}
+
+"Account signed in on a paired device."
+type PairedDeviceUser {
+  userId: ID!
+  name: String
+  email: String
+  "Temporary employee access (QR) instead of an account session."
+  temporary: Boolean!
+  lastActiveAt: DateTime
+}
+
+"Single-use code shown as QR. Valid ttlSeconds from issue."
+type DevicePairingCode {
+  "Identifies the code in the devicePaired realtime event."
+  id: ID!
+  code: String!
+  expiresAt: DateTime!
+  ttlSeconds: Int!
+}
+
+type DevicePairingSettings {
+  "Network sign-ins require a paired device."
+  requirePairing: Boolean!
+  "The request comes from the server computer (always admitted)."
+  isServer: Boolean!
+  "This device is paired in the store."
+  currentPaired: Boolean!
+}
+
+type Query {
+  pairedDevices: [PairedDevice!]!
+  "The main computer (runs the server): always allowed; who signed in on it, most recent first."
+  mainComputer: MainComputer!
+  devicePairingSettings: DevicePairingSettings!
+}
+
+type Mutation {
+  createDevicePairingCode: DevicePairingCode!
+  renamePairedDevice(id: ID!, name: String!): Boolean!
+  revokePairedDevice(id: ID!): Boolean!
+  setDevicePairingRequired(required: Boolean!): DevicePairingSettings!
+}

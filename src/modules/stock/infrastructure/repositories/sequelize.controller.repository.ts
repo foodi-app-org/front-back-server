@@ -3,11 +3,18 @@ import { hasKardexRollup, KARDEX_ROLLUP } from '../persistence/kardex-rollup'
 import { hasSaleTotals, readSaleTotalsWhere, type SaleStatusTotals } from '../../../sales/infrastructure/persistence/sale-totals'
 
 import { SequelizeCashRepository } from '@modules/cash_management/infrastructure/repositories/sequelize-cash.repository'
+import { InventoryLots } from '../lots/inventory-lots'
 import { InventoryLedger } from '../reservations/inventory-ledger'
 import { removeTenantPrefix } from '@shared/utils/tenant.utils'
-import { enqueueAvailabilityChange, reservedQuantity } from '../reservations/reservation-sql'
+import { enqueueAvailabilityChange, reservedQuantity, takeConsumedUnits } from '../reservations/reservation-sql'
+import { SequelizeRecipeRepository } from '@modules/recipes/infrastructure/recipe.repository'
+import { randomUUID } from 'node:crypto'
 import { QueryTypes, Transaction } from 'sequelize'
 import { LogWarning } from '@shared/utils/logger.utils'
+import { DEFAULT_STORE_TIMEZONE, loadStoreTimezoneSetting } from '@modules/app_configurations/infrastructure/store-timezone.reader'
+import { DateTime } from 'luxon'
+
+import { STOCK_SWITCH_OFF, STOCK_SWITCH_ON } from '../../domain/stock-movement'
 import { type StockSourceDocument } from '../../domain/types'
 import { sequelizeStockHistoryProbe, stockHistorySourceRow } from '../stock-history-source'
 import connect from '@shared/infrastructure/db/sequelize/sequelize.connect'
@@ -48,6 +55,13 @@ const STOCK_HISTORY_DECREMENT = 'DECREMENT'
 // NOT in `pSState` (only an ACTIVE/INACTIVE flag). A completed sale has state = 4.
 const ORDER_STATE_CONCLUDED = 4
 
+/** Fecha almacenada (Date o texto de SQLite/PostgreSQL) a ISO; null si no es válida. */
+const toIsoOrNull = (value: string | Date | null | undefined): string | null => {
+  if (!value) return null
+  const date = value instanceof Date ? value : new Date(String(value))
+  return Number.isNaN(date.getTime()) ? null : date.toISOString()
+}
+
 export class SequelizeStockRepository implements IStockMovementRepository {
   private readonly tenant: string
 
@@ -70,12 +84,14 @@ export class SequelizeStockRepository implements IStockMovementRepository {
    */
   updateProductManageStock = async (
     pId: string,
-    manageStock: boolean
+    manageStock: boolean,
+    actorId: string | null = null
   ): Promise<{ pId: string; manageStock: boolean; stock: number; previousStock: number } | null> => {
     const ProductModel = models.Product.schema(this.tenant)
     // Read-modify-write under a row lock: without it a sale decrementing stock
     // between the read and the write is silently overwritten.
     const product: any = await models.Product.sequelize!.transaction(async (transaction: Transaction) => {
+      await new SequelizeRecipeRepository(removeTenantPrefix(this.tenant)).assertStockSwitch(pId, manageStock, transaction)
       const row: any = await ProductModel.findOne({ where: { pId }, transaction, lock: transaction.LOCK.UPDATE })
       if (!row) return null
 
@@ -91,6 +107,8 @@ export class SequelizeStockRepository implements IStockMovementRepository {
         ? { manageStock: true, stock: currentStock || prevStock || 0 }
         : { manageStock: false, stock: 0, previousStock: currentStock }
 
+      // Qué cuenta tenía cada lote: el apagado los vacía y al reactivar se repone (`InventoryLots.reassign`).
+      const assignments = manageStock ? [] : await new InventoryLots(removeTenantPrefix(this.tenant), transaction).assignments({ unitType: 'PRODUCT', unitId: pId })
       await row.update(patch, { transaction })
 
       // Kardex: the toggle moves units in or out of managed inventory. Only
@@ -103,9 +121,11 @@ export class SequelizeStockRepository implements IStockMovementRepository {
           delta,
           type: 'ADJUST',
           meta: {
-            reason: manageStock ? 'manage-stock-enabled' : 'manage-stock-disabled',
+            reason: manageStock ? STOCK_SWITCH_ON : STOCK_SWITCH_OFF,
             previous: currentStock,
-            target: Number(patch.stock)
+            target: Number(patch.stock),
+            ...(actorId ? { actorId } : {}),
+            ...(assignments.length > 0 ? { assignments } : {})
           }
         }, transaction)
       }
@@ -162,8 +182,15 @@ export class SequelizeStockRepository implements IStockMovementRepository {
     return row.get({ plain: true }) as ProductStockRow
   }
 
-  reservedQuantity = async (pId: string, transaction?: Transaction): Promise<number> =>
-    reservedQuantity(this.tenant, 'PRODUCT', pId, transaction)
+  /** Antes de leer lo comprometido aparta lo vencido: ninguna venta puede sacarlo. */
+  reservedQuantity = async (pId: string, transaction?: Transaction): Promise<number> => {
+    if (transaction) await new InventoryLots(removeTenantPrefix(this.tenant), transaction).expire([{ unitType: 'PRODUCT', unitId: pId }])
+    return await reservedQuantity(this.tenant, 'PRODUCT', pId, transaction)
+  }
+
+  blockedQuantity = async (pId: string, transaction?: Transaction): Promise<number> => await reservedQuantity(this.tenant, 'PRODUCT', pId, transaction, true)
+
+  takeConsumedUnits = (pId: string, quantity: number, transaction?: Transaction): number => takeConsumedUnits('PRODUCT', pId, quantity, transaction)
 
   recordAvailabilityChange = async (pId: string, idStore?: string, transaction?: Transaction): Promise<void> =>
     enqueueAvailabilityChange(this.tenant, idStore ?? removeTenantPrefix(this.tenant), 'PRODUCT', pId, transaction)
@@ -178,7 +205,7 @@ export class SequelizeStockRepository implements IStockMovementRepository {
     transaction?: Transaction
   ): Promise<void> => {
     const historyData = {
-      id: undefined,
+      id: randomUUID(),
       pId: payload.pId,
       delta: payload.delta,
       type: payload.type,
@@ -191,6 +218,11 @@ export class SequelizeStockRepository implements IStockMovementRepository {
       updatedAt: new Date()
     }
     await models.StockHistory.schema(this.tenant).create(historyData, { transaction, returning: false })
+    if (transaction) {
+      await new InventoryLots(removeTenantPrefix(this.tenant), transaction).apply({
+        unit: { unitType: 'PRODUCT', unitId: payload.pId }, delta: payload.delta, movementId: historyData.id, source: payload.source ?? null, meta: payload.meta, hint: { stockOrigin: payload.source?.stockOrigin }
+      })
+    }
   }
 
   getStock = async (pId: string): Promise<number | null> => {
@@ -432,7 +464,7 @@ export class SequelizeStockRepository implements IStockMovementRepository {
     const searchTerm = hasSearch ? `%${search.trim().toLowerCase()}%` : null
 
     // UNION ALL normalizado: ambas fuentes exponen las mismas columnas
-    // (id, kind, name, stock, price, active). El filtro de búsqueda opcional se
+    // (id, kind, name, stock, price, active, image, updatedAt, ownerId). El filtro de búsqueda opcional se
     // aplica por nombre en cada rama. Los parámetros se pasan por `replacements`
     // (consulta parametrizada) para evitar inyección SQL.
     const productSearch = hasSearch ? 'AND LOWER("pName") LIKE :searchTerm' : ''
@@ -442,6 +474,7 @@ export class SequelizeStockRepository implements IStockMovementRepository {
       SELECT "pId" AS "id", 'PRODUCT' AS "kind", "pName" AS "name",
              "stock" AS "stock", "ProPrice" AS "price", COALESCE("minStock", 0) AS "minStock",
              (CASE WHEN "pState" = 1 THEN true ELSE false END) AS "active",
+             "ProImage" AS "image", "updatedAt" AS "updatedAt", NULL AS "ownerId",
              "pName" AS "sortName"
       FROM "${this.tenant}.${PRODUCT_MODEL}"
       WHERE "stock" > 0 AND "manageStock" = true AND "pState" = 1 ${productSearch}
@@ -449,6 +482,7 @@ export class SequelizeStockRepository implements IStockMovementRepository {
       SELECT "exPid" AS "id", 'EXTRA' AS "kind", "extraName" AS "name",
              "stock" AS "stock", "extraPrice" AS "price", 0 AS "minStock",
              (CASE WHEN "exState" = 1 THEN true ELSE false END) AS "active",
+             "extraImage" AS "image", "updatedAt" AS "updatedAt", "pId" AS "ownerId",
              "extraName" AS "sortName"
       FROM "${this.tenant}.${EXTRA_PRODUCT_MODEL}"
       WHERE "stock" > 0 AND "manageStock" = true AND "exState" = 1
@@ -467,8 +501,12 @@ export class SequelizeStockRepository implements IStockMovementRepository {
         stock: number | string | null
         price: number | string | null
         active: boolean | number | null
+        minStock: number | string | null
+        image: string | null
+        updatedAt: string | Date | null
+        ownerId: string | null
       }>(
-        `SELECT "id", "kind", "name", "stock", "price", "minStock", "active"
+        `SELECT "id", "kind", "name", "stock", "price", "minStock", "active", "image", "updatedAt", "ownerId"
          FROM (${unionSql}) AS "managed_units"
          ORDER BY "kind" ASC, "sortName" ASC
          LIMIT :limit OFFSET :offset`,
@@ -485,8 +523,11 @@ export class SequelizeStockRepository implements IStockMovementRepository {
       name: row.name ?? (row.kind === 'PRODUCT' ? 'Producto sin nombre' : 'Complemento sin nombre'),
       stock: Number(row.stock ?? 0),
       price: Number(row.price ?? 0),
-      minStock: Number((row as { minStock?: number | string | null }).minStock ?? 0),
-      active: Boolean(row.active)
+      minStock: Number(row.minStock ?? 0),
+      active: Boolean(row.active),
+      image: row.image || null,
+      updatedAt: toIsoOrNull(row.updatedAt),
+      ownerId: row.ownerId ? String(row.ownerId) : null
     }))
 
     return {
@@ -512,25 +553,30 @@ export class SequelizeStockRepository implements IStockMovementRepository {
       ? 'AND h."createdAt" >= :startAt AND h."createdAt" < :endAt'
       : ''
 
-    // Daily IN/OUT/ADJUSTMENT totals derived from `stock_history`.
-    // Direction model used by the chart (IN / OUT / ADJUST):
-    //  - IN  = RESTOCK (entries/replenishment) + RELEASE (stock returned by a
-    //          reversal). Both add physical stock back, so both are inbound.
-    //  - OUT = DECREMENT (confirmed sale/consumption). RESERVE is a temporary
-    //          hold that later becomes a DECREMENT, so it is intentionally NOT
-    //          counted here to avoid double counting outbound movement.
+    // Daily totals derived from `stock_history`:
+    //  - IN     = RESTOCK (entries/replenishment).
+    //  - REFUND = RESTOCK written by a customer refund + RELEASE (reversal): the goods came back, nothing was bought.
+    //  - OUT    = DECREMENT (confirmed sale/consumption). RESERVE is a temporary hold that later becomes a
+    //             DECREMENT, so it is NOT counted here to avoid double counting outbound movement.
     //  - ADJUST = manual physical/administrative corrections.
-    const rows = await sequelize.query<{ date: string; total_in: number | string; total_out: number | string; total_adjustment: number | string }>(
+    // SQL plano: agrega todo el periodo en el motor. Se agrupa por franjas de 15 minutos UTC (en toda zona real el día
+    // empieza en una de ellas) y la fecha se decide después en la zona del comercio.
+    const slot = sequelize.getDialect() === 'postgres'
+      ? 'CAST(FLOOR(EXTRACT(EPOCH FROM h."createdAt") / 900) AS BIGINT)'
+      : 'CAST(ROUND((julianday(h."createdAt") - 2440587.5) * 86400) AS INTEGER) / 900'
+    const refund = '(h."type" = \'RELEASE\' OR (h."type" = \'RESTOCK\' AND CAST(h."meta" AS TEXT) LIKE \'%SALE_REFUND%\'))'
+    const rows = await sequelize.query<{ slot: number | string | null; total_in: number | string; total_refund: number | string; total_out: number | string; total_adjustment: number | string }>(
       `
       SELECT
-        DATE(h."createdAt") AS "date",
-        COALESCE(SUM(CASE WHEN h."type" IN ('RESTOCK', 'RELEASE') THEN h."delta" ELSE 0 END), 0) AS "total_in",
+        ${slot} AS "slot",
+        COALESCE(SUM(CASE WHEN h."type" = 'RESTOCK' AND NOT ${refund} THEN h."delta" ELSE 0 END), 0) AS "total_in",
+        COALESCE(SUM(CASE WHEN ${refund} THEN h."delta" ELSE 0 END), 0) AS "total_refund",
         COALESCE(SUM(CASE WHEN h."type" = :decrementType THEN -h."delta" ELSE 0 END), 0) AS "total_out",
         COALESCE(SUM(CASE WHEN h."type" = 'ADJUST' THEN h."delta" ELSE 0 END), 0) AS "total_adjustment"
       FROM "${this.tenant}.${STOCK_HISTORY_MODEL}" h
       WHERE 1 = 1 ${dateFilter}
-      GROUP BY "date"
-      ORDER BY "date" ASC;
+      GROUP BY 1
+      ORDER BY 1 ASC;
       `,
       {
         type: QueryTypes.SELECT,
@@ -540,13 +586,21 @@ export class SequelizeStockRepository implements IStockMovementRepository {
         }
       }
     )
+    if (rows.length === 0) return []
 
-    return rows.map((row) => ({
-      date: row.date,
-      total_in: Number(row.total_in ?? 0),
-      total_out: Number(row.total_out ?? 0),
-      total_adjustment: Number(row.total_adjustment ?? 0)
-    }))
+    const zone = await loadStoreTimezoneSetting(removeTenantPrefix(this.tenant)) ?? DEFAULT_STORE_TIMEZONE
+    const days = new Map<string, StockMovementSummary>()
+    for (const row of rows) {
+      const date = row.slot === null ? null : DateTime.fromSeconds(Number(row.slot) * 900, { zone }).toISODate()
+      if (!date) continue
+      const day = days.get(date) ?? { date, total_in: 0, total_refund: 0, total_out: 0, total_adjustment: 0 }
+      day.total_in += Number(row.total_in)
+      day.total_refund += Number(row.total_refund)
+      day.total_out += Number(row.total_out)
+      day.total_adjustment += Number(row.total_adjustment)
+      days.set(date, day)
+    }
+    return [...days.values()]
   }
 
   /** Compatibility facade: the application use case owns calendar and comparison rules. */

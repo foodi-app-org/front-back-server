@@ -106,6 +106,22 @@ describe('publishCatalogUpdated', () => {
     }
   })
 
+  it('con unidades: las nombra con disponibilidad en cero (el cliente no aplica stock de UPDATED)', async () => {
+    const { publishCatalogUpdated } = await import('./inventory-outbox.relay')
+    const { eventBus } = await import('@shared/infrastructure/event-bus')
+    const publish = jest.spyOn(eventBus, 'publish').mockImplementation(() => undefined as never)
+    try {
+      publishCatalogUpdated('store-1', [{ unitType: 'PRODUCT', unitId: 'p1' }])
+      const event = publish.mock.calls[0][0] as { payload: Record<string, unknown> }
+      expect(event.payload).toMatchObject({
+        kind: 'UPDATED',
+        units: [{ unitType: 'PRODUCT', unitId: 'p1', onHand: 0, reserved: 0, available: 0, shortage: 0, managed: false }]
+      })
+    } finally {
+      publish.mockRestore()
+    }
+  })
+
   it('un fallo al notificar no se propaga', async () => {
     const { publishCatalogUpdated } = await import('./inventory-outbox.relay')
     const { eventBus } = await import('@shared/infrastructure/event-bus')

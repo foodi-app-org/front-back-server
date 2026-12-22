@@ -106,12 +106,25 @@ export class SequelizeStoreRepository implements StoreRepository {
 
   async updateScheduleOpenAll(id: string, openAll: boolean): Promise<Store | null> {
     try {
-      // Write only on the tenant schema (same as every read). The previous
-      // extra update on the default schema was a workaround for the `update`
-      // bug fixed above and is no longer needed.
-      const [updated] = await models.Store.schema(this.tenant).update({ scheduleOpenAll: openAll }, {
-        where: { idStore: id }
+      // `getStore` reads the public schema (StoreServicesPublic) while the
+      // tenant modules read their own schema: writing only one of them made
+      // «Abierto 24/7» revert on reload. Both rows change in one transaction.
+      const schemas = Array.from(new Set([this.tenant, MigrationFolder.Public]))
+      const updated = await connect().transaction(async (transaction) => {
+        let tenantRows = 0
+
+        for (const schema of schemas) {
+          const [rows] = await models.Store.schema(schema).update({ scheduleOpenAll: openAll }, {
+            where: { idStore: id },
+            transaction
+          })
+
+          if (schema === this.tenant) tenantRows = rows
+        }
+
+        return tenantRows
       })
+
       return updated ? (await this.findById(id)) : null
     } catch (e) {
       if (e instanceof Error) {

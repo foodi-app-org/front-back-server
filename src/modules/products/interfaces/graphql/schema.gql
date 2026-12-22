@@ -60,6 +60,8 @@ type ProductFood {
   priceIncludesTax: Boolean
   # R5.07: BIEN | SERVICIO (solo dato). Sin valor guardado → default por actividad (CIIU 56 → SERVICIO; otro → BIEN).
   itemType: String
+  # PREPARED (lo prepara el negocio) | PURCHASED (se compra a un proveedor); null = sin indicar
+  supplyType: String
   # Vista previa base/impuesto del ProPrice; null si la tienda no tiene impuestos activos
   taxPreview: ProductTaxPreview
   # color: Color
@@ -85,6 +87,28 @@ enum ProductStockStatus {
   OVERSTOCK
 }
 
+"Filtro de inventario del listado: un estado (regla vendible: físico − reservado en mesas) o MANAGED (con control de stock)."
+enum ProductInventoryFilter {
+  MANAGED
+  UNMANAGED
+  OUT_OF_STOCK
+  LOW_STOCK
+  AVAILABLE
+  OVERSTOCK
+}
+
+"Indicadores del catálogo sobre todo el resultado filtrado (no la página). stockValue = precio de venta × existencias físicas (valor comercial, no contable)."
+type ProductInventorySummary {
+  total: Int!
+  managed: Int!
+  unmanaged: Int!
+  available: Int!
+  lowStock: Int!
+  outOfStock: Int!
+  overStock: Int!
+  stockValue: Float!
+}
+
 # Inputs
 input ICategories {
   caId: ID
@@ -96,6 +120,10 @@ input ICategories {
 # Inputs
 input InputProductFood {
   pId: ID
+  # Solo al editar: valor que tenía cada campo que cambia cuando se leyó. Si otra persona ya lo cambió, no se guarda.
+  expected: InputProductFood
+  # Identificador (UUID) que genera el formulario para un alta: repetirla devuelve el producto ya creado.
+  createKey: ID
   sizeId: ID
   colorId: ID
   carProId: ID
@@ -130,6 +158,8 @@ input InputProductFood {
   priceIncludesTax: Boolean
   # R5.07: BIEN | SERVICIO; null → default por actividad.
   itemType: String
+  # PREPARED (lo prepara el negocio) | PURCHASED (se compra a un proveedor); null = sin indicar
+  supplyType: String
   ProBarCode: String
   pState: Int
   sTateLogistic: Int
@@ -148,6 +178,10 @@ input IDeleteProductFood {
 type ResponseProduct {
   success: Boolean
   message: String
+  # true: el alta ya se había hecho con ese `createKey`; `data` es el producto existente, sin los datos reenviados.
+  replayed: Boolean
+  # PRODUCT_CHANGED: otra persona cambió, desde `expected`, un campo que esta edición también cambia.
+  code: String
   errors: [errors]
   data: ProductFood
 }
@@ -234,7 +268,11 @@ type Query {
     orderBy: [String]
     "R4.01: solo productos sin categoría fiscal propia (taxCode null)"
     taxUnclassified: Boolean
+    "Estado de inventario, filtrado en el servidor (antes se filtraba la página en el cliente)"
+    stockStatus: ProductInventoryFilter
   ): ProductFoodsResultAll
+  "Indicadores del catálogo: mismo conjunto que productFoodsAll con los mismos filtros, sin el de estado."
+  productInventorySummary(search: String, categories: [ID], taxUnclassified: Boolean): ProductInventorySummary!
   productFoodsLogis(
     pId: ID
     cId: ID

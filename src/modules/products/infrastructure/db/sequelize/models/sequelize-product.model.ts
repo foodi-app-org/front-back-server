@@ -57,6 +57,7 @@ export interface IProductAttributes {
   priceIncludesTax?: boolean | null
   /** R5.07: BIEN | SERVICIO (solo dato; null = default por actividad). */
   itemType?: string | null
+  supplyType?: string | null
   ProDescuento?: number
   ProUniDisponibles?: number
   ProDescription?: string
@@ -122,6 +123,7 @@ export class SequelizeProductModel
   declare taxCode?: string | null
   declare priceIncludesTax?: boolean | null
   declare itemType?: string | null
+  declare supplyType?: string | null
   declare ProDescuento?: number
   declare ProUniDisponibles?: number
   declare ProDescription?: string
@@ -291,6 +293,11 @@ export const columnsProduct = {
   },
   // R5.07: migración 20261201130000-add-item-type-and-activity-to-products (también en product_models_sold).
   itemType: {
+    type: STRING(10),
+    allowNull: true
+  },
+  // PREPARED | PURCHASED (migración 20261221110000). Dato del catálogo: no se copia a product_models_sold.
+  supplyType: {
     type: STRING(10),
     allowNull: true
   },

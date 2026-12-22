@@ -2,11 +2,14 @@ import { randomUUID } from 'node:crypto'
 import { col, fn, type IncludeOptions, Op, type Transaction, UniqueConstraintError, where as sqlWhere, type WhereOptions } from 'sequelize'
 
 import { SequelizeCashRepository } from '@modules/cash_management/infrastructure/repositories/sequelize-cash.repository'
+import { SequelizeSupplierInvoiceModel } from '@modules/purchases/infrastructure/db/sequelize/models/sequelize-supplier-invoice.models'
+import { hasPending, supplierPending, type SupplierPending } from '@modules/purchases/infrastructure/supplier-pending'
 import { foldedNameColumn, foldName } from '@shared/infrastructure/db/sequelize/name-search'
 import connect from '@shared/infrastructure/db/sequelize/sequelize.connect'
 import { getTenantName } from '@shared/utils/tenant.utils'
 
 import {
+  correctionReason,
   ThirdPartyError,
   type TaxProfileInput,
   type TaxProfileVersion,
@@ -82,6 +85,14 @@ const duplicate = (error: unknown): never => {
   throw error
 }
 
+/** Una línea para el comerciante; cada parte aparece solo si existe. Los importes, solo a quien puede ver compras o finanzas. */
+const describePending = (pending: SupplierPending, showAmounts: boolean): string => [
+  pending.openDocuments > 0 && (showAmounts ? `le debes ${pending.openBalance} en ${pending.openDocuments} documento(s)` : `tiene ${pending.openDocuments} documento(s) por pagar`),
+  pending.advances !== '0.00' && (showAmounts ? `tiene ${pending.advances} de anticipos sin aplicar` : 'tiene anticipos sin aplicar'),
+  pending.openOrders > 0 && `hay ${pending.openOrders} orden(es) de compra abiertas`,
+  pending.uninvoicedReceipts > 0 && `hay ${pending.uninvoicedReceipts} recepción(es) sin factura`
+].filter(Boolean).join('; ')
+
 /**
  * Terceros por modelos Sequelize, dentro de la unidad de trabajo del comercio (cola de escritura de SQLite,
  * aislamiento de Postgres): las compras leerán el perfil del proveedor en su misma transacción.
@@ -90,7 +101,7 @@ export class SequelizeThirdPartyRepository implements ThirdPartyRepository {
   private readonly schema: string
   private readonly unit: SequelizeCashRepository
 
-  constructor (readonly storeId: string, unit?: SequelizeCashRepository) {
+  constructor (readonly storeId: string, unit?: SequelizeCashRepository, private readonly showAmounts = false) {
     this.schema = getTenantName(storeId)
     this.unit = unit ?? new SequelizeCashRepository(storeId)
   }
@@ -191,8 +202,23 @@ export class SequelizeThirdPartyRepository implements ThirdPartyRepository {
     })
   }
 
-  async update (id: string, data: ThirdPartyData, actorId: string, today: string): Promise<ThirdParty> {
+  /** Bloquea al tercero: serializa edición, archivo y correcciones de perfil (en SQLite la escritura ya es en serie). */
+  private async locked (id: string, transaction: Transaction): Promise<PartyRow> {
+    const row = await this.parties.findOne({ attributes: ['id', 'isSupplier', 'status', 'updatedAt'], where: { id, idStore: this.storeId }, lock: transaction.LOCK.UPDATE, raw: true, transaction }) as unknown as PartyRow | null
+    if (!row) throw new ThirdPartyError('THIRD_PARTY_NOT_FOUND', 'El tercero no existe')
+    return row
+  }
+
+  async update (id: string, data: ThirdPartyData, actorId: string, today: string, expectedUpdatedAt?: string | null): Promise<ThirdParty> {
     return await this.unit.transaction(async (_tx, transaction) => {
+      const current = await this.locked(id, transaction)
+      if (expectedUpdatedAt != null && iso(current.updatedAt) !== iso(expectedUpdatedAt)) {
+        throw new ThirdPartyError('THIRD_PARTY_CHANGED', 'Otra persona cambió este proveedor después de que lo abriste. Vuelve a abrirlo y revisa los datos antes de guardar')
+      }
+      if (bool(current.isSupplier) && !data.isSupplier) {
+        const pending = await supplierPending(this.storeId, this.schema, id, transaction)
+        if (hasPending(pending)) throw new ThirdPartyError('THIRD_PARTY_SUPPLIER_IN_USE', `No se le puede quitar el rol de proveedor: ${describePending(pending, this.showAmounts)}`)
+      }
       try {
         const [changed] = await this.parties.update({ ...data, updatedBy: actorId, updatedAt: new Date() }, { where: { id, idStore: this.storeId }, transaction })
         if (!changed) throw new ThirdPartyError('THIRD_PARTY_NOT_FOUND', 'El tercero no existe')
@@ -201,8 +227,13 @@ export class SequelizeThirdPartyRepository implements ThirdPartyRepository {
     })
   }
 
-  async setStatus (id: string, status: ThirdPartyStatus, actorId: string, today: string): Promise<ThirdParty> {
+  async setStatus (id: string, status: ThirdPartyStatus, actorId: string, today: string, confirmPending = false): Promise<ThirdParty> {
     return await this.unit.transaction(async (_tx, transaction) => {
+      const current = await this.locked(id, transaction)
+      if (status === 'ARCHIVED' && current.status !== 'ARCHIVED' && !confirmPending) {
+        const pending = await supplierPending(this.storeId, this.schema, id, transaction)
+        if (hasPending(pending)) throw new ThirdPartyError('THIRD_PARTY_HAS_PENDING', `Todavía hay asuntos abiertos con este proveedor: ${describePending(pending, this.showAmounts)}`)
+      }
       const [changed] = await this.parties.update({ status, updatedBy: actorId, updatedAt: new Date() }, { where: { id, idStore: this.storeId }, transaction })
       if (!changed) throw new ThirdPartyError('THIRD_PARTY_NOT_FOUND', 'El tercero no existe')
       return await this.load(id, today, transaction) as ThirdParty
@@ -225,6 +256,31 @@ export class SequelizeThirdPartyRepository implements ThirdPartyRepository {
       }
       await this.versions.update({ validTo: profile.validFrom }, { where: { idStore: this.storeId, thirdPartyId: id, validTo: null }, transaction })
       await this.versions.create({ ...profile, id: randomUUID(), idStore: this.storeId, thirdPartyId: id, validTo: null, actorId, createdAt: new Date() }, { transaction })
+      return await this.profilesOf(id, transaction)
+    })
+  }
+
+  /**
+   * Corrige la última versión del perfil (responsabilidades y fecha) cuando ninguna factura vigente la usó. Las
+   * anteriores no se tocan: ya cerraron su vigencia. La primera versión también cubre las facturas anteriores a ella.
+   */
+  async correctProfile (id: string, versionId: string, profile: TaxProfileInput, actorId: string): Promise<TaxProfileVersion[]> {
+    return await this.unit.transaction(async (_tx, transaction) => {
+      await this.locked(id, transaction)
+      const versions = await this.profilesOf(id, transaction)
+      const last = versions[versions.length - 1]
+      if (!last || last.id !== versionId) throw new ThirdPartyError('THIRD_PARTY_PROFILE_NOT_LAST', 'Solo se corrige la última vigencia registrada')
+      const previous = versions[versions.length - 2]
+      if (previous && profile.validFrom <= previous.validFrom) {
+        throw new ThirdPartyError('THIRD_PARTY_PROFILE_NOT_AFTER', `La vigencia debe empezar después del ${previous.validFrom}`)
+      }
+      const from = profile.validFrom < last.validFrom ? profile.validFrom : last.validFrom
+      const used = await SequelizeSupplierInvoiceModel.schema(this.schema).findOne({
+        attributes: ['number'], where: { idStore: this.storeId, thirdPartyId: id, status: 'POSTED', ...(previous ? { issueDate: { [Op.gte]: from } } : {}) }, raw: true, transaction
+      }) as unknown as PartyRow | null
+      if (used) throw new ThirdPartyError('THIRD_PARTY_PROFILE_USED', `La factura #${String(used.number)} ya usó esta vigencia: programa una nueva en lugar de corregirla`)
+      if (previous) await this.versions.update({ validTo: profile.validFrom }, { where: { id: previous.id }, transaction })
+      await this.versions.update({ ...profile, reason: correctionReason(profile.reason, last), actorId }, { where: { id: last.id }, transaction })
       return await this.profilesOf(id, transaction)
     })
   }

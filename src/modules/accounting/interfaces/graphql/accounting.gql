@@ -137,6 +137,8 @@ input UpdateAccountingMappingInput {
   concept: String!
   accountId: ID!
   reason: String!
+  "Cuenta que vio quien cambia; si ya es otra, responde ACCOUNTING_MAPPING_CHANGED."
+  expectedAccountId: ID
 }
 
 "R7.10: reclasifica saldo de cargos por clasificar (2815) con un asiento de ajuste."

@@ -102,17 +102,37 @@ async function unanalyzedTables (instance: Sequelize): Promise<string[]> {
   return rows.map(row => row.name).filter(name => !done.has(name)).slice(0, UNANALYZED_PER_RUN)
 }
 
+/** Tables analysed per managed transaction: keeps each turn in the write queue to a few milliseconds. */
+const ANALYZE_CHUNK = 20
+
+/**
+ * ANALYZE writes sqlite_stat1, so it needs the write lock. Outside the app's serialized transactions it
+ * collided with a sale (SQLITE_BUSY → "Verifica el pago original", stage-6 load test, 0.5 s after an
+ * ANALYZE). Run inside managed transactions (they queue behind the sales); analysis_limit is set per
+ * connection, so it is set inside each one.
+ */
+async function analyzeTables (instance: Sequelize, tables: readonly string[], analysisLimit: number, after?: (table: string) => void): Promise<void> {
+  for (let i = 0; i < tables.length; i += ANALYZE_CHUNK) {
+    const chunk = tables.slice(i, i + ANALYZE_CHUNK)
+
+    await instance.transaction(async transaction => {
+      await instance.query(`PRAGMA analysis_limit = ${Math.trunc(analysisLimit)}`, { logging: false, transaction })
+      for (const table of chunk) {
+        await instance.query(`ANALYZE ${quoteIdentifier(table)}`, { logging: false, transaction })
+      }
+    })
+    // Only once the chunk is committed: a rollback undoes every ANALYZE of the chunk.
+    if (after) for (const table of chunk) after(table)
+  }
+}
+
 /** ANALYZE (bounded by `analysisLimit`) of the tables that have an index without statistics; returns them. */
 export async function analyzeUnanalyzedTables (instance: Sequelize, analysisLimit: number = DEFAULT_ANALYSIS_LIMIT): Promise<string[]> {
-  await instance.query(`PRAGMA analysis_limit = ${Math.trunc(analysisLimit)}`, { logging: false })
   const tables = await unanalyzedTables(instance)
   const done = analyzedBy.get(instance) ?? new Set<string>()
 
   analyzedBy.set(instance, done)
-  for (const table of tables) {
-    await instance.query(`ANALYZE ${quoteIdentifier(table)}`, { logging: false })
-    done.add(table)
-  }
+  await analyzeTables(instance, tables, analysisLimit, table => done.add(table))
 
   return tables
 }
@@ -120,7 +140,7 @@ export async function analyzeUnanalyzedTables (instance: Sequelize, analysisLimi
  * Tables whose planner estimate (first number of sqlite_stat1) is far below their real size.
  * Each count reads at most max(estimate × STALE_GROWTH, STALE_MIN_ROWS) rows.
  */
-async function staleTables (instance: Sequelize): Promise<string[]> {
+async function staleTables (instance: Sequelize, only?: (table: string) => boolean): Promise<string[]> {
   const [stat] = await instance.query<{ name: string }>(
     'SELECT "name" FROM sqlite_master WHERE "type" = \'table\' AND "name" = \'sqlite_stat1\'', { type: QueryTypes.SELECT, logging: false })
 
@@ -133,6 +153,7 @@ async function staleTables (instance: Sequelize): Promise<string[]> {
   const stale: string[] = []
 
   for (const { tbl, rows } of estimates) {
+    if (only && !only(tbl)) continue
     const cap = Math.max(Math.trunc(Number(rows)) * STALE_GROWTH, STALE_MIN_ROWS)
     // Bounded on purpose (LIMIT): never a full count of a big table.
     const [row] = await instance.query<{ n: number }>(
@@ -144,12 +165,14 @@ async function staleTables (instance: Sequelize): Promise<string[]> {
   return stale
 }
 
-/** ANALYZE (bounded by `analysisLimit`) of the tables whose statistics are far below their size; returns them. */
-export async function analyzeStaleTables (instance: Sequelize, analysisLimit: number = DEFAULT_ANALYSIS_LIMIT): Promise<string[]> {
-  await instance.query(`PRAGMA analysis_limit = ${Math.trunc(analysisLimit)}`, { logging: false })
-  const tables = await staleTables(instance)
+/**
+ * ANALYZE (bounded by `analysisLimit`) of the tables whose statistics are far below their size; returns them.
+ * `only` restricts the check (e.g. the sales rollup checks its own source tables before each sync).
+ */
+export async function analyzeStaleTables (instance: Sequelize, analysisLimit: number = DEFAULT_ANALYSIS_LIMIT, only?: (table: string) => boolean): Promise<string[]> {
+  const tables = await staleTables(instance, only)
 
-  for (const table of tables) await instance.query(`ANALYZE ${quoteIdentifier(table)}`, { logging: false })
+  await analyzeTables(instance, tables, analysisLimit)
 
   return tables
 }
@@ -183,7 +206,10 @@ const every = (ms: number, work: () => void): ReturnType<typeof setInterval> | n
   return timer
 }
 
-/** An interval of 0 disables that task. Both run on the connection of loose queries, never inside a transaction. */
+/**
+ * An interval of 0 disables that task. The checkpoint and PRAGMA optimize run on the connection of loose
+ * queries, never inside a transaction; optimize and the ANALYZE of tables hold a turn of the write queue.
+ */
 export function startSqliteMaintenance (instance: Sequelize, options: SqliteMaintenanceOptions = {}): SqliteMaintenance {
   const settings = { ...maintenanceSettings(), ...options }
   const report = (task: string, error: unknown): void =>
@@ -237,7 +263,14 @@ export function startSqliteMaintenance (instance: Sequelize, options: SqliteMain
   const runOptimize = async (): Promise<void> => {
     await analyzeUnanalyzedTables(instance, settings.analysisLimit)
     await analyzeStaleTables(instance, settings.analysisLimit)
-    await instance.query('PRAGMA optimize', { logging: false })
+    // PRAGMA optimize may run ANALYZE (writes sqlite_stat1), so it holds a turn of the write queue (the
+    // managed transaction, DEFERRED: it takes no lock itself) and cannot collide with a sale. It runs on the
+    // loose-query connection, not the transaction's: before 3.46 optimize only looks at the tables its own
+    // connection queried (reports, rollup, analytics read on that one). Same limit, on that connection.
+    await instance.transaction(async () => {
+      await instance.query(`PRAGMA analysis_limit = ${Math.trunc(settings.analysisLimit)}`, { logging: false })
+      await instance.query('PRAGMA optimize', { logging: false })
+    })
   }
   let refreshing: Promise<void> | null = null
   const refreshStats = (): Promise<void> => {

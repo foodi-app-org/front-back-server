@@ -1,0 +1,9 @@
+{
+  "name": "pos-formal-verification",
+  "private": true,
+  "type": "module",
+  "description": "Modelos TLA-ts del POS. Solo desarrollo: no forma parte del build ni del instalador.",
+  "devDependencies": {
+    "tla": "0.0.24"
+  }
+}

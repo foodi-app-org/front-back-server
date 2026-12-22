@@ -1,4 +1,5 @@
 /** @jest-environment node */
+import { stockNoticesOf } from '../../cash_management/__tests__/support/stock-notices'
 import { createTenantSandbox } from '../../cash_management/__tests__/support/tenant-sandbox'
 
 const STORE = 'store-cn-it'
@@ -93,6 +94,27 @@ describe('Devoluciones y notas crédito de proveedor — integración SQLite', (
     } }, context())).toMatchObject({ success: false, code: 'PURCHASE_CREDIT_EXCEEDS_LINE' })
     expect(await purchases().Mutation.voidSupplierInvoice(null, { id: invoice.id, reason: 'x' }, context())).toMatchObject({ success: false, code: 'PURCHASE_INVOICE_HAS_PAYMENTS' })
     expect((await purchases().Query.supplierPayables(null, { asOf: '2026-12-09' }, context())).items[0]).toMatchObject({ openInvoices: '916.30', ledgerPayable: '916.30', reconciled: true })
+  })
+
+  it('recepción, reverso y nota crédito con devolución avisan las existencias al instante', async () => {
+    const beans = String((await product().create({ pName: 'Fríjol', pCode: 'F', ProPrice: 9000, pState: 1, idStore: STORE, manageStock: true, stock: 0 })).get('pId'))
+    const receive = async (idempotencyKey: string, qty: number) => await stockNoticesOf(STORE, async () =>
+      await purchases().Mutation.receiveGoods(null, { idempotencyKey, input: { thirdPartyId: supplierId, lines: [{ unitType: 'PRODUCT', unitId: beans, qty, unitCost: '100' }] } }, context()))
+    const mistaken = await receive('cn-rt-0001', 5)
+    expect(mistaken.notices).toEqual([{ unitId: beans, onHand: 5, available: 5 }])
+    const reversed = await stockNoticesOf(STORE, async () => await purchases().Mutation.reverseGoodsReceipt(null, { id: mistaken.result.receipt.id, reason: 'Error' }, context()))
+    expect(reversed.result.success).toBe(true)
+    expect(reversed.notices).toEqual([{ unitId: beans, onHand: 0, available: 0 }])
+
+    const { receipt } = (await receive('cn-rt-0002', 3)).result
+    const billed = (await purchases().Mutation.registerSupplierInvoice(null, { idempotencyKey: 'cn-rt-0003', input: {
+      thirdPartyId: supplierId, docKind: 'ELECTRONIC_INVOICE', docNumber: 'FRT', issueDate: '2026-12-01', lines: [{ receiptLineId: receipt.lines[0].id, qty: 3, unitPrice: '100', destination: 'TAXED' }]
+    } }, context())).invoice
+    const credited = await stockNoticesOf(STORE, async () => await purchases().Mutation.registerSupplierCreditNote(null, { idempotencyKey: 'cn-rt-0004', input: {
+      invoiceId: billed.id, docNumber: 'NCRT', issueDate: '2026-12-05', reason: 'Dañado', lines: [{ invoiceLineId: billed.lines[0].id, qty: 1 }]
+    } }, context()))
+    expect(credited.result.success).toBe(true)
+    expect(credited.notices).toEqual([{ unitId: beans, onHand: 2, available: 2 }])
   })
 
   it('reportes de compras (F14): lista con saldo, IVA descontable neto de notas crédito y recepciones sin factura', async () => {

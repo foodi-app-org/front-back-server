@@ -9,8 +9,9 @@ import { getTenantName } from '@shared/utils/tenant.utils'
 import type { ImportReport } from '../../application/import-report'
 import type { ProcessingStore, RowMark } from '../../application/product-import.processor'
 import {
-  type ImportJobStore, type ImportJobRecord, type ImportRowRecord, type NewImportRow, type RowFilter, type RowSelection, unvalidated
+  type ImportJobStore, type ImportJobRecord, type ImportRowRecord, type NewImportRow, type RowFilter, type RowSelection, rowFingerprint, unvalidated
 } from '../../application/product-import.service'
+import { EXISTING_PRICE_DECISION, EXISTING_STOCK_DECISION } from '../../domain/evaluate-row'
 import type { DecimalConvention } from '../../domain/money'
 import {
   foldName, type ImportDocument, importFail, type ImportJobContext, type JobStatus, MAX_ROWS_PER_JOB, type RawRow, type RowDecisions, type RowEvaluation, type RowResult
@@ -71,7 +72,7 @@ const toJob = (row: Row): ImportJobRecord => ({
   updatedAt: date(row.updatedAt) ?? new Date(0)
 })
 
-const EMPTY_RAW: RawRow = { name: null, barcode: null, sku: null, category: null, salePrice: null, unitCost: null, quantity: null, supplier: null, supplierSku: null, taxCode: null, purchaseTaxCode: null, costIncludesTax: null }
+const EMPTY_RAW: RawRow = { name: null, barcode: null, sku: null, category: null, salePrice: null, unitCost: null, quantity: null, supplier: null, supplierSku: null, taxCode: null, purchaseTaxCode: null, costIncludesTax: null, supplyType: null }
 
 const toRecord = (row: Row): ImportRowRecord => ({
   id: String(row.id),
@@ -393,6 +394,13 @@ export class SequelizeProductImportRepository implements ImportJobStore, Process
     if (selection.profitStatus) and.push({ profitStatus: selection.profitStatus })
     if (selection.issueLevel === 'ERROR') and.push({ errorCount: { [Op.gt]: 0 } })
     if (selection.issueLevel === 'WARNING') and.push({ warningCount: { [Op.gt]: 0 } })
+    if (selection.unresolvedCategory === true) and.push({ state: 'NEEDS_DECISION' }, this.contains('issues', '"code":"category_unresolved"'))
+    if (selection.existingDecision) {
+      // `issues` es JSON: se busca el código exacto de la incidencia, entre comillas.
+      const codes = { STOCK: [EXISTING_STOCK_DECISION], PRICE: [EXISTING_PRICE_DECISION], ANY: [EXISTING_STOCK_DECISION, EXISTING_PRICE_DECISION] }[selection.existingDecision]
+
+      and.push({ state: 'NEEDS_DECISION' }, { [Op.or]: codes.map(code => this.contains('issues', `"code":"${code.toLowerCase()}"`)) })
+    }
     if (selection.category != null && foldName(selection.category) !== '') and.push({ categoryKey: foldName(selection.category) })
     if (selection.supplier != null && foldName(selection.supplier) !== '') and.push({ supplierKey: foldName(selection.supplier) })
     const search = foldName(selection.search).slice(0, 100)
@@ -443,24 +451,33 @@ export class SequelizeProductImportRepository implements ImportJobStore, Process
   }
 
   /** Un solo INSERT … ON CONFLICT (id) DO UPDATE por lote: el borrador se reescribe sin una sentencia por fila. */
-  async saveRows (jobId: string, records: readonly ImportRowRecord[], expected: readonly JobStatus[]): Promise<void> {
-    if (records.length === 0) return
-    await this.unit.transaction(async (_port, transaction) => {
+  async saveRows (jobId: string, records: readonly ImportRowRecord[], expected: readonly JobStatus[], read?: ReadonlyMap<string, string>): Promise<boolean> {
+    if (records.length === 0) return true
+    return await this.unit.transaction(async (_port, transaction) => {
       await this.required(jobId, transaction, expected)
+      if (read) {
+        const current = await this.rows.findAll({ attributes: ['id', 'raw', 'decisions'], where: { jobId, id: { [Op.in]: [...read.keys()] } }, raw: true, transaction }) as unknown as Row[]
+        const same = current.filter(row => {
+          const { raw, decisions } = toRecord(row)
+          return read.get(String(row.id)) === rowFingerprint({ raw, decisions })
+        })
+        if (same.length !== read.size) return false
+      }
       const now = new Date()
       await this.rows.bulkCreate(records.map(record => ({
         id: record.id, jobId, idStore: this.storeId, rowNumber: record.rowNumber, operationKey: record.operationKey, createdAt: now, ...this.values(record, now)
       })), { updateOnDuplicate: SAVED_COLUMNS, transaction })
       // Marca de avance: una validación en curso no se toma por abandonada.
       await this.jobs.update({ updatedAt: now }, { where: { id: jobId, idStore: this.storeId }, transaction })
+      return true
     })
   }
 
-  async codeProjection (jobId: string): Promise<Array<{ rowNumber: number, barcode: string | null, sku: string | null, salePrice: string | null, unitCost: string | null }>> {
-    const rows = await this.rows.findAll({ attributes: ['rowNumber', 'barcode', 'sku', 'raw'], where: { jobId, idStore: this.storeId }, raw: true }) as unknown as Row[]
+  async codeProjection (jobId: string): Promise<Array<{ rowNumber: number, name: string | null, barcode: string | null, sku: string | null, salePrice: string | null, unitCost: string | null }>> {
+    const rows = await this.rows.findAll({ attributes: ['rowNumber', 'name', 'barcode', 'sku', 'raw'], where: { jobId, idStore: this.storeId }, raw: true }) as unknown as Row[]
     return rows.map(row => {
       const raw = json<Partial<RawRow>>(row.raw, {})
-      return { rowNumber: Number(row.rowNumber), barcode: text(row.barcode), sku: text(row.sku), salePrice: raw.salePrice ?? null, unitCost: raw.unitCost ?? null }
+      return { rowNumber: Number(row.rowNumber), name: raw.name ?? null, barcode: text(row.barcode), sku: text(row.sku), salePrice: raw.salePrice ?? null, unitCost: raw.unitCost ?? null }
     })
   }
 

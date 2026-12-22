@@ -5,7 +5,7 @@ import { formatMinor } from '@modules/accounting/application/accounting-queries'
 import { DEFAULT_ACCOUNTS, DEFAULT_MAPPINGS, type Concept } from '@modules/accounting/domain/chart'
 import { credit, debit, normalizeDraft, type EntryDraft } from '@modules/accounting/domain/journal'
 import { refundEntry, saleCollectionEntry, type PaymentFacts } from '@modules/accounting/domain/posting-rules'
-import { buildProfitAndLoss as build, PL_REVENUE_CONCEPTS, profitAndLossRows, type LedgerAccountTotals, type PlRevenueConcept } from '../infrastructure/data/report-data.helpers'
+import { buildProfitAndLoss as build, PL_CONCEPTS, profitAndLossRows, type LedgerAccountTotals, type PlConcept } from '../infrastructure/data/report-data.helpers'
 
 jest.mock('@shared/infrastructure/db/sequelize/sequelize.connect', () => ({ __esModule: true, default: jest.fn() }))
 
@@ -24,7 +24,7 @@ const trial = (...drafts: EntryDraft[]): LedgerAccountTotals[] => {
 }
 
 /** Concept → account code of the default chart (what accounting_mappings holds without remapping). */
-const DEFAULT_CONCEPTS = new Map<string, PlRevenueConcept>(PL_REVENUE_CONCEPTS.map(concept =>
+const DEFAULT_CONCEPTS = new Map<string, PlConcept>(PL_CONCEPTS.map(concept =>
   [DEFAULT_ACCOUNTS.find(a => a.key === DEFAULT_MAPPINGS[concept])!.code, concept]))
 const buildProfitAndLoss = (rows: readonly LedgerAccountTotals[]) => build(rows, DEFAULT_CONCEPTS)
 
@@ -94,7 +94,7 @@ describe('financial.profit — P&G desde el diario (R3.04)', () => {
   })
 
   it('cuentas remapeadas fuera de 41 conservan su concepto: devoluciones en 4296 siguen restando', () => {
-    const remapped = new Map<string, PlRevenueConcept>([['4120', 'SALES_REVENUE'], ['4296', 'SALES_RETURNS'], ['41359501', 'DELIVERY_REVENUE']])
+    const remapped = new Map<string, PlConcept>([['4120', 'SALES_REVENUE'], ['4296', 'SALES_RETURNS'], ['41359501', 'DELIVERY_REVENUE']])
     const pl = build([
       { code: '4120', type: 'INCOME', debit: '0.00', credit: '10000.00' },
       { code: '4296', type: 'INCOME', debit: '1200.00', credit: '0.00' },
@@ -138,6 +138,18 @@ describe('financial.profit — P&G desde el diario (R3.04)', () => {
     expect(profitAndLossRows(pl).map(r => r.line).some(l => l.startsWith('Utilidad'))).toBe(false)
     // Sin unidades pendientes el mismo periodo es completo.
     expect(build(rows, DEFAULT_CONCEPTS, { uncostedUnits: 0 }).incompleteReasons).toEqual([])
+  })
+
+  it('lo trasladado a productos preparados va en su propia línea y no cambia el resultado', () => {
+    const pl = buildProfitAndLoss([
+      { code: '519540', type: 'EXPENSE', debit: '0.00', credit: '6444.00' },
+      { code: '5195', type: 'EXPENSE', debit: '1000.00', credit: '0.00' }
+    ])
+    expect(pl).toMatchObject({ expensesMinor: -544400n, productionTransferMinor: 644400n, netProfitMinor: 544400n })
+    const rows = profitAndLossRows(pl)
+    expect(rows.find(r => r.line.startsWith('Gastos'))?.amount).toBe(-1000)
+    expect(rows.find(r => r.line === 'Costo trasladado a productos preparados')?.amount).toBe(6444)
+    expect(profitAndLossRows(buildProfitAndLoss([])).some(r => r.line.startsWith('Costo trasladado'))).toBe(false)
   })
 
   it('rechaza montos no exactos', () => {

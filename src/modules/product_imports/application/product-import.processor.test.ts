@@ -1,4 +1,6 @@
 /** @jest-environment node */
+import { minor } from 'exact-cart-totals'
+
 import { failureMessage, type ImportWriter, type ProcessingStore, ProductImportProcessor, productIdOf, purchaseKeyOf, type RowMark } from './product-import.processor'
 import { type ImportJobRecord, type ImportRowRecord, type RowSelection, unvalidated } from './product-import.service'
 import { type ImportCapabilities, type ImportJobContext, ProductImportError, requiredCapabilities, type RowEvaluation } from '../domain/product-import'
@@ -56,7 +58,7 @@ function memory (rows: ImportRowRecord[], status: ImportJobRecord['status'] = 'Q
       if (target) { target.evaluation = { ...target.evaluation, state: 'DONE' }; target.productId = input.productId; target.result = input.result }
       return input.result
     },
-    purchase: async input => { calls.push(`purchase:${input.key}:${input.lines.map(line => `${line.qty}x${line.unitPrice}`).join('+')}`); return { invoiceId: 'inv-1', stockMovements: input.lines.length, journalEntries: 2 } },
+    purchase: async input => { calls.push(`purchase:${input.key}:${input.lines.map(line => `${line.qty}x${line.unitPrice}`).join('+')}`); return { invoiceId: 'inv-1', lineCostsMinor: input.lines.map(line => String(BigInt(line.qty) * minor(line.unitPrice, 'unitPrice'))), stockMovements: input.lines.length, journalEntries: 2 } },
     flush: () => undefined
   }
   return { job, rows, store, writer, calls }

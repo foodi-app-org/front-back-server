@@ -228,12 +228,17 @@ function restockUnits(entry: RestockEntry): RestockUnit[] {
     (quantity === undefined || extraDelta(extra.soldQuantity, sold.soldQuantity, previous ?? 0, quantity) > 0))
   return [{ kind: 'PRODUCT', id: sold.catalogProductId }, ...extras.map(extra => ({ kind: 'EXTRA' as const, id: extra.catalogExtraId }))]
 }
+/**
+ * Lo que no controla inventario (producto o complemento) no impide reintegrar el resto de la línea: solo queda por
+ * fuera (restoreStock). La línea se bloquea si algo que se reintegra no existe en el catálogo o si nada en ella
+ * controla inventario. Lo segundo mira la línea completa, igual que la vista previa: devolver una parte que aún no
+ * alcanza una unidad del complemento controlado también es válido.
+ */
 function blockOf(entry: RestockEntry, blocks: readonly RestockBlock[]): RestockBlock | undefined {
-  for (const unit of restockUnits(entry)) {
-    const block = blocks.find(b => b.kind === unit.kind && b.id === unit.id)
-    if (block) return block
-  }
-  return undefined
+  const blocksOf = (units: readonly RestockUnit[]) => units.flatMap(unit => blocks.find(b => b.kind === unit.kind && b.id === unit.id) ?? [])
+  const found = blocksOf(restockUnits(entry))
+  const line = restockUnits({ sold: entry.sold })
+  return found.find(block => block.reason !== 'UNMANAGED') ?? (blocksOf(line).length === line.length ? found[0] : undefined)
 }
 function restockReason(block: RestockBlock | undefined): SaleRefundRestockBlockReason | null {
   return !block ? null : block.reason === 'UNMANAGED' ? 'STOCK_UNMANAGED' : 'STOCK_MISSING'
@@ -244,7 +249,7 @@ function restockReason(block: RestockBlock | undefined): SaleRefundRestockBlockR
  */
 async function assertRestockable(work: RefundWork, entries: readonly RestockEntry[]): Promise<void> {
   if (!entries.length) return
-  const blocks = await work.restockBlocks(entries.flatMap(restockUnits))
+  const blocks = await work.restockBlocks(entries.flatMap(({ sold }) => restockUnits({ sold })))
   const lines = entries.flatMap(entry => {
     const block = blockOf(entry, blocks)
     return block ? [{ shoppingCartId: entry.sold.lineId, productName: entry.sold.productName, catalogProductId: entry.sold.catalogProductId,
@@ -460,6 +465,9 @@ export class ManageSaleRefundsUseCase {
         ensure(previous.requestHash === hashValue || previous.requestHash === legacyHash, 'REFUND_IDEMPOTENCY_CONFLICT', 'Esta clave corresponde a otra devolución')
         return previous
       }
+      // FV-01: la cancelación dueña de esta clave fue descartada mientras la solicitud estaba en curso: no se paga.
+      ensure(!(await work.refundKeyDiscarded?.(key)), 'REFUND_CANCELLATION_DISCARDED',
+        'La cancelación que originó esta devolución fue descartada por un supervisor. Inicia una nueva.')
       const sale = await work.loadSale(reference)
       validateSale(sale)
       const existing = await work.listSaleRefunds(sale.id)

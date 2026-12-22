@@ -16,10 +16,17 @@ export interface LockedLayer extends LayerState {
   exists: boolean
 }
 
+/**
+ * Existencia física con la que se concilia la capa. `null`: la unidad no controla inventario (o ya no está en el
+ * catálogo). Su `stock` en 0 no es una salida: apagar el control no mueve mercancía ni la cuenta 1435.
+ */
+export const physicalStock = (row: { onHand: number, managed: boolean } | undefined): number | null => row?.managed ? row.onHand : null
+
 const toState = (row: Record<string, unknown>, unit: UnitRef): LockedLayer => ({
   unit,
   qtyOnHand: Number(row.qtyOnHand),
-  valueMinor: row.valueMinor == null ? null : BigInt(String(row.valueMinor)),
+  // Una capa agotada sin costo (guardada antes de esta regla) equivale a vacía: no exige apertura.
+  valueMinor: row.valueMinor == null ? (Number(row.qtyOnHand) === 0 ? 0n : null) : BigInt(String(row.valueMinor)),
   costSource: (row.costSource as CostSource) ?? 'VALUED',
   version: Number(row.version),
   exists: true
@@ -40,14 +47,16 @@ export class InventoryValuation {
 
   /**
    * Capa bloqueada de la unidad. Si no existe nace con la existencia actual (`stockBefore`): valor 0 si no hay
-   * unidades; sin costo (null) si las hay, hasta su apertura valorada (D-P13).
+   * unidades; sin costo (null) si las hay, hasta su apertura valorada (D-P13). Con `stockBefore` null (unidad sin
+   * control de inventario, ver `physicalStock`) la capa se devuelve tal como está, sin conciliar.
    */
-  async lock (unit: UnitRef, stockBefore: number): Promise<LockedLayer> {
+  async lock (unit: UnitRef, stockBefore: number | null): Promise<LockedLayer> {
     const row = await this.layers.findOne({
       attributes: ['qtyOnHand', 'valueMinor', 'costSource', 'version'], where: { unitType: unit.unitType, unitId: unit.unitId },
       lock: this.transaction.LOCK.UPDATE, raw: true, transaction: this.transaction
     }) as unknown as Record<string, unknown> | null
-    const physical = Math.max(0, stockBefore)
+    const physical = Math.max(0, stockBefore ?? 0)
+    if (row && stockBefore === null) return toState(row, unit)
     if (row) return await this.reconcile(toState(row, unit), physical)
     const qty = physical
     return { unit, qtyOnHand: qty, valueMinor: qty === 0 ? 0n : null, costSource: 'VALUED', version: 0, exists: false }

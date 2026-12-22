@@ -93,6 +93,8 @@ input InputExtProductFoodOptional {
 input InputExtProductFood {
 	pId: ID!
 	exPid: ID
+	"UUID que genera el formulario para un alta: repetir el envío devuelve el complemento ya creado."
+	createKey: ID
 	exState: Int
 	extraName: String
 	extraPrice: Float
@@ -143,8 +145,8 @@ type Query {
 	"Complementos de la tienda manejados por inventario y con existencias (manageStock = true, stock > 0)"
 	ExtProductFoodsInStock: [ExtProductFood]
 	ExtProductFoodsLogis(pId: ID, cId: ID, dId: ID, ctId: ID, search: String, min: Int, max: Int  ): [ExtProductFood]
-	"Consulta todos los ExtProductFoodOptional"
-	ExtProductFoodsOptionalAll(pId: ID, cId: ID, dId: ID, ctId: ID, search: String, min: Int, max: Int  ): [ExtProductFoodOptional]
+	"Grupos de opciones de un producto. deleted: true = los eliminados (se restauran con DeleteExtProductFoodsOptional(state: 0))"
+	ExtProductFoodsOptionalAll(deleted: Boolean, pId: ID, cId: ID, dId: ID, ctId: ID, search: String, min: Int, max: Int  ): [ExtProductFoodOptional]
 	ExtProductFoodsOptionalOne(pId: ID, cId: ID, dId: ID, ctId: ID ): ExtProductFoodOptional
 	"Consulta todos los ExtSubProductFoodOptional"
 	ExtProductFoodsSubOptionalAll(pId: ID, cId: ID, dId: ID, ctId: ID, search: String, min: Int, max: Int  ): [ExtProductFoodSubOptional]

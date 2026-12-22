@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { fn, col, literal, Op, type Transaction } from 'sequelize'
 
 import { sequelizeStockHistoryProbe, tableHasColumns } from '@modules/stock/infrastructure/stock-history-source'
+import { sequelizeSqlPort } from '@shared/infrastructure/persistence/partitioning'
 import connect from '@shared/infrastructure/db/sequelize/sequelize.connect'
 import { getTenantName } from '@shared/utils/tenant.utils'
 
@@ -43,10 +44,22 @@ export class SingleTableSaleCostStore implements SaleCostStore {
   }
 
   async settle (input: { saleRef: string, saleId: string }): Promise<Array<{ costMinor: bigint | null }>> {
-    await this.lines.update({ saleId: input.saleId }, { where: { saleRef: input.saleRef, kind: 'SALE' }, transaction: this.transaction ?? undefined })
+    // The line counts in the period of its sale: `stage` ran before the header existed and may fall in the previous slot.
+    const at = await this.saleInstant(input.saleId)
+    await this.lines.update({ saleId: input.saleId, ...(at === null ? {} : { createdAt: new Date(at) }) }, { where: { saleRef: input.saleRef, kind: 'SALE' }, transaction: this.transaction ?? undefined })
     const rows = await this.lines.findAll({ attributes: ['costMinor'], where: { saleRef: input.saleRef, kind: 'SALE' }, raw: true, transaction: this.transaction ?? undefined }) as unknown as Row[]
 
     return rows.map(row => ({ costMinor: row.costMinor == null ? null : big(row.costMinor) }))
+  }
+
+  /** Instant of the sale in the light history (null before that migration: the line keeps its own). */
+  private async saleInstant (saleId: string): Promise<number | null> {
+    if (!this.transaction || !await tableHasColumns(sequelizeStockHistoryProbe(connect(), this.schema, this.transaction), 'sale_index', ['saleId', 'createdAtMs'])) return null
+    const port = sequelizeSqlPort(this.storeId, this.transaction, connect())
+    // SQL plano: `sale_index` pertenece al historial particionado y no tiene modelo Sequelize.
+    const [row] = await port.query<{ createdAtMs: number | string }>(`SELECT "createdAtMs" FROM ${port.table('sale_index')} WHERE "saleId" = :saleId`, { saleId })
+
+    return row ? Number(row.createdAtMs) : null
   }
 
   async linesOf (saleId: string, unit: UnitRef): Promise<SoldCostLine[]> {
@@ -108,8 +121,14 @@ export class SingleTableSaleCostStore implements SaleCostStore {
   }
 
   async categoryTotals (range: CostRange): Promise<CostCategoryTotals[]> {
-    return (await this.rows(range, [], [])).map(row => ({
-      categoryId: '', kind: row.kind as CostKind, qty: Number(row.qty ?? 0), costMinor: big(row.cost), unknownQty: Number(row.unknownQty ?? 0)
-    }))
+    const out = new Map<CostKind, CostCategoryTotals>()
+    for (const row of await this.unitTotals(range)) {
+      const acc = out.get(row.kind) ?? { categoryId: '', kind: row.kind, qty: 0, costMinor: 0n, unknownQty: 0, extraQty: 0 }
+      acc.qty += row.qty; acc.costMinor += row.costMinor; acc.unknownQty += row.unknownQty
+      if (row.unitType === 'EXTRA') acc.extraQty += row.qty
+      out.set(row.kind, acc)
+    }
+
+    return [...out.values()]
   }
 }

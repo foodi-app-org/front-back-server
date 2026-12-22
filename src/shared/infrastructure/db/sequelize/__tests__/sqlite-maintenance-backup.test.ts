@@ -9,6 +9,7 @@ import {
 } from '../sqlite-backup'
 import {
   analyzeStaleTables,
+  analyzeUnanalyzedTables,
   maintenanceSettings,
   startSqliteMaintenance
 } from '../sqlite-maintenance'
@@ -120,11 +121,34 @@ describe('mantenimiento y respaldo de SQLite', () => {
       expect(statements.indexOf('PRAGMA analysis_limit = 123')).toBeGreaterThanOrEqual(0)
       expect(statements.indexOf('PRAGMA optimize')).toBeGreaterThan(statements.indexOf('PRAGMA analysis_limit = 123'))
       query.mockClear()
-      await maintenance.stop()
-      const onStop = query.mock.calls.map(call => String(call[0]))
+      // Turno de la cola de escritura = duración del callback de una transacción gestionada.
+      let turns = 0
 
-      expect(onStop[0]).toBe('PRAGMA analysis_limit = 123')
-      expect(onStop[onStop.length - 1]).toBe('PRAGMA optimize')
+      type Work = (t: unknown) => Promise<unknown>
+      const managed = db.transaction.bind(db) as (work: Work) => Promise<unknown>
+      const transaction = jest.spyOn(db, 'transaction').mockImplementation(((work: Work) =>
+        managed(async t => { turns++; try { return await work(t) } finally { turns-- } })) as never)
+      const inTurn: string[] = []
+
+      query.mockImplementation(function (this: Sequelize, ...args: Parameters<Sequelize['query']>) {
+        if (turns > 0) inTurn.push(String(args[0]))
+
+        return Sequelize.prototype.query.apply(this, args)
+      } as never)
+      await maintenance.stop()
+      transaction.mockRestore()
+      // Sin el control de transacción (BEGIN/COMMIT también pasan por query).
+      const onStop = query.mock.calls.filter(call => !/^(BEGIN|COMMIT|ROLLBACK)/i.test(String(call[0])))
+      const [limit, optimize] = onStop.slice(-2)
+
+      // El límite se fija justo antes de optimize, los dos en la conexión de consultas sueltas (optimize < 3.46
+      // solo mira las tablas que consultó su conexión) y durante un turno de la cola de escritura (optimize
+      // puede ejecutar ANALYZE y tomar el lock de escritura, regresión SQLITE_BUSY en venta).
+      expect(String(limit[0])).toBe('PRAGMA analysis_limit = 123')
+      expect(String(optimize[0])).toBe('PRAGMA optimize')
+      expect((limit[1] as { transaction?: unknown }).transaction).toBeUndefined()
+      expect((optimize[1] as { transaction?: unknown }).transaction).toBeUndefined()
+      expect(inTurn).toEqual(expect.arrayContaining(['PRAGMA analysis_limit = 123', 'PRAGMA optimize']))
       query.mockRestore()
       await maintenance.stop() // idempotente
     })
@@ -158,6 +182,51 @@ describe('mantenimiento y respaldo de SQLite', () => {
       expect(await analyzeUnanalyzedTables(db, 100)).toEqual([])
     })
 
+    it('la conexión suelta escribe sqlite_stat1 mientras una transacción gestionada sin escrituras sigue abierta (sin SQLITE_BUSY ni bloqueo)', async () => {
+      await fill(300)
+      await db.query('SELECT count(*) FROM t WHERE v = :v', { replacements: { v: 'x' } })
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const deadline = new Promise((_resolve, reject) => { timer = setTimeout(() => reject(new Error('bloqueo')), 5000) })
+
+      await Promise.race([deadline, db.transaction(async transaction => {
+        await db.query('SELECT count(*) FROM t', { transaction }) // instantánea de lectura abierta
+        await db.query('PRAGMA analysis_limit = 100')
+        await db.query('ANALYZE t')
+        await db.query('PRAGMA optimize')
+      })]).finally(() => clearTimeout(timer))
+      expect(Number(await scalar('SELECT count(*) FROM sqlite_stat1 WHERE "tbl" = \'t\''))).toBeGreaterThan(0)
+    })
+
+    it('un bloque de ANALYZE revertido no marca sus tablas como analizadas; los bloques confirmados sí', async () => {
+      // 25 tablas con índice: bloque 1 = 20 tablas (confirmado), bloque 2 = 5 (falla en su 2º ANALYZE).
+      await fill(1)
+      const names = Array.from({ length: 25 }, (_, i) => `z${String(i).padStart(2, '0')}`)
+
+      for (const name of names) {
+        await db.query(`CREATE TABLE ${name} (id INTEGER PRIMARY KEY, k TEXT)`)
+        await db.query(`CREATE INDEX ${name}_k ON ${name} (k)`)
+        await db.query(`INSERT INTO ${name} (k) VALUES ('a'), ('b')`)
+      }
+      const all = ['t', ...names].sort()
+      const secondChunk = all.slice(20)
+      const query = jest.spyOn(db, 'query')
+      const original = query.getMockImplementation() ?? Sequelize.prototype.query
+
+      query.mockImplementation(function (this: Sequelize, ...args: Parameters<Sequelize['query']>) {
+        if (String(args[0]) === `ANALYZE "${secondChunk[1]}"`) return Promise.reject(new Error('SQLITE_BUSY'))
+
+        return (original as (...a: unknown[]) => unknown).apply(this, args)
+      } as never)
+      await expect(analyzeUnanalyzedTables(db, 100)).rejects.toThrow('SQLITE_BUSY')
+      query.mockRestore()
+
+      const analyzed = await db.query<{ tbl: string }>('SELECT DISTINCT "tbl" FROM sqlite_stat1 ORDER BY "tbl"', { type: QueryTypes.SELECT })
+
+      expect(analyzed.map(row => row.tbl)).toEqual(all.slice(0, 20))
+      // El siguiente ciclo reintenta solo el bloque revertido.
+      expect(await analyzeUnanalyzedTables(db, 100)).toEqual(secondChunk)
+    })
+
     it('re-analiza las tablas cuyas estadísticas se tomaron con muy pocas filas (regresión etapa 6: rollup de 618 s)', async () => {
 
       await fill(1)
@@ -168,6 +237,20 @@ describe('mantenimiento y respaldo de SQLite', () => {
       expect(await analyzeStaleTables(db, 100)).toEqual(['t'])
       expect(Number(String(await scalar('SELECT "stat" FROM sqlite_stat1 WHERE "idx" = \'t_v\'')).split(' ')[0])).toBeGreaterThan(100)
       expect(await analyzeStaleTables(db, 100)).toEqual([])
+    })
+
+    it('ANALYZE corre dentro de transacciones gestionadas (cola de escritura), nunca suelto (regresión SQLITE_BUSY en venta)', async () => {
+      await fill(1)
+      await db.query('ANALYZE t')
+      await fill(250)
+      const query = jest.spyOn(db, 'query')
+
+      expect(await analyzeStaleTables(db, 100)).toEqual(['t'])
+      const analyzes = query.mock.calls.filter(call => String(call[0]).startsWith('ANALYZE') || String(call[0]).startsWith('PRAGMA analysis_limit'))
+
+      query.mockRestore()
+      expect(analyzes.length).toBe(2)
+      for (const call of analyzes) expect((call[1] as { transaction?: unknown }).transaction).toBeTruthy()
     })
 
     it('la comprobación de estadísticas corre poco después de arrancar y avisa lo que re-analizó', async () => {

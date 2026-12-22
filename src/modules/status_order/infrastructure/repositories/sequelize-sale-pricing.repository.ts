@@ -32,11 +32,19 @@ export class SequelizeSalePricingRepository {
     }
   }
 
+  /** El producto se desactivó o se borró con la cuenta abierta: nombra cuál y qué hacer. */
+  private async unavailableProduct(pId: string, transaction: Transaction): Promise<string> {
+    const row = await models.Product.schema(this.tenant).findOne({ attributes: ['pName'], where: { pId }, transaction, raw: true }) as unknown as { pName?: string | null } | null
+    return row
+      ? `«${row.pName ?? 'Un producto'}» está desactivado y no se puede cobrar. Restáuralo desde Productos eliminados o quítalo de la cuenta.`
+      : 'Un producto de esta cuenta ya no existe en el catálogo. Quítalo de la cuenta para poder cobrar.'
+  }
+
   async getProduct(pId: string, transaction: Transaction): Promise<{ unitPrice: number; name?: string; taxCode: string | null; priceIncludesTax: boolean | null; vat: unknown; category: { taxCode: string | null; eaId: string | null; activityCode: string | null } | null }> {
     const row = await models.Product.schema(this.tenant).findOne({
       where: { pId, pState: StateProduct.ACTIVE }, transaction, lock: transaction.LOCK.UPDATE
     })
-    if (!row) throw new SaleValidationError(`Active product not found: ${pId}`)
+    if (!row) throw new SaleValidationError(await this.unavailableProduct(pId, transaction))
     const plain = row.get({ plain: true }) as { taxCode?: string | null; priceIncludesTax?: boolean | number | null; vat?: unknown; carProId?: string | null }
     const includes = plain.priceIncludesTax
     return {
@@ -78,7 +86,7 @@ export class SequelizeSalePricingRepository {
     const found = new Map(rows.map(row => [String(row.exPid), row]))
     return [...requested].map(([exPid, quantity]) => {
       const row = found.get(exPid)
-      if (!row) throw new SaleValidationError(`Active extra ${exPid} does not belong to product ${pId}`)
+      if (!row) throw new SaleValidationError('Un complemento de esta cuenta está eliminado o ya no pertenece al producto. Restáuralo desde la ficha del producto o quítalo de la cuenta.')
       // @ts-ignore
       return { exPid, quantity, extraName: String(row.extraName), extraPrice: money(row.extraPrice, `extra ${exPid}.price`) }
     })

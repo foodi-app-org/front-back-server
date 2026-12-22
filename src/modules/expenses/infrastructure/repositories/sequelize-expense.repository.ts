@@ -4,10 +4,12 @@ import { Op, QueryTypes, type Transaction } from 'sequelize'
 
 import { postEntry, reverseEntry } from '@modules/accounting/application/ledger'
 import { lockSession, postMovement } from '@modules/cash_management/application/use-cases/cash-operations'
+import { returnDocumentCash } from '@modules/cash_management/application/use-cases/return-document-cash'
 import { CashError } from '@modules/cash_management/domain/services/cash-money'
 import { SequelizeCashRepository } from '@modules/cash_management/infrastructure/repositories/sequelize-cash.repository'
 import { PurchaseError } from '@modules/purchases/domain/purchase-order'
 import { dueDateOf } from '@modules/purchases/domain/supplier-invoice'
+import { documentKeys, documentLabel, sameDocument, sameDocumentLabel } from '@modules/purchases/infrastructure/document-identity'
 import { SequelizePurchaseOrderRepository } from '@modules/purchases/infrastructure/repositories/sequelize-purchase-order.repository'
 import { bogotaDate, isIsoDate } from '@modules/third_parties/domain/third-party'
 import { sequelizeStockHistoryProbe, tableHasColumns } from '@modules/stock/infrastructure/stock-history-source'
@@ -27,10 +29,15 @@ const hashOf = (value: unknown): string => createHash('sha256').update(JSON.stri
 
 const EXPENSE_ATTRIBUTES = ['id', 'number', 'thirdPartyId', 'docKind', 'docPrefix', 'docNumber', 'issueDate', 'dueDate', 'accountingDate', 'paymentMode', 'sessionId', 'cashMovementId', 'status',
   'subtotalMinor', 'taxMinor', 'deductibleMinor', 'nonRecoverableMinor', 'totalMinor', 'paidMinor', 'reference', 'notes', 'requestHash', 'createdBy', 'voidReason']
-const PAYMENT_ATTRIBUTES = ['id', 'expenseId', 'number', 'method', 'amountMinor', 'accountingDate', 'reference', 'status', 'requestHash', 'createdBy']
+const paymentVoidKey = (paymentId: string): string => `expense-payment-void:${paymentId}`
+const paymentVoidLabel = (paymentNumber: number, expenseNumber: number): string => `Anulación del pago #${paymentNumber} del gasto #${expenseNumber}`
+const PAYMENT_ATTRIBUTES = ['id', 'expenseId', 'number', 'method', 'sessionId', 'cashMovementId', 'amountMinor', 'accountingDate', 'reference', 'status', 'requestHash', 'createdBy']
 
 export interface ExpenseLineView { categoryKey: string, categoryLabel: string, description: string, amount: string, tax: string, deductible: string, nonRecoverable: string }
-export interface ExpensePaymentView { id: string, number: number, method: string, amount: string, accountingDate: string, reference: string | null }
+export interface ExpenseVoidedPaymentView { id: string, number: number, method: string, amount: string, accountingDate: string, voidReason: string | null }
+/** Resultado de anular: `cashReturned` es false si la caja ya había revertido ese efectivo; null si no era en efectivo o ya estaba anulado. */
+export interface VoidedExpense { expense: ExpenseView, cashReturned: boolean | null }
+export interface ExpensePaymentView { id: string, number: number, method: string, amount: string, accountingDate: string, reference: string | null, sessionId: string | null }
 export interface ExpenseView {
   id: string
   number: number
@@ -53,8 +60,12 @@ export interface ExpenseView {
   reference: string | null
   notes: string | null
   voidReason: string | null
+  /** Caja de donde salió el efectivo (nulo por banco o a crédito). */
+  sessionId: string | null
   lines: ExpenseLineView[]
   payments: ExpensePaymentView[]
+  /** Pagos anulados, con el motivo leído de su asiento inverso. */
+  voidedPayments: ExpenseVoidedPaymentView[]
 }
 export interface ExpensePage { items: ExpenseView[], total: number }
 export interface ExpenseFilter { from?: string | null, to?: string | null, categoryKey?: string | null, thirdPartyId?: string | null, status?: string | null, limit?: number | null, offset?: number | null }
@@ -98,24 +109,44 @@ export class SequelizeExpenseRepository {
 
   private async view (row: Row, transaction: Transaction): Promise<ExpenseView> {
     const id = String(row.id)
-    const [lines, payments] = await Promise.all([
+    const [lines, allPayments] = await Promise.all([
       this.lines.findAll({ attributes: ['lineNo', 'categoryKey', 'description', 'baseMinor', 'taxMinor', 'deductibleMinor', 'nonRecoverableMinor'], where: { expenseId: id }, order: [['lineNo', 'ASC']], raw: true, transaction }) as unknown as Promise<Row[]>,
-      this.payments.findAll({ attributes: PAYMENT_ATTRIBUTES, where: { expenseId: id, status: 'POSTED' }, order: [['number', 'ASC']], raw: true, transaction }) as unknown as Promise<Row[]>
+      this.payments.findAll({ attributes: PAYMENT_ATTRIBUTES, where: { expenseId: id }, order: [['number', 'ASC']], raw: true, transaction }) as unknown as Promise<Row[]>
     ])
-    const supplier = row.thirdPartyId ? await this.orders.requireSupplier(String(row.thirdPartyId), transaction).catch(() => null) : null
+    const payments = allPayments.filter(payment => payment.status === 'POSTED')
+    const voided = allPayments.filter(payment => payment.status === 'VOIDED')
+    const reasons = await this.voidReasons(voided, Number(row.number), transaction)
+    const supplier = row.thirdPartyId ? await this.orders.requireDebtSupplier(String(row.thirdPartyId), transaction).catch(() => null) : null
     const label = row.docKind === 'NO_DOCUMENT' ? null : `${String(row.docPrefix ?? '')}${String(row.docNumber ?? '')}`
     return {
       id, number: Number(row.number), thirdPartyId: row.thirdPartyId ? String(row.thirdPartyId) : null, supplierName: supplier?.name ?? null, docKind: String(row.docKind), docLabel: label,
       issueDate: String(row.issueDate), dueDate: String(row.dueDate), accountingDate: String(row.accountingDate), paymentMode: String(row.paymentMode), status: String(row.status),
       subtotal: formatMinor(big(row.subtotalMinor)), tax: formatMinor(big(row.taxMinor)), deductible: formatMinor(big(row.deductibleMinor)), nonRecoverable: formatMinor(big(row.nonRecoverableMinor)),
       total: formatMinor(big(row.totalMinor)), paid: formatMinor(big(row.paidMinor)), balance: formatMinor(row.paymentMode === 'CREDIT' && row.status === 'POSTED' ? big(row.totalMinor) - big(row.paidMinor) : 0n),
-      reference: row.reference ? String(row.reference) : null, notes: row.notes ? String(row.notes) : null, voidReason: row.voidReason ? String(row.voidReason) : null,
+      reference: row.reference ? String(row.reference) : null, notes: row.notes ? String(row.notes) : null, voidReason: row.voidReason ? String(row.voidReason) : null, sessionId: row.sessionId ? String(row.sessionId) : null,
       lines: lines.map(line => ({
         categoryKey: String(line.categoryKey), categoryLabel: categoryOf(String(line.categoryKey)).label, description: String(line.description), amount: formatMinor(big(line.baseMinor)),
         tax: formatMinor(big(line.taxMinor)), deductible: formatMinor(big(line.deductibleMinor)), nonRecoverable: formatMinor(big(line.nonRecoverableMinor))
       })),
-      payments: payments.map(payment => ({ id: String(payment.id), number: Number(payment.number), method: String(payment.method), amount: formatMinor(big(payment.amountMinor)), accountingDate: String(payment.accountingDate), reference: payment.reference ? String(payment.reference) : null }))
+      payments: payments.map(payment => ({ id: String(payment.id), number: Number(payment.number), method: String(payment.method), amount: formatMinor(big(payment.amountMinor)), accountingDate: String(payment.accountingDate), reference: payment.reference ? String(payment.reference) : null, sessionId: payment.sessionId ? String(payment.sessionId) : null })),
+      voidedPayments: voided.map(payment => ({ id: String(payment.id), number: Number(payment.number), method: String(payment.method), amount: formatMinor(big(payment.amountMinor)), accountingDate: String(payment.accountingDate), voidReason: reasons.get(String(payment.id)) ?? null }))
     }
+  }
+
+  /** El motivo de anular un pago vive en la descripción del asiento inverso. SQL plano: el diario no tiene modelo Sequelize. */
+  private async voidReasons (payments: Row[], expenseNumber: number, transaction: Transaction): Promise<Map<string, string>> {
+    if (payments.length === 0) return new Map()
+    const sqlite = connect().getDialect() === 'sqlite'
+    const table = sqlite ? `\`${this.schema}.journal_entries\`` : `"${this.schema}"."journal_entries"`
+    const rows = await connect().query(
+      `SELECT "sourceId", "description" FROM ${table} WHERE "idStore" = :store AND "sourceType" = 'REVERSAL' AND "sourceId" IN (:ids)`,
+      { type: QueryTypes.SELECT, replacements: { store: this.storeId, ids: payments.map(payment => paymentVoidKey(String(payment.id))) }, transaction }) as Array<{ sourceId: string, description: string }>
+    const descriptions = new Map(rows.map(row => [row.sourceId, row.description]))
+    return new Map(payments.flatMap(payment => {
+      const label = `${paymentVoidLabel(Number(payment.number), expenseNumber)}: `
+      const description = descriptions.get(paymentVoidKey(String(payment.id)))
+      return description?.startsWith(label) ? [[String(payment.id), description.slice(label.length)] as const] : []
+    }))
   }
 
   private async lockedExpense (id: string, transaction: Transaction): Promise<Row> {
@@ -150,9 +181,18 @@ export class SequelizeExpenseRepository {
           return await this.view(existing, transaction)
         }
         const supplier = input.thirdPartyId ? await this.orders.requireSupplier(input.thirdPartyId, transaction) : null
-        const docKey = documented && input.thirdPartyId ? `${input.thirdPartyId}|${input.docKind}|${docPrefix}|${docNumber}`.toUpperCase().slice(0, 120) : null
-        if (docKey && await this.expenses.findOne({ attributes: ['id'], where: { idStore: this.storeId, docKey, status: 'POSTED' }, raw: true, transaction })) {
-          expenseFail('EXPENSE_DOCUMENT_DUPLICATE', 'Ese documento del proveedor ya está registrado como gasto')
+        let docKey: string | null = null
+        if (documented && input.thirdPartyId) {
+          const candidates = await this.expenses.findAll({
+            attributes: ['number', 'docPrefix', 'docNumber'], where: { idStore: this.storeId, thirdPartyId: input.thirdPartyId, docKind: input.docKind, status: 'POSTED', [Op.and]: [sameDocumentLabel(documentLabel(docPrefix, docNumber))] }, raw: true, transaction
+          }) as unknown as Array<Row & { docPrefix: string | null, docNumber: string }>
+          const duplicate = candidates.find(row => sameDocument({ docPrefix, docNumber }, row))
+          if (duplicate) expenseFail('EXPENSE_DOCUMENT_DUPLICATE', `Ese documento del proveedor ya está registrado en el gasto #${String(duplicate.number)}`)
+          const keys = documentKeys(`${input.thirdPartyId}|${input.docKind}`.toUpperCase(), { docPrefix, docNumber }).map(candidate => candidate.slice(0, 120))
+          // Un gasto anulado libera su documento: la clave única solo protege los vigentes.
+          await this.expenses.update({ docKey: null }, { where: { idStore: this.storeId, docKey: { [Op.in]: keys }, status: 'VOIDED' }, transaction })
+          const taken = new Set((await this.expenses.findAll({ attributes: ['docKey'], where: { idStore: this.storeId, docKey: { [Op.in]: keys } }, raw: true, transaction }) as unknown as Row[]).map(row => String(row.docKey)))
+          docKey = keys.find(candidate => !taken.has(candidate)) ?? keys[0]
         }
         const id = randomUUID()
         let cashMovementId: string | null = null
@@ -246,24 +286,68 @@ export class SequelizeExpenseRepository {
   }
 
   /**
-   * Anula un gasto pagado por banco o a crédito sin pagos: reverso espejo del asiento (el original no se edita).
-   * Un gasto en efectivo tiene su movimiento de caja: se corrige con el reverso de caja, no aquí.
+   * Anula un pago (total o parcial) de un gasto a crédito: el gasto vuelve a deber ese valor, el asiento del pago se
+   * reversa y, si fue en efectivo, el dinero entra en la caja abierta (la original o, ya cerrada, la que indica quien
+   * anula). El motivo queda en el movimiento de caja y en el asiento inverso. Repetirla no cambia nada.
    */
-  async void (expenseId: string, reason: string, actorId: string): Promise<ExpenseView> {
+  async voidPayment (expenseId: string, paymentId: string, reason: string, actorId: string, returnSessionId?: string | null): Promise<VoidedExpense> {
+    const text = (reason ?? '').trim()
+    if (text.length < 3 || text.length > 300) expenseFail('EXPENSE_VOID_REASON_REQUIRED', 'Indica el motivo de la anulación (3 a 300 caracteres)')
+    await this.ready()
+    return await this.unit.transaction(async (port, transaction) => {
+      try {
+        const where = { id: paymentId, expenseId, idStore: this.storeId }
+        const seen = await this.payments.findOne({ attributes: ['method', 'sessionId'], where, raw: true, transaction }) as unknown as Row | null
+        if (!seen) return expenseFail('EXPENSE_PAYMENT_NOT_FOUND', 'El pago no existe en este gasto')
+        // Mismo orden que `pay` (caja y después gasto): sin él, pagar y anular a la vez se bloquearían entre sí.
+        if (seen.method === 'CASH') await lockSession(port, this.storeId, String(seen.sessionId))
+        if (seen.method === 'CASH' && returnSessionId && returnSessionId !== seen.sessionId) await lockSession(port, this.storeId, returnSessionId)
+        const expense = await this.lockedExpense(expenseId, transaction)
+        const payment = await this.payments.findOne({ attributes: PAYMENT_ATTRIBUTES, where, lock: transaction.LOCK.UPDATE, raw: true, transaction }) as unknown as Row
+        if (payment.status === 'VOIDED') return { expense: await this.view(expense, transaction), cashReturned: null }
+        const label = paymentVoidLabel(Number(payment.number), Number(expense.number))
+        let cashReturned: boolean | null = null
+        if (payment.method === 'CASH') {
+          cashReturned = await returnDocumentCash(port, { id: actorId, storeId: this.storeId }, {
+            movementId: String(payment.cashMovementId), amountMinor: String(big(payment.amountMinor)), originalSessionId: String(payment.sessionId), returnSessionId,
+            reason: `${label}: ${text}`, reference: `Gasto #${String(expense.number)}`, idempotencyKey: paymentVoidKey(paymentId)
+          }, hashOf({ voidExpensePayment: paymentId })) !== null
+        }
+        await reverseEntry(port, this.storeId, {
+          originalSourceType: 'EXPENSE_PAYMENT', originalSourceId: paymentId, sourceId: paymentVoidKey(paymentId), accountingDate: bogotaDate(), description: `${label}: ${text}`.slice(0, 300), createdBy: actorId
+        })
+        await this.payments.update({ status: 'VOIDED' }, { where, transaction })
+        await this.expenses.update({ paidMinor: String(big(expense.paidMinor) - big(payment.amountMinor)) }, { where: { id: expenseId }, transaction })
+        return { expense: await this.view(await this.lockedExpense(expenseId, transaction), transaction), cashReturned }
+      } catch (error) { return translate(error) }
+    })
+  }
+
+  /**
+   * Anula un gasto de contado o a crédito sin pagos: reverso espejo del asiento (el original no se edita). En efectivo
+   * el dinero vuelve a la caja de donde salió o, si ya se cerró, a la caja abierta de quien anula (`returnSessionId`).
+   */
+  async void (expenseId: string, reason: string, actorId: string, returnSessionId?: string | null): Promise<VoidedExpense> {
     const text = (reason ?? '').trim()
     if (text.length < 3 || text.length > 300) expenseFail('EXPENSE_VOID_REASON_REQUIRED', 'Indica el motivo de la anulación (3 a 300 caracteres)')
     await this.ready()
     return await this.unit.transaction(async (port, transaction) => {
       try {
         const expense = await this.lockedExpense(expenseId, transaction)
-        if (expense.status === 'VOIDED') return await this.view(expense, transaction)
-        if (expense.paymentMode === 'CASH') expenseFail('EXPENSE_CASH_VOID_UNSUPPORTED', 'Un gasto en efectivo se corrige con el reverso del movimiento de caja')
-        if (big(expense.paidMinor) > 0n && expense.paymentMode === 'CREDIT') expenseFail('EXPENSE_HAS_PAYMENTS', 'El gasto tiene pagos: no se puede anular')
+        if (expense.status === 'VOIDED') return { expense: await this.view(expense, transaction), cashReturned: null }
+        let cashReturned: boolean | null = null
+        if (expense.paymentMode === 'CASH') {
+          cashReturned = await returnDocumentCash(port, { id: actorId, storeId: this.storeId }, {
+            movementId: String(expense.cashMovementId), amountMinor: String(big(expense.totalMinor)), originalSessionId: String(expense.sessionId), returnSessionId,
+            reason: `Anulación de gasto: ${text}`, reference: `Gasto #${String(expense.number)}`, idempotencyKey: `expense-void:${expenseId}`
+          }, hashOf({ voidExpense: expenseId })) !== null
+        }
+        if (big(expense.paidMinor) > 0n && expense.paymentMode === 'CREDIT') expenseFail('EXPENSE_HAS_PAYMENTS', 'El gasto tiene pagos: anula primero cada pago')
         await reverseEntry(port, this.storeId, {
           originalSourceType: 'EXPENSE_DOCUMENT', originalSourceId: expenseId, sourceId: `expense-void:${expenseId}`, accountingDate: bogotaDate(), description: `Anulación del gasto #${String(expense.number)}`, createdBy: actorId
         })
-        await this.expenses.update({ status: 'VOIDED', voidedBy: actorId, voidedAt: new Date(), voidReason: text }, { where: { id: expenseId }, transaction })
-        return await this.view(await this.lockedExpense(expenseId, transaction), transaction)
+        await this.expenses.update({ status: 'VOIDED', docKey: null, voidedBy: actorId, voidedAt: new Date(), voidReason: text }, { where: { id: expenseId }, transaction })
+        return { expense: await this.view(await this.lockedExpense(expenseId, transaction), transaction), cashReturned }
       } catch (error) { return translate(error) }
     })
   }

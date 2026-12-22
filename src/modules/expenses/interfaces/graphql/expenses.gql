@@ -23,6 +23,8 @@ type ExpensePayment {
   amount: String!
   accountingDate: String!
   reference: String
+  "Caja de donde salió el efectivo; nulo si fue por banco."
+  sessionId: ID
 }
 
 "Documento de gasto (no es una compra de mercancía: no toca inventario ni costo de ventas)."
@@ -51,8 +53,12 @@ type Expense {
   reference: String
   notes: String
   voidReason: String
+  "Caja de donde salió el efectivo; nulo si no fue en efectivo."
+  sessionId: ID
   lines: [ExpenseLine!]!
   payments: [ExpensePayment!]!
+  "Pagos anulados: no cuentan en lo pagado."
+  voidedPayments: [ExpenseVoidedPayment!]!
 }
 
 type ExpensePage {
@@ -82,7 +88,18 @@ type ExpenseCategoriesPayload {
   categories: [ExpenseCategory!]!
 }
 
+type ExpenseVoidedPayment {
+  id: ID!
+  number: Int!
+  method: String!
+  amount: String!
+  accountingDate: String!
+  voidReason: String
+}
+
 type ExpensePayload {
+  "Al anular: false si la caja ya había revertido ese efectivo y no volvió a entrar; true si entró ahora; nulo en los demás casos."
+  cashReturned: Boolean
   success: Boolean!
   message: String
   code: String
@@ -148,5 +165,6 @@ extend type Query {
 extend type Mutation {
   registerExpense(idempotencyKey: String!, input: ExpenseInput!): ExpensePayload!
   payExpense(idempotencyKey: String!, expenseId: ID!, input: ExpensePaymentInput!): ExpensePayload!
-  voidExpense(id: ID!, reason: String!): ExpensePayload!
+  "returnSessionId: caja abierta de quien anula, donde entra el efectivo cuando la caja del gasto ya se cerró. Con paymentId anula solo ese pago del gasto a crédito y el gasto vuelve a deberlo."
+  voidExpense(id: ID!, reason: String!, returnSessionId: ID, paymentId: ID): ExpensePayload!
 }

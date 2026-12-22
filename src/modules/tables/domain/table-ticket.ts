@@ -20,6 +20,8 @@ export function tableTicket (input: {
   items: readonly TableSessionItem[]
   orderNumber?: number | null
   waiter?: string | null
+  /** Kitchen order already printed before: the kitchen must not prepare it twice. */
+  copy?: boolean
 }) {
   const active = input.items.filter(item => item.status === 'ACTIVE' &&
     (input.kind === 'PRE_BILL' || item.orderNumber === input.orderNumber))
@@ -47,7 +49,12 @@ export function tableTicket (input: {
     return {
       products,
       totals: null,
-      info: { title: 'COMANDA', referenceLabel: 'Pedido N°', pCodeRef: String(input.orderNumber), lines }
+      info: {
+        title: input.copy ? 'COPIA - COMANDA' : 'COMANDA',
+        referenceLabel: 'Pedido N°',
+        pCodeRef: String(input.orderNumber),
+        lines: input.copy ? ['COPIA: este pedido ya se imprimió', ...lines] : lines
+      }
     }
   }
 

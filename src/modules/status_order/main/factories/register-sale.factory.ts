@@ -1,4 +1,5 @@
 import { SequelizeRecipeRepository } from '@modules/recipes/infrastructure/recipe.repository'
+import { recordSaleDemand } from '@modules/stock/infrastructure/reservations/reservation-sql'
 import { SaleCosting } from '@modules/inventory_valuation/application/sale-costing'
 import { bogotaDate } from '@modules/third_parties/domain/third-party'
 import type { Transaction } from 'sequelize'
@@ -103,7 +104,12 @@ export function RegisterSaleFactory (options: {
     },
     lookups: {
       concludedStatusId: async () => (await StatusOrderTypesServicesTenantFactory(idStore).findByName.execute(StatusTypeOrder.CONCLUDES))?.idStatus,
-      defaultClientId: async () => (await ClientServicesTenantFactory(idStore).findById.execute(idStore))?.data?.cliId
+      defaultClientId: async () => (await ClientServicesTenantFactory(idStore).findById.execute(idStore))?.data?.cliId,
+      clientDeleted: async (cliId, tx) => {
+        const transaction = asTx(tx)
+        const row = await models.Client.schema(getTenantName(idStore)).findOne({ where: { cliId, idStore }, attributes: ['clState'], transaction, lock: transaction.LOCK.UPDATE })
+        return Number(row?.clState ?? 1) === -1
+      }
     },
     catalog: {
       lockProducts: (pIds, tx) => pricing.lockProducts(pIds, asTx(tx)),
@@ -154,7 +160,8 @@ export function RegisterSaleFactory (options: {
     },
     stock: {
       decrementProduct: async (pId, quantity, tx, source) => { await parentStock.decrement(pId, quantity, idStore, asTx(tx), { source }) },
-      decrementExtra: async (exPid, quantity, tx, source) => { await extraStock.decrement(exPid, quantity, idStore, asTx(tx), { source }) }
+      decrementExtra: async (exPid, quantity, tx, source) => { await extraStock.decrement(exPid, quantity, idStore, asTx(tx), { source }) },
+      announceDemands: (demands, tx) => { for (const { pId, ...demand } of demands) recordSaleDemand(asTx(tx), 'PRODUCT', pId, demand) }
     },
     cart: {
       createLine: (line, tx) => history.createLine(line as never, asTx(tx)) as never,

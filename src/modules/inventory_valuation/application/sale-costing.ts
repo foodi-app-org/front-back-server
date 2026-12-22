@@ -1,7 +1,7 @@
 import type { Transaction } from 'sequelize'
 
 import { postEntry } from '@modules/accounting/application/ledger'
-import { inventoryWriteOffEntry, refundCostEntry, saleCostEntry } from '@modules/accounting/domain/purchase-posting-rules'
+import { inventoryWriteOffEntry, refundCostEntry, refundCostSourceId, saleCostEntry } from '@modules/accounting/domain/purchase-posting-rules'
 import type { TransactionPort } from '@modules/cash_management/domain/repositories/cash.repository'
 import { SequelizeProductExtra } from '@modules/product_extra/infrastructure/db/sequelize/models/sequelize-product-extra.model/sequelize-product-extra.model'
 import { SequelizeProductModel } from '@modules/products/infrastructure/db/sequelize/models/sequelize-product.model'
@@ -42,36 +42,45 @@ export class SaleCosting {
     this.store = options.store ?? createSaleCostStore(storeId, transaction, this.now)
   }
 
-  /** Category the catalog gives a product (null when none or unreadable): kept with the cost row for profitability by category. */
+  /** Category the catalog gives a product (null when none): the same one the sale line freezes, so revenue and cost share it. */
   private async categoryOf (productId: string): Promise<string | null> {
-    const row = await SequelizeProductModel.schema(this.schema).findOne({ attributes: ['caId'], where: { pId: productId }, raw: true, transaction: this.transaction }) as unknown as Row | null
+    const row = await SequelizeProductModel.schema(this.schema).findOne({ attributes: ['carProId'], where: { pId: productId }, raw: true, transaction: this.transaction }) as unknown as Row | null
 
-    return row?.caId == null ? null : String(row.caId)
+    return row?.carProId == null ? null : String(row.carProId)
   }
 
   private async stockRow (unit: UnitRef): Promise<{ stock: number, managed: boolean, categoryId: string | null } | null> {
     const row = unit.unitType === 'PRODUCT'
-      ? await SequelizeProductModel.schema(this.schema).findOne({ attributes: ['stock', 'manageStock', 'caId'], where: { pId: unit.unitId }, raw: true, transaction: this.transaction }) as unknown as Row | null
-      : await SequelizeProductExtra.schema(this.schema).findOne({ attributes: ['stock', 'manageStock'], where: { exPid: unit.unitId }, raw: true, transaction: this.transaction }) as unknown as Row | null
+      ? await SequelizeProductModel.schema(this.schema).findOne({ attributes: ['stock', 'manageStock', 'carProId'], where: { pId: unit.unitId }, raw: true, transaction: this.transaction }) as unknown as Row | null
+      : await SequelizeProductExtra.schema(this.schema).findOne({ attributes: ['stock', 'manageStock', 'pId'], where: { exPid: unit.unitId }, raw: true, transaction: this.transaction }) as unknown as Row | null
     if (!row) return null
     const managed = row.manageStock === null || row.manageStock === undefined ? true : [true, 1, '1', 'true'].includes(row.manageStock as never)
-    return { stock: Number(row.stock ?? 0), managed, categoryId: row.caId == null ? null : String(row.caId) }
+    // El complemento se vende dentro de la línea de su producto: su costo va a la categoría del dueño.
+    const categoryId = unit.unitType === 'EXTRA' ? (row.pId == null ? null : await this.categoryOf(String(row.pId))) : row.carProId == null ? null : String(row.carProId)
+    return { stock: Number(row.stock ?? 0), managed, categoryId }
   }
 
-  /** Salida por venta de `qty` unidades ya descontadas del stock. */
+  /**
+   * Salida por venta de `qty` unidades ya descontadas del stock. Toda unidad vendida deja su línea: sin control de
+   * inventario no hay capa que mover y el costo queda desconocido (null), nunca ausente ni en cero.
+   */
   async issue (unit: UnitRef, qty: number, saleRef: string, recipe?: { productId: string, recipeId: string }): Promise<void> {
     if (!Number.isInteger(qty) || qty <= 0 || !await valuationReady(this.schema, this.transaction, this.store)) return
     const row = await this.stockRow(unit)
-    if (!row || !row.managed) return
-    const valuation = new InventoryValuation(this.storeId, this.transaction)
-    const layer = await valuation.lock(unit, row.stock + qty)
+    if (!row) return
     let costMinor: bigint | null = null
-    if (layer.qtyOnHand >= qty) costMinor = (await valuation.issue(layer, qty)).costMinor
+    let costSource = 'UNKNOWN'
+    if (row.managed) {
+      const valuation = new InventoryValuation(this.storeId, this.transaction)
+      const layer = await valuation.lock(unit, row.stock + qty)
+      if (layer.qtyOnHand >= qty) costMinor = (await valuation.issue(layer, qty)).costMinor
+      if (costMinor !== null) costSource = layer.costSource
+    }
     // The sale has no id yet (nor a partition): the line waits in the store until `post` (see PartitionedSaleCostStore).
     await this.store.stage({
       saleRef, docRef: recipe ? `recipe:${recipe.recipeId}` : null, unit, sourceUnitId: recipe?.productId ?? null,
       categoryId: recipe ? await this.categoryOf(recipe.productId) : row.categoryId, qty, costMinor,
-      costSource: costMinor === null ? 'UNKNOWN' : layer.costSource, createdAtMs: this.now().getTime()
+      costSource, createdAtMs: this.now().getTime()
     })
   }
 
@@ -87,7 +96,7 @@ export class SaleCosting {
   /**
    * Reintegro por devolución o cancelación de `qty` unidades de la venta `saleId` (stock ya aumentado). Entra al
    * costo congelado pendiente, descontando reintegros anteriores y absorbiendo el residuo en el último.
-   * Sin snapshot se conserva el promedio vigente; con capa sin valor el reintegro queda sin costo.
+   * Sin costo congelado entra al promedio vigente; si tampoco hay promedio, el reintegro queda sin costo.
    */
   async restore (port: TransactionPort, input: { saleId: string, unit: UnitRef, qty: number, docRef: string, actorId: string, accountingDate: string }): Promise<void> {
     if (!Number.isInteger(input.qty) || input.qty <= 0 || !await valuationReady(this.schema, this.transaction, this.store)) return
@@ -108,7 +117,9 @@ export class SaleCosting {
     const layer = await valuation.lock(input.unit, row.stock - input.qty)
     const known = sales.length > 0 && sales.every(line => line.costMinor !== null) && soldQty > 0
     let costMinor: bigint | null = null
-    if (layer.valueMinor !== null) {
+    const average = averageCost(layer)
+    // Sin costo congelado y con la capa vacía no hay costo que devolver: nunca se inventa uno en cero.
+    if (layer.valueMinor !== null && (known || average !== null)) {
       if (known) {
         const soldCost = sales.reduce((sum, line) => sum + (line.costMinor ?? 0n), 0n)
         const returnedCost = returns.reduce((sum, line) => sum + (line.costMinor ?? 0n), 0n)
@@ -122,8 +133,7 @@ export class SaleCosting {
         costMinor = input.qty === remainingQty ? remainingCost : divHalfUp(remainingCost * BigInt(input.qty), BigInt(remainingQty))
       } else {
         // Venta sin costo congelado (anterior a la apertura): entra al promedio vigente [VALIDAR CONTADOR].
-        const average = averageCost(layer)
-        costMinor = average === null ? 0n : average * BigInt(input.qty)
+        costMinor = average! * BigInt(input.qty)
       }
       await valuation.receive(layer, input.qty, costMinor, false)
     } else {
@@ -134,7 +144,7 @@ export class SaleCosting {
       saleId: input.saleId, saleRef: sales[0]?.saleRef ?? input.saleId, docRef: input.docRef, unit: input.unit, categoryId: sales[0]?.categoryId ?? null, qty: input.qty, costMinor,
       costSource: costMinor === null ? 'UNKNOWN' : 'VALUED', recognizedAtMs: this.now().getTime()
     })
-    const draft = costMinor === null ? null : refundCostEntry({ sourceId: `refund-cost:${input.docRef}:${input.unit.unitId}`.slice(0, 120), saleId: input.saleId, accountingDate: input.accountingDate, createdBy: input.actorId, costMinor })
+    const draft = costMinor === null ? null : refundCostEntry({ sourceId: refundCostSourceId(input.docRef, input.unit.unitId), saleId: input.saleId, accountingDate: input.accountingDate, createdBy: input.actorId, costMinor })
     if (draft) await postEntry(port, this.storeId, draft)
   }
 

@@ -172,7 +172,13 @@ export class ManageSaleCancellationUseCase {
           .map(l=>({shoppingCartId:l.shoppingCartId,quantity:l.remainingQuantity,
             disposition:wanted.find(w=>w.shoppingCartId===l.shoppingCartId)!.disposition}))
       } : {...common,scope:'FULL_REMAINING' as const,defaultDisposition:input.disposition}
-      refund=await this.refunds.request(request)
+      try {refund=await this.refunds.request(request)}
+      catch(error) {
+        // FV-01: un supervisor descartó la operación mientras esta solicitud ya estaba en curso; el motor no pagó.
+        if((error as {code?:string}).code==='REFUND_CANCELLATION_DISCARDED')throw new CancellationError(
+          'CANCELLATION_OPERATION_DISCARDED','Esta cancelación fue descartada por un supervisor. Inicia una nueva.')
+        throw error
+      }
       this.verifyReplay(op,refund,saleReference)
     }
     if(op.refundId && op.refundId!==refund.id)throw new CancellationError('CANCELLATION_REFUND_LINK_CONFLICT','Reembolso incompatible')

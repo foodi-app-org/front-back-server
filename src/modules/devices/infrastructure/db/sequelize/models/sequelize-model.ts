@@ -57,6 +57,10 @@ export class SequelizeDeviceModel
   declare platform?: string | null
   declare version?: string | null
   declare family?: string | null
+  declare os?: string | null
+  declare model?: string | null
+  declare ip?: string | null
+  declare isBot?: boolean | null
   declare dState: number
   declare createdAt?: Date
   declare updatedAt?: Date

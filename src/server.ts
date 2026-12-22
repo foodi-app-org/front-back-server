@@ -11,6 +11,8 @@ import {
 import { makeExecutableSchema } from '@graphql-tools/schema'
 import express from 'express'
 import { useServer } from 'graphql-ws/lib/use/ws'
+
+import { deviceSecretHash } from './modules/device_pairing/application/device-pairing.service'
 import { createServer } from 'node:http'
 import { WebSocketServer } from 'ws'
 import helmet from 'helmet'
@@ -33,6 +35,8 @@ import resolvers from './shared/infrastructure/graphql/resolvers'
 import { typeDefs } from './shared/infrastructure/graphql/typeDefs'
 import { wsSchema } from './ws-schema'
 import { cashManagementChangedSubscriber } from './modules/cash_management/infrastructure/subscribers/cash-management-changed.subscriber'
+import { devicePairedSubscriber } from './modules/device_pairing/infrastructure/realtime/device-paired'
+import { employeeSignInSubscriber } from './modules/device_pairing/infrastructure/realtime/employee-sign-in'
 import { tableActivitySubscriber } from './modules/tables/infrastructure/subscribers/table-activity.subscriber'
 import {
   inventoryAvailabilitySubscriber,
@@ -62,6 +66,7 @@ import { backupIsDue, backupSqlite, startBackupSchedule } from '@shared/infrastr
 import { startSqliteMaintenance, type SqliteMaintenance } from '@shared/infrastructure/db/sequelize/sqlite-maintenance'
 import { acquireInstanceLock, releaseInstanceLock } from '@shared/infrastructure/db/sequelize/sqlite-instance-lock'
 import { diagnoseSqliteSchema } from '@shared/infrastructure/db/sequelize/sqlite-schema-diagnostics'
+import { graphqlJsonParser } from '@shared/infrastructure/graphql/graphql-json-parser'
 import { sqliteFiles } from '@shared/infrastructure/db/sequelize/sequelize.connect'
 import { bootstrapCancellationRecovery } from '@modules/sales_cancellations/main/cancellation-recovery.bootstrap'
 import { startRewardsReconciliation } from '@modules/rewards/infrastructure/reconcile-worker'
@@ -188,6 +193,8 @@ const server = new ApolloServer({
   const pubsub = new PubSub()
   eventBus.subscribe(cashManagementChangedSubscriber(pubsub))
   eventBus.subscribe(tableActivitySubscriber(pubsub))
+  eventBus.subscribe(employeeSignInSubscriber(pubsub))
+  eventBus.subscribe(devicePairedSubscriber(pubsub))
   eventBus.subscribe(inventoryAvailabilitySubscriber(pubsub))
   eventBus.subscribe(productImportProgressSubscriber(pubsub))
   // Ensure the `public.*` tables and their seed data exist before serving
@@ -336,7 +343,7 @@ const server = new ApolloServer({
   //    populates req.body with the GraphQL operation + Upload promises.
   //  - everything else       -> standard JSON body parser.
   // This lets both normal queries/mutations and file uploads share one endpoint.
-  const graphqlJson = express.json()
+  const graphqlJson = graphqlJsonParser()
   const graphqlUpload = graphqlUploadExpress({
     maxFileSize: 10 * 1024 * 1024, // 10 MB per file
     maxFiles: 8 // product gallery uploads up to 8 images per request
@@ -483,13 +490,19 @@ const server = new ApolloServer({
       context: async (ctx) => {
         const params = ctx.connectionParams as ConnectionParams | undefined
 
+        // The handshake carries the browser's cookies (same host): the device cookie identifies the
+        // browser for device events (revocation) without trusting connection params.
+        const cookieHeader = String((ctx.extra as { request?: { headers?: { cookie?: string } } } | undefined)?.request?.headers?.cookie ?? '')
+        const deviceCookie = /(?:^|;\s*)pos_device=([^;]+)/.exec(cookieHeader)?.[1]
+
         return {
           pubsub,
           connectionParams: {
             authorization: params?.authorization,
             restaurant: params?.restaurant,
             deviceid: params?.deviceid
-          }
+          },
+          deviceSecretHash: deviceSecretHash(deviceCookie ? decodeURIComponent(deviceCookie) : null)
         }
       },
 

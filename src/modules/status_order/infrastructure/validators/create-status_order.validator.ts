@@ -147,6 +147,7 @@ export const shoppingCartItemSchema = Joi.object({
       'any.required': '"shoppingCartRefCode" is required'
     }),
   refCodePid: Joi.string().required(),
+  stockOrigin: Joi.string().max(60).allow(null, '').optional(),
   ProPrice: Joi.number().optional().default(0),
   totalExtra: Joi.number().optional().default(0),
   priceProduct: Joi.number(),

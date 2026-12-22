@@ -156,8 +156,8 @@ export function advanceApplicationEntry (facts: { applicationId: string, account
 }
 
 /** Devolución de mercancía no facturada (F10): Dr 220510 / Cr 1435 al costo de la recepción. */
-export function purchaseReturnEntry (facts: { returnId: string, accountingDate: string, createdBy: string, thirdPartyId: string, costMinor: bigint, reason: string }): EntryDraft | null {
-  if (facts.costMinor <= 0n) return null
+export function purchaseReturnEntry (facts: { returnId: string, accountingDate: string, createdBy: string, thirdPartyId: string, costMinor: bigint, soldMinor: bigint, reason: string }): EntryDraft | null {
+  if (facts.costMinor <= 0n && facts.soldMinor === 0n) return null
   const dims = { thirdPartyId: facts.thirdPartyId }
   return {
     sourceType: 'PURCHASE_RETURN',
@@ -165,7 +165,11 @@ export function purchaseReturnEntry (facts: { returnId: string, accountingDate: 
     accountingDate: facts.accountingDate,
     description: `Devolución a proveedor: ${facts.reason}`.slice(0, 300),
     createdBy: facts.createdBy,
-    lines: [debit('GOODS_RECEIVED_NOT_INVOICED', facts.costMinor, { ...dims }), credit('INVENTORY', facts.costMinor, { ...dims, memo: 'Salida al costo de compra' })]
+    lines: [
+      debit('GOODS_RECEIVED_NOT_INVOICED', facts.costMinor, { ...dims }),
+      credit('INVENTORY', facts.costMinor - facts.soldMinor, { ...dims, memo: 'Salida al costo de compra' }),
+      credit('COST_OF_SALES', facts.soldMinor, { ...dims, memo: 'Diferencia de costo al agotar la existencia' })
+    ]
   }
 }
 
@@ -206,6 +210,9 @@ export function saleCostEntry (facts: { saleRef: string, accountingDate: string,
   }
 }
 
+/** Origen del asiento de reintegro de costo: la línea devuelta (`docRef`) y su unidad de inventario. */
+export const refundCostSourceId = (docRef: string, unitId: string): string => `refund-cost:${docRef}:${unitId}`.slice(0, 120)
+
 /** Reintegro por devolución o cancelación (F11): Dr 1435 / Cr 6135 al costo congelado de la venta. */
 export function refundCostEntry (facts: { sourceId: string, accountingDate: string, createdBy: string, costMinor: bigint, saleId?: string | null }): EntryDraft | null {
   if (facts.costMinor <= 0n) return null
@@ -232,5 +239,34 @@ export function inventoryWriteOffEntry (facts: { adjustmentId: string, accountin
     description: `Ajuste de inventario: ${facts.reason}`.slice(0, 300),
     createdBy: facts.createdBy,
     lines: [debit('INVENTORY_LOSSES', facts.costMinor, { memo: 'Pérdida de inventario' }), credit('INVENTORY', facts.costMinor, { memo: 'Salida al costo promedio' })]
+  }
+}
+
+/** Sobrante de conteo al costo promedio: Dr 1435 / Cr 429505 [VALIDAR CONTADOR]. */
+export function inventorySurplusEntry (facts: { entryId: string, accountingDate: string, createdBy: string, costMinor: bigint, reason: string }): EntryDraft | null {
+  if (facts.costMinor <= 0n) return null
+  return {
+    sourceType: 'INVENTORY_VALUATION',
+    sourceId: `surplus:${facts.entryId}`,
+    accountingDate: facts.accountingDate,
+    description: `Sobrante de inventario: ${facts.reason}`.slice(0, 300),
+    createdBy: facts.createdBy,
+    lines: [debit('INVENTORY', facts.costMinor, { memo: 'Entrada al costo promedio' }), credit('INVENTORY_SURPLUS', facts.costMinor, { memo: 'Sobrante de conteo' })]
+  }
+}
+
+/**
+ * Producto preparado por el negocio: Dr 1435 / Cr 519540 [VALIDAR CONTADOR]. Sin proveedor ni deuda: los insumos
+ * ya se registraron como gasto, así que su costo pasa al inventario hasta la venta (6135) y no se cuenta dos veces.
+ */
+export function inventoryProductionEntry (facts: { entryId: string, accountingDate: string, createdBy: string, costMinor: bigint, units: number, productName: string }): EntryDraft | null {
+  if (facts.costMinor <= 0n) return null
+  return {
+    sourceType: 'INVENTORY_VALUATION',
+    sourceId: `production:${facts.entryId}`,
+    accountingDate: facts.accountingDate,
+    description: `Preparación de ${facts.units} × ${facts.productName}`.slice(0, 300),
+    createdBy: facts.createdBy,
+    lines: [debit('INVENTORY', facts.costMinor, { memo: 'Producto preparado' }), credit('PRODUCTION_TRANSFER', facts.costMinor, { memo: 'Costo de insumos y preparación' })]
   }
 }

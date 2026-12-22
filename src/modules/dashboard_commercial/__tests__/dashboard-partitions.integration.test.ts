@@ -103,6 +103,45 @@ describe('Dashboard con el historial de ventas por partición (SQLite)', () => {
     expect({ total: found.total, codes: found.rows.map(row => row.code) }).toEqual({ total: 1, codes: ['DASH-A'] })
   })
 
+  it('pedidos recientes: filtra por estado en SQL y devuelve el estado real de cada venta', async () => {
+    const open = await repo().getRecentOrders(filter({ statusStates: [0, 1, 2, 3, 5] }) as never)
+    expect(open.rows.map(row => row.code)).toEqual(['DASH-OPEN'])
+    expect(open.rows[0].statusState).not.toBe(4)
+    expect(open.total).toBe(1)
+    const every = await repo().getRecentOrders(filter({ statusStates: [0, 1, 2, 3, 4, 5] }) as never)
+    expect(every.rows.map(row => row.code)).toEqual(['DASH-B', 'DASH-OPEN', 'DASH-GIFT', 'DASH-A'])
+    expect(every).toMatchObject({ total: 4, hasMore: false, nextCursor: null })
+    // Sin statusStates: solo concluidas (contrato anterior).
+    expect((await repo().getRecentOrders(filter() as never)).rows.map(row => row.code)).toEqual(['DASH-B', 'DASH-GIFT', 'DASH-A'])
+  })
+
+  it('pedidos recientes: el cursor recorre las dos particiones sin duplicar ni omitir', async () => {
+    const walked: string[] = []
+    let after: string | null = null
+    let pages = 0
+    do {
+      const page = await repo().getRecentOrders(filter({ pageSize: 1, statusStates: [0, 1, 2, 3, 4, 5], ...(after ? { after } : {}) }) as never)
+      walked.push(...page.rows.map(row => row.code))
+      expect(page.hasMore).toBe(page.nextCursor !== null)
+      after = page.nextCursor
+      pages++
+    } while (after && pages < 10)
+    expect(walked).toEqual(['DASH-B', 'DASH-OPEN', 'DASH-GIFT', 'DASH-A'])
+    // Un cursor manipulado no inyecta SQL: se lee como primera página.
+    const forged = await repo().getRecentOrders(filter({ pageSize: 1, after: Buffer.from("1.x' OR 1=1 --.1").toString('base64url') }) as never)
+    expect(forged.rows.map(row => row.code)).toEqual(['DASH-B'])
+  })
+
+  it('pedidos recientes: búsqueda parcial sin conteo y comodines literales', async () => {
+    const partial = await repo().getRecentOrders(filter({ search: 'dash-' }) as never)
+    expect(partial.rows.map(row => row.code)).toEqual(['DASH-B', 'DASH-GIFT', 'DASH-A'])
+    expect(partial.total).toBeNull()
+    expect((await repo().getRecentOrders(filter({ search: 'DASH_' }) as never)).rows).toEqual([])
+    expect((await repo().getRecentOrders(filter({ search: '%' }) as never)).rows).toEqual([])
+    // Código exacto fuera del filtro de estado: no aparece.
+    expect((await repo().getRecentOrders(filter({ search: 'DASH-OPEN' }) as never)).rows).toEqual([])
+  })
+
   it('ventas mensuales de un producto: producto + complementos por mes; devoluciones solo en unidades', async () => {
     const a = monthIn(AT.a)
     const b = monthIn(AT.b)

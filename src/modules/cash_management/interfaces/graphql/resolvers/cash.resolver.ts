@@ -7,6 +7,7 @@ import {authorizedCash,cashEnabled,permission,sessionActor,CASH_ACCESS_CONFIG,al
 import {CashError,requireRule} from '../../../domain/services/cash-money'
 import {describeCashDbError} from '../../../domain/services/cash-db-diagnostics'
 import type {CashSession} from '../../../domain/entities/cash.entity'
+import {documentOfMovement} from '../../../domain/services/movement-document'
 import {policyOf} from '../../../domain/services/cash-state'
 import type {CashOperations} from '../../../application/use-cases/cash-operations'
 export async function resolveCash<T>(fn:()=>Promise<T>|T,operation='CashManagement'):Promise<T>{
@@ -22,7 +23,7 @@ export async function resolveCash<T>(fn:()=>Promise<T>|T,operation='CashManageme
 }
 function services(c:GraphQLContext,p:CashPermission){const actor=authorizedCash(c,p);return {actor,...CashServicesTenantFactory(actor),audit:permission(actor,'audit')}}
 export function sessionView(s:CashSession|null,audit:boolean){if(!s)return null;const policy=policyOf(s);const reveal=audit||!!s.closingCountId||!CASH_ACCESS_CONFIG.enforceBlindCount;return {id:s.id,registerId:s.registerId,status:s.status,currency:s.currency,openedAt:s.openedAt,businessDate:s.businessDate,openedBy:s.openedBy,openingMinor:audit||!CASH_ACCESS_CONFIG.enforceBlindCount||!policy.blindCountRequired?s.openingMinor:null,openingSource:s.openingSource,previousSessionId:s.previousSessionId,openingVarianceMinor:audit?s.openingVarianceMinor:null,version:s.version,movementSequence:s.movementSequence,blindCountRequired:CASH_ACCESS_CONFIG.enforceBlindCount&&policy.blindCountRequired,roundingUnitMinor:policy.rounding.unitMinor,roundingRule:policy.rounding.rule,closingCountId:s.closingCountId,expectedAtCountMinor:reveal?s.expectedAtCountMinor:null,countAtCloseMinor:reveal?s.countAtCloseMinor:null,varianceMinor:reveal?s.varianceMinor:null,retainedMinor:s.status==='CLOSED'?s.retainedMinor:null,transferredMinor:s.status==='CLOSED'?s.transferredMinor:null,expectedBalanceMinor:audit||!CASH_ACCESS_CONFIG.enforceBlindCount||!policy.blindCountRequired?s.expectedBalanceMinor:null,closedAt:s.closedAt,closedBy:s.closedBy,approvedBy:s.approvedBy,closingDestination:s.closingDestination,reason:s.reason}}
-export const cashManagementResolvers={Query:{
+export const cashManagementResolvers={CashMovementView:{sourceDocument:(m:{idempotencyKey:string})=>documentOfMovement(m)},Query:{
  cashManagementContext:(_:unknown,_a:unknown,c:GraphQLContext)=>resolveCash(()=>{const actor=sessionActor(c),enabled=cashEnabled(actor.storeId);const has=(p:CashPermission)=>enabled&&permission(actor,p);return {allowSelfApproval,isSuperAdmin:isSuperAdmin(actor),enabled,storeId:actor.storeId,actorId:actor.id,canRead:has('read'),canManage:has('manage'),canOpen:has('open'),canCollect:has('collect'),canMove:has('move'),canClose:has('close'),canApprove:has('approve'),canAudit:has('audit')}},'cashManagementContext'),
  getPreviousCashFloat:(_:unknown,a:{registerId:string},c:GraphQLContext)=>resolveCash(()=>services(c,'read').operations.previousFloat(a.registerId),'getPreviousCashFloat'),
  cashSchemaStatus:(_:unknown,_a:unknown,c:GraphQLContext)=>resolveCash(()=>services(c,'read').repository.schemaStatus(),'cashSchemaStatus'),

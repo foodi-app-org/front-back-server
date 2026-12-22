@@ -68,7 +68,12 @@ export class ManageTablesUseCase {
       return new Table(undefined, name, validateSeats(draft.seats), normalizeSection(draft.section), TableStateEnum.ACTIVE)
     })
 
-    return this.repository.createMany(tables)
+    // Two devices at once both passed the check above: it is repeated with the tables locked.
+    return this.repository.createMany(tables, existing => {
+      const now = new Set(existing.map(table => key(normalizeName(table.tableName))))
+      const clash = tables.find(table => now.has(key(table.tableName)))
+      if (clash) throw duplicated(clash.tableName)
+    })
   }
 
   /**
@@ -127,7 +132,10 @@ export class ManageTablesUseCase {
       }
     }
     if (Object.keys(patch).length === 0) return (await this.repository.findById(tableId)) ?? current
-    const updated = await this.repository.update(tableId, patch)
+    const name = patch.tableName
+    const updated = await this.repository.update(tableId, patch, name === undefined || key(name) === key(normalizeName(current.tableName)) ? undefined : existing => {
+      if (existing.some(table => table.tableId !== tableId && key(normalizeName(table.tableName)) === key(name))) throw duplicated(name)
+    })
     if (!updated) throw new TableCatalogError('TABLE_NOT_FOUND', 'La mesa no existe')
 
     return updated

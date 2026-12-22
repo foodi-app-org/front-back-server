@@ -1,6 +1,8 @@
 import { Sequelize } from 'sequelize'
 
+import { partitionKeyOf, partitionSuffix } from '@shared/domain/partitioning/partition-key'
 import connect, { sqliteFiles } from '@shared/infrastructure/db/sequelize/sequelize.connect'
+import { analyzeStaleTables } from '@shared/infrastructure/db/sequelize/sqlite-maintenance'
 import { isTenantSchemaOutdated } from '@shared/infrastructure/db/sequelize/migrations/tenant-runner'
 import { listStoreIds } from '@shared/infrastructure/db/sequelize/store-ids'
 import { sequelizeSqlPort } from '@shared/infrastructure/persistence/partitioning'
@@ -57,6 +59,19 @@ export const saleMaintenanceSettings = (env: NodeJS.ProcessEnv = process.env): R
 
 const message = (error: unknown): string => error instanceof Error ? error.message : String(error)
 
+/**
+ * Source tables of the live rollup reads: the sale index and the current quarter's sale, line and extra
+ * partitions. Their planner statistics are checked before each sync (bounded counts, ANALYZE in the write
+ * queue only when a table doubled): with "1 row" statistics the rollup read took minutes and, on the
+ * shared connection, stopped every sale (stage-6 load test).
+ */
+export const rollupSourceTable = (table: string, now: Date = new Date()): boolean => {
+  // Business-zone quarter, as the partitions are named (not UTC: the evening of the last day of a quarter).
+  const quarter = partitionSuffix(partitionKeyOf(now, 'QUARTER'))
+
+  return table.endsWith('.sale_index') || [`.sale_p_${quarter}`, `.sale_line_p_${quarter}`, `.sale_line_extra_p_${quarter}`].some(suffix => table.endsWith(suffix))
+}
+
 export function startSaleMaintenance (options: SaleMaintenanceOptions = {}): SaleMaintenance {
   const settings = { ...saleMaintenanceSettings(), ...options }
   const db = options.db ?? connect()
@@ -83,6 +98,7 @@ export function startSaleMaintenance (options: SaleMaintenanceOptions = {}): Sal
   const rollup = (): Promise<void> => {
     if (stopped) return Promise.resolve()
     rolling ??= (async () => {
+      await analyzeStaleTables(db, undefined, table => rollupSourceTable(table)).catch(error => { LogWarning(`[sale-rollup] estadísticas: ${message(error)}`) })
       for (const store of await live()) {
         if (stopped) break
         try {

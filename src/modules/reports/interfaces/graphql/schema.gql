@@ -129,6 +129,10 @@ type ProfitAndLoss {
   costRecorded: Boolean!
   grossProfit: String!
   expenses: String!
+  """Gastos sin descontar lo trasladado a productos preparados: recordedExpenses − productionTransfer = expenses."""
+  recordedExpenses: String!
+  """Costo de los productos preparados que pasó de los gastos al inventario en el periodo."""
+  productionTransfer: String!
   operatingProfit: String!
   otherIncome: String!
   netProfit: String!

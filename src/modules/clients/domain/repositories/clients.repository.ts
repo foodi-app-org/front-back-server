@@ -55,6 +55,15 @@ export interface ClientsRepository {
   /** Sets the persisted state of a client. */
   setStatus(cliId: string, idStore: string, status: ClientStatus): Promise<boolean>
 
+  /**
+   * Marks the client as DELETED and, in the same transaction and with its row locked, checks that nothing references
+   * it: a sale or tab registered between the check and the deletion is seen (or sees the client deleted).
+   */
+  deleteIfUnreferenced(cliId: string, idStore: string): Promise<'deleted' | 'missing' | 'has-history' | 'has-open-orders'>
+
   /** Number of sales (orders_statuses) that reference the client. Used to guard deletion. */
   countSalesReferencing(cliId: string): Promise<number>
+
+  /** Open table tabs plus active waitlist orders that carry the client. Used to guard deletion. */
+  countOpenOrdersReferencing(cliId: string, idStore: string): Promise<number>
 }

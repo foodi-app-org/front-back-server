@@ -2,6 +2,8 @@ import Joi from 'joi'
 
 import { TAX_CODES } from '@modules/taxes/domain/tax-catalog'
 
+import { SUPPLY_TYPES } from '../../domain/supply-type'
+
 /** Tope de los montos del producto (igual al `validate.max` del modelo para ProPrice). */
 export const PRODUCT_MONEY_MAX = 999999999999.99
 /** `pName` es STRING (255). */
@@ -12,6 +14,7 @@ export const PRODUCT_NAME_MAX_LENGTH = 255
  */
 export const productSchema = Joi.object({
   pId: Joi.string().allow(null, ''),
+  createKey: Joi.string().guid({ version: ['uuidv4'] }).allow(null, '').optional(),
   idStore: Joi.string().allow(null, ''),
   id: Joi.string().allow(null, ''),
   carProId: Joi.string().allow(null, '').optional(),
@@ -28,7 +31,14 @@ export const productSchema = Joi.object({
   previousStock: Joi.number().integer().min(0).default(0),
   valueDelivery: Joi.number().precision(2).min(0).max(PRODUCT_MONEY_MAX).default(0).allow(null, ''),
   ValueDelivery: Joi.number().precision(2).min(0).max(PRODUCT_MONEY_MAX).default(0).allow(null, ''),
-  pName: Joi.string().max(PRODUCT_NAME_MAX_LENGTH).allow('').optional(),
+  // Con `pId` la mutación solo alterna el estado de un producto guardado; un alta necesita nombre.
+  pName: Joi.when('pId', {
+    is: Joi.string().min(1).required(),
+    then: Joi.string().max(PRODUCT_NAME_MAX_LENGTH).allow('').optional(),
+    otherwise: Joi.string().trim().min(1).max(PRODUCT_NAME_MAX_LENGTH).required().messages({
+      'any.required': 'El nombre es obligatorio.', 'string.empty': 'El nombre es obligatorio.', 'string.min': 'El nombre es obligatorio.'
+    })
+  }),
   tgId: Joi.string().allow(null, ''),
   minStock: Joi.number().integer().min(0).optional(),
   maxStock: Joi.number().integer().min(0).allow(null).optional(),
@@ -42,6 +52,7 @@ export const productSchema = Joi.object({
   }).optional(),
   priceIncludesTax: Joi.boolean().allow(null).optional(),
   itemType: Joi.string().valid('BIEN', 'SERVICIO').allow(null).optional(),
+  supplyType: Joi.string().valid(...SUPPLY_TYPES).allow(null).optional(),
   ProDescuento: Joi.number().precision(2).min(0).max(PRODUCT_MONEY_MAX).allow(null, ''),
   ProUniDisponibles: Joi.number().integer().allow(null, ''),
   ProDescription: Joi.string().allow(null, '').optional(),
@@ -79,6 +90,7 @@ export const productEditSchema = Joi.object({
   pCode: productSchema.extract('pCode'),
   minStock: productSchema.extract('minStock'),
   maxStock: productSchema.extract('maxStock'),
+  supplyType: productSchema.extract('supplyType'),
   vat: productSchema.extract('vat'),
   pState: productSchema.extract('pState'),
   // Nunca editables desde el cliente: la tienda sale de la sesión y las fechas las pone el servidor.
@@ -96,6 +108,7 @@ const FIELD_LABELS: Record<string, string> = {
   pCode: 'El SKU',
   minStock: 'El stock mínimo',
   maxStock: 'El stock máximo',
+  supplyType: 'El tipo de producto',
   vat: 'El impuesto',
   pState: 'El estado'
 }

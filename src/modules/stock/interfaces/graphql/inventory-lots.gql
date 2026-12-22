@@ -1,0 +1,136 @@
+"""Unidades de una misma procedencia. PRODUCTION, PURCHASE, OPENING, COUNT, RETURN o LEGACY (sin origen registrado)."""
+type InventoryLot {
+  id: ID!
+  origin: String!
+  """OWN (preparación propia), SUPPLIER (comprado) u OTHER."""
+  group: String!
+  qtyInitial: Int!
+  qtyOnHand: Int!
+  """Apartadas de la venta por daño, vencimiento o revisión."""
+  blockedQty: Int!
+  blockReason: String
+  """Asignadas a cuentas abiertas o pedidos en espera."""
+  reservedQty: Int!
+  availableQty: Int!
+  """Costo por unidad al entrar. Null sin permiso o si nadie lo registró. No es el costo contable (promedio)."""
+  unitCost: String
+  """PENDING (falta factura), FINAL, KNOWN o UNKNOWN; null sin permiso."""
+  costStatus: String
+  lotCode: String
+  expiresAt: String
+  expired: Boolean!
+  receivedAt: String!
+  supplierId: ID
+  supplierName: String
+  documentType: String
+  documentId: ID
+  documentLabel: String
+}
+
+"""onHand = own + supplier + other."""
+type InventoryLots {
+  """false: el comercio aún no tiene la migración de lotes."""
+  ready: Boolean!
+  managed: Boolean!
+  onHand: Int!
+  own: Int!
+  supplier: Int!
+  other: Int!
+  blocked: Int!
+  reserved: Int!
+  hasMore: Boolean!
+  lots: [InventoryLot!]!
+}
+
+type InventoryLotUse {
+  lotId: ID!
+  origin: String!
+  group: String!
+  """Unidades con signo en un movimiento; en una venta, las que salieron y no han vuelto."""
+  qty: Int!
+  lotCode: String
+  receivedAt: String!
+  supplierName: String
+}
+
+type InventoryMovement {
+  id: ID!
+  kind: String!
+  label: String!
+  delta: Int!
+  before: Int!
+  after: Int!
+  reason: String
+  createdAt: String!
+  documentType: String
+  documentId: ID
+  documentLabel: String
+  saleReference: String
+  supplierName: String
+  userName: String
+  unitCost: String
+  lots: [InventoryLotUse!]!
+}
+
+type InventoryMovementPage {
+  items: [InventoryMovement!]!
+  nextCursor: String
+}
+
+type SaleInventoryLots {
+  unitType: String!
+  unitId: ID!
+  name: String!
+  lots: [InventoryLotUse!]!
+}
+
+type InventoryOriginRow {
+  key: ID!
+  origin: String!
+  group: String!
+  supplierId: ID
+  supplierName: String
+  entered: Int!
+  """Vendidas menos devueltas."""
+  sold: Int!
+  """Mermas, devoluciones al proveedor y anulaciones."""
+  otherOut: Int!
+  onHand: Int!
+  blocked: Int!
+  """Costo de entrada de lo vendido; null si a alguna unidad le falta costo."""
+  soldCost: String
+  soldWithoutCost: Int!
+}
+
+type InventoryOriginReport {
+  ready: Boolean!
+  rows: [InventoryOriginRow!]!
+}
+
+input HoldInventoryLotInput {
+  lotId: ID!
+  """Total que debe quedar apartado (0 = liberar)."""
+  blockedQty: Int!
+  """Apartadas que vio quien confirma. Si ya no son esas, se rechaza con INVENTORY_LOT_CHANGED y `blockedQty` trae las actuales."""
+  expectedBlocked: Int
+  reason: String
+}
+
+type HoldInventoryLotResult {
+  success: Boolean!
+  message: String!
+  code: String
+  blockedQty: Int
+}
+
+extend type Query {
+  inventoryLots(unitType: String, unitId: ID!, includeEmpty: Boolean): InventoryLots!
+  inventoryMovements(unitType: String, unitId: ID!, first: Int, after: String): InventoryMovementPage!
+  saleInventoryLots(saleReference: String!): [SaleInventoryLots!]!
+  """Periodo [from, to) en ISO."""
+  inventoryOriginReport(from: String!, to: String!): InventoryOriginReport!
+}
+
+extend type Mutation {
+  holdInventoryLot(input: HoldInventoryLotInput!): HoldInventoryLotResult!
+}

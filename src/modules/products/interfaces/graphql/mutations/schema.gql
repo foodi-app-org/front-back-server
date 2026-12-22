@@ -1,3 +1,11 @@
+"code: PRODUCT_CHANGED (otra persona cambió la ficha), FORBIDDEN o el motivo por el que no se puede desactivar."
+type EditProductResponse {
+  success: Boolean
+  message: String
+  code: String
+  errors: [errors]
+}
+
 
 # Mutations
 type Mutation {
@@ -5,14 +13,14 @@ type Mutation {
   updateProductFoods(input: InputProductFood): ResponseProduct
   updateMultipleProducts(input: [InputProductFood]): [ResponseProduct]
   "edita un productFoodo"
-  editProductFoods(input: InputProductFood): Response
+  editProductFoods(input: InputProductFood): EditProductResponse
   "Borra un productFoodo"
   deleteProductFoods(input: IDeleteProductFood): ProductFood
   "Asocia un tag existente a un producto"
   registerTagToProduct(pId: ID!, tgId: ID!): ResponseProduct
   "Actualiza la categoría (carProId) de un producto"
   updateProductCategory(pId: ID!, carProId: ID!): ResponseProduct
-  "Actualiza el status de un producto"
-  updateStatusProduct(pId: ID!, pState: Int): ResponseProduct
+  "Actualiza el status de un producto. expectedState: el que mostraba la pantalla; si otra persona ya lo cambió no se toca."
+  updateStatusProduct(pId: ID!, pState: Int, expectedState: Int): ResponseProduct
 
 }

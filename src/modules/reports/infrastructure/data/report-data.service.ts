@@ -16,6 +16,8 @@ import {
 import { loadLowStockThreshold } from '@modules/products/infrastructure/low-stock-threshold.reader'
 import { GetSalesIndicatorsUseCase } from '@modules/sales/application/use-cases/get-sales-indicators.usecase'
 import { ORIGINAL_MINOR_SQL, SequelizeSalesFactsRepository } from '@modules/sales/infrastructure/repositories/sequelize-sales-facts.repository'
+import { InventoryLotReader } from '@modules/stock/infrastructure/lots/inventory-lot.reader'
+import { LOT_ORIGIN_LABELS } from '@modules/stock/domain/inventory-lots'
 import { formatMinor } from '@modules/accounting/application/accounting-queries'
 import { TAX_CATALOG, isTaxCode } from '@modules/taxes/domain/tax-catalog'
 
@@ -38,6 +40,8 @@ import {
   minorToNumber,
   productMarginRows,
   profitAndLossRows,
+  PL_PRODUCTION_TRANSFER_LABEL,
+  PL_PRODUCTION_TRANSFER_NOTE,
   PL_REASON_NO_COST,
   profitAndLossLabels,
   reportSql,
@@ -73,15 +77,28 @@ const ORDER_STATE_CONCLUDED = 4
  * Fecha y hora en la hora legal de Colombia (la del periodo fiscal del reporte), con el
  * mismo formato para ventas y devoluciones: 'AAAA-MM-DD HH:mm:ss'. NaN (fecha ilegible) → ''.
  */
-const BOGOTA_DATE_TIME = new Intl.DateTimeFormat('en-US', { timeZone: TAX_REPORT_TIMEZONE, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' })
+const BOGOTA_FORMAT = zonedDateTime(TAX_REPORT_TIMEZONE)
 
-/** Se arma por partes: el binario empaquetado (Node sin ICU completo) ignora el orden de otros locales. */
-export const bogotaDateTime = (ms: number): string => {
-  if (!Number.isFinite(ms)) return ''
-  const part = Object.fromEntries(BOGOTA_DATE_TIME.formatToParts(ms).map(p => [p.type, p.value]))
+export const bogotaDateTime = (ms: number): string => BOGOTA_FORMAT(ms)
 
-  return `${part.year}-${part.month}-${part.day} ${part.hour === '24' ? '00' : part.hour}:${part.minute}:${part.second}`
+/**
+ * Formateador de fecha y hora en `timezone` (la del reporte: la misma que decide qué ventas entran en el periodo).
+ * Se arma por partes: el binario empaquetado (Node sin ICU completo) ignora el orden de otros locales.
+ */
+export function zonedDateTime (timezone: string): (ms: number) => string {
+  const format = new Intl.DateTimeFormat('en-US', { timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' })
+
+  return ms => {
+    if (!Number.isFinite(ms)) return ''
+    const part = Object.fromEntries(format.formatToParts(ms).map(p => [p.type, p.value]))
+
+    return `${part.year}-${part.month}-${part.day} ${part.hour === '24' ? '00' : part.hour}:${part.minute}:${part.second}`
+  }
 }
+
+/** Instante de un valor de fecha guardado: ISO, texto 'AAAA-MM-DD HH:mm:ss.SSS +00:00' (UTC) o Date. */
+const instantOf = (value: string | Date): number =>
+  value instanceof Date ? value.getTime() : new Date(String(value).trim().replace(' ', 'T').replace(/ ?\+00:00$/, 'Z')).getTime()
 
 /** Default low-stock threshold for the low-stock report. */
 /** Etiquetas del estado de inventario (misma regla que listados y detalle). */
@@ -207,7 +224,7 @@ export class ReportDataService {
       case 'sales.summary':
         return { ...base, ...(await this.salesSummary(range)) }
       case 'sales.detail':
-        return { ...base, ...(await this.salesDetail(range, filters)) }
+        return { ...base, ...(await this.salesDetail(range, timezone, filters)) }
       case 'sales.byDay':
         return { ...base, ...(await this.salesByDay(range, timezone)) }
       case 'sales.byPaymentMethod':
@@ -217,7 +234,7 @@ export class ReportDataService {
       case 'sales.topProducts':
         return { ...base, ...(await this.salesByProduct(range, 25)) }
       case 'sales.cancelled':
-        return { ...base, ...(await this.salesCancelled(range)) }
+        return { ...base, ...(await this.salesCancelled(range, timezone)) }
       case 'products.catalog':
         return { ...base, ...(await this.productsCatalog()) }
       case 'products.lowStock':
@@ -225,9 +242,11 @@ export class ReportDataService {
       case 'inventory.current':
         return { ...base, ...(await this.inventoryCurrent()) }
       case 'inventory.movements':
-        return { ...base, ...(await this.inventoryMovements(range, filters)) }
+        return { ...base, ...(await this.inventoryMovements(range, timezone, filters)) }
+      case 'inventory.byOrigin':
+        return { ...base, ...(await this.inventoryByOrigin(range)) }
       case 'clients.list':
-        return { ...base, ...(await this.clientsList(range)) }
+        return { ...base, ...(await this.clientsList(range, timezone)) }
       case 'financial.taxes':
         return { ...base, ...(await this.taxesByRate(startDate, endDate)) }
       case 'financial.taxesDetail':
@@ -243,6 +262,29 @@ export class ReportDataService {
         return { ...base, ...(await this.productMargin(range)) }
       default:
         throw new Error(`Report not implemented: ${reportId}`)
+    }
+  }
+
+  /** Build a single export selection in order, sharing the ranked product aggregates only within this job. */
+  async *buildSelection(
+    reportIds: readonly string[], startDate: string, endDate: string, timezone: string,
+    filters: Record<string, ReportFilterValues> = {}
+  ): AsyncGenerator<ReportTable> {
+    const shareRanking = reportIds.includes('sales.byProduct') && reportIds.includes('sales.topProducts')
+    let ranking: ReportTable | undefined
+
+    for (const id of reportIds) {
+      if (shareRanking && (id === 'sales.byProduct' || id === 'sales.topProducts')) {
+        ranking ??= await this.build('sales.byProduct', startDate, endDate, timezone, filters['sales.byProduct'])
+        if (id === 'sales.byProduct') yield ranking
+        else {
+          const definition = findReportDefinition(id)!
+
+          yield { ...ranking, reportId: id, name: definition.name, columns: definition.availableFields, rows: ranking.rows.slice(0, 25) }
+        }
+      } else {
+        yield await this.build(id, startDate, endDate, timezone, filters[id])
+      }
     }
   }
 
@@ -357,7 +399,7 @@ export class ReportDataService {
   private async productMargin(range: StoredRange): Promise<ReportTableData> {
     const models = await this.sqlModels(range)
     const replacements = { concluded: ORDER_STATE_CONCLUDED, ...range, ...this.refundBounds(range) }
-    type RevenueRow = { unitId: string | null, product: string | null, units: number | string | null, total: number | string | null }
+    type RevenueRow = { unitId: string | null, product: string | null, units: number | string | null, soldUnits: number | string | null, total: number | string | null }
     const [products, extras] = await Promise.all([
       this.sequelize.query<RevenueRow>(reportSql.marginRevenueBase(this.tenant, models), { type: QueryTypes.SELECT, replacements }),
       this.sequelize.query<RevenueRow>(reportSql.marginRevenueExtras(this.tenant, models), { type: QueryTypes.SELECT, replacements })
@@ -365,11 +407,12 @@ export class ReportDataService {
     const revenue = [
       ...products.map(row => ({ type: 'Producto' as const, row })),
       ...extras.map(row => ({ type: 'Complemento' as const, row }))
-    ].filter(({ row }) => row.unitId != null && Number(row.units ?? 0) !== 0)
-      .map(({ type, row }) => ({ type, unitId: String(row.unitId), product: String(row.product ?? ''), units: Number(row.units ?? 0), total: Math.round(Number(row.total ?? 0) * 100) / 100 }))
+    // Con 0 unidades netas puede quedar ingreso (vendida y devuelta a precios distintos): la suma sigue siendo la del libro.
+    ].filter(({ row }) => Number(row.units ?? 0) !== 0 || Number(row.total ?? 0) !== 0)
+      .map(({ type, row }) => ({ type, unitId: String(row.unitId), product: String(row.product ?? ''), units: Number(row.units ?? 0), soldUnits: Number(row.soldUnits ?? 0), total: Math.round(Number(row.total ?? 0) * 100) / 100 }))
     const costs = await loadUnitCosts(removeTenantPrefix(this.tenant), new Date(range.startAt), new Date(range.endAt))
     const rows = productMarginRows(revenue, costs)
-    const totalRevenue = rows.reduce((sum, row) => sum + row.revenue, 0)
+    const totalRevenue = Math.round(rows.reduce((sum, row) => sum + row.revenue, 0) * 100) / 100
     const totalMargin = rows.reduce((sum, row) => sum + (row.margin ?? 0), 0)
     const pending = rows.filter(row => row.cost === null).length
     return {
@@ -399,7 +442,8 @@ export class ReportDataService {
           ? 'Desde el libro diario. Sin costo registrado: la utilidad no descuenta costo de ventas y el margen no está disponible. Impuestos (2408/2495) y propinas (2380) no son ingreso.'
           : 'Desde el libro diario. Costo de ventas parcial: hay unidades vendidas sin costo, la utilidad no descuenta todo el costo y el margen no está disponible. Impuestos (2408/2495) y propinas (2380) no son ingreso.') +
         ' Ingresos clasificados por concepto contable (ventas y domicilios = operacionales). ' +
-        'Clasificación del domicilio como ingreso operacional pendiente de validación del contador.'
+        'Clasificación del domicilio como ingreso operacional pendiente de validación del contador.' +
+        (pl.productionTransferMinor === 0n ? '' : ` ${PL_PRODUCTION_TRANSFER_LABEL}: ${PL_PRODUCTION_TRANSFER_NOTE}`)
     }
   }
 
@@ -478,7 +522,7 @@ export class ReportDataService {
     }
   }
 
-  private async salesDetail(range: StoredRange, filters: ReportFilterValues): Promise<ReportTableData> {
+  private async salesDetail(range: StoredRange, timezone: string, filters: ReportFilterValues): Promise<ReportTableData> {
     const paymentFilter = this.asArray(filters.paymentMethod)
     const payClause = paymentFilter.length ? 'AND o."payId" IN (:paymentIds)' : ''
     const models = await this.sqlModels(range)
@@ -531,19 +575,17 @@ export class ReportDataService {
       paymentMethod: string | null
       channel: number | null
     }>(reportSql.salesDetailRefunds(this.tenant, models, payClause), { type: QueryTypes.SELECT, replacements })
-
-    const instant = (value: string | Date) =>
-      value instanceof Date ? value.getTime() : new Date(String(value).trim().replace(' ', 'T').replace(/ ?\+00:00$/, 'Z')).getTime()
+    const localDate = zonedDateTime(timezone)
     const channel = (value: number | null) => (value === 1 ? 'Cliente' : 'Tienda')
 
     return {
       rows: [
         ...rows.map((r) => ({
-          at: instant(r.date),
+          at: instantOf(r.date),
           row: {
             kind: 'Venta',
             code: r.code,
-            date: r.date,
+            date: '',
             total: minorToNumber(BigInt(String(r.totalMinor ?? 0))),
             discount: Number(r.discount ?? 0),
             tip: Number(r.tip ?? 0),
@@ -552,11 +594,11 @@ export class ReportDataService {
           }
         })),
         ...refunds.map((r) => ({
-          at: instant(r.date),
+          at: instantOf(r.date),
           row: {
             kind: 'Devolución',
             code: r.code,
-            date: r.date instanceof Date ? r.date.toISOString() : r.date,
+            date: '',
             total: -minorToNumber(BigInt(String(r.refundMinor))),
             discount: 0,
             tip: 0,
@@ -564,7 +606,7 @@ export class ReportDataService {
             channel: channel(r.channel)
           }
         }))
-      ].sort((a, b) => a.at - b.at).map(r => r.row),
+      ].sort((a, b) => a.at - b.at).map(r => ({ ...r.row, date: localDate(r.at) })),
       note: 'Las devoluciones aparecen como filas negativas en su fecha de confirmación; la suma del total es el neto del periodo.'
     }
   }
@@ -648,30 +690,25 @@ export class ReportDataService {
     // (`product_models_sold`, `products_extras_sold`) — not the live catalog —
     // so no current-state filter is applied here by design.
     //
-    // Base products: join concluded order headers to their line items by the
-    // shared ref code, then to the sold-product snapshot for the name actually
-    // sold. `sc.priceProduct` is the BASE product price only; it does NOT
-    // include extras, so extra revenue is never double-counted here.
+    // Net amounts: each line's net (after discounts, tax included) is split between the product and its extras,
+    // minus the period's refunds, so all the rows add up to "Ventas netas".
+    const sqlModels = await this.sqlModels(range)
     const productRows = await this.sequelize.query<{ product: string | null; units: number | string | null; total: number | string | null }>(
-      reportSql.salesByProductBase(this.tenant, (await this.sqlModels(range))),
+      reportSql.salesByProductBase(this.tenant, sqlModels),
       {
         type: QueryTypes.SELECT,
         replacements: { concluded: ORDER_STATE_CONCLUDED, ...range, ...this.refundBounds(range) }
       }
     )
 
-    // Extras sold as INDEPENDENT lines. Revenue = extraPrice * quantity from the
-    // sold-extra snapshot (`products_extras_sold`), linked to concluded orders
-    // by pCodeRef. The parent product name is resolved via the sold product the
-    // extra belongs to. This revenue is NOT part of sc.priceProduct above, so
-    // adding these rows does not duplicate any income already counted.
+    // Extras sold, as independent rows with the name of the product they were sold with.
     const extraRows = await this.sequelize.query<{
       product: string | null
       parent: string | null
       units: number | string | null
       total: number | string | null
     }>(
-      reportSql.salesByProductExtras(this.tenant, (await this.sqlModels(range))),
+      reportSql.salesByProductExtras(this.tenant, sqlModels),
       {
         type: QueryTypes.SELECT,
         replacements: { concluded: ORDER_STATE_CONCLUDED, ...range, ...this.refundBounds(range) }
@@ -683,11 +720,11 @@ export class ReportDataService {
     return {
       rows,
       note:
-        'Los complementos se listan como líneas independientes (Tipo = Complemento). Su ingreso no está incluido en la fila del producto principal, por lo que no se duplica.'
+        'Ingreso neto: después de descuentos y devoluciones del periodo, con el impuesto incluido. Los complementos se listan como líneas independientes (Tipo = Complemento) y su ingreso no está en la fila del producto principal: la suma de todas las filas es la venta neta.'
     }
   }
 
-  private async salesCancelled(range: StoredRange): Promise<ReportTableData> {
+  private async salesCancelled(range: StoredRange, timezone: string): Promise<ReportTableData> {
     const rows = await this.sequelize.query<{ code: string; date: string; status: number | string | null; total: number | string | null }>(
       `
       SELECT * FROM (${unionPerPartition((await this.sqlModels(range)).parts, p => `
@@ -708,16 +745,27 @@ export class ReportDataService {
       `,
       { type: QueryTypes.SELECT, replacements: { concluded: ORDER_STATE_CONCLUDED, ...range } }
     )
+    const paid = await this.paidCancellations(range)
+    const localDate = zonedDateTime(timezone)
 
     return {
-      rows: rows.map((r) => ({
-        code: r.code,
-        date: r.date,
-        status: `Estado ${Number(r.status ?? 0)}`,
-        total: Number(r.total ?? 0)
-      })),
-      note: 'Pedidos no confirmados (estado distinto de concluido). No cuentan como ventas.'
+      rows: [
+        ...rows.map(r => ({ code: r.code, at: instantOf(r.date), status: `Estado ${Number(r.status ?? 0)}`, total: Number(r.total ?? 0) })),
+        ...paid.map(r => ({ code: r.code, at: instantOf(r.date), status: 'Cancelada con devolución', total: Number(r.total ?? 0) }))
+      ].sort((a, b) => a.at - b.at).map(({ at, ...row }) => ({ ...row, date: localDate(at) })),
+      note: 'Pedidos no confirmados (estado distinto de concluido) por su fecha de creación: no cuentan como ventas. ' +
+        '"Cancelada con devolución" = venta cobrada que se canceló, en la fecha en que se confirmó la devolución: sigue en las ventas y se resta como devolución.'
     }
+  }
+
+  /** Ventas cobradas canceladas en el periodo; sin la tabla de cancelaciones (migración pendiente) no hay ninguna. */
+  private async paidCancellations(range: StoredRange): Promise<Array<{ code: string; date: string | Date; total: number | string | null }>> {
+    if (!await tableHasColumns(sequelizeStockHistoryProbe(this.sequelize, this.tenant), 'sale_cancellation_operations', ['refundId', 'kind'])) return []
+
+    return await this.sequelize.query(reportSql.salesCancelledPaid(this.tenant, await this.sqlModels(range)), {
+      type: QueryTypes.SELECT,
+      replacements: { concluded: ORDER_STATE_CONCLUDED, ...this.refundBounds(range) }
+    })
   }
 
   // ------------------------------------------------------------- PRODUCTS
@@ -882,7 +930,7 @@ export class ReportDataService {
     }
   }
 
-  private async inventoryMovements(range: StoredRange, filters: ReportFilterValues): Promise<ReportTableData> {
+  private async inventoryMovements(range: StoredRange, timezone: string, filters: ReportFilterValues): Promise<ReportTableData> {
     const typeFilter = this.asArray(filters.movementType)
     const typeClause = typeFilter.length ? 'AND h."type" IN (:types)' : ''
     // F14 kardex valorado: las columnas de costo existen solo en comercios migrados (2.4).
@@ -917,7 +965,7 @@ export class ReportDataService {
         replacements: { ...range, ...(typeFilter.length ? { types: typeFilter } : {}) }
       }
     )
-
+    const localDate = zonedDateTime(timezone)
     const typeLabels: Record<string, string> = {
       RESTOCK: 'Entrada',
       DECREMENT: 'Salida por venta',
@@ -938,7 +986,7 @@ export class ReportDataService {
           }
         }
         return {
-          date: r.date,
+          date: localDate(instantOf(r.date)),
           product: r.product ?? '',
           type: typeLabels[r.type] ?? r.type,
           delta: Number(r.delta ?? 0),
@@ -952,9 +1000,30 @@ export class ReportDataService {
     }
   }
 
+  /** Misma lectura que «Existencias por origen» en pantalla. El permiso del informe (finance.read) habilita costo y proveedor. */
+  private async inventoryByOrigin (range: StoredRange): Promise<ReportTableData> {
+    const report = await new InventoryLotReader(removeTenantPrefix(this.tenant), true).report(instantOf(range.startAt), instantOf(range.endAt))
+    return {
+      rows: report.rows.map(row => ({
+        origin: LOT_ORIGIN_LABELS[row.origin],
+        supplier: row.supplierName ?? '',
+        entered: row.entered,
+        sold: row.sold,
+        otherOut: row.otherOut,
+        onHand: row.onHand,
+        blocked: row.blocked,
+        soldCost: row.soldCost === null ? null : Number(row.soldCost),
+        soldWithoutCost: row.soldWithoutCost
+      })),
+      note: report.ready
+        ? 'El costo es el que tuvo cada entrada. La contabilidad usa el costo promedio, por eso pueden diferir. Lo vendido sin costo registrado no se suma.'
+        : 'Este comercio todavía no lleva las existencias por origen.'
+    }
+  }
+
   // -------------------------------------------------------------- CLIENTS
 
-  private async clientsList(range: StoredRange): Promise<ReportTableData> {
+  private async clientsList(range: StoredRange, timezone: string): Promise<ReportTableData> {
     const rows = await this.sequelize.query<{
       clientName: string | null
       clientLastName: string | null
@@ -972,6 +1041,7 @@ export class ReportDataService {
       `,
       { type: QueryTypes.SELECT, replacements: { ...range } }
     )
+    const localDate = zonedDateTime(timezone)
 
     return {
       rows: rows.map((r) => ({
@@ -979,7 +1049,7 @@ export class ReportDataService {
         document: r.ccClient ?? '',
         phone: r.clientNumber ?? '',
         email: r.email ?? '',
-        createdAt: r.createdAt
+        createdAt: localDate(instantOf(r.createdAt))
       }))
     }
   }

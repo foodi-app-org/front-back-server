@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { minor } from 'exact-cart-totals'
 
 import { MAX_LINES } from '@modules/purchases/domain/purchase-order'
 import { SUPPLIER_DOC_KINDS } from '@modules/purchases/domain/supplier-invoice'
@@ -15,7 +16,7 @@ import {
   ADJUST_REASON_MAX, CAPABILITY_LABELS, type CatalogCategory, type CatalogProduct, type CatalogSupplier, CLEARABLE_FIELDS, type CostLayer, DECISION_KEYS, DOCUMENT_KEY_MAX,
   foldName, type ImportAction, type ImportCapabilities, type ImportCapability, type ImportDocument, type ImportField, importFail, type ImportJobContext, type IssueLevel, type JobStatus,
   MAX_PAGE_SIZE, MAX_PATCHES_PER_CALL, MAX_ROWS_PER_APPEND, type NormalizedRow, type ProfitStatus, PURCHASE_DESTINATIONS, type QuantityMode, RAW_TEXT_FIELDS,
-  type RawRow, requiredCapabilities, type RowDecisions, type RowEvaluation, type RowKind, type RowResult, type RowState, type StockMode, TERMINAL_STATUSES
+  type RawRow, requiredCapabilities, type RowDecisions, type RowEvaluation, type RowKind, type RowResult, type RowState, type StockMode, TERMINAL_STATUSES, warning
 } from '../domain/product-import'
 import { type ImportSummary, type SummaryFacts, summarizeImport } from '../domain/profitability'
 
@@ -69,10 +70,16 @@ export interface ImportRowRecord {
   error: string | null
 }
 
+export type ExistingDecision = 'ANY' | 'STOCK' | 'PRICE'
+
 export interface RowFilter {
   kind?: RowKind | null
   state?: RowState | null
   issueLevel?: IssueLevel | null
+  /** Preguntas pendientes sobre productos que ya existen. */
+  existingDecision?: ExistingDecision | null
+  /** Filas cuya categoría no existe y espera decisión. */
+  unresolvedCategory?: boolean | null
   profitStatus?: ProfitStatus | null
   stockMode?: StockMode | null
   category?: string | null
@@ -86,6 +93,10 @@ export interface RowSelection extends RowFilter {
   /** Excluye las filas CREATE cuyo producto ya creó el trabajo (esas retoman, no se revalidan). */
   withoutProduct?: boolean
 }
+
+/** Lo que la persona escribió o decidió en la fila; lo calculado no cuenta como cambio de otra persona. */
+export const rowFingerprint = (record: Pick<ImportRowRecord, 'raw' | 'decisions'>): string => JSON.stringify([record.raw, record.decisions])
+const MAX_ROW_ATTEMPTS = 5
 
 export interface NewImportRow { rowNumber: number, raw: RawRow, row: NormalizedRow }
 
@@ -101,7 +112,8 @@ export interface DraftImportJobStore {
   updateJob: (jobId: string, patch: Partial<Pick<ImportJobRecord, 'status' | 'summary' | 'documents' | 'moneyConvention' | 'validatedAt' | 'finishedAt'>>, expected: readonly JobStatus[]) => Promise<ImportJobRecord>
   rowsAfter: (jobId: string, afterRowNumber: number, limit: number, selection?: RowSelection) => Promise<ImportRowRecord[]>
   listRows: (jobId: string, filter: RowFilter, limit: number, offset: number) => Promise<{ items: ImportRowRecord[], total: number }>
-  saveRows: (jobId: string, rows: readonly ImportRowRecord[], expected: readonly JobStatus[]) => Promise<void>
+  /** Con `read` (huella de cada fila al leerla) no escribe nada y devuelve false si otra persona cambió alguna desde entonces. */
+  saveRows: (jobId: string, rows: readonly ImportRowRecord[], expected: readonly JobStatus[], read?: ReadonlyMap<string, string>) => Promise<boolean>
   codeProjection: (jobId: string) => Promise<Array<{ rowNumber: number, barcode: string | null, sku: string | null, salePrice: string | null, unitCost: string | null }>>
   summaryFacts: (jobId: string) => Promise<SummaryFacts[]>
   discard: (jobId: string) => Promise<ImportJobRecord>
@@ -154,7 +166,7 @@ export interface PurchaseTaxPreviewInput {
   lines: Array<{ key: string, qty: number, unitPrice: string, taxCode: string | null, taxAmount: string | null, destination: string | null }>
 }
 export interface PurchaseTaxPreviewResult {
-  lines: Array<{ key: string, issue: string | null, destinationRequired: boolean }>
+  lines: Array<{ key: string, issue: string | null, destinationRequired: boolean, base: string, nonRecoverable: string }>
 }
 
 export interface ImportSettings {
@@ -163,12 +175,12 @@ export interface ImportSettings {
 }
 
 export type RowPatch = { id: string, clearFields?: readonly string[] | null } & Partial<Record<typeof RAW_TEXT_FIELDS[number], string | null>> & { quantity?: number | null } & RowDecisions
-export type BulkPatch = { filter: RowFilter, taxCode?: string | null, purchaseTaxCode?: string | null, costIncludesTax?: string | null, category?: string | null, supplier?: string | null, clearFields?: readonly string[] | null } & RowDecisions
+export type BulkPatch = { filter: RowFilter, useSuggestedMatch?: boolean | null, taxCode?: string | null, purchaseTaxCode?: string | null, costIncludesTax?: string | null, category?: string | null, supplier?: string | null, clearFields?: readonly string[] | null } & RowDecisions
 
 const CHUNK = 500
 /** Mensajes de las incidencias de la vista previa tributaria de compras (mismas reglas que el registro manual). */
 const PURCHASE_ISSUE_TEXT: Readonly<Record<string, string>> = {
-  PURCHASE_TAX_SUPPLIER_NOT_RESPONSIBLE: 'el proveedor no es responsable de IVA y no puede cobrarlo en su factura',
+  PURCHASE_TAX_SUPPLIER_NOT_RESPONSIBLE: 'el proveedor no es responsable de IVA y no puede cobrarlo en su factura. Elige un IVA de compra sin impuesto, o corrige el proveedor y vuelve a guardar la factura',
   PURCHASE_TAX_MISMATCH: 'el impuesto declarado no coincide con la tarifa vigente (diferencia mayor a $1)',
   PURCHASE_LINE_TAX_INVALID: 'el impuesto de compra no es válido',
   PURCHASE_LINE_PRICE_INVALID: 'el costo no es válido',
@@ -208,10 +220,11 @@ export function applyPatch (record: Pick<ImportRowRecord, 'raw' | 'decisions'>, 
   for (const field of RAW_TEXT_FIELDS) {
     const sent = patch[field]
     if (clear.includes(field) || sent === '' || (typeof sent === 'string' && sent.trim() === '')) raw[field] = null
-    else if (sent !== undefined && sent !== null) raw[field] = cells[field]
+    else if (sent !== undefined && sent !== null) raw[field] = cells[field] ?? null
     else continue
-    if (field === 'barcode' || field === 'sku') identity = true
+    if (field === 'barcode' || field === 'sku' || field === 'name') identity = true
   }
+  if (clear.includes('quantity') || (patch.quantity !== undefined && patch.quantity !== null)) delete raw.quantityText
   if (clear.includes('quantity')) raw.quantity = null
   else if (patch.quantity !== undefined && patch.quantity !== null) raw.quantity = cells.quantity
 
@@ -357,11 +370,20 @@ export class ProductImportService {
 
   async bulkUpdate (jobId: string, patch: BulkPatch, actor: ImportActor): Promise<ImportJobRecord> {
     const job = await this.draft(jobId)
-    const { filter, ...changes } = patch
+    const { filter, useSuggestedMatch, ...changes } = patch
     // Se valida una vez contra una fila vacía: un patch inválido no deja cambios a medias.
     applyPatch({ raw: sanitizeRaw({}), decisions: {} }, changes)
     let identity = false
-    await this.evaluate(job, actor, job.moneyConvention, filter ?? {}, null, DRAFT, record => { if (applyPatch(record, changes)) identity = true })
+
+    await this.evaluate(job, actor, job.moneyConvention, filter ?? {}, null, DRAFT, record => {
+      if (applyPatch(record, changes)) identity = true
+      const { kind, state, matches } = record.evaluation
+
+      // Solo con un único candidato: si hay varios, el usuario elige fila por fila.
+      if (useSuggestedMatch === true && kind === 'AMBIGUOUS' && state === 'NEEDS_DECISION' && matches.length === 1) {
+        record.decisions = { ...record.decisions, action: 'UPDATE', matchProductId: matches[0].productId }
+      }
+    })
     if (identity) await this.evaluate(job, actor, job.moneyConvention, {}, null, DRAFT)
     return await this.refresh(job.id)
   }
@@ -554,23 +576,13 @@ export class ProductImportService {
     const documents = new Map(job.documents.map(document => [document.key, document]))
     const problems: string[] = []
     for (const [key, rows] of ready) {
-      const document = documents.get(key)
-      if (!document) { problems.push(`faltan los datos de la factura «${key}»`); continue }
-      const lines: PurchaseTaxPreviewInput['lines'] = []
+      if (!documents.has(key)) { problems.push(`faltan los datos de la factura «${key}»`); continue }
+      const { issues: found } = await this.purchaseCheck(documents, rows)
+
       for (const row of rows) {
-        try {
-          lines.push({ key: row.id, qty: row.evaluation.unitsIn, ...purchaseLineOf(row.row, row.decisions, row.evaluation.unitsIn, document.issueDate) })
-        } catch (caught) {
-          problems.push(`fila ${row.rowNumber}: ${caught instanceof Error ? caught.message : 'línea inválida'}`)
-        }
-      }
-      if (lines.length < rows.length) continue
-      const preview = await this.catalog.purchaseTaxPreview({ thirdPartyId: document.supplierId, docKind: document.docKind, issueDate: document.issueDate, lines })
-      const numberOf = new Map(rows.map(row => [row.id, row.rowNumber]))
-      for (const line of preview.lines) {
-        const sent = lines.find(item => item.key === line.key)
-        if (line.issue !== null) problems.push(`fila ${numberOf.get(line.key) ?? '?'}: ${PURCHASE_ISSUE_TEXT[line.issue] ?? line.issue}`)
-        else if (line.destinationRequired && (sent?.destination ?? null) === null) problems.push(`fila ${numberOf.get(line.key) ?? '?'}: indica la destinación de la compra (gravada, exenta o excluida); define si el IVA es descontable`)
+        const issue = found.get(row.id)
+
+        if (issue) problems.push(`fila ${row.rowNumber}: ${issue.message}`)
       }
     }
     if (problems.length > 0) {
@@ -627,6 +639,52 @@ export class ProductImportService {
     return await this.store.updateJob(jobId, { summary: await this.summary(jobId) }, DRAFT)
   }
 
+  /**
+   * Reglas tributarias de la factura manual (vista previa de compras) sobre filas de compra con su factura. La usan la
+   * validación del borrador, para avisar en el paso donde se corrige, y la confirmación, como última barrera.
+   */
+  private async purchaseCheck (
+    documents: ReadonlyMap<string, ImportDocument>, rows: ReadonlyArray<Pick<ImportRowRecord, 'id' | 'row' | 'decisions' | 'evaluation'>>
+  ): Promise<{ issues: Map<string, { code: string, message: string }>, costs: Map<string, bigint> }> {
+    const found = new Map<string, { code: string, message: string }>()
+    /** Costo con que cada línea entra al inventario: base + IVA no recuperable. Solo líneas que el registro aceptaría. */
+    const costs = new Map<string, bigint>()
+    const lines = new Map<string, PurchaseTaxPreviewInput['lines']>()
+
+    for (const { id, row, decisions, evaluation } of rows) {
+      const document = documents.get(evaluation.documentKey ?? '')
+
+      if (!document) continue
+      try {
+        const line = { key: id, qty: evaluation.unitsIn, ...purchaseLineOf(row, decisions, evaluation.unitsIn, document.issueDate) }
+
+        lines.set(document.key, [...(lines.get(document.key) ?? []), line])
+      } catch (caught) {
+        found.set(id, { code: 'PURCHASE_TAX_INVALID', message: caught instanceof Error ? caught.message : 'línea inválida' })
+      }
+    }
+    for (const [key, sent] of lines) {
+      const document = documents.get(key) as ImportDocument
+      const destinations = new Map(sent.map(line => [line.key, line.destination]))
+      const checked: PurchaseTaxPreviewResult['lines'] = []
+
+      // La regla es por línea: se consulta por tandas del máximo de una factura (el exceso lo rechaza `authorize`).
+      for (let start = 0; start < sent.length; start += MAX_LINES) {
+        const preview = await this.catalog.purchaseTaxPreview({ thirdPartyId: document.supplierId, docKind: document.docKind, issueDate: document.issueDate, lines: sent.slice(start, start + MAX_LINES) })
+
+        checked.push(...preview.lines)
+      }
+      for (const line of checked) {
+        if (line.issue !== null) found.set(line.key, { code: 'PURCHASE_TAX_INVALID', message: PURCHASE_ISSUE_TEXT[line.issue] ?? line.issue })
+        else if (line.destinationRequired && (destinations.get(line.key) ?? null) === null) {
+          found.set(line.key, { code: 'PURCHASE_DESTINATION_REQUIRED', message: 'indica si este producto lo vendes con IVA, exento o excluido; de eso depende si descuentas el IVA de la compra' })
+        } else costs.set(line.key, minor(line.base, 'base') + minor(line.nonRecoverable, 'nonRecoverable'))
+      }
+    }
+
+    return { issues: found, costs }
+  }
+
   private async references (): Promise<References> {
     const [categories, suppliers, taxProfile, targetMarginBps] = await Promise.all([
       this.catalog.categories(), this.catalog.suppliers(), this.catalog.taxProfile(), this.settings.targetMarginBps()
@@ -648,10 +706,11 @@ export class ProductImportService {
     const documents = new Map(job.documents.map(document => [document.key, document]))
     const at = this.now()
     let after = 0
+    let attempts = 0
     for (;;) {
       const records = await this.store.rowsAfter(job.id, after, CHUNK, selection)
       if (records.length === 0) break
-      after = records[records.length - 1].rowNumber
+      const read = new Map(records.map(record => [record.id, rowFingerprint(record)]))
       const prepared = records.map(record => {
         mutate?.(record)
         return { record, ...normalizeRow(record.raw, convention) }
@@ -668,12 +727,38 @@ export class ProductImportService {
         catalog: buildCatalogIndex(products, links), categories: references.categories, suppliers: references.suppliers,
         documents, layers: await this.catalog.layers(products.map(product => product.id)), codes: codeIndex
       }
-      await this.store.saveRows(job.id, prepared.map(({ record, row, issues }) => ({
+      const evaluated = prepared.map(({ record, row, issues }) => ({
         ...record,
         row,
         evaluation: evaluateRow({ rowNumber: record.rowNumber, row, formatIssues: issues, decisions: record.decisions }, context),
         validatedHash: hashOf(row, record.decisions)
-      })), expected)
+      }))
+      // Lo que ya falta (costo, impuesto, factura) tiene su propia incidencia; aquí solo se revisan compras con sus datos.
+      const purchases = evaluated.filter(({ row, evaluation }) => evaluation.stockMode === 'PURCHASE' && row.unitCost !== null && row.purchaseTaxCode !== null)
+      const { issues: taxIssues, costs } = await this.purchaseCheck(documents, purchases)
+      const formatIssues = new Map(prepared.map(({ record, issues }) => [record.id, issues]))
+
+      for (const record of purchases) {
+        const issue = taxIssues.get(record.id)
+        const purchaseCostMinor = costs.get(record.id)
+
+        // Con la factura conocida, inversión y ganancia usan el costo real que entrará al inventario.
+        if (purchaseCostMinor !== undefined) {
+          record.evaluation = evaluateRow({ rowNumber: record.rowNumber, row: record.row, formatIssues: formatIssues.get(record.id) ?? [], decisions: record.decisions, purchaseCostMinor }, context)
+        }
+        if (!issue) continue
+        const { evaluation } = record
+        const message = `${issue.message.charAt(0).toUpperCase()}${issue.message.slice(1)}${/[.]$/.test(issue.message) ? '' : '.'}`
+
+        record.evaluation = { ...evaluation, state: evaluation.state === 'BLOCKED' ? 'BLOCKED' : 'NEEDS_DECISION', issues: [...evaluation.issues, warning(issue.code, 'purchaseTaxCode', message)] }
+      }
+      if (!await this.store.saveRows(job.id, evaluated, expected, read)) {
+        // Otra persona guardó estas filas mientras se evaluaban: se releen y el cambio se aplica sobre lo que ella dejó.
+        if (++attempts >= MAX_ROW_ATTEMPTS) importFail('PRODUCT_IMPORT_ROWS_CHANGED', 'Otra persona está cambiando estos productos ahora mismo. Espera un momento y vuelve a intentarlo.')
+        continue
+      }
+      attempts = 0
+      after = records[records.length - 1].rowNumber
       if (records.length < CHUNK) break
     }
   }

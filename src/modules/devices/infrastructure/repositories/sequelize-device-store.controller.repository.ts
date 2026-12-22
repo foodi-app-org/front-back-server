@@ -1,10 +1,10 @@
-import { UniqueConstraintError } from 'sequelize'
+import { Op, UniqueConstraintError } from 'sequelize'
 
 import { MigrationFolder } from '../../../../shared/infrastructure/db/sequelize/migrations/umzug.config'
 import { models } from '../../../../shared/infrastructure/db/sequelize/orm/models'
 import { Device } from '../../domain/entities/devices.entity'
 import { DeviceAlreadyExistsError } from '../../domain/errors/device-already-exists.error'
-import { DeviceRepository, DeviceSeenPatch } from '../../domain/repositories/devices.repository'
+import { DeviceAccount, DeviceRepository, DeviceSeenPatch } from '../../domain/repositories/devices.repository'
 
 /** Columns read for a device: the GraphQL `DeviceUser` fields, never `SELECT *`. */
 const DEVICE_ATTRIBUTES = [
@@ -32,13 +32,27 @@ export class SequelizeDeviceStoreRepository implements DeviceRepository {
     }
   }
 
-  async getAll(limit: number): Promise<Device[] | null> {
+  async getAll(limit: number, userId?: string): Promise<Device[] | null> {
     try {
       return await models.Device.schema(this.tenant).findAll({
         attributes: DEVICE_ATTRIBUTES,
+        ...(userId ? { where: { userId } } : {}),
         order: [['updatedAt', 'DESC'], ['dId', 'ASC']],
         limit
       })
+    } catch (e) {
+      return rethrow(e)
+    }
+  }
+
+  async accountsOf(userIds: string[]): Promise<Map<string, DeviceAccount>> {
+    if (userIds.length === 0) return new Map()
+    try {
+      const rows = await models.User.schema(MigrationFolder.Public).findAll({
+        attributes: ['id', 'name', 'email'],
+        where: { id: { [Op.in]: userIds } }
+      })
+      return new Map(rows.map(row => [String(row.id), { name: row.name ?? null, email: row.email ?? null }]))
     } catch (e) {
       return rethrow(e)
     }

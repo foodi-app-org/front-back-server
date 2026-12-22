@@ -323,6 +323,44 @@ export async function salePartitionTables (
   return out
 }
 
+/** Logical table behind each field of SalePartitionTables. */
+const PARTITION_LOGICAL = {
+  sale: 'sale',
+  line: 'sale_line',
+  extra: 'sale_line_extra',
+  optional: 'sale_line_optional',
+  subOptional: 'sale_line_sub_optional',
+  tax: 'sale_tax',
+  board: 'sale_board_history'
+} as const
+
+type PartitionTableField = keyof typeof PARTITION_LOGICAL
+
+/**
+ * Only the named physical tables of each partition key. A reader that needs the header and its lines
+ * resolves two tables per key instead of salePartitionTables' seven (one registry lookup each).
+ */
+export async function salePartitionSubset<F extends PartitionTableField> (
+  tx: { query: SqlPort['query'], table: (name: string) => string },
+  keys: readonly string[],
+  fields: readonly F[]
+): Promise<Array<Pick<SalePartitionTables, 'key' | 'index' | F>>> {
+  const sql = portOf(tx)
+  const out: Array<Pick<SalePartitionTables, 'key' | 'index' | F>> = []
+
+  for (const key of keys) {
+    if (!/^[A-Za-z0-9_]+$/.test(key)) throw new Error(`Invalid partition key: ${key}`)
+    const tables = { key, index: tx.table('sale_index') } as Pick<SalePartitionTables, 'key' | 'index' | F>
+
+    for (const field of fields) {
+      (tables as Record<string, string>)[field] = String(await partitionRouter.forKey(sql, PARTITION_LOGICAL[field], key))
+    }
+    out.push(tables)
+  }
+
+  return out
+}
+
 /** Synchronous half of perPartitionSql, for SQL builders that receive the partitions resolved. */
 export function unionPerPartition (
   parts: readonly SalePartitionTables[],

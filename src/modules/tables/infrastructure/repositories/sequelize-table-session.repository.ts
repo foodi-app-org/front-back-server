@@ -4,6 +4,7 @@ import { scheduleInventoryFlush } from '@modules/stock/infrastructure/outbox/inv
 import type { CashRepository, TransactionPort } from '@modules/cash_management/domain/repositories/cash.repository'
 import { SequelizeCashRepository } from '@modules/cash_management/infrastructure/repositories/sequelize-cash.repository'
 
+import { expandRecipeLines } from '@modules/recipes/infrastructure/expand-recipe-lines'
 import { InventoryLedger } from '@modules/stock/infrastructure/reservations/inventory-ledger'
 
 import type { FloorTableRow, SessionEventRecord, SessionRepository, SessionTx, TableLink } from '../../application/table-sessions.ports'
@@ -117,30 +118,12 @@ export class PortSessionTx implements SessionTx {
     this.inventory = new InventoryLedger(tx, storeId)
   }
 
-  private async recipeLines<T extends { pId: string, quantity: number, extras: ReadonlyArray<{ exPid: string, quantity: number }> }> (lines: readonly T[]): Promise<T[]> {
-    if (!this.tx.transaction) return [...lines]
-    // Carga diferida: los puertos simulados de las pruebas no necesitan modelos Sequelize.
-    const { SequelizeRecipeRepository } = require('@modules/recipes/infrastructure/recipe.repository') as typeof import('@modules/recipes/infrastructure/recipe.repository')
-    const recipes = new SequelizeRecipeRepository(this.storeId)
-    const transaction = this.tx.transaction as import('sequelize').Transaction
-    await recipes.ingredientsOf(lines.map(line => line.pId), transaction)
-    const expanded: T[] = []
-    for (const line of lines) {
-      const ingredients = await recipes.explode(line.pId, line.quantity, transaction)
-      if (!ingredients) { expanded.push(line); continue }
-      for (const [index, ingredient] of ingredients.entries()) {
-        expanded.push({ ...line, pId: ingredient.ingredientId, quantity: ingredient.qty, extras: index === 0 ? line.extras : [] })
-      }
-    }
-    return expanded
-  }
-
   async lockUnits (lines: Parameters<SessionTx['lockUnits']>[0]) {
-    const expanded = await this.recipeLines(lines)
+    const expanded = await expandRecipeLines(this.storeId, this.tx, lines)
     await this.inventory.lockLines([...lines, ...expanded])
   }
   async reserveItems (input: Parameters<SessionTx['reserveItems']>[0]) {
-    await this.inventory.reserve({ ...input, lines: await this.recipeLines(input.items) })
+    await this.inventory.reserve({ ...input, lines: await expandRecipeLines(this.storeId, this.tx, input.items) })
   }
   async releaseItems (itemIds: readonly string[]) { await this.inventory.releaseItems(itemIds) }
   async releaseSession (sessionId: string) { await this.inventory.releaseSession(sessionId) }
@@ -231,6 +214,14 @@ export class PortSessionTx implements SessionTx {
       "settledTotal"=:settledTotal,"cancelReason"=:cancelReason,"assignedTo"=:assignedTo,"updatedAt"=:updatedAt,"closedBy"=:closedBy,"closedAt"=:closedAt,
       "mergedIntoSessionId"=:mergedIntoSessionId
       WHERE "sessionId"=:sessionId AND "idStore"=:idStore`, { ...session, mergedIntoSessionId: session.mergedIntoSessionId ?? null })
+  }
+
+  async lockClient (clientId: string) {
+    const clients = this.tx.table('clients')
+    await this.tx.exec(`UPDATE ${clients} SET "clState"="clState" WHERE "cliId"=:clientId AND "idStore"=:store`, { clientId, store: this.storeId })
+    const [row] = await this.tx.query<{ clState: number | string | null }>(`SELECT "clState" FROM ${clients} WHERE "cliId"=:clientId AND "idStore"=:store`, { clientId, store: this.storeId })
+
+    return row !== undefined && Number(row.clState) !== -1
   }
 
   async findActiveLink (tableId: string) {

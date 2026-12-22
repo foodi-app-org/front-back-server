@@ -35,6 +35,7 @@ extend type Query {
 }
 
 extend type Mutation {
-  saveProductRecipe(productId: ID!, lines: [RecipeLineInput!]!): RecipePayload!
-  removeProductRecipe(productId: ID!): RecipePayload!
+  "expectedVersion: versión que vio quien edita (0 = sin receta). Si ya no es la vigente, se rechaza con RECIPE_CHANGED."
+  saveProductRecipe(productId: ID!, lines: [RecipeLineInput!]!, expectedVersion: Int): RecipePayload!
+  removeProductRecipe(productId: ID!, expectedVersion: Int): RecipePayload!
 }

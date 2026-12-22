@@ -278,7 +278,7 @@ describe('Métricas financieras de la tendencia (SQLite)', () => {
     expect(byName.Perro).toMatchObject({ units: 1, revenueExTax: 8000, cost: 3000, profit: 5000, marginPct: 62.5, markupPct: 166.67, belowCost: false, unknownCostUnits: 0 })
     expect(byName.Hamburguesa).toMatchObject({ units: 2, revenueExTax: 10000, cost: 12000, profit: -2000, marginPct: -20, markupPct: -16.67, belowCost: true })
     // f: la venta es de septiembre (Q3); su devolución se reconoce en octubre con ingreso y costo del periodo de la devolución.
-    expect(byName.Helado).toMatchObject({ units: -1, revenueExTax: -4000, cost: -2500, profit: -1500, belowCost: true })
+    expect(byName.Helado).toMatchObject({ units: -1, revenueExTax: -4000, cost: -2500, profit: -1500, belowCost: false, verdict: 'UNKNOWN' }) // solo devolución: no es una venta con pérdida
     expect(page.rows.map(row => row.name)).toEqual(['Perro', 'Helado', 'Hamburguesa'])
     expect(byName.Perro.profitSharePct).toBe(333.33)
     expect(page.coverage).toMatchObject({ unitsPct: 100, unknownCostUnits: 0 })

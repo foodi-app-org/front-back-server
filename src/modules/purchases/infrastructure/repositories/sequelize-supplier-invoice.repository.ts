@@ -6,7 +6,7 @@ import { col, fn, literal, Op, type Transaction, where, type WhereOptions } from
 import { postEntry, reverseEntry } from '@modules/accounting/application/ledger'
 import { supplierInvoiceEntry } from '@modules/accounting/domain/purchase-posting-rules'
 import { SequelizeCashRepository } from '@modules/cash_management/infrastructure/repositories/sequelize-cash.repository'
-import { type CostSource, InventoryValuation, type UnitRef } from '@modules/inventory_valuation/application/inventory-valuation'
+import { type CostSource, InventoryValuation, physicalStock, type UnitRef } from '@modules/inventory_valuation/application/inventory-valuation'
 import { ValuationError } from '@modules/inventory_valuation/domain/valuation'
 import { InventoryLedger } from '@modules/stock/infrastructure/reservations/inventory-ledger'
 import { InventoryMovementError, recordValueAdjustment } from '@modules/stock/infrastructure/valued-movement'
@@ -23,6 +23,7 @@ import {
   type BuyerTaxFacts, checkInvoicedTax, type DeductReason, type Destination, destinationMatters, DESTINATIONS, dueDateOf, resolvePurchaseLineTax,
   splitCostDelta, SUPPLIER_DOC_KINDS, type SupplierDocKind
 } from '../../domain/supplier-invoice'
+import { documentKeys, documentLabel, sameDocument, sameDocumentLabel } from '../document-identity'
 import { SequelizeGoodsReceiptLineModel, SequelizeGoodsReceiptModel } from '../db/sequelize/models/sequelize-goods-receipt.models'
 import { SequelizePurchaseOrderLineModel } from '../db/sequelize/models/sequelize-purchase-order.models'
 import { SequelizeSupplierInvoiceLineModel, SequelizeSupplierInvoiceModel } from '../db/sequelize/models/sequelize-supplier-invoice.models'
@@ -139,7 +140,6 @@ const big = (value: unknown): bigint => BigInt(String(value ?? '0'))
 const bool = (value: unknown): boolean => value === true || value === 1 || value === '1' || value === 'true'
 const unitKey = (unit: UnitRef): string => `${unit.unitType}:${unit.unitId}`
 const byUnit = (a: UnitRef, b: UnitRef): number => unitKey(a).localeCompare(unitKey(b))
-const docKeyOf = (thirdPartyId: string, prefix: string, number: string): string => `${thirdPartyId}|${prefix.toUpperCase()}|${number.toUpperCase()}`
 
 function translate (error: unknown): never {
   if (error instanceof InventoryMovementError || error instanceof ValuationError) throw new PurchaseError(error.code, error.message)
@@ -222,30 +222,50 @@ export class SequelizeSupplierInvoiceRepository {
     }
   }
 
+  /** Misma factura del proveedor (`sameDocument`) o mismo CUFE, entre las no anuladas. El mensaje nombra con cuál choca. */
+  private async assertNotDuplicate (thirdPartyId: string, header: { docPrefix: string, docNumber: string, cufe: string | null }, transaction: Transaction): Promise<void> {
+    const named = (row: Row): string => `#${String(row.number)}, documento ${[row.docPrefix, row.docNumber].filter(Boolean).map(String).join(' ')} del ${String(row.issueDate)}`
+    const attributes = ['number', 'docPrefix', 'docNumber', 'issueDate', 'cufe']
+    const candidates = await this.invoices.findAll({
+      attributes, where: { idStore: this.storeId, thirdPartyId, status: 'POSTED', [Op.and]: [sameDocumentLabel(documentLabel(header.docPrefix, header.docNumber))] }, raw: true, transaction
+    }) as unknown as Array<Row & { docPrefix: string, docNumber: string, cufe: string | null }>
+    const sameNumber = candidates.find(row => sameDocument(header, row))
+    if (sameNumber) purchaseFail('PURCHASE_INVOICE_DUPLICATE', `Esa factura del proveedor ya está registrada (${named(sameNumber)})`)
+    if (!header.cufe) return
+    const sameCufe = await this.invoices.findOne({
+      attributes, where: { idStore: this.storeId, status: 'POSTED', [Op.and]: [where(fn('UPPER', col('cufe')), header.cufe.toUpperCase())] }, raw: true, transaction
+    }) as unknown as Row | null
+    if (sameCufe) purchaseFail('PURCHASE_INVOICE_DUPLICATE', `Ese CUFE ya está registrado en otra factura (${named(sameCufe)})`)
+  }
+
   private async registerIn (
     port: Parameters<Parameters<SequelizeCashRepository['transaction']>[0]>[0], transaction: Transaction, input: SupplierInvoiceInput,
     header: ReturnType<SequelizeSupplierInvoiceRepository['validateHeader']>, buyer: BuyerTaxFacts, key: string, hash: string, actorId: string
   ): Promise<SupplierInvoiceView> {
-    const supplier = await this.orders.requireSupplier(input.thirdPartyId, transaction)
-    const docKey = docKeyOf(input.thirdPartyId, header.docPrefix, header.docNumber)
-    const duplicate = await this.invoices.findOne({ attributes: ['number'], where: { docKey }, raw: true, transaction }) as unknown as Row | null
-    if (duplicate) purchaseFail('PURCHASE_INVOICE_DUPLICATE', `Esa factura del proveedor ya está registrada (#${String(duplicate.number)})`)
+    // Bloqueo compartido del proveedor: su perfil tributario no se corrige mientras una factura lo está usando.
+    const supplier = await this.orders.requireSupplier(input.thirdPartyId, transaction, true)
+    await this.assertNotDuplicate(input.thirdPartyId, header, transaction)
+    const keys = documentKeys(input.thirdPartyId, header)
+    const taken = new Set((await this.invoices.findAll({ attributes: ['docKey'], where: { docKey: { [Op.in]: keys } }, raw: true, transaction }) as unknown as Row[]).map(row => String(row.docKey)))
+    const docKey = keys.find(candidate => !taken.has(candidate)) ?? keys[0]
     const supplierProfile = await this.supplierProfile(input.thirdPartyId, header.issueDate, transaction)
     const issueAt = new Date(`${header.issueDate}T12:00:00-05:00`)
 
     // 1. Recepciones bloqueadas (orden determinista) y saldo por facturar de cada línea.
     const ids = input.lines.map(line => line.receiptLineId)
     if (new Set(ids).size !== ids.length) purchaseFail('PURCHASE_LINE_DUPLICATE', 'Una línea de recepción aparece dos veces')
-    const receiptRows = await this.receiptLines.findAll({
+    const readReceiptLines = async (): Promise<Row[]> => await this.receiptLines.findAll({
       attributes: ['id', 'receiptId', 'purchaseOrderLineId', 'unitType', 'unitId', 'qty', 'unitCostMinor', 'qtyInvoiced', 'qtyReturned'], where: { id: ids }, raw: true, transaction
     }) as unknown as Row[]
-    const byId = new Map(receiptRows.map(row => [String(row.id), row]))
-    const receiptIds = [...new Set(receiptRows.map(row => String(row.receiptId)))].sort()
+    // FV-03: la primera lectura solo ubica las recepciones. Las cantidades se leen DESPUÉS de bloquearlas: en PostgreSQL
+    // (READ COMMITTED) otra factura o devolución puede confirmar entre la lectura y el bloqueo.
+    const receiptIds = [...new Set((await readReceiptLines()).map(row => String(row.receiptId)))].sort()
     const headers = new Map<string, Row>()
     for (const receiptId of receiptIds) {
       const row = await this.receipts.findOne({ attributes: ['id', 'status', 'thirdPartyId'], where: { id: receiptId, idStore: this.storeId }, lock: transaction.LOCK.UPDATE, raw: true, transaction }) as unknown as Row
       headers.set(receiptId, row)
     }
+    const byId = new Map((await readReceiptLines()).map(row => [String(row.id), row]))
 
     const lines = input.lines.map((line, index) => {
       const lineNo = index + 1
@@ -301,8 +321,8 @@ export class SequelizeSupplierInvoiceRepository {
     for (const line of lines) {
       await this.receiptLines.update({ qtyInvoiced: Number(line.receiptLine.qtyInvoiced) + line.qty }, { where: { id: String(line.receiptLine.id) }, transaction })
       if (line.receiptLine.purchaseOrderLineId) {
-        const poLine = await this.poLines.findOne({ attributes: ['qtyInvoiced'], where: { id: String(line.receiptLine.purchaseOrderLineId) }, raw: true, transaction }) as unknown as Row
-        await this.poLines.update({ qtyInvoiced: Number(poLine.qtyInvoiced) + line.qty }, { where: { id: String(line.receiptLine.purchaseOrderLineId) }, transaction })
+        // FV-03: la orden no está bloqueada aquí (dos recepciones de la misma línea se facturan en paralelo): incremento atómico.
+        await this.poLines.increment('qtyInvoiced', { by: line.qty, where: { id: String(line.receiptLine.purchaseOrderLineId) }, transaction })
       }
     }
 
@@ -315,7 +335,7 @@ export class SequelizeSupplierInvoiceRepository {
     const versions = new Map<string, number>()
     const results = new Map<number, { inStockMinor: bigint, soldMinor: bigint }>()
     for (const unit of units) {
-      let layer = await valuation.lock(unit, stock.get(unitKey(unit))?.onHand ?? 0)
+      let layer = await valuation.lock(unit, physicalStock(stock.get(unitKey(unit))))
       if (layer.valueMinor === null) purchaseFail('VALUATION_OPENING_REQUIRED', 'Hay unidades sin costo: registra primero su inventario inicial valorado')
       const source = await this.costSourceAfterInvoice(unit, transaction)
       for (const line of lines.filter(item => unitKey(item.unit) === unitKey(unit))) {
@@ -386,15 +406,20 @@ export class SequelizeSupplierInvoiceRepository {
       try {
         const invoice = await this.locked(id, transaction)
         if (invoice.status !== 'POSTED') purchaseFail('PURCHASE_INVOICE_ALREADY_VOIDED', 'La factura ya fue anulada')
-        if (big(invoice.paidMinor) !== 0n || big(invoice.creditedMinor) !== 0n) purchaseFail('PURCHASE_INVOICE_HAS_PAYMENTS', 'La factura tiene pagos o notas crédito: registra una nota crédito')
+        if (big(invoice.creditedMinor) !== 0n) purchaseFail('PURCHASE_INVOICE_HAS_PAYMENTS', 'La factura tiene notas crédito y ya no se puede anular: corrige la diferencia con otra nota crédito')
+        if (big(invoice.paidMinor) !== 0n) purchaseFail('PURCHASE_INVOICE_HAS_PAYMENTS', 'La factura tiene pagos: anula primero el pago en Cuentas por pagar')
         const lines = await this.invoiceLines.findAll({ attributes: INVOICE_LINE_ATTRIBUTES, where: { invoiceId: id }, raw: true, transaction }) as unknown as Row[]
         const units = [...new Map(lines.map(line => [`${String(line.unitType)}:${String(line.unitId)}`, { unitType: line.unitType as InventoryUnitType, unitId: String(line.unitId) }])).values()].sort(byUnit)
+        // FV-03: `qtyInvoiced` se lee con la recepción bloqueada (mismo orden por id que el registro de la factura).
+        const located = await this.receiptLines.findAll({ attributes: ['id', 'receiptId'], where: { id: lines.map(line => String(line.receiptLineId)) }, raw: true, transaction }) as unknown as Row[]
+        for (const receiptId of [...new Set(located.map(row => String(row.receiptId)))].sort()) {
+          await this.receipts.findOne({ attributes: ['id'], where: { id: receiptId, idStore: this.storeId }, lock: transaction.LOCK.UPDATE, raw: true, transaction })
+        }
         for (const line of lines) {
           const receiptLine = await this.receiptLines.findOne({ attributes: ['qtyInvoiced', 'purchaseOrderLineId'], where: { id: String(line.receiptLineId) }, raw: true, transaction }) as unknown as Row
           await this.receiptLines.update({ qtyInvoiced: Number(receiptLine.qtyInvoiced) - Number(line.qty) }, { where: { id: String(line.receiptLineId) }, transaction })
           if (receiptLine.purchaseOrderLineId) {
-            const poLine = await this.poLines.findOne({ attributes: ['qtyInvoiced'], where: { id: String(receiptLine.purchaseOrderLineId) }, raw: true, transaction }) as unknown as Row
-            await this.poLines.update({ qtyInvoiced: Number(poLine.qtyInvoiced) - Number(line.qty) }, { where: { id: String(receiptLine.purchaseOrderLineId) }, transaction })
+            await this.poLines.decrement('qtyInvoiced', { by: Number(line.qty), where: { id: String(receiptLine.purchaseOrderLineId) }, transaction })
           }
         }
         const ledger = new InventoryLedger(port, this.storeId)
@@ -403,7 +428,7 @@ export class SequelizeSupplierInvoiceRepository {
         const valuation = new InventoryValuation(this.storeId, transaction)
         for (const unit of units) {
           const own = lines.filter(line => line.unitType === unit.unitType && String(line.unitId) === unit.unitId)
-          const layer = await valuation.lock(unit, stock.get(unitKey(unit))?.onHand ?? 0)
+          const layer = await valuation.lock(unit, physicalStock(stock.get(unitKey(unit))))
           if (layer.version !== Math.max(...own.map(line => Number(line.layerVersion)))) {
             purchaseFail('PURCHASE_INVOICE_VOID_BLOCKED', 'Ya hubo movimientos valorados de esos productos después de la factura: registra una nota crédito')
           }

@@ -1,11 +1,11 @@
 import type { FloorLayout } from '../../domain/floor-layout'
-import { QueryTypes } from 'sequelize'
+import { literal, QueryTypes, type Transaction } from 'sequelize'
 
 
 import { MigrationFolder } from '../../../../shared/infrastructure/db/sequelize/migrations/umzug.config'
 import { models } from '../../../../shared/infrastructure/db/sequelize/orm/models'
 import { Table } from '../../domain/entities/tables.entity'
-import { TableRepository } from '../../domain/repositories/shopping.repository'
+import type { AssertNamesFree, TableRepository } from '../../domain/repositories/shopping.repository'
 import { SequelizeTableModel } from '../db/sequelize/models/sequelize-table.model'
 import { linksTableExists } from './sequelize-table-session.repository'
 
@@ -33,17 +33,28 @@ export class SequelizeTableRepository implements TableRepository {
     )
   }
 
-  async createMany (tables: Table[]): Promise<Table[]> {
+  /** A write on every table first: concurrent creations/renames wait here, then the names are read. */
+  private async lockNames (transaction: Transaction, assertFree: AssertNamesFree): Promise<void> {
     const Model = models.Table.schema(this.tenant)
-    const created = await models.Table.sequelize!.transaction(async transaction =>
-      Promise.all(tables.map(async table => Model.create({
+    await Model.update({ tableState: literal('"tableState"') as unknown as number }, { where: {}, transaction, silent: true })
+    const rows = await Model.findAll({ attributes: ['tableId', 'tableName'], transaction })
+    assertFree(rows.map(row => ({ tableId: String(row.tableId), tableName: String(row.tableName) })))
+  }
+
+  async createMany (tables: Table[], assertFree?: AssertNamesFree): Promise<Table[]> {
+    const Model = models.Table.schema(this.tenant)
+    const created = await models.Table.sequelize!.transaction(async transaction => {
+      if (assertFree) await this.lockNames(transaction, assertFree)
+
+      return Promise.all(tables.map(async table => Model.create({
         tableName: table.tableName,
         seats: table.seats,
         section: table.section,
         tableState: table.tableState,
         createdAt: new Date(),
         updatedAt: new Date()
-      }, { transaction }))))
+      }, { transaction })))
+    })
 
     return created.map(row => this.toDomain(row))
   }
@@ -54,12 +65,15 @@ export class SequelizeTableRepository implements TableRepository {
     return row ? this.toDomain(row) : null
   }
 
-  async update (tableId: string, patch: Partial<Pick<Table, 'tableName' | 'seats' | 'section' | 'tableState'>>): Promise<Table | null> {
-    const row = await models.Table.schema(this.tenant).findOne({ where: { tableId } })
-    if (!row) return null
-    await row.update({ ...patch, updatedAt: new Date() })
+  async update (tableId: string, patch: Partial<Pick<Table, 'tableName' | 'seats' | 'section' | 'tableState'>>, assertFree?: AssertNamesFree): Promise<Table | null> {
+    return models.Table.sequelize!.transaction(async transaction => {
+      if (assertFree) await this.lockNames(transaction, assertFree)
+      const row = await models.Table.schema(this.tenant).findOne({ where: { tableId }, transaction })
+      if (!row) return null
+      await row.update({ ...patch, updatedAt: new Date() }, { transaction })
 
-    return this.toDomain(row)
+      return this.toDomain(row)
+    })
   }
 
   async deactivateIfFree (tableId: string): Promise<'ok' | 'busy' | 'missing'> {

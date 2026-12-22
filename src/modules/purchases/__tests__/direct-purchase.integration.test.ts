@@ -1,4 +1,5 @@
 /** @jest-environment node */
+import { stockNoticesOf } from '../../cash_management/__tests__/support/stock-notices'
 import { createTenantSandbox } from '../../cash_management/__tests__/support/tenant-sandbox'
 const STORE = '11000000-0000-4000-8000-000000000001'
 const actor = { id: '21000000-0000-4000-8000-000000000001', storeId: STORE }
@@ -60,4 +61,28 @@ it('serie diaria exacta y filtro de proveedor en la gráfica', async () => {
   expect(result.items).toHaveLength(365)
   expect(await purchases().Query.purchaseTrend(null, { from: '2026-01-01', to: '2026-12-31', thirdPartyId: 'other' }, context())).toMatchObject({ success: true, total: '0.00' })
   expect(await purchases().Query.purchaseTrend(null, { from: '2025-01-01', to: '2026-12-31' }, context())).toMatchObject({ success: false, code: 'PURCHASE_REPORT_RANGE_INVALID' })
+})
+
+it('avisa las existencias al instante al registrar y al devolver al proveedor; un rechazo no avisa', async () => {
+  const before = await stock()
+  const buy = async (idempotencyKey: string, docNumber: string, taxCode: string) => {
+    const line = { ...input(), docNumber }; line.lines[0].taxCode = taxCode
+    return await stockNoticesOf(STORE, async () => await purchases().Mutation.registerDirectPurchase(null, { idempotencyKey, input: line }, context()))
+  }
+  const registered = await buy('direct-test-rt1', 'DIR-RT', 'IVA_19')
+  expect(registered.result.success).toBe(true)
+  expect(registered.notices).toEqual([{ unitId: productId, onHand: before + 2, available: before + 2 }])
+  const rejected = await buy('direct-test-rt2', 'DIR-RT2', 'INEXISTENTE')
+  expect(rejected.result.success).toBe(false)
+  expect(rejected.notices).toEqual([])
+
+  // Anular solo libera la factura; la mercancía sale con la devolución al proveedor.
+  const { invoice } = registered.result
+  const voided = await stockNoticesOf(STORE, async () => await purchases().Mutation.voidSupplierInvoice(null, { id: invoice.id, reason: 'Prueba' }, context()))
+  expect(voided.result.success).toBe(true)
+  expect(await stock()).toBe(before + 2)
+  const returned = await stockNoticesOf(STORE, async () => await purchases().Mutation.returnGoodsToSupplier(null, { idempotencyKey: 'direct-test-rt3', receiptLineId: invoice.lines[0].receiptLineId, qty: 2, reason: 'Prueba' }, context()))
+  expect(returned.result).toMatchObject({ code: null, message: null, success: true })
+  expect(returned.notices).toEqual([{ unitId: productId, onHand: before, available: before }])
+  expect(await stock()).toBe(before)
 })

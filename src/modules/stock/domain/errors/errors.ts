@@ -15,6 +15,8 @@ export class InsufficientStockError extends Error {
     onHand?: number
     /** Units committed to active orders (open table tabs). */
     reserved?: number
+    /** Part of `reserved` set aside for damage or expiry. */
+    blocked?: number
     unitType?: 'PRODUCT' | 'EXTRA'
     name?: string
   }
@@ -25,7 +27,7 @@ export class InsufficientStockError extends Error {
    * @param available Available quantity (on hand − reserved)
    * @param detail Optional breakdown for structured errors in the UI
    */
-  constructor(pId: string, requested: number, available: number, detail: { onHand?: number; reserved?: number; unitType?: 'PRODUCT' | 'EXTRA'; name?: string } = {}) {
+  constructor(pId: string, requested: number, available: number, detail: { onHand?: number; reserved?: number; blocked?: number; unitType?: 'PRODUCT' | 'EXTRA'; name?: string } = {}) {
     super(`Insufficient stock for pId=${pId}. requested=${requested}, available=${available}`)
     this.payload = { requested, available, pId, ...detail }
     Object.setPrototypeOf(this, InsufficientStockError.prototype)

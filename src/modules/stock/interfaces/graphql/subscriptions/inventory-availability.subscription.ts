@@ -22,7 +22,9 @@ const unitType = new GraphQLObjectType({
     reserved: { type: new GraphQLNonNull(GraphQLInt) },
     available: { type: new GraphQLNonNull(GraphQLInt) },
     shortage: { type: new GraphQLNonNull(GraphQLInt) },
-    managed: { type: new GraphQLNonNull(GraphQLBoolean) }
+    managed: { type: new GraphQLNonNull(GraphQLBoolean) },
+    /** Parte de `reserved` apartada por daño o vencimiento. Ausente en REMOVED y UPDATED. */
+    blocked: { type: GraphQLInt }
   }
 })
 

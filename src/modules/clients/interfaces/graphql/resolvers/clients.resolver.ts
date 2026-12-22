@@ -73,6 +73,8 @@ interface ClientInputArgs {
   ccClient?: string | null
   gender?: number | null
   updateAt?: Date | string | null
+  /** Solo alta: clave (UUID) para que un reintento no registre dos veces al cliente. */
+  createKey?: string | null
 }
 
 const toMutationResponse = (result: ClientResult<Clients | undefined>) => {
@@ -169,7 +171,8 @@ export const clientResolvers = {
           clientName: validation.value.clientName,
           clientLastName: validation.value.clientLastName,
           ccClient: validation.value.ccClient
-        } as unknown as Clients)
+        } as unknown as Clients, input.createKey)
+        if (!created.success) return { success: false, message: created.message, code: created.code, data: null }
         return {
           success: true,
           message: created.message,
@@ -177,13 +180,8 @@ export const clientResolvers = {
           data: created.data ? toClientView(created.data) : null
         }
       } catch (error) {
-        const isDuplicate = error instanceof Error && /unique/i.test(error.message)
-        return {
-          success: false,
-          message: isDuplicate ? 'Ya existe un cliente con ese documento' : 'No fue posible registrar el cliente',
-          code: isDuplicate ? 'DUPLICATE_DOCUMENT' : 'UNEXPECTED',
-          data: null
-        }
+        LogDanger(`clients.createClients: ${error instanceof Error ? error.message : String(error)}`)
+        return { success: false, message: 'No fue posible registrar el cliente', code: 'UNEXPECTED', data: null }
       }
     },
 

@@ -1,20 +1,30 @@
 import { GraphQLError } from 'graphql'
 
+import { hasPermission } from '@shared/infrastructure/authorization/permission-catalog'
 import { requirePermission } from '@shared/infrastructure/authorization/authorize'
 import { handlesTab, handlesWaitlistOrder, releaseAnomaliesAccess, visibilityScopes } from '@shared/infrastructure/authorization/visibility-scope'
 
 import { SequelizeCashRepository } from '@modules/cash_management/infrastructure/repositories/sequelize-cash.repository'
 import { sessionActor } from '@modules/cash_management/infrastructure/validators/cash-access'
 import type { GraphQLContext } from '@shared/types/context'
+import { AccountingError } from '@modules/accounting/domain/journal'
+import { ValuationError } from '@modules/inventory_valuation/domain/valuation'
 
 import { CommitmentLocatorError, LocateCommitmentsUseCase } from '../../../application/use-cases/locate-commitments.usecase'
 import { ReleaseAnomaliesError, ReleaseAnomalousCommitmentsUseCase, type ReleaseAnomaliesInput } from '../../../application/use-cases/release-anomalous-commitments.usecase'
 import { DisableProductError, DisableProductInventoryUseCase, type DisableProductInput } from '../../../application/use-cases/disable-product-inventory.usecase'
 import { AdjustInventoryUseCase, InventoryAdjustmentError, type AdjustInventoryInput } from '../../../application/use-cases/adjust-inventory.usecase'
-import type { InventoryUnitType } from '../../../domain/inventory-reservation'
+import { RegisterInventoryEntryUseCase, type RegisterInventoryEntryInput } from '../../../application/use-cases/register-inventory-entry.usecase'
+import { storeToday } from '../../../infrastructure/lots/store-today'
+import { InventoryLotError } from '../../../domain/inventory-lots'
+import { InventoryEntryError } from '../../../domain/inventory-entry'
+import type { InventoryUnitRef, InventoryUnitType } from '../../../domain/inventory-reservation'
+import { HoldInventoryLotUseCase, InventoryLotChangedError, type HoldInventoryLotInput } from '../../../application/use-cases/hold-inventory-lot.usecase'
+import { InventoryLotReader } from '../../../infrastructure/lots/inventory-lot.reader'
 import { aggregateMovementsByMonth, describeStockMovement, type StockMovementView } from '../../../domain/stock-movement'
 import { publishInventoryRemoval, scheduleInventoryFlush } from '../../../infrastructure/outbox/inventory-outbox.relay'
-import { availabilityOf } from '../../../infrastructure/reservations/availability.loader'
+import { InventoryMovementError } from '../../../infrastructure/valued-movement'
+import { availabilityOf, blockedOf } from '../../../infrastructure/reservations/availability.loader'
 import { STOCK_RECONCILIATION_REPLACEMENTS, stockReconciliationQuery, toStockReconciliationRow, type StockReconciliationRow } from '../../../infrastructure/repositories/stock-reconciliation-sql'
 import { kardexMonthsOf, kardexMovementsBetween, recentKardexMovements } from '../../../infrastructure/repositories/stock-history.queries'
 import { hasKardexRollup } from '../../../infrastructure/persistence/kardex-rollup'
@@ -33,18 +43,54 @@ const extra = (parent: ExtraParent, context: GraphQLContext) => {
   return availabilityOf(context, 'EXTRA', source?.exPid, source ?? {})
 }
 
+/** El costo y el proveedor se muestran con el mismo permiso que la valoración de inventario. */
+const lotReader = (context: GraphQLContext): InventoryLotReader => {
+  const { storeId } = sessionActor(context)
+  const access = context.access
+  const showCosts = Boolean(access && access.idStore === storeId &&
+    (access.isOwner || (['purchases', 'inventory', 'finance'] as const).some(view => hasPermission(access.permissions, view, 'read'))))
+  return new InventoryLotReader(storeId, showCosts)
+}
+const unitRef = (args: { unitType?: string | null, unitId: string }): InventoryUnitRef => ({ unitType: args.unitType === 'EXTRA' ? 'EXTRA' : 'PRODUCT', unitId: String(args.unitId) })
+const lotRead = async <T>(run: () => Promise<T>): Promise<T> => {
+  try { return await run() } catch (error) {
+    if (error instanceof InventoryLotError) throw new GraphQLError(error.message, { extensions: { code: 'BAD_USER_INPUT', reason: error.code } })
+    throw error
+  }
+}
+
 export const inventoryAvailabilityResolvers = {
   ProductFood: {
     reservedStock: async (parent: ProductParent, _: unknown, context: GraphQLContext) => (await product(parent, context)).reserved,
+    blockedStock: async (parent: ProductParent, _: unknown, context: GraphQLContext) => blockedOf(context, 'PRODUCT', (parent?.dataValues ?? parent)?.pId),
     availableStock: async (parent: ProductParent, _: unknown, context: GraphQLContext) => (await product(parent, context)).available,
     shortageStock: async (parent: ProductParent, _: unknown, context: GraphQLContext) => (await product(parent, context)).shortage
   },
   ExtProductFood: {
     reservedStock: async (parent: ExtraParent, _: unknown, context: GraphQLContext) => (await extra(parent, context)).reserved,
+    blockedStock: async (parent: ExtraParent, _: unknown, context: GraphQLContext) => blockedOf(context, 'EXTRA', (parent?.dataValues ?? parent)?.exPid),
     availableStock: async (parent: ExtraParent, _: unknown, context: GraphQLContext) => (await extra(parent, context)).available,
     shortageStock: async (parent: ExtraParent, _: unknown, context: GraphQLContext) => (await extra(parent, context)).shortage
   },
   Mutation: {
+    registerInventoryEntry: async (_: unknown, args: { input: RegisterInventoryEntryInput }, context: GraphQLContext) => {
+      const actor = sessionActor(context)
+      const access = context.access
+      const allowed = (view: string, action: string): boolean => Boolean(access && access.idStore === actor.storeId &&
+        (access.isOwner || ((access.permissions as Record<string, string[]>)?.[view] ?? []).includes(action)))
+      try {
+        const result = await new RegisterInventoryEntryUseCase(actor.storeId)
+          .execute(args.input, { id: actor.id, canOpen: allowed('finance', 'approve'), canAdjust: allowed('inventory', 'update') })
+        scheduleInventoryFlush(actor.storeId)
+
+        return { success: true, code: null, message: `Entrada registrada: ${result.units === 1 ? '1 unidad' : `${result.units} unidades`}. Quedan ${result.stock}.`, ...result }
+      } catch (error) {
+        if (error instanceof InventoryEntryError || error instanceof InventoryMovementError || error instanceof ValuationError || error instanceof AccountingError) {
+          return { success: false, message: error.message, code: error.code }
+        }
+        throw error
+      }
+    },
     adjustInventoryStock: async (_: unknown, args: { input: AdjustInventoryInput }, context: GraphQLContext) => {
       const actor = sessionActor(context)
       const access = context.access
@@ -58,14 +104,28 @@ export const inventoryAvailabilityResolvers = {
         return {
           success: true,
           message: result.shortage > 0
-            ? `Ajuste registrado. Faltan ${result.shortage} unidades para cubrir lo comprometido en mesas.`
+            ? `Ajuste registrado. Faltan ${result.shortage} unidades para cubrir lo comprometido en mesas o pedidos en espera.`
             : 'Ajuste de inventario registrado.',
           code: result.shortage > 0 ? 'INVENTORY_SHORTAGE' : null,
           details: null,
           ...result
         }
       } catch (error) {
-        if (error instanceof InventoryAdjustmentError) return { success: false, message: error.message, code: error.code, details: error.details }
+        if (error instanceof InventoryAdjustmentError) return { success: false, message: error.message, code: error.code, details: error.details, stock: error.code === 'INVENTORY_STOCK_CHANGED' ? error.details?.onHand : null }
+        if (error instanceof InventoryLotError) return { success: false, message: error.message, code: error.code, details: null }
+        throw error
+      }
+    },
+    holdInventoryLot: async (_: unknown, args: { input: HoldInventoryLotInput }, context: GraphQLContext) => {
+      const actor = sessionActor(context)
+      const access = context.access
+      const canApprove = Boolean(access && access.idStore === actor.storeId && (access.isOwner || hasPermission(access.permissions, 'inventory', 'approve')))
+      try {
+        const result = await new HoldInventoryLotUseCase(actor.storeId).execute(args.input, { id: actor.id, canApprove })
+        scheduleInventoryFlush(actor.storeId)
+        return { success: true, message: result.blockedQty > 0 ? `${result.blockedQty} unidades apartadas de la venta` : 'Las unidades vuelven a estar disponibles', code: null, blockedQty: result.blockedQty }
+      } catch (error) {
+        if (error instanceof InventoryLotError) return { success: false, message: error.message, code: error.code, blockedQty: error instanceof InventoryLotChangedError ? error.blockedQty : null }
         throw error
       }
     },
@@ -133,6 +193,18 @@ export const inventoryAvailabilityResolvers = {
     }
   },
   Query: {
+    inventoryLots: async (_: unknown, args: { unitType?: string | null, unitId: string, includeEmpty?: boolean | null }, context: GraphQLContext) =>
+      await lotRead(async () => await lotReader(context).summary(unitRef(args), args.includeEmpty === true, await storeToday(sessionActor(context).storeId))),
+    inventoryMovements: async (_: unknown, args: { unitType?: string | null, unitId: string, first?: number | null, after?: string | null }, context: GraphQLContext) =>
+      await lotRead(async () => await lotReader(context).movements(unitRef(args), Math.max(1, Math.min(50, Math.trunc(Number(args.first ?? 10)) || 10)), args.after ?? null)),
+    saleInventoryLots: async (_: unknown, args: { saleReference: string }, context: GraphQLContext) => await lotReader(context).sale(String(args.saleReference)),
+    inventoryOriginReport: async (_: unknown, args: { from: string, to: string }, context: GraphQLContext) => {
+      const [from, to] = [Date.parse(args.from), Date.parse(args.to)]
+      if (Number.isNaN(from) || Number.isNaN(to) || from >= to) throw new GraphQLError('El periodo no es válido', { extensions: { code: 'BAD_USER_INPUT' } })
+      return await lotReader(context).report(from, to)
+    },
+    inventoryEntryContext: async (_: unknown, args: { unitType?: string | null, unitId: string }, context: GraphQLContext) =>
+      await new RegisterInventoryEntryUseCase(sessionActor(context).storeId).context(args.unitType, args.unitId),
     productDisableImpact: async (_: unknown, args: { pId: string }, context: GraphQLContext) => {
       const { storeId } = sessionActor(context)
       try {
@@ -211,7 +283,7 @@ export const inventoryAvailabilityResolvers = {
            LEFT JOIN ${tx.table('store_tables')} AS t ON t."tableId"=r."tableId"
            LEFT JOIN ${tx.table('table_sessions')} AS s ON s."sessionId"=r."sessionId" AND r."sourceType"<>'PENDING_SALE_LINE'
            LEFT JOIN ${tx.table('pending_sales')} AS p ON p."id"=r."sessionId" AND r."sourceType"='PENDING_SALE_LINE'
-          WHERE r."idStore"=:store AND r."status"='ACTIVE' AND r."unitType"=:unitType AND r."unitId"=:unitId
+          WHERE r."idStore"=:store AND r."status"='ACTIVE' AND r."unitType"=:unitType AND r."unitId"=:unitId AND r."sourceType"<>'LOT_HOLD'
           ORDER BY r."createdAt"`, { store: storeId, unitType, unitId: args.unitId }))
 
       // Same visibility policy as the locator: OWN only lists the origins it handles (the aggregate

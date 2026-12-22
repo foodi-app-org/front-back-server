@@ -84,7 +84,7 @@ export function reportCsv (job: Pick<ImportJobRecord, 'fileName' | 'status' | 't
       ['Productos creados', report.created], ['Productos actualizados', report.updated], ['Filas omitidas', report.skipped], ['Filas fallidas', report.failed],
       ['Categorías creadas', report.categoriesCreated], ['Vínculos con proveedor', report.supplierLinks], ['Unidades ingresadas', report.unitsIn],
       ['Valor del inventario ingresado', report.inventoryValue], ['Valor potencial de venta', report.potentialSale], ['Utilidad potencial', report.potentialProfit],
-      ['Margen ponderado (%)', report.weightedMarginPercent], ['Filas con pérdida', report.lossRows], ['Movimientos de inventario', report.stockMovements],
+      ['Ganancia promedio (%)', report.weightedMarginPercent], ['Filas con pérdida', report.lossRows], ['Movimientos de inventario', report.stockMovements],
       ['Compras registradas', report.purchasesRegistered], ['Asientos contables', report.journalEntries],
       ...report.taxDistribution.map(bucket => [`Impuesto: ${bucket.label}`, `${bucket.rows} filas; base ${bucket.saleBase}; impuesto ${bucket.taxAmount}`] as [string, string])
     ] as Array<[string, string | number | null]>)
@@ -92,7 +92,7 @@ export function reportCsv (job: Pick<ImportJobRecord, 'fileName' | 'status' | 't
   return csv([
     ...summary.map(line),
     '',
-    line(['Fila', 'Nombre', 'Código de barras', 'Referencia (SKU)', 'Acción', 'Estado', 'Unidades', 'Motivo']),
+    line(['Fila', 'Nombre', 'Código de barras', 'Código interno (SKU)', 'Acción', 'Estado', 'Unidades', 'Motivo']),
     ...rows.map(row => line([
       row.rowNumber, row.row.name ?? row.raw.name, row.row.barcode ?? row.raw.barcode, row.row.sku ?? row.raw.sku, ACTION_LABEL[row.evaluation.action],
       ROW_LABEL[row.evaluation.state], row.result?.unitsIn ?? 0, row.error
@@ -104,6 +104,6 @@ export function reportCsv (job: Pick<ImportJobRecord, 'fileName' | 'status' | 't
 export function failedRowsCsv (rows: readonly ImportRowRecord[]): string {
   return csv([
     line([...TEMPLATE_COLUMNS.map(column => `${column.header}${column.required ? REQUIRED_MARK : ''}`), 'Motivo']),
-    ...rows.filter(row => row.evaluation.state === 'FAILED').map(row => line([...TEMPLATE_COLUMNS.map(column => row.raw[column.key]), row.error]))
+    ...rows.filter(row => row.evaluation.state === 'FAILED').map(row => line([...TEMPLATE_COLUMNS.map(column => row.raw[column.key] ?? null), row.error]))
   ])
 }

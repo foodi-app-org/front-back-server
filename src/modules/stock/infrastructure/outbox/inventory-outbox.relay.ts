@@ -23,7 +23,8 @@ export interface InventoryAvailabilityPayload {
   storeId: string
   /** Monotonic per store (ms): clients ignore anything older than what they have per unit. */
   version: number
-  units: Array<InventoryUnitRef & Availability>
+  /** `blocked`: parte de `reserved` apartada por daño o vencimiento. Solo en CHANGE. */
+  units: Array<InventoryUnitRef & Availability & { blocked?: number }>
   /**
    * Absent = CHANGE. REMOVED = the units no longer exist in the catalog (deleted).
    * UPDATED = catalog data other than stock changed (e.g. the cover image): clients refetch.
@@ -92,9 +93,11 @@ async function flushBatch (storeId: string): Promise<number> {
           // A malformed row is marked published below: it must not block the queue forever.
         }
       }
-      const current = await new InventoryLedger(tx, storeId).availability(Array.from(units.values()))
+      const ledger = new InventoryLedger(tx, storeId)
+      const current = await ledger.availability(Array.from(units.values()))
+      const blocked = await ledger.blocked(Array.from(current.values()))
 
-      return { ids: rows.map(row => row.eventId), units: Array.from(current.values()) }
+      return { ids: rows.map(row => row.eventId), units: Array.from(current.values(), unit => ({ ...unit, blocked: blocked.get(unitKey(unit)) ?? 0 })) }
     })
     if (pending === null) return 0
     const payload: InventoryAvailabilityPayload = { eventId: randomUUID(), storeId, version: Date.now(), units: pending.units }
@@ -139,13 +142,22 @@ export const publishInventoryRemoval = (storeId: string, units: readonly Invento
 
 /**
  * Tells every session of the store that catalog data other than stock changed (e.g. a cover
- * image), so they refresh their catalog. Carries no units: a client that does not know this
- * kind applies nothing. Best effort, like `publishInventoryRemoval`.
+ * image, a price), so they refresh their catalog. `units` names what changed (e.g. the edited
+ * product) so an open sale can reprice only its affected lines; availability is zeroed because
+ * clients never apply stock from this kind (old clients ignore the units). Best effort, like
+ * `publishInventoryRemoval`.
  * @param storeId - Store whose catalog changed.
+ * @param units - Changed units (optional; none = "something in the catalog changed").
  */
-export const publishCatalogUpdated = (storeId: string): void => {
+export const publishCatalogUpdated = (storeId: string, units: readonly InventoryUnitRef[] = []): void => {
   if (!storeId) return
-  const payload: InventoryAvailabilityPayload = { eventId: randomUUID(), storeId, version: Date.now(), kind: 'UPDATED', units: [] }
+  const payload: InventoryAvailabilityPayload = {
+    eventId: randomUUID(),
+    storeId,
+    version: Date.now(),
+    kind: 'UPDATED',
+    units: units.map(unit => ({ ...unit, onHand: 0, reserved: 0, available: 0, shortage: 0, managed: false }))
+  }
   try {
     eventBus.publish({ name: INVENTORY_AVAILABILITY_EVENT, occurredOn: new Date(), payload } as InventoryAvailabilityEvent)
   } catch (error) {
@@ -202,6 +214,8 @@ export function startInventoryOutboxSweeper (intervalMs = 30_000): () => void {
       // Cheap read first: only stores with pending rows open a write transaction.
       if (await hasPending(store)) await flushInventoryOutbox(store)
       if (sweeps % 120 === 0) await purgePublished(store)
+      // Al arrancar y cada hora: lo que venció deja de ofrecerse.
+      if (sweeps % 120 === 1) await (await import('../lots/lot-expiry')).expireStoreLots(store).catch((error: unknown) => { LogDanger(`[inventory-lots] expiry sweep failed for store ${store}: ${error instanceof Error ? error.message : String(error)}`) })
     }
   }
   void (async () => {

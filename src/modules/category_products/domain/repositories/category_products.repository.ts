@@ -1,6 +1,12 @@
 import { ProductCategory } from '../entities/category_products.entity'
 import type { PaginationOptions, PaginationMeta } from '../../../../shared/infrastructure/persistence/generic-service/pagination/types'
 
+/** Otra categoría (activa o archivada) ya usa el nombre. */
+export class DuplicateCategoryError extends Error {}
+
+/** Campos editables; ausente = no se toca. */
+export interface CategoryChanges { pName?: string, ProDescription?: string, taxCode?: string | null, eaId?: string | null }
+
 export interface CategoryProductsPage {
   success: boolean
   message: string
@@ -39,10 +45,10 @@ export interface CategoryProductRepository {
    */
   findById(carProId: string): Promise<ProductCategory | null>
   /**
-   * Updates the editable text fields of a category.
+   * Updates the editable fields of a category, only while the `expected` ones still hold the value that was read.
    * @returns `true` when a row was updated.
    */
-  update(carProId: string, data: { pName: string, ProDescription: string, taxCode?: string | null, eaId?: string | null }): Promise<boolean>
+  update(carProId: string, data: CategoryChanges, expected?: CategoryChanges): Promise<boolean>
   /**
    * Sets the lifecycle state (`pState`) of a category.
    * @returns `true` when a row was updated.

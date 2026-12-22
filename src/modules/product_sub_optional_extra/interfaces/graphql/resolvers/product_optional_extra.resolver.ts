@@ -93,7 +93,7 @@ export const productSubOptionalExtraResolvers = {
 
     DeleteExtFoodSubsOptional: async (
       _: GraphQLResolveInfo,
-      args: { opSubExPid: string; state: number; isCustomSubOpExPid?: boolean },
+      args: { opSubExPid: string; state?: number; isCustomSubOpExPid?: boolean },
       context: GraphQLContext
     ) => {
       const services = ProductSubOptionalServicesTenantFactory(

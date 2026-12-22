@@ -122,3 +122,10 @@ tmp/
 
 # Generado al empaquetar el backend de escritorio (scripts/desktop-env.cjs)
 config/desktop.env
+
+/docs
+
+.DS_Store
+/debug
+*.sqlite-shm
+*.sqlite-wal

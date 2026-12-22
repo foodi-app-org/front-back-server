@@ -50,7 +50,7 @@ const DATE_RE = /^\d{4}-\d{2}-\d{2}/
  * @throws {ReportValidationError} On any invalid field.
  */
 export const validateExportRequest = (input: ReportExportRequest): ReportExportRequest => {
-  const reportIds = Array.isArray(input.reportIds) ? input.reportIds.filter(Boolean) : []
+  const reportIds = Array.isArray(input.reportIds) ? [...new Set(input.reportIds.filter(Boolean))] : []
 
   if (reportIds.length === 0) {
     throw new ReportValidationError('reportIds', 'Debes seleccionar al menos un reporte.')

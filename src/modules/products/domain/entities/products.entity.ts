@@ -31,6 +31,10 @@ export interface IProduct {
   priceIncludesTax?: boolean | null
   /** R5.07: BIEN | SERVICIO (solo dato); null = default por actividad. */
   itemType?: string | null
+  /** PREPARED | PURCHASED; null = aún no se ha indicado. */
+  supplyType?: string | null
+  minStock?: number
+  maxStock?: number | null
   ProDescuento?: number
   ProUniDisponibles?: number
   ProDescription?: string
@@ -83,6 +87,9 @@ export class Product {
   public taxCode?: string | null
   public priceIncludesTax?: boolean | null
   public itemType?: string | null
+  public supplyType?: string | null
+  public minStock?: number
+  public maxStock?: number | null
   public ProDescuento?: number
   public ProUniDisponibles?: number
   public ProDescription?: string

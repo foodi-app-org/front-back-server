@@ -4,6 +4,7 @@ import { type DirectPurchaseInput } from '../../../application/direct-purchase'
 import { type TaxPreview, type TaxPreviewLineInput } from '../../../application/invoice-tax-preview'
 import { type SupplierDocKind } from '../../../domain/supplier-invoice'
 import { sessionActor } from '@modules/cash_management/infrastructure/validators/cash-access'
+import { scheduleInventoryFlush } from '@modules/stock/infrastructure/outbox/inventory-outbox.relay'
 import type { GraphQLContext } from '@shared/types/context'
 
 import { type InventoryUnitType, PurchaseError, type PurchaseOrderInput } from '../../../domain/purchase-order'
@@ -21,6 +22,16 @@ export async function purchaseGuard<T extends object> (empty: T, run: () => Prom
     if (error instanceof PurchaseError) return { ...empty, success: false, message: error.message, code: error.code }
     throw error
   }
+}
+
+/**
+ * Igual que `purchaseGuard`, para los documentos que mueven existencias: con el documento ya confirmado publica de
+ * inmediato la disponibilidad encolada en su transacción (mismo aviso que una venta), sin esperar al barrido periódico.
+ */
+async function stockGuard<T extends object> (storeId: string, empty: T, run: () => Promise<T>): ReturnType<typeof purchaseGuard<T>> {
+  const result = await purchaseGuard(empty, run)
+  if (result.success) scheduleInventoryFlush(storeId)
+  return result
 }
 
 const repo = (storeId: string) => new SequelizePurchaseOrderRepository(storeId)
@@ -123,25 +134,25 @@ export const purchasesResolvers = {
       const actor = sessionActor(context)
       return await purchaseGuard(noOrder, async () => ({ order: await repo(actor.storeId).create({ ...args.input, idempotencyKey: args.idempotencyKey }, actor.id) }))
     },
-    updatePurchaseOrder: async (_: unknown, args: { id: string, input: PurchaseOrderInput }, context: GraphQLContext) => {
+    updatePurchaseOrder: async (_: unknown, args: { id: string, input: PurchaseOrderInput, expectedUpdatedAt?: string | null }, context: GraphQLContext) => {
       const { storeId } = sessionActor(context)
-      return await purchaseGuard(noOrder, async () => ({ order: await repo(storeId).update(args.id, args.input) }))
+      return await purchaseGuard(noOrder, async () => ({ order: await repo(storeId).update(args.id, args.input, args.expectedUpdatedAt) }))
     },
-    approvePurchaseOrder: async (_: unknown, args: { id: string }, context: GraphQLContext) => {
+    approvePurchaseOrder: async (_: unknown, args: { id: string, expectedUpdatedAt?: string | null }, context: GraphQLContext) => {
       const actor = sessionActor(context)
-      return await purchaseGuard(noOrder, async () => ({ order: await repo(actor.storeId).approve(args.id, actor.id) }))
+      return await purchaseGuard(noOrder, async () => ({ order: await repo(actor.storeId).approve(args.id, actor.id, args.expectedUpdatedAt) }))
     },
     cancelPurchaseOrder: async (_: unknown, args: { id: string, reason: string }, context: GraphQLContext) => {
       const actor = sessionActor(context)
       return await purchaseGuard(noOrder, async () => ({ order: await repo(actor.storeId).finish(args.id, 'cancel', args.reason, actor.id) }))
     },
-    closePurchaseOrder: async (_: unknown, args: { id: string, reason: string }, context: GraphQLContext) => {
+    closePurchaseOrder: async (_: unknown, args: { id: string, reason: string, expectedUpdatedAt?: string | null }, context: GraphQLContext) => {
       const actor = sessionActor(context)
-      return await purchaseGuard(noOrder, async () => ({ order: await repo(actor.storeId).finish(args.id, 'close', args.reason, actor.id) }))
+      return await purchaseGuard(noOrder, async () => ({ order: await repo(actor.storeId).finish(args.id, 'close', args.reason, actor.id, args.expectedUpdatedAt) }))
     },
     registerDirectPurchase: async (_: unknown, args: { idempotencyKey: string, input: DirectPurchaseInput }, context: GraphQLContext) => {
       const actor = sessionActor(context)
-      return await purchaseGuard(noInvoice, async () => ({ invoice: await directPurchase(actor.storeId).execute(args.input, args.idempotencyKey, actor.id) }))
+      return await stockGuard(actor.storeId, noInvoice, async () => ({ invoice: await directPurchase(actor.storeId).execute(args.input, args.idempotencyKey, actor.id) }))
     },
     registerSupplierInvoice: async (_: unknown, args: { idempotencyKey: string, input: SupplierInvoiceInput }, context: GraphQLContext) => {
       const actor = sessionActor(context)
@@ -159,25 +170,27 @@ export const purchasesResolvers = {
       const actor = sessionActor(context)
       return await purchaseGuard(noPayment, async () => ({ payment: await payments(actor.storeId).applyAdvance(args.paymentId, args.applications, actor.id, args.idempotencyKey) }))
     },
-    voidSupplierPayment: async (_: unknown, args: { id: string, reason: string }, context: GraphQLContext) => {
+    voidSupplierPayment: async (_: unknown, args: { id: string, reason: string, returnSessionId?: string | null, advanceBatch?: string | null }, context: GraphQLContext) => {
       const actor = sessionActor(context)
-      return await purchaseGuard(noPayment, async () => ({ payment: await payments(actor.storeId).void(args.id, args.reason, actor.id) }))
+      return await purchaseGuard({ ...noPayment, cashReturned: null as boolean | null }, async () => args.advanceBatch
+        ? { payment: await payments(actor.storeId).voidAdvanceApplication(args.id, args.advanceBatch, args.reason, actor.id), cashReturned: null }
+        : await payments(actor.storeId).void(args.id, args.reason, actor.id, args.returnSessionId))
     },
     registerSupplierCreditNote: async (_: unknown, args: { idempotencyKey: string, input: CreditNoteInput }, context: GraphQLContext) => {
       const actor = sessionActor(context)
-      return await purchaseGuard({ creditNote: null as CreditNoteView | null }, async () => ({ creditNote: await credits(actor.storeId).registerCreditNote({ ...args.input, idempotencyKey: args.idempotencyKey }, actor.id) }))
+      return await stockGuard(actor.storeId, { creditNote: null as CreditNoteView | null }, async () => ({ creditNote: await credits(actor.storeId).registerCreditNote({ ...args.input, idempotencyKey: args.idempotencyKey }, actor.id) }))
     },
     returnGoodsToSupplier: async (_: unknown, args: { idempotencyKey: string, receiptLineId: string, qty: number, reason: string }, context: GraphQLContext) => {
       const actor = sessionActor(context)
-      return await purchaseGuard({ id: null as string | null, number: null as number | null, cost: null as string | null, replayed: null as boolean | null }, async () => await credits(actor.storeId).returnGoods(args, actor.id))
+      return await stockGuard(actor.storeId, { id: null as string | null, number: null as number | null, cost: null as string | null, replayed: null as boolean | null }, async () => await credits(actor.storeId).returnGoods(args, actor.id))
     },
     receiveGoods: async (_: unknown, args: { idempotencyKey: string, input: ReceiptInput }, context: GraphQLContext) => {
       const actor = sessionActor(context)
-      return await purchaseGuard(noReceipt, async () => ({ receipt: await receipts(actor.storeId).receive({ ...args.input, idempotencyKey: args.idempotencyKey }, actor.id) }))
+      return await stockGuard(actor.storeId, noReceipt, async () => ({ receipt: await receipts(actor.storeId).receive({ ...args.input, idempotencyKey: args.idempotencyKey }, actor.id) }))
     },
     reverseGoodsReceipt: async (_: unknown, args: { id: string, reason: string }, context: GraphQLContext) => {
       const actor = sessionActor(context)
-      return await purchaseGuard(noReceipt, async () => ({ receipt: await receipts(actor.storeId).reverse(args.id, args.reason, actor.id) }))
+      return await stockGuard(actor.storeId, noReceipt, async () => ({ receipt: await receipts(actor.storeId).reverse(args.id, args.reason, actor.id) }))
     },
     openInventoryValuation: async (_: unknown, args: { idempotencyKey: string, lines: Array<{ unitType: InventoryUnitType, unitId: string, unitCost: string }> }, context: GraphQLContext) => {
       const actor = sessionActor(context)

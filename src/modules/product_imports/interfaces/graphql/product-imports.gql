@@ -326,6 +326,8 @@ input ProductImportRowInput {
   salePrice: String
   unitCost: String
   quantity: Int
+  "Texto original cuando la celda no es un número entero: la fila queda con error en lugar de perder el dato."
+  quantityText: String
   supplier: String
   supplierSku: String
   taxCode: String
@@ -333,6 +335,8 @@ input ProductImportRowInput {
   purchaseTaxCode: String
   "Celda «Costo incluye IVA»: Sí / No."
   costIncludesTax: String
+  "Preparado | Comprado (opcional)."
+  supplyType: String
 }
 
 "Cambios del usuario sobre una fila; solo se aplican los campos enviados."
@@ -372,6 +376,8 @@ input ProductImportRowPatch {
 "Decisión masiva: aplica el patch a todas las filas del filtro."
 input ProductImportBulkPatch {
   filter: ProductImportRowFilter!
+  "Coincidencias dudosas con un solo candidato: usa ese producto del catálogo."
+  useSuggestedMatch: Boolean
   action: ProductImportAction
   stockMode: ProductImportStockMode
   quantityMode: ProductImportQuantityMode
@@ -394,12 +400,24 @@ input ProductImportBulkPatch {
   clearFields: [String!]
 }
 
+"Preguntas pendientes sobre productos que ya están en el catálogo."
+enum ProductImportExistingDecision {
+  ANY
+  "¿La cantidad se suma o es el total?"
+  STOCK
+  "¿Se cambia el precio o se conserva?"
+  PRICE
+}
+
 input ProductImportRowFilter {
   kind: ProductImportRowKind
   state: ProductImportRowState
   stockMode: ProductImportStockMode
   "ERROR | WARNING: filas con al menos una incidencia de ese nivel."
   issueLevel: ProductImportIssueLevel
+  existingDecision: ProductImportExistingDecision
+  "true: filas cuya categoría no existe y espera decisión."
+  unresolvedCategory: Boolean
   profitStatus: ProductImportProfitStatus
   "Nombre de categoría del archivo (exacto, sin distinguir mayúsculas ni tildes)."
   category: String

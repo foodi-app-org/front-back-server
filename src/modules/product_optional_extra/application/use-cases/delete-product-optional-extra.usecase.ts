@@ -3,7 +3,7 @@ import { IProductOptionalExtraRepo } from '../../domain/repositories/product-opt
 
 interface DeleteProductOptionalInput {
   code: string
-  state: StateProductOptionalExtra
+  state?: StateProductOptionalExtra
 }
 
 export interface UseCaseResponse<T = any> {
@@ -14,7 +14,7 @@ export interface UseCaseResponse<T = any> {
 }
 
 /**
- * Use case for activating or deactivating product categories
+ * Elimina (state 1) o restaura (state 0) un grupo de opciones. Sus opciones conservan su propio estado.
  */
 export class DeleteExtProductFoodsOptionalUseCase {
   constructor(
@@ -25,6 +25,10 @@ export class DeleteExtProductFoodsOptionalUseCase {
     input: DeleteProductOptionalInput
   ): Promise<UseCaseResponse> {
     try {
+      // Un estado ausente no puede restaurar algo eliminado.
+      if (input.state !== StateProductOptionalExtra.ACTIVE && input.state !== StateProductOptionalExtra.INACTIVE) {
+        return { success: false, message: 'Indica si quieres eliminar o restaurar el grupo.', data: null }
+      }
       const existing = await this.repo.findByCode(
         String(input.code)
       )
@@ -32,7 +36,7 @@ export class DeleteExtProductFoodsOptionalUseCase {
       if (!existing) {
         return {
           success: false,
-          message: 'No existe una categoría de productos con ese código',
+          message: 'No se encontró el grupo de opciones.',
           data: null
         }
       }
@@ -52,8 +56,8 @@ export class DeleteExtProductFoodsOptionalUseCase {
       )
 
       const message = isActive
-        ? 'La categoría de productos se ha eliminado correctamente'
-        : 'La categoría de productos se ha activado correctamente'
+        ? 'Grupo eliminado. Puedes restaurarlo desde Complementos eliminados.'
+        : 'Grupo restaurado.'
 
       return {
         success: true,

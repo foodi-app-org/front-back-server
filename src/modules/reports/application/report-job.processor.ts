@@ -36,32 +36,32 @@ export class ReportJobProcessor {
     const tenantRepo = this.repo
     const data = new ReportDataService(`tenant_${job.idStore}`)
 
+    let storedFile: string | undefined
+    const current = async () => (await tenantRepo.findById(job.id)) ?? job
+
     try {
-      await this.emit('report:started', job.id, {
+      if (!await this.emit('report:started', job.id, {
         progress: 2,
         stage: 'Consultando datos'
-      })
+      })) return current()
 
       const tables: ReportTable[] = []
       const total = job.reportIds.length
       let totalRecords = 0
 
-      for (let i = 0; i < total; i++) {
-        const reportId = job.reportIds[i]
-        const filters = job.filters?.[reportId] ?? {}
-        const table = await data.build(reportId, job.startDate, job.endDate, job.timezone, filters)
+      for await (const table of data.buildSelection(job.reportIds, job.startDate, job.endDate, job.timezone, job.filters ?? {})) {
         tables.push(table)
         totalRecords += table.rows.length
 
-        const progress = Math.min(90, Math.round(((i + 1) / total) * 80) + 5)
-        await this.emit('report:progress', job.id, {
+        const progress = Math.min(90, Math.round((tables.length / total) * 80) + 5)
+        if (!await this.emit('report:progress', job.id, {
           progress,
-          stage: `Procesando ${i + 1}/${total}`,
+          stage: `Procesando ${tables.length}/${total}`,
           recordsProcessed: totalRecords
-        })
+        })) return current()
       }
 
-      await this.emit('report:progress', job.id, { progress: 92, stage: 'Generando archivo' })
+      if (!await this.emit('report:progress', job.id, { progress: 92, stage: 'Generando archivo' })) return current()
 
       const generated = this.exportService.generate({
         format: job.format,
@@ -76,6 +76,7 @@ export class ReportJobProcessor {
 
       // Unique, non-guessable file name within the shared storage folder.
       const unique = `${Date.now()}_${job.id.slice(0, 8)}_${generated.fileName}`
+      storedFile = unique
       await this.storage.write(unique, generated.content)
 
       const expiresAt = DateTime.now().plus({ days: FILE_TTL_DAYS }).toJSDate()
@@ -90,12 +91,17 @@ export class ReportJobProcessor {
         finishedAt: new Date(),
         durationMs: Date.now() - startedMs,
         expiresAt
-      })
+      }, 'PROCESSING')
 
-      const final = finished ?? (await tenantRepo.findById(job.id))!
-      await this.notifier.publish('report:completed', final)
-      return final
+      if (!finished) {
+        await this.storage.remove(unique)
+        return current()
+      }
+      storedFile = undefined
+      await this.notifier.publish('report:completed', finished)
+      return finished
     } catch (error) {
+      if (storedFile) await this.storage.remove(storedFile)
       const message = error instanceof Error ? error.message : 'Error generando el reporte'
       const failed = await tenantRepo.update(job.id, {
         status: 'FAILED',
@@ -103,10 +109,10 @@ export class ReportJobProcessor {
         errorMessage: message,
         finishedAt: new Date(),
         durationMs: Date.now() - startedMs
-      })
-      const final = failed ?? (await tenantRepo.findById(job.id))!
-      await this.notifier.publish('report:failed', final)
-      return final
+      }, 'PROCESSING')
+      if (!failed) return current()
+      await this.notifier.publish('report:failed', failed)
+      return failed
     }
   }
 
@@ -117,10 +123,9 @@ export class ReportJobProcessor {
     event: string,
     jobId: string,
     patch: { progress?: number; stage?: string; recordsProcessed?: number }
-  ): Promise<void> {
-    const updated = await this.repo.update(jobId, patch)
-    if (updated) {
-      await this.notifier.publish(event, updated)
-    }
+  ): Promise<boolean> {
+    const updated = await this.repo.update(jobId, patch, 'PROCESSING')
+    if (updated) await this.notifier.publish(event, updated)
+    return updated !== null
   }
 }

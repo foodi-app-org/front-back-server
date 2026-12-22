@@ -17,6 +17,12 @@ type DeviceUser {
   dState: Int
   createdAt: DateTime
   updatedAt: DateTime
+  "Account that signed in on this device (listed per account)."
+  userId: ID
+  userName: String
+  userEmail: String
+  "Signed in with the account asking (marks this browser's own entry)."
+  mine: Boolean
 }
 
 # Inputs
@@ -50,7 +56,8 @@ type DeviceUserResponse {
 type Query {
   """Response for find one DeviceUser"""
   getDeviceUser(id: ID, DeviceUserName: String): DeviceUser
-  getDeviceUsers: [DeviceUser]
+  """Owner: every device and account of the store. Employee: only their own; with deviceId, only this browser."""
+  getDeviceUsers(deviceId: String): [DeviceUser]
 }
 
 type Mutation {

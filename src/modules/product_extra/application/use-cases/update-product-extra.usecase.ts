@@ -3,17 +3,19 @@ import { IProductExtraRepo } from '../../domain/repositories/product-optional-ex
 
 interface DeleteProductExtraInput {
     exPid: string
-    extraName: string,
-    extraPrice: number
+    extraName?: string,
+    extraPrice?: number
     manageStock?: boolean
     stock?: number
+    /** Valores que vio quien edita; ausentes = cliente anterior, gana el último. */
+    expected?: { extraName?: string | null, extraPrice?: number | null }
 }
 
 interface DeleteProductUseCaseResponse<T = any> {
     success: boolean
     message: string
     data?: T | null
-    errors?: { message: string; path?: string }[]
+    errors?: { message: string; path?: string[]; type?: string }[]
 }
 
 
@@ -25,10 +27,11 @@ export class UpdateProductOptionalUseCase {
         private readonly repo: IProductExtraRepo
     ) { }
 
-    async execute(input: DeleteProductExtraInput): Promise<DeleteProductUseCaseResponse | null> {
+    /** Con `transaction` lee y escribe dentro de ella: quien llama ya bloqueó el complemento. */
+    async execute(input: DeleteProductExtraInput, transaction?: unknown): Promise<DeleteProductUseCaseResponse | null> {
         try {
 
-            const existing = await this.repo.findById(String(input.exPid))
+            const existing = await this.repo.findById(String(input.exPid), transaction)
             if (!existing) {
                 return {
                     success: false,
@@ -40,8 +43,26 @@ export class UpdateProductOptionalUseCase {
             // Base catalog fields always updated.
             const patch: Record<string, unknown> = {
                 updatedAt: new Date(),
-                extraName: String(input.extraName),
-                extraPrice: input.extraPrice
+                ...(input.extraName !== undefined ? { extraName: String(input.extraName) } : {}),
+                ...(input.extraPrice !== undefined ? { extraPrice: input.extraPrice } : {})
+            }
+
+            // Otra persona lo cambió desde la lectura: no se pisa. Si ya quedó como se pide (doble envío), sigue.
+            const nameChanged = input.expected?.extraName != null && input.extraName !== undefined &&
+                String(existing.extraName) !== input.expected.extraName && String(existing.extraName) !== String(input.extraName)
+            const priceChanged = input.expected?.extraPrice != null && input.extraPrice !== undefined &&
+                Number(existing.extraPrice) !== Number(input.expected.extraPrice) && Number(existing.extraPrice) !== Number(input.extraPrice)
+            if (nameChanged || priceChanged) {
+                const now = [
+                    nameChanged ? `el nombre ahora es «${existing.extraName}»` : '',
+                    priceChanged ? `el precio ahora es $ ${Number(existing.extraPrice).toLocaleString('es-CO')}` : ''
+                ].filter(Boolean).join(' y ')
+                return {
+                    success: false,
+                    message: `Otra persona cambió este complemento mientras lo editabas: ${now}. No se guardó nada. Revisa y guarda de nuevo.`,
+                    data: null,
+                    errors: [{ type: 'EXTRA_CHANGED', message: 'El complemento cambió' }]
+                }
             }
 
             // manageStock is a catalog flag; persist it when provided so an
@@ -80,7 +101,7 @@ export class UpdateProductOptionalUseCase {
                 }
             }
 
-            const updated = await this.repo.update(String(existing.exPid), patch)
+            const updated = await this.repo.update(String(existing.exPid), patch, transaction)
 
             if (!updated) {
                 return {

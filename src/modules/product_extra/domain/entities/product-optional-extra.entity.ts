@@ -48,7 +48,7 @@ export class ProductExtra {
     this.exState = props.exState ?? StateProductExtra.ACTIVE
     this.required = props.required ?? 0
     this.manageStock = props.manageStock ?? false
-    this.stock = this.manageStock ? (Number(props.stock) || 1) : 0
+    this.stock = this.manageStock ? (Number(props.stock) || 0) : 0
     this.previousStock = props.previousStock ?? this.stock
     this.createdAt = props.createdAt ?? new Date()
     this.updatedAt = props.updatedAt ?? new Date()

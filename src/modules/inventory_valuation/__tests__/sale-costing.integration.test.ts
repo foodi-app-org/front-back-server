@@ -93,8 +93,8 @@ describe('Costo de ventas (F11) — integración SQLite', () => {
   it('costos por unidad del periodo: ventas − reintegros, con unidades sin costo pendientes', async () => {
     const { loadUnitCosts } = require('../application/unit-costs')
     const costs = await loadUnitCosts(STORE, new Date('2000-01-01'), new Date('2100-01-01'))
-    expect(costs.get(`PRODUCT:${rice}`)).toEqual({ costMinor: 6666n, unknownQty: 0 })
-    expect(costs.get(`PRODUCT:${beans}`)).toEqual({ costMinor: 0n, unknownQty: 1 })
+    expect(costs.get(`PRODUCT:${rice}`)).toEqual({ costMinor: 6666n, unknownQty: 0, soldQty: 3 })
+    expect(costs.get(`PRODUCT:${beans}`)).toEqual({ costMinor: 0n, unknownQty: 1, soldQty: 2 })
   })
 
   it.each([
@@ -143,6 +143,29 @@ describe('Costo de ventas (F11) — integración SQLite', () => {
     await purchases().Mutation.openInventoryValuation(null, { idempotencyKey: `open-${id}`, lines: [{ unitType: 'PRODUCT', unitId: id, unitCost: '1' }] }, context())
     await refund('legacy-sale', id, 1, 'legacy-1')
     expect(await layer(id)).toMatchObject({ qtyOnHand: 2, valueMinor: 200 })
+  })
+
+  it('unidad sin control de inventario: la venta deja una línea sin costo, sin asiento ni capa', async () => {
+    const id = String((await product().create({ pName: 'Almuerzo', pCode: 'M', ProPrice: 100, pState: 1, idStore: STORE, manageStock: false, stock: 0 })).get('pId'))
+    await unit().transaction(async (port: unknown, transaction: unknown) => {
+      await costing(transaction).issue({ unitType: 'PRODUCT', unitId: id }, 3, 'V-SIN')
+      await costing(transaction).post(port, { saleRef: 'V-SIN', saleId: 'sale-sin', actorId: actor.id, accountingDate: '2026-12-09' })
+    })
+    expect(await costRows('"kind","qty","costMinor","costSource","saleId"', `"saleRef"='V-SIN'`)).toEqual([{ kind: 'SALE', qty: 3, costMinor: null, costSource: 'UNKNOWN', saleId: 'sale-sin' }])
+    expect(await entry('SALE_COST', 'V-SIN')).toEqual([])
+    expect(await layer(id)).toBeUndefined()
+    const costs = await require('../application/unit-costs').loadUnitCosts(STORE, new Date('2000-01-01'), new Date('2100-01-01'))
+    expect(costs.get(`PRODUCT:${id}`)).toEqual({ costMinor: 0n, unknownQty: 3, soldQty: 3 })
+  })
+
+  it('reintegro sin costo de venta y con la capa vacía: entra sin costo conocido, nunca en cero', async () => {
+    const id = String((await product().create({ pName: 'Vacío', pCode: 'E', ProPrice: 100, pState: 1, idStore: STORE, manageStock: true, stock: 0 })).get('pId'))
+    await refund('legacy-empty', id, 1, 'legacy-empty-1')
+    expect(await costRows('"qty","costMinor","costSource"', `"saleId"='legacy-empty'`)).toEqual([{ qty: 1, costMinor: null, costSource: 'UNKNOWN' }])
+    expect(await entry('REFUND_COST', `refund-cost:legacy-empty-1:${id}`)).toEqual([])
+    // La unidad queda pendiente de valorar: valorarla después sí es posible.
+    expect(await purchases().Mutation.openInventoryValuation(null, { idempotencyKey: `open-${id}`, lines: [{ unitType: 'PRODUCT', unitId: id, unitCost: '1' }] }, context())).toMatchObject({ success: true })
+    expect(await layer(id)).toMatchObject({ qtyOnHand: 1, valueMinor: 100 })
   })
 
   it('no carga a la última devolución el costo de un reintegro anterior sin valorar', async () => {

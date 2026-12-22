@@ -369,6 +369,19 @@ describe('Cambio de cuenta mediante el broker OIDC', () => {
     expect(res.statusCode).toBe(401)
   })
 
+  it('una invitación inexistente responde con su código para que el cliente descarte el enlace', async () => {
+    const req = {
+      headers: {},
+      body: { purpose: 'INVITATION', invitationToken: `${randomUUID()}.no-existe` },
+      cookies: {},
+      get: () => 'http://localhost:3000'
+    }
+    const res = mockRes()
+    await controller.identityStart(req, res)
+    expect(res.statusCode).toBe(400)
+    expect(res.body).toEqual(expect.objectContaining({ success: false, code: 'INVITATION_INVALID' }))
+  })
+
   it('vincula el inicio de la operación a la familia de refresh de la sesión', async () => {
     const start = jest.spyOn(broker, 'start').mockResolvedValue({
       transactionId: randomUUID(),

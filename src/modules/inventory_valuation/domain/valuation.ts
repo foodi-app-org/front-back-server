@@ -39,7 +39,8 @@ export function receive (state: LayerState, qty: number, costMinor: bigint): Lay
 export function issue (state: LayerState, qty: number): { next: LayerState, costMinor: bigint | null } {
   if (!Number.isInteger(qty) || qty <= 0) throw new ValuationError('VALUATION_QTY_INVALID', 'La cantidad debe ser un entero positivo')
   if (qty > state.qtyOnHand) throw new ValuationError('VALUATION_INSUFFICIENT', 'No hay existencias valoradas suficientes')
-  if (state.valueMinor === null) return { next: { qtyOnHand: state.qtyOnHand - qty, valueMinor: null }, costMinor: null }
+  // Agotadas las unidades sin costo no queda nada por valorar: la siguiente compra parte de cero.
+  if (state.valueMinor === null) return { next: { qtyOnHand: state.qtyOnHand - qty, valueMinor: qty === state.qtyOnHand ? 0n : null }, costMinor: null }
   const costMinor = qty === state.qtyOnHand ? state.valueMinor : divHalfUp(state.valueMinor * BigInt(qty), BigInt(state.qtyOnHand))
   return { next: { qtyOnHand: state.qtyOnHand - qty, valueMinor: state.valueMinor - costMinor }, costMinor }
 }

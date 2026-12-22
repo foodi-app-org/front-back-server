@@ -270,9 +270,9 @@ describe('Importación masiva de productos (parte 2: confirmar y procesar) — i
     expect([...bytes.subarray(0, 3)]).toEqual([0xEF, 0xBB, 0xBF])
     const lines = bytes.toString('utf8').replace(/^﻿/, '').trim().split('\r\n')
     expect(lines).toHaveLength(3)
-    expect(lines[0]).toBe('Nombre *;Código de barras;Referencia (SKU);Categoría;Precio de venta;Costo unitario;Cantidad;Proveedor;Referencia del proveedor;Impuesto;IVA de compra;Costo incluye IVA;Motivo')
+    expect(lines[0]).toBe('Nombre *;Código de barras;Código interno (SKU);Categoría;Precio de venta;Costo;Cantidad;Proveedor;Referencia del proveedor;Impuesto;IVA de compra;Costo incluye IVA;Preparado o comprado;Motivo')
     expect(lines[1].startsWith("'=Galletas();0008888;;;2380;1000;5;;;;")).toBe(true)
-    expect(lines[2].startsWith('Mermelada;;;;5950;2500;2;;;;;;Pendiente de configuración contable')).toBe(true)
+    expect(lines[2].startsWith('Mermelada;;;;5950;2500;2;;;;;;;Pendiente de configuración contable')).toBe(true)
     const report = Buffer.from((await query('productImportReportFile', { jobId })).contentBase64, 'base64').toString('utf8')
     expect(report).toContain('Estado;Completada con errores')
     expect(report).toContain('Filas fallidas;2')
@@ -288,7 +288,10 @@ describe('Importación masiva de productos (parte 2: confirmar y procesar) — i
     expect((await ledger()).products).toBe(partial.products)
     // Corregida la causa (el intruso libera el código), el reintento crea la fila 2 con sus existencias; las DONE no se tocan.
     await intruder.update({ ProBarCode: '0008889' })
-    expect(await mutate('retryProductImport', { jobId })).toMatchObject({ success: true, job: { status: 'QUEUED' } })
+    // Dos personas reintentan a la vez: solo una lo pone en cola.
+    const retries = await Promise.all([mutate('retryProductImport', { jobId }), mutate('retryProductImport', { jobId })])
+    expect(retries.map(retry => retry.success).sort()).toEqual([false, true])
+    expect(retries.find(retry => !retry.success)).toMatchObject({ code: 'PRODUCT_IMPORT_NOT_RETRYABLE' })
     expect(await processor().run(jobId)).toMatchObject({ status: 'COMPLETED', processedRows: 3, failedRows: 0 })
     expect([(await product('=Galletas()'))?.stock, await kardex('=Galletas()')]).toEqual([5, [[5, 'RESTOCK', 100_000, 500_000, 'INVENTORY_VALUATION']]])
     const done = await ledger()
@@ -296,7 +299,7 @@ describe('Importación masiva de productos (parte 2: confirmar y procesar) — i
       .toEqual({ products: 1, kardex: 2, openings: 2, journal: 2 })
     expect((await jobOf(jobId)).report).toMatchObject({ created: 3, failed: 0, unitsIn: 7, inventoryValue: '10000.00', stockMovements: 2, journalEntries: 2 })
     expect(await mutate('retryProductImport', { jobId })).toMatchObject({ success: false, code: 'PRODUCT_IMPORT_NOT_RETRYABLE' })
-    expect((await query('productImportFailedRows', { jobId })).contentBase64).toBe(Buffer.from('﻿Nombre *;Código de barras;Referencia (SKU);Categoría;Precio de venta;Costo unitario;Cantidad;Proveedor;Referencia del proveedor;Impuesto;IVA de compra;Costo incluye IVA;Motivo\r\n', 'utf8').toString('base64'))
+    expect((await query('productImportFailedRows', { jobId })).contentBase64).toBe(Buffer.from('﻿Nombre *;Código de barras;Código interno (SKU);Categoría;Precio de venta;Costo;Cantidad;Proveedor;Referencia del proveedor;Impuesto;IVA de compra;Costo incluye IVA;Preparado o comprado;Motivo\r\n', 'utf8').toString('base64'))
   })
 
   it('concurrencia: dos procesadores sobre el mismo trabajo no duplican; un cambio de precio o existencias entre validar y confirmar se refleja', async () => {
@@ -448,7 +451,7 @@ describe('Importación masiva de productos (parte 2: confirmar y procesar) — i
     expect((await rowsOf(existing))[2]).toMatchObject({ kind: 'EXISTING', action: 'UPDATE' })
   })
 
-  it('progreso: publica tras cada lote y al terminar; la suscripción tiene política de lectura de productos', async () => {
+  it('progreso: publica tras cada lote y al terminar; la suscripción exige permiso para importar o ver costos', async () => {
     const jobId = await draft(Array.from({ length: 5 }, (_, index) => ({ rowNumber: index + 2, name: `Progreso ${index + 1}`, salePrice: '1190' })))
     await mutate('confirmProductImport', { jobId })
     const seen: Array<[string, number]> = []
@@ -456,9 +459,48 @@ describe('Importación masiva de productos (parte 2: confirmar y procesar) — i
     expect(seen).toEqual([['PROCESSING', 2], ['PROCESSING', 4], ['PROCESSING', 5], ['COMPLETED', 5]])
     expect(runner().progressOf(STORE, { id: jobId, status: 'COMPLETED', totalRows: 5, processedRows: 5, failedRows: 0 } as never)).toEqual({ storeId: STORE, jobId, status: 'COMPLETED', totalRows: 5, processedRows: 5, failedRows: 0 })
     const { QUERY_POLICIES } = await import('@shared/infrastructure/authorization/operation-policies')
-    expect(QUERY_POLICIES.productImportProgress).toEqual({ kind: 'permission', anyOf: [['products', 'read']] })
+    expect(QUERY_POLICIES.productImportProgress).toEqual({ kind: 'permission', anyOf: [['products', 'create'], ['products', 'update'], ['inventory', 'read'], ['purchases', 'read'], ['finance', 'read']] })
     // Sin procesador iniciado (pruebas), encolar no dispara nada en segundo plano.
     runner().enqueueProductImport(STORE, jobId)
     expect((await jobOf(jobId)).status).toBe('COMPLETED')
+  })
+
+  it('repetir un cambio del borrador (fila, bloque, facturas o margen) deja exactamente lo mismo', async () => {
+    const jobId = await draft([
+      { rowNumber: 2, name: 'Repetido A', salePrice: '1190', unitCost: '500', quantity: 2, supplier: 'Distribuidora Andina' },
+      { rowNumber: 3, name: 'Repetido B', salePrice: '2380' }
+    ])
+    const rows = await rowsOf(jobId)
+    const snapshot = async () => { const { updatedAt: _at, ...job } = await jobOf(jobId); return { job, rows: await rowsOf(jobId) } }
+    const steps: Array<[string, Record<string, unknown>, (seen: Awaited<ReturnType<typeof snapshot>>) => unknown, unknown]> = [
+      ['updateProductImportRows', { jobId, patches: [{ id: rows[2].id, salePrice: '1500' }] }, seen => seen.rows[2].salePrice, '1500.00'],
+      ['bulkUpdateProductImportRows', { jobId, patch: { filter: {}, category: 'Granos' } }, seen => [seen.rows[2].category, seen.rows[3].category], ['Granos', 'Granos']],
+      ['setProductImportDocuments', { jobId, documents: [invoice('R-1', '9001')] }, seen => (seen.job.documents as Array<{ docNumber: string }>).map(item => item.docNumber), ['9001']]
+    ]
+    for (const [name, args, read, value] of steps) {
+      expect(await mutate(name, args)).toMatchObject({ success: true })
+      const first = await snapshot()
+      expect(read(first)).toEqual(value)
+      expect(await mutate(name, args)).toMatchObject({ success: true })
+      expect(await snapshot()).toEqual(first)
+    }
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      expect(await mutate('setProductImportTargetMargin', { percent: '30' })).toMatchObject({ success: true })
+      expect((await mutate('validateProductImport', { jobId })).job.summary).toMatchObject({ targetMarginPercent: '30.00' })
+    }
+    await mutate('setProductImportTargetMargin', { percent: null })
+    expect([await product('Repetido A'), await product('Repetido B')]).toEqual([null, null])
+  })
+
+  it('una persona corrige una fila mientras otra cambia todas: quedan los dos cambios', async () => {
+    const jobId = await draft([{ rowNumber: 2, name: 'Cruzado A', salePrice: '1190' }, { rowNumber: 3, name: 'Cruzado B', salePrice: '2380' }])
+    const rows = await rowsOf(jobId)
+    const answers = await Promise.all([
+      mutate('bulkUpdateProductImportRows', { jobId, patch: { filter: {}, category: 'Granos' } }),
+      mutate('updateProductImportRows', { jobId, patches: [{ id: rows[2].id, salePrice: '1500' }] })
+    ])
+    expect(answers.map(answer => answer.success)).toEqual([true, true])
+    const after = await rowsOf(jobId)
+    expect([after[2], after[3]].map(row => [row.category, row.salePrice])).toEqual([['Granos', '1500.00'], ['Granos', '2380.00']])
   })
 })

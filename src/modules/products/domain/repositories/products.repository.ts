@@ -1,3 +1,4 @@
+import type { InventoryStatusFilter, InventorySummary } from '../services/inventory-summary.service'
 import { QueryProductFoodsAllArgs } from 'generated/graphql'
 import { AvailableProduct } from '../entities/available_product.entity'
 import { Product, ProductPagination } from '../entities/products.entity'
@@ -27,6 +28,14 @@ export const ALL_PRODUCT_LIST_METRICS: ProductListMetricsSelection = Object.free
   availability: true
 })
 
+/** Comprobaciones que solo valen con el producto bloqueado. */
+export interface ProductWriteGuard {
+  /** Valores que vio quien edita: si un campo que cambia ya no los tiene, se rechaza (ProductChangedError). */
+  expected?: Record<string, unknown>
+  /** El producto deja de estar activo: misma regla que `disableProductWithInventory`. */
+  disable?: { canApprove: boolean }
+}
+
 export interface ProductListFilters {
   categories?: string[]
   pState?: number
@@ -35,6 +44,8 @@ export interface ProductListFilters {
   orderBy?: string[]
   /** R4.01: solo productos con taxCode null (heredan el impuesto por defecto). */
   taxUnclassified?: boolean
+  /** Estado de inventario (regla vendible del listado) o solo "con control de stock". */
+  stockStatus?: InventoryStatusFilter
 }
 
 /**
@@ -61,10 +72,14 @@ export interface ProductRepository {
 
   getAllByCategoryId(categoryId: string): Promise<Product[] | null>
 
-  update(id: string, data: Partial<Product>, taxAudit?: ProductTaxAudit): Promise<Product | null>
+  /** Con `guard` la escritura se comprueba con el producto bloqueado; lanza y no guarda nada si no procede. */
+  update(id: string, data: Partial<Product>, taxAudit?: ProductTaxAudit, guard?: ProductWriteGuard): Promise<Product | null>
 
   /** R2.07: historial de cambios fiscales del producto. */
   listTaxChanges?(pId: string, page: { page: number, max: number }): Promise<{ total: number, rows: ProductTaxChangeRecord[] }>
+
+  /** Indicadores del catálogo sobre el mismo conjunto filtrado que `getAll` (sin estado de inventario). */
+  getInventorySummary?(idStore: string, search?: string, filters?: ProductListFilters): Promise<InventorySummary>
 
   /** R4.01: productos no archivados sin `taxCode` propio. */
   listUnclassified?(page: { page: number, max: number }): Promise<{ total: number, rows: Product[] }>
@@ -76,12 +91,14 @@ export interface ProductRepository {
    */
   updateStatusProduct(
     pId: string,
-    pState: number
+    pState: number,
+    actor?: { canApprove: boolean, expectedState?: number }
   ): Promise<Product | null>
 
   findByProductAndStore(pId: string, idStore: string): Promise<Product | null>
 
-  createAvailableProduct(data: Partial<AvailableProduct>): Promise<AvailableProduct | null>
+  /** Un horario por producto y día: repetir un día lo actualiza. Todos los días o ninguno. */
+  registerAvailableDays(items: Partial<AvailableProduct>[]): Promise<AvailableProduct[]>
 
   getAvailableProductsByProduct(
     pId: string,

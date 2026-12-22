@@ -1,10 +1,12 @@
 import { removeTenantPrefix } from '@shared/utils/tenant.utils'
-import { enqueueAvailabilityChange, reservedQuantity } from '../../../stock/infrastructure/reservations/reservation-sql'
+import { enqueueAvailabilityChange, reservedQuantity, takeConsumedUnits } from '../../../stock/infrastructure/reservations/reservation-sql'
+import { randomUUID } from 'node:crypto'
 import { Transaction } from 'sequelize'
 
 import { models } from '../../../../shared/infrastructure/db/sequelize/orm/models'
 import { IProductRepository } from '../../../stock/domain/ports/IProductRepository'
 import { ProductStockRow, type StockSourceDocument } from '../../../stock/domain/types'
+import { InventoryLots } from '../../../stock/infrastructure/lots/inventory-lots'
 import { sequelizeStockHistoryProbe, stockHistorySourceRow } from '../../../stock/infrastructure/stock-history-source'
 import connect from '@shared/infrastructure/db/sequelize/sequelize.connect'
 
@@ -39,8 +41,15 @@ export class ExtraStockRepository implements IProductRepository {
     return await models.ProductExtra.sequelize.transaction()
   }
 
-  reservedQuantity = async (exPid: string, transaction?: Transaction): Promise<number> =>
-    reservedQuantity(this.tenant, 'EXTRA', exPid, transaction)
+  /** Antes de leer lo comprometido aparta lo vencido: ninguna venta puede sacarlo. */
+  reservedQuantity = async (exPid: string, transaction?: Transaction): Promise<number> => {
+    if (transaction) await new InventoryLots(removeTenantPrefix(this.tenant), transaction).expire([{ unitType: 'EXTRA', unitId: exPid }])
+    return await reservedQuantity(this.tenant, 'EXTRA', exPid, transaction)
+  }
+
+  blockedQuantity = async (exPid: string, transaction?: Transaction): Promise<number> => await reservedQuantity(this.tenant, 'EXTRA', exPid, transaction, true)
+
+  takeConsumedUnits = (exPid: string, quantity: number, transaction?: Transaction): number => takeConsumedUnits('EXTRA', exPid, quantity, transaction)
 
   recordAvailabilityChange = async (exPid: string, idStore?: string, transaction?: Transaction): Promise<void> =>
     enqueueAvailabilityChange(this.tenant, idStore ?? removeTenantPrefix(this.tenant), 'EXTRA', exPid, transaction)
@@ -78,7 +87,7 @@ export class ExtraStockRepository implements IProductRepository {
     const exPid = payload.pId
     const parentPId = this.parentByExPid.get(exPid) ?? null
     const historyData = {
-      id: undefined,
+      id: randomUUID(),
       pId: exPid,
       delta: payload.delta,
       type: payload.type,
@@ -91,6 +100,11 @@ export class ExtraStockRepository implements IProductRepository {
       updatedAt: new Date()
     }
     await models.StockHistory.schema(this.tenant).create(historyData, { transaction, returning: false })
+    if (transaction) {
+      await new InventoryLots(removeTenantPrefix(this.tenant), transaction).apply({
+        unit: { unitType: 'EXTRA', unitId: exPid }, delta: payload.delta, movementId: historyData.id, source: payload.source ?? null, meta: { ...payload.meta, initial: payload.meta?.reason === 'initial-stock' }
+      })
+    }
   }
 
   getStock = async (exPid: string): Promise<number | null> => {

@@ -1,5 +1,5 @@
 import { detectDecimalConvention, divideHalfUp, formatBasisPoints, formatSignedMinor, parseMoney, parsePercentToBasisPoints } from './money'
-import { normalizeRow, resolveTaxCode, sanitizeRaw } from './normalize-row'
+import { normalizeRow, parseSupplyType, resolveTaxCode, sanitizeRaw } from './normalize-row'
 import type { RawRow } from './product-import'
 
 const value = (raw: string, convention: Parameters<typeof parseMoney>[1] = null) => {
@@ -151,6 +151,13 @@ describe('normalizeRow — impuesto de compra (D-01)', () => {
     const bad = normalizeRow({ ...base, purchaseTaxCode: 'IVA 16%', costIncludesTax: 'tal vez' })
     expect(bad.row).toMatchObject({ purchaseTaxCode: null, costIncludesTax: null })
     expect(bad.issues.map(issue => issue.code)).toEqual(['PURCHASE_TAX_UNKNOWN', 'COST_INCLUDES_TAX_INVALID'])
+  })
+
+  it('el tipo de producto es opcional: se reconoce por su nombre y uno desconocido solo avisa', () => {
+    expect(['Preparado', 'lo compro para vender', '', null].map(parseSupplyType)).toEqual(['PREPARED', 'PURCHASED', null, null])
+    const { issues } = normalizeRow(sanitizeRaw({ ...base, supplyType: 'Bebida' }))
+    expect(issues.filter(issue => issue.field === 'supplyType')).toMatchObject([{ code: 'SUPPLY_TYPE_UNKNOWN', level: 'WARNING' }])
+    expect(normalizeRow(sanitizeRaw({ ...base, supplyType: null })).issues.filter(issue => issue.field === 'supplyType')).toEqual([])
   })
 })
 

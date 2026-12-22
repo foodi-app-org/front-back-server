@@ -18,6 +18,8 @@ type Mutation {
     expectedTableSessionVersion: Int
     """POS waitlist order this sale charges: marked COMPLETED in the same transaction."""
     pendingSaleId: ID
+    """Version of the waitlist order the POS loaded: if another device changed it, the sale is rejected (pendingSale.CONFLICT)."""
+    expectedPendingSaleVersion: Int
     discount: DiscountInput
     idStore: ID
     pCodeRef: String

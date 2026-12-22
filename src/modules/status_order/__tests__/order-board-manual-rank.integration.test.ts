@@ -67,6 +67,32 @@ describe('tablero: orden manual (SQLite)', () => {
     expect(await historyCount()).toBe(before)
   })
 
+  it('mover dos veces o a la vez desde dos equipos: un solo cambio de estado y el segundo recibe STATUS_CONFLICT', async () => {
+    await add('RK-T', DAY - 60_000, internal[0])
+    const stateOf = async () => ((await db().query(`SELECT "boardStatusId","idStatus" FROM ${table('sale_index')} WHERE "pCodeRef"='RK-T'`, { type: 'SELECT' } as never)) as unknown as Array<{ boardStatusId: string | null, idStatus: string }>)[0]
+    const before = await historyCount()
+    const go = () => move('RK-T', internal[0], internal[1], null, null)
+    const results = await Promise.all([go(), go()])
+    results.push(await go())
+    expect(results.map(r => r.success ? 'OK' : r.code).sort()).toEqual(['OK', 'STATUS_CONFLICT', 'STATUS_CONFLICT'])
+    expect((await stateOf()).boardStatusId ?? (await stateOf()).idStatus).toBe(internal[1])
+    expect(await historyCount()).toBe(before + 1)
+    await db().query(`DELETE FROM ${table('sale_index')} WHERE "pCodeRef"='RK-T'`)
+  })
+
+  it('orden de columna: modo o etapa no válidos se rechazan sin cambiar nada; entre dos cambios queda el último', async () => {
+    const sortOf = async () => ((await db().query(`SELECT "idStatus","boardSort" FROM ${table('order_status_types')} ORDER BY "idStatus"`, { type: 'SELECT' } as never)) as unknown as Array<{ idStatus: string, boardSort: string | null }>)
+    const set = async (idStatus: string, sortMode: string) => await call<{ success: boolean, code: string | null }>('Mutation', 'setOrderBoardColumnSort', { idStatus, sortMode })
+    const before = await sortOf()
+    expect((await set(internal[0], 'RANDOM')).code).toBe('INVALID_INPUT')
+    expect((await set(' ', 'DATE')).code).toBe('INVALID_INPUT')
+    expect((await set('x'.repeat(37), 'DATE')).code).toBe('INVALID_INPUT')
+    expect((await set('no-existe', 'DATE')).code).toBe('STATUS_NOT_FOUND')
+    expect(await sortOf()).toEqual(before)
+    expect([(await set(internal[0], 'DATE')).success, (await set(internal[0], 'MANUAL')).success]).toEqual([true, true])
+    expect((await sortOf()).find(row => row.idStatus === internal[0])?.boardSort).toBe('MANUAL')
+  })
+
   it('lleva al primer y al último lugar', async () => {
     await move('RK-B', internal[0], internal[0], null, 'RK-D')
     expect(await column(internal[0])).toEqual(['RK-B', 'RK-D', 'RK-A', 'RK-C'])

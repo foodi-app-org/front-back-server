@@ -1,3 +1,4 @@
+import type { ProductProfitAssessment, ProfitReason, ProfitRecommendation, ProfitVerdict } from './metrics/profitability-engine'
 /**
  * Domain types for the commercial + inventory dashboard aggregations.
  *
@@ -33,6 +34,13 @@ export interface DashboardFilter {
   sortDirection?: 'ASC' | 'DESC'
   /** Explicit trend granularity; absent = resolved from the range length. */
   granularity?: 'hour' | 'day' | 'week' | 'month'
+  /**
+   * Recent orders: persisted `order_status_types.state` values to list. Absent = concluded only
+   * (behaviour before the filter existed).
+   */
+  statusStates?: number[]
+  /** Recent orders: opaque keyset cursor (`nextCursor` of the previous page). Wins over `page`. */
+  after?: string
 }
 
 /**
@@ -209,6 +217,8 @@ export interface ProfitabilityRow {
   profitSharePct: number | null
   unknownCostUnits: number
   belowCost: boolean
+  /** Veredicto del motor único de rentabilidad: PROFITABLE | LOW_MARGIN | BREAK_EVEN | LOSS | UNKNOWN. */
+  verdict: ProfitVerdict
 }
 
 export interface ProfitabilityPage {
@@ -216,6 +226,62 @@ export interface ProfitabilityPage {
   total: number
   coverage: MetricCoverage | null
   notes: string[]
+}
+
+export interface ZonedMonthRange { month: string, startAt: string, endAt: string }
+
+/** Un mes civil (zona del comercio) de la tendencia de rentabilidad de un producto; null = el motor no pudo calcularlo. */
+export interface ProductProfitabilityTrendPoint {
+  /** AAAA-MM en la zona del comercio. */
+  month: string
+  startAt: string
+  endAt: string
+  units: number
+  revenueExTax: number | null
+  cost: number | null
+  profit: number | null
+  marginPct: number | null
+  verdict: ProfitVerdict
+  /** El mes tuvo ventas con impuesto: el ingreso sin impuestos por producto no se puede separar (queda null). */
+  taxedPeriod: boolean
+}
+
+/** Productos no rentables del periodo (pérdida, punto de equilibrio o margen bajo el objetivo), de mayor a menor pérdida. */
+export interface UnprofitableProducts {
+  total: number
+  /** Productos con ventas en el periodo cuyo veredicto no se puede calcular (impuesto sin base por producto o costo incompleto). */
+  unknown: number
+  /** El periodo tuvo ventas con impuesto: el ingreso sin impuestos por producto queda null y su veredicto, desconocido. */
+  taxedPeriod: boolean
+  items: Array<{ id: string, name: string | null, verdict: ProfitVerdict, marginPct: number | null, profit: number | null }>
+}
+
+/** Respuesta del diagnóstico (montos en unidades de moneda, igual que la tabla del tablero). */
+export interface ProductProfitabilityView {
+  productId: string
+  productName: string | null
+  verdict: ProductProfitAssessment['verdict']
+  alert: boolean
+  targetMarginPct: number | null
+  taxLabel: string | null
+  priceIncludesTax: boolean | null
+  unit: {
+    price: number | null
+    base: number | null
+    tax: number | null
+    cost: number | null
+    costSource: ProductProfitAssessment['unit']['costSource']
+    profit: number | null
+    marginPct: number | null
+    markupPct: number | null
+    verdict: ProductProfitAssessment['verdict']
+  }
+  history: { units: number, revenueExTax: number | null, cost: number | null, profit: number | null, marginPct: number | null, markupPct: number | null, verdict: ProductProfitAssessment['verdict'] } | null
+  replacement: { cost: number, profit: number | null, marginPct: number | null, verdict: ProductProfitAssessment['verdict'] } | null
+  supplierName: string | null
+  period: { startAt: string, endAt: string }
+  reasons: Array<Omit<ProfitReason, 'amountMinor'> & { amount: number | null }>
+  recommendations: Array<{ code: ProfitRecommendation['code'], price: number | null, cost: number | null }>
 }
 
 export interface ProfitabilityQuery {
@@ -286,9 +352,17 @@ export interface RecentOrderRow {
  */
 export interface RecentOrdersPage {
   rows: RecentOrderRow[]
-  total: number
+  /**
+   * Sales matching the filter. Null when counting would scan the period (free-text search
+   * without an exact code match): the widget pages with `hasMore` and does not need it.
+   */
+  total: number | null
   page: number
   pageSize: number
+  /** True when at least one more row follows this page (read as LIMIT pageSize + 1). */
+  hasMore: boolean
+  /** Cursor of the row after this page; null on the last page. */
+  nextCursor: string | null
 }
 
 /**
@@ -323,7 +397,45 @@ export interface IDashboardCommercialRepository {
   getSummary(filter: DashboardFilter): Promise<DashboardSummary>
   getSalesTrend(filter: DashboardFilter, metrics?: readonly string[]): Promise<SalesTrend>
   getProfitability(filter: DashboardFilter, query: ProfitabilityQuery): Promise<ProfitabilityPage>
+  getProductProfitability(filter: DashboardFilter, productId: string): Promise<ProductProfitabilityView | null>
+  getProductOriginProfitability(filter: DashboardFilter, productId: string): Promise<ProductOriginProfitability>
+  getProductProfitabilityTrend(productId: string, months: readonly ZonedMonthRange[]): Promise<ProductProfitabilityTrendPoint[]>
+  getUnprofitableProducts(filter: DashboardFilter, limit: number): Promise<UnprofitableProducts>
   getSalesByCategory(filter: DashboardFilter): Promise<SalesByCategory>
   getTopProducts(filter: DashboardFilter): Promise<TopProductSale[]>
   getRecentOrders(filter: DashboardFilter): Promise<RecentOrdersPage>
+}
+
+/** Resultado analítico de una procedencia: costo de entrada de sus lotes, no el promedio contable. */
+export interface ProductOriginProfitabilityRow {
+  key: string
+  origin: string
+  group: string
+  supplierId: string | null
+  supplierName: string | null
+  /** Vendidas menos reintegradas. */
+  units: number
+  unknownCostUnits: number
+  /** Algún lote comprado aún no tiene su factura completa. */
+  provisional: boolean
+  revenueExTax: number | null
+  cost: number | null
+  profit: number | null
+  marginPct: number | null
+}
+
+export interface ProductOriginProfitability {
+  /** false: el comercio aún no lleva las existencias por origen. */
+  ready: boolean
+  rows: ProductOriginProfitabilityRow[]
+  /** Ventas sin lote conocido (anteriores a los lotes, o que también gastaron el producto como insumo de un plato): su ingreso no se atribuye. */
+  untracedSales: number
+  untracedRevenue: number
+  /** Ventas del periodo sin impuestos ni complementos, netas de lo devuelto hasta hoy; el motor oficial resta cada devolución en su fecha e incluye complementos. */
+  revenueExTax: number
+  /** Costo promedio congelado en esas mismas ventas, neto de lo reintegrado hasta hoy y sin complementos. */
+  accountingCost: number | null
+  accountingProfit: number | null
+  analyticCost: number | null
+  analyticProfit: number | null
 }

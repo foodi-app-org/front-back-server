@@ -11,6 +11,8 @@ export interface RefreshResult {
   /** Seconds until the new refresh token expires (for cookie maxAge). */
   refreshExpiresInSeconds: number
   userId: string
+  /** Family of the rotated token (links the session to the paired device it is used from). */
+  familyId: string
 }
 
 /**
@@ -210,7 +212,8 @@ export class RefreshTokenUseCase {
         1,
         Math.floor((slidingExpiresAt.getTime() - now.getTime()) / 1000)
       ),
-      userId
+      userId,
+      familyId
     }
   }
 }
@@ -232,7 +235,7 @@ export const issueRefreshTokenForLogin = async (params: {
   absoluteLifetimeSeconds?: number
   /** Current auth version of the user (defaults to the stored one). */
   authVersion?: number
-}): Promise<{ refreshToken: string; refreshExpiresInSeconds: number }> => {
+}): Promise<{ refreshToken: string; refreshExpiresInSeconds: number; familyId: string }> => {
   const {
     refreshTokenRepository,
     tokenService,
@@ -266,5 +269,5 @@ export const issueRefreshTokenForLogin = async (params: {
     userAgent: userAgent ?? null
   })
 
-  return { refreshToken, refreshExpiresInSeconds }
+  return { refreshToken, refreshExpiresInSeconds, familyId }
 }

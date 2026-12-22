@@ -1,6 +1,6 @@
 import { isTaxCode } from '@modules/taxes/domain/tax-catalog'
 
-import { CategoryProductRepository } from '../../domain/repositories/category_products.repository'
+import { CategoryChanges, CategoryProductRepository } from '../../domain/repositories/category_products.repository'
 
 export interface UpdateProductCategoryInput {
   carProId: string
@@ -10,6 +10,8 @@ export interface UpdateProductCategoryInput {
   taxCode?: unknown
   /** R5.02: undefined = sin cambio; null/'' = sin actividad propia. Debe ser una actividad de la tienda. */
   eaId?: unknown
+  /** Lo que mostraba la pantalla al editar: si otra persona ya lo cambió, no se guarda. */
+  expected?: { pName?: string | null, ProDescription?: string | null, taxCode?: string | null, eaId?: string | null } | null
 }
 
 export const CATEGORY_TAX_FORBIDDEN_MESSAGE =
@@ -22,6 +24,9 @@ const nullableText = (value: unknown): string | null | undefined | false => {
   if (typeof value !== 'string') return false
   return value.trim() || null
 }
+
+const text = (value: unknown): string => String(value ?? '')
+const FIELDS = ['pName', 'ProDescription', 'taxCode', 'eaId'] as const
 
 export interface UpdateProductCategoryResponse {
   success: boolean
@@ -37,7 +42,7 @@ export class UpdateProductCategoryUseCase {
   ) {}
 
   async execute (
-    { carProId, pName: rawName, ProDescription: rawDescription, taxCode: rawTaxCode, eaId: rawEaId }: UpdateProductCategoryInput,
+    { carProId, pName: rawName, ProDescription: rawDescription, taxCode: rawTaxCode, eaId: rawEaId, expected }: UpdateProductCategoryInput,
     options: { canEditTax?: boolean } = {}
   ): Promise<UpdateProductCategoryResponse> {
     if (typeof carProId !== 'string' || carProId.trim() === '') {
@@ -78,6 +83,7 @@ export class UpdateProductCategoryUseCase {
           return { success: false, message: 'La actividad económica no está registrada en la tienda.' }
         }
       }
+      if (expected) return await this.guardedUpdate(carProId, { pName, ProDescription, ...fiscal }, expected)
       const updated = await this.repository.update(carProId, { pName, ProDescription, ...fiscal })
       return updated
         ? { success: true, message: 'Categoría actualizada correctamente.' }
@@ -85,5 +91,18 @@ export class UpdateProductCategoryUseCase {
     } catch {
       return { success: false, message: 'No fue posible actualizar la categoría.' }
     }
+  }
+  /** Guarda solo lo que la persona cambió respecto a lo que veía; dos cambios de campos distintos conviven. */
+  private async guardedUpdate (carProId: string, wanted: CategoryChanges, expected: NonNullable<UpdateProductCategoryInput['expected']>): Promise<UpdateProductCategoryResponse> {
+    const changed = FIELDS.filter(field => wanted[field] !== undefined && (expected[field] === undefined || text(wanted[field]) !== text(expected[field])))
+    const pick = (source: CategoryChanges | typeof expected): CategoryChanges =>
+      Object.fromEntries(changed.filter(field => source[field] !== undefined).map(field => [field, source[field]]))
+    const saved = { success: true, message: 'Categoría actualizada correctamente.' }
+    if (changed.length > 0 && await this.repository.update(carProId, pick(wanted), pick(expected))) return saved
+    const current = await this.repository.findById(carProId)
+    if (!current) return { success: false, message: 'La categoría no existe.' }
+    // Repetir lo ya guardado no es un choque.
+    if (changed.every(field => text(current[field]) === text(wanted[field]))) return saved
+    return { success: false, message: `Otra persona cambió esta categoría mientras la editabas: ahora es «${current.pName}». Ciérrala, revisa cómo quedó y vuelve a editarla.` }
   }
 }

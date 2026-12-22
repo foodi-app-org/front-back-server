@@ -1,6 +1,7 @@
 
 import { ScheduleStore } from '../../domain/entities/schedule_store.entity'
 import { ScheduleStoreRepository } from '../../domain/repositories/schedule_store.repository'
+import { findNeighborConflict, resolveRange } from '../../domain/schedule-time'
 
 /**
  * Input DTO to create a new Schedule Store
@@ -41,7 +42,29 @@ export class CreateScheduleStoreUseCase {
    * @throws Error if mandatory fields are missing or invalid
    */
   async execute(schedule: CreateScheduleStoreDTO): Promise<CreateScheduleStoreResponse> {
-    const existing = await this.scheduleRepository.findByDay(schedule.schDay)
+    // Un horario activo debe ser un rango real; schState 0 marca el día como cerrado y conserva las horas.
+    if (Number(schedule.schState) === 1 && resolveRange(schedule.schHoSta, schedule.schHoEnd) === null) {
+      return {
+        success: false,
+        message: 'La apertura y el cierre no pueden ser iguales. Para atender todo el día usa 00:00 a 24:00.',
+        data: undefined
+      }
+    }
+
+    const day = Number(schedule.schDay)
+    const [existing, previous, next] = await Promise.all([
+      this.scheduleRepository.findByDay(day),
+      this.scheduleRepository.findByDay((day + 6) % 7),
+      this.scheduleRepository.findByDay((day + 1) % 7)
+    ])
+    const conflict = findNeighborConflict(
+      { schDay: day, schHoSta: schedule.schHoSta, schHoEnd: schedule.schHoEnd, schState: Number(schedule.schState) },
+      previous === null ? null : { schDay: Number(previous.schDay), schHoSta: previous.schHoSta, schHoEnd: previous.schHoEnd, schState: Number(previous.schState) },
+      next === null ? null : { schDay: Number(next.schDay), schHoSta: next.schHoSta, schHoEnd: next.schHoEnd, schState: Number(next.schState) }
+    )
+    if (conflict !== null) {
+      return { success: false, message: conflict, data: undefined }
+    }
 
     if (existing) {
       // 2️⃣ Si existe, actualizar

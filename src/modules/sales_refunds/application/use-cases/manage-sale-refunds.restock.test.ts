@@ -87,6 +87,26 @@ describe('reintegro a inventario de catálogo no disponible', () => {
       details: { lines: [{ shoppingCartId: 'a', catalogProductId: 'c-a', catalogExtraId: 'ex-1', reason: 'OTHER_STORE' }] } })
     expect(error.message).toContain('Un complemento de «Producto a»')
   })
+
+  it('un complemento sin control de inventario no impide reintegrar su producto; si es el producto, sí', async () => {
+    const extra: RestockBlock = { kind: 'EXTRA', id: 'ex-1', reason: 'UNMANAGED' }
+    const h = harness(sale([line('a', ['ex-1'])]), [extra], [pending({ a: 'RESTOCK' })])
+    expect((await h.useCase.preview('REF-1')).lines[0].restockBlockedReason).toBeNull()
+    await expect(confirm(h.useCase)).resolves.toMatchObject({ status: 'COMPLETED' })
+    expect(h.restored).toEqual(['a'])
+    const blocked = harness(sale([line('a', ['ex-1'])]), [extra, { kind: 'PRODUCT', id: 'c-a', reason: 'UNMANAGED' }], [pending({ a: 'RESTOCK' })])
+    await expect(confirm(blocked.useCase)).rejects.toMatchObject({ code: 'REFUND_STOCK_UNMANAGED',
+      details: { lines: [{ shoppingCartId: 'a', productName: 'Producto a', catalogProductId: 'c-a', reason: 'UNMANAGED' }] } })
+  })
+
+  it('producto sin control con complemento controlado: devolver una parte coincide con lo que ofrece la vista previa', async () => {
+    // Venta de 2 con 1 complemento controlado: devolver 1 aún no reintegra el complemento, pero la línea sí es reintegrable.
+    const lone: SoldRefundLine = { ...line('a'), extras: [{ catalogExtraId: 'ex-1', soldQuantity: 1 }] }
+    const h = harness(sale([lone]), [{ kind: 'PRODUCT', id: 'c-a', reason: 'UNMANAGED' }], [pending({ a: 'RESTOCK' })])
+    expect((await h.useCase.preview('REF-1')).lines[0].restockBlockedReason).toBeNull()
+    await expect(confirm(h.useCase)).resolves.toMatchObject({ status: 'COMPLETED' })
+    expect(h.restored).toEqual(['a'])
+  })
 })
 
 describe('preview: restockBlockedReason', () => {

@@ -1,10 +1,11 @@
 import { normalizeSku } from '@modules/products/domain/services/sku.service'
+import type { SupplyType } from '@modules/products/domain/supply-type'
 import { rateAt, TAX_CATALOG, TAX_CODES, type TaxCode } from '@modules/taxes/domain/tax-catalog'
 
 import { type DecimalConvention, parseMoney } from './money'
 import {
   BARCODE_MAX, error, foldName, type Issue, MAX_QUANTITY, NAME_MAX, type NormalizedRow, RAW_CELL_MAX, RAW_TEXT_FIELDS,
-  type RawRow, SKU_MAX, SUPPLIER_SKU_MAX
+  type RawRow, SKU_MAX, SUPPLIER_SKU_MAX, warning
 } from './product-import'
 
 const squeeze = (value: string | null | undefined): string | null => {
@@ -21,7 +22,8 @@ export function sanitizeRaw (input: Partial<Record<keyof RawRow, unknown>>): Raw
   }
   const raw = Object.fromEntries(RAW_TEXT_FIELDS.map(field => [field, text(input[field])])) as Omit<RawRow, 'quantity'>
   const quantity = input.quantity === null || input.quantity === undefined ? null : Number(input.quantity)
-  return { ...raw, quantity }
+  const quantityText = quantity === null ? text(input.quantityText) : null
+  return { ...raw, quantity, ...(quantityText === null ? {} : { quantityText }) }
 }
 
 /** Impuestos con tarifa vigente en `at`, con su etiqueta para el comerciante. */
@@ -41,6 +43,14 @@ export function parseYesNo (value: string | null): boolean | null {
   if (key === '') return null
   if (['si', 'sí', 'yes', 'true', '1', 'x', 'incluido', 'incluye'].includes(key)) return true
   if (['no', 'false', '0', 'sin iva', 'antes de iva'].includes(key)) return false
+  return null
+}
+
+/** «Preparado» / «Comprado» de una celda. null si está vacía o no se entiende. */
+export function parseSupplyType (value: string | null | undefined): SupplyType | null {
+  const key = foldName(squeeze(value))
+  if (['preparado', 'preparada', 'lo preparo yo', 'prepared'].includes(key)) return 'PREPARED'
+  if (['comprado', 'comprada', 'lo compro para vender', 'purchased'].includes(key)) return 'PURCHASED'
   return null
 }
 
@@ -87,6 +97,7 @@ export function normalizeRow (raw: RawRow, convention: DecimalConvention = null)
   }
 
   let quantity: number | null = raw.quantity
+  if (quantity === null && raw.quantityText) issues.push(error('QUANTITY_INVALID', 'quantity', `La cantidad «${raw.quantityText}» no es un número entero. Escribe las unidades completas, o 0 si no hay.`))
   if (quantity !== null && (!Number.isInteger(quantity) || quantity < 0)) {
     issues.push(error('QUANTITY_INVALID', 'quantity', 'La cantidad debe ser un número entero, cero o mayor.'))
     quantity = null
@@ -112,6 +123,9 @@ export function normalizeRow (raw: RawRow, convention: DecimalConvention = null)
   const includesText = squeeze(raw.costIncludesTax)
   const costIncludesTax = parseYesNo(includesText)
   if (includesText !== null && costIncludesTax === null) issues.push(error('COST_INCLUDES_TAX_INVALID', 'costIncludesTax', `«${includesText}» no es una respuesta válida para «Costo incluye IVA». Escribe Sí o No.`))
+
+  const supplyText = squeeze(raw.supplyType)
+  if (supplyText !== null && parseSupplyType(supplyText) === null) issues.push(warning('SUPPLY_TYPE_UNKNOWN', 'supplyType', `«${supplyText}» no es un tipo válido: escribe Preparado o Comprado. El producto se importa sin tipo.`))
 
   return {
     row: {

@@ -36,11 +36,11 @@ describe('R2.08: permiso fiscal del producto', () => {
     edit.mockResolvedValue({ success: false, message: 'x', data: null, code: 'FORBIDDEN' })
     await expect(Mutation.editProductFoods({}, { input: { pId: 'p-1', taxCode: 'INC_8' } }, employee))
       .rejects.toMatchObject({ extensions: { code: 'FORBIDDEN' } })
-    expect(edit).toHaveBeenCalledWith(expect.anything(), { actorId: 'u-1', canEditTax: false })
+    expect(edit).toHaveBeenCalledWith(expect.anything(), { actorId: 'u-1', canEditTax: false, canApprove: false, expected: undefined })
 
     edit.mockResolvedValue({ success: true, message: 'ok', data: {} })
     await expect(Mutation.editProductFoods({}, { input: { pId: 'p-1', pName: 'Nuevo' } }, owner)).resolves.toMatchObject({ success: true })
-    expect(edit).toHaveBeenLastCalledWith(expect.anything(), { actorId: 'u-1', canEditTax: true })
+    expect(edit).toHaveBeenLastCalledWith(expect.anything(), { actorId: 'u-1', canEditTax: true, canApprove: false, expected: undefined })
   })
 
   it('masivo: una fila con taxCode sin permiso rechaza el lote sin crear nada', async () => {

@@ -58,6 +58,15 @@ export interface ClientListResult {
   totalRecords: number
 }
 
+/**
+ * Cliente de las ventas sin cliente elegido: la venta lo busca con el id del comercio. Sin él, esas ventas
+ * quedarían sin cliente, así que no se desactiva ni se elimina.
+ * @param client Cliente guardado.
+ * @returns true si es el predeterminado.
+ */
+export const isDefaultClient = (client: Pick<Clients, 'cliId' | 'idStore'> & { default?: unknown }): boolean =>
+  client.cliId === client.idStore || client.default === true || Number(client.default) === 1
+
 export interface ClientStatusCounts {
   active: number
   inactive: number

@@ -128,15 +128,14 @@ describe('Importación masiva de productos (parte 1: borrador) — integración 
   it('validateProductImport clasifica, decide por defecto y resume con valores exactos, sin escribir en el catálogo', async () => {
     const skip = await rowAt(jobId, 10)
     expect(await mutate('updateProductImportRows', { jobId, patches: [{ id: skip.id, action: 'SKIP' }] })).toMatchObject({ success: true })
-    const validated = await mutate('validateProductImport', { jobId })
+    let validated = await mutate('validateProductImport', { jobId })
     expect(validated).toMatchObject({ success: true, job: { status: 'PENDING', totalRows: 9 } })
 
     const rows = await rowsOf(jobId)
-    const view = Object.fromEntries(rows.map(row => [row.rowNumber, row]))
     expect(rows.map(row => [row.rowNumber, row.kind, row.state, row.action, row.stockMode])).toEqual([
       [2, 'NEW', 'READY', 'CREATE', 'OPENING'],
-      [3, 'EXISTING', 'READY', 'UPDATE', 'OPENING'],
-      [4, 'EXISTING', 'READY', 'UPDATE', 'NONE'],
+      [3, 'EXISTING', 'NEEDS_DECISION', 'UPDATE', 'NONE'],
+      [4, 'EXISTING', 'NEEDS_DECISION', 'UPDATE', 'NONE'],
       [5, 'DUPLICATE_IN_FILE', 'BLOCKED', 'CREATE', 'NONE'],
       [6, 'AMBIGUOUS', 'NEEDS_DECISION', 'SKIP', 'NONE'],
       [7, 'NEW', 'NEEDS_DECISION', 'CREATE', 'NONE'],
@@ -144,6 +143,15 @@ describe('Importación masiva de productos (parte 1: borrador) — integración 
       [9, 'NEW', 'BLOCKED', 'CREATE', 'NONE'],
       [10, 'NEW', 'SKIPPED', 'SKIP', 'NONE']
     ])
+    // Reimportar no suma existencias ni descarta precios sin preguntar; cada pregunta se responde para todas sus filas.
+    const pendingOf = async (existingDecision: string) => (await rowsOf(jobId, { existingDecision })).map(row => row.rowNumber)
+    expect([await pendingOf('ANY'), await pendingOf('STOCK'), await pendingOf('PRICE')]).toEqual([[3, 4], [3], [4]])
+    expect(await mutate('confirmProductImport', { jobId })).toMatchObject({ success: false, code: 'PRODUCT_IMPORT_HAS_PENDING' })
+    await mutate('bulkUpdateProductImportRows', { jobId, patch: { filter: { existingDecision: 'STOCK' }, quantityMode: 'ADD' } })
+    expect([await pendingOf('ANY'), await pendingOf('STOCK')]).toEqual([[4], []])
+    validated = await mutate('bulkUpdateProductImportRows', { jobId, patch: { filter: { existingDecision: 'PRICE' }, updateFields: [] } })
+    expect(await pendingOf('ANY')).toEqual([])
+    const view = Object.fromEntries((await rowsOf(jobId)).map(row => [row.rowNumber, row]))
     // «5.950» es cinco mil novecientos cincuenta: el archivo usa coma decimal («1.250,50»).
     expect(view[2]).toMatchObject({
       barcode: '0001234', salePrice: '5950.00', unitCost: '3000.00', quantity: 20, quantityMode: 'ADD', updateFields: [], matchProductId: null, matches: [],
@@ -347,13 +355,17 @@ describe('Importación masiva de productos (parte 1: borrador) — integración 
     expect(await mutate('setProductImportDocuments', { jobId, documents: [document, document] })).toMatchObject({ success: false, code: 'PRODUCT_IMPORT_DOCUMENT_INVALID' })
     const saved = await mutate('setProductImportDocuments', { jobId, documents: [document] })
     expect(saved).toMatchObject({ success: true, job: { documents: [{ ...document, supplierName: 'Distribuidora Andina' }] } })
-    // Guardar la factura revalida las filas de compra; sin proveedor la fila espera decisión.
-    expect(await rowAt(jobId, 2)).toMatchObject({ state: 'NEEDS_DECISION', stockMode: 'PURCHASE', issues: [expect.objectContaining({ level: 'WARNING', code: 'SUPPLIER_UNRESOLVED' })] })
+    // Guardar la factura revalida las filas de compra: falta el proveedor y el de la factura no puede cobrar IVA.
+    expect(await rowAt(jobId, 2)).toMatchObject({ state: 'NEEDS_DECISION', stockMode: 'PURCHASE' })
+    expect(codes(await rowAt(jobId, 2)).sort()).toEqual(['WARNING:PURCHASE_TAX_INVALID', 'WARNING:SUPPLIER_UNRESOLVED'])
     const longKey = { ...document, key: `${supplierId}:FE1001`.padEnd(120, '0') }
     expect(await mutate('setProductImportDocuments', { jobId, documents: [document, longKey] })).toMatchObject({ success: true })
     expect(await mutate('setProductImportDocuments', { jobId, documents: [document] })).toMatchObject({ success: true })
     // La decisión en bloque anterior dejó «no vincular»; aquí se pide vincular de forma explícita.
-    const linked = await mutate('updateProductImportRows', { jobId, patches: [{ id: lentils.id, supplierId, linkSupplier: true }] })
+    let linked = await mutate('updateProductImportRows', { jobId, patches: [{ id: lentils.id, supplierId, linkSupplier: true }] })
+    // El proveedor no es responsable de IVA: se avisa aquí, donde se corrige, y no solo al confirmar.
+    expect(await rowAt(jobId, 2)).toMatchObject({ state: 'NEEDS_DECISION', issues: [{ level: 'WARNING', code: 'PURCHASE_TAX_INVALID', field: 'purchaseTaxCode', message: expect.stringContaining('no es responsable de IVA') }] })
+    linked = await mutate('updateProductImportRows', { jobId, patches: [{ id: lentils.id, purchaseTaxCode: 'Excluido de IVA' }] })
     expect(await rowAt(jobId, 2)).toMatchObject({ state: 'READY', stockMode: 'PURCHASE', documentKey: 'F-1', supplierId, linkSupplier: true, issues: [] })
     expect(linked.job.summary).toMatchObject({ purchases: 1, unitsIn: 35, supplierLinks: 1 })
     expect(await footprint()).toEqual(before)
@@ -440,12 +452,13 @@ describe('Importación masiva de productos (parte 1: borrador) — integración 
     expect(sheetXml.indexOf('</sheetData>')).toBeLessThan(sheetXml.indexOf('<dataValidations count="4">'))
     expect(sheetXml.indexOf('<dataValidations count="4">')).toBeLessThan(sheetXml.includes('<ignoredErrors') ? sheetXml.indexOf('<ignoredErrors') : sheetXml.indexOf('</worksheet>'))
     const grid =(name: string) => XLSX.utils.sheet_to_json<string[]>(book.Sheets[name], { header: 1, defval: '', blankrows: false })
-    const [headers, example] = grid('Productos')
-    expect(headers).toEqual(['Nombre *', 'Código de barras', 'Referencia (SKU)', 'Categoría', 'Precio de venta', 'Costo unitario', 'Cantidad', 'Proveedor', 'Referencia del proveedor', 'Impuesto', 'IVA de compra', 'Costo incluye IVA'])
-    expect(example).toEqual(['Gaseosa cola 400 ml', '07701234567890', '', "'=CMD()", '3500', '2100', '24', 'Distribuidora Andina', '', '', '', ''])
-    // La columna de código de barras va como texto: la celda de ejemplo y las filas por llenar.
+    const [headers, ...sampleRows] = grid('Productos')
+    expect(headers).toEqual(['Nombre *', 'Código de barras', 'Código interno (SKU)', 'Categoría', 'Precio de venta', 'Costo', 'Cantidad', 'Proveedor', 'Referencia del proveedor', 'Impuesto', 'IVA de compra', 'Costo incluye IVA', 'Preparado o comprado'])
+    // La hoja que se importa no trae ejemplo (entraría como producto); está en «Instrucciones».
+    expect(sampleRows.flat().filter(Boolean)).toEqual([])
+    expect(grid('Instrucciones').map(row => row[2]).filter(Boolean)).toEqual(['Ejemplo', 'Gaseosa cola 400 ml', '7701234567890', "'=CMD()", '3500', '2100', '24', 'Distribuidora Andina', 'Comprado'])
+    // La columna de código de barras va como texto en las filas por llenar.
     for (const address of ['B2', 'B3', 'B500', 'B2001']) expect(book.Sheets.Productos[address]).toMatchObject({ t: 's', z: '@' })
-    expect(book.Sheets.Productos.B2.v).toBe('07701234567890')
     const options = grid('Opciones')
     expect(options[0]).toEqual(['Categorías', 'Proveedores', 'Impuestos'])
     // Categorías del comercio (las sembradas y las de la prueba); la que parece fórmula sale neutralizada.
@@ -470,8 +483,30 @@ describe('Importación masiva de productos (parte 1: borrador) — integración 
     const bytes = Buffer.from(csv.contentBase64, 'base64')
     expect([...bytes.subarray(0, 3)]).toEqual([0xEF, 0xBB, 0xBF])
     const lines = bytes.toString('utf8').replace(/^﻿/, '').trim().split('\r\n')
-    expect(lines[0]).toBe('Nombre *;Código de barras;Referencia (SKU);Categoría;Precio de venta;Costo unitario;Cantidad;Proveedor;Referencia del proveedor;Impuesto;IVA de compra;Costo incluye IVA')
-    expect(lines[1]).toBe("Gaseosa cola 400 ml;07701234567890;;'=CMD();3500;2100;24;Distribuidora Andina;;;;")
+    expect(lines[0]).toBe('Nombre *;Código de barras;Código interno (SKU);Categoría;Precio de venta;Costo;Cantidad;Proveedor;Referencia del proveedor;Impuesto;IVA de compra;Costo incluye IVA;Preparado o comprado')
+    expect(lines).toHaveLength(1)
+  })
+
+  it('cantidad no entera, nombres repetidos y categorías nuevas: se avisan en su fila y se resuelven en bloque', async () => {
+    const { job } = await mutate('createProductImport', { idempotencyKey: 'import-key-issues', fileName: 'avisos.csv' })
+    const id = job.id
+    await mutate('appendProductImportRows', { jobId: id, rows: [
+      { rowNumber: 2, name: 'Velas', category: 'Hogar nuevo', salePrice: '1000', unitCost: '500', quantity: null, quantityText: '2,5' },
+      { rowNumber: 3, name: 'VELAS', category: 'Aseo nuevo', salePrice: '1000' },
+      { rowNumber: 4, name: 'Fósforos', salePrice: '300' }
+    ] })
+    await mutate('validateProductImport', { jobId: id })
+    expect(await rowAt(id, 2)).toMatchObject({ state: 'BLOCKED', quantity: null, issues: expect.arrayContaining([expect.objectContaining({ code: 'QUANTITY_INVALID', field: 'quantity', message: expect.stringContaining('«2,5»') })]) })
+    expect(codes(await rowAt(id, 3))).toEqual(expect.arrayContaining(['WARNING:DUPLICATE_NAME_IN_FILE', 'WARNING:CATEGORY_UNRESOLVED']))
+    // Corregir la cantidad quita el error; renombrar recalcula los repetidos de todo el archivo.
+    const first = await rowAt(id, 2)
+    await mutate('updateProductImportRows', { jobId: id, patches: [{ id: first.id, quantity: 2, name: 'Velas grandes' }] })
+    expect(codes(await rowAt(id, 2))).toEqual(['WARNING:CATEGORY_UNRESOLVED'])
+    expect(codes(await rowAt(id, 3))).toEqual(['WARNING:CATEGORY_UNRESOLVED'])
+    // Crear todas: solo toca las filas con categoría sin resolver; la que no trae categoría no queda con error.
+    const all = await mutate('bulkUpdateProductImportRows', { jobId: id, patch: { filter: { unresolvedCategory: true }, createCategory: true } })
+    expect(all.job.summary).toMatchObject({ unresolvedCategories: [], categoriesToCreate: 2, errorRows: 0, decisionRows: 0 })
+    expect(await mutate('discardProductImport', { jobId: id })).toMatchObject({ success: true })
   })
 
   it('un comercio que creó las tablas con una versión anterior recibe las columnas que le faltan', async () => {
@@ -507,8 +542,22 @@ describe('Importación masiva de productos (parte 1: borrador) — integración 
     expect(fields('Subscription')).toEqual(Object.keys(imports().Subscription))
     expect(MUTATION_POLICIES.createProductImport).toEqual({ kind: 'permission', anyOf: [['products', 'create'], ['products', 'update']] })
     expect(MUTATION_POLICIES.updateProductImportRows).toEqual(MUTATION_POLICIES.createProductImport)
-    expect(QUERY_POLICIES.productImportRows).toEqual({ kind: 'permission', anyOf: [['products', 'read']] })
+    // Las filas traen costos y márgenes: leer el catálogo (p. ej. caja) no basta.
+    expect(QUERY_POLICIES.productImportRows).toEqual({ kind: 'permission', anyOf: [['products', 'create'], ['products', 'update'], ['inventory', 'read'], ['purchases', 'read'], ['finance', 'read']] })
     expect(MUTATION_POLICIES.setProductImportTargetMargin).toEqual({ kind: 'permission', anyOf: [['settings', 'update']] })
+  })
+
+  it('dos personas en el mismo borrador: quedan los cambios de las dos', async () => {
+    const { job } = await mutate('createProductImport', { idempotencyKey: 'import-key-dos-personas', fileName: 'dos.csv' })
+    await mutate('appendProductImportRows', { jobId: job.id, rows: [{ rowNumber: 1, name: 'Té verde', salePrice: '1000', unitCost: '500', quantity: 3 }] })
+    await mutate('validateProductImport', { jobId: job.id })
+    const row = await rowAt(job.id, 1)
+    const answers = await Promise.all([
+      mutate('updateProductImportRows', { jobId: job.id, patches: [{ id: row.id, salePrice: '2000' }] }),
+      mutate('updateProductImportRows', { jobId: job.id, patches: [{ id: row.id, unitCost: '700' }] })
+    ])
+    expect(answers.map(answer => answer.success)).toEqual([true, true])
+    expect(await rowAt(job.id, 1)).toMatchObject({ salePrice: '2000.00', unitCost: '700.00' })
   })
 
   it('rendimiento: validar 1.000 y 5.000 filas hace consultas por lotes, no por fila', async () => {

@@ -1,7 +1,7 @@
 import { removeTenantPrefix } from '@shared/utils/tenant.utils'
 import { sequelizeSqlPort } from '@shared/infrastructure/persistence/partitioning'
 import { partitionRouter } from '@modules/partitioning/main/partition-catalog'
-import { Op, fn, col, type WhereOptions, type Order } from 'sequelize'
+import { Op, fn, col, type WhereOptions, type Order, type Transaction } from 'sequelize'
 
 import { models } from '../../../../shared/infrastructure/db/sequelize/orm/models'
 import { GenericService } from '../../../../shared/infrastructure/persistence'
@@ -172,7 +172,8 @@ export class SequelizeClientsRepository implements ClientsRepository {
     try {
       const [affected] = await models.Client.schema(this.tenant).update(
         { clState: status, updatedAt: new Date() },
-        { where: { cliId, idStore } }
+        // Un eliminado no vuelve por esta vía, tampoco si se borró mientras tanto.
+        { where: { cliId, idStore, clState: { [Op.ne]: CLIENT_STATUS.DELETED } } }
       )
       return affected > 0
     } catch (e) {
@@ -180,15 +181,59 @@ export class SequelizeClientsRepository implements ClientsRepository {
     }
   }
 
-  async countSalesReferencing(cliId: string): Promise<number> {
+  async deleteIfUnreferenced(cliId: string, idStore: string): Promise<'deleted' | 'missing' | 'has-history' | 'has-open-orders'> {
+    /** Deshace el borrado cuando el cliente sí tiene referencias. */
+    class Referenced extends Error { constructor(readonly outcome: 'has-history' | 'has-open-orders') { super(outcome) } }
     try {
-      const sql = sequelizeSqlPort(removeTenantPrefix(this.tenant))
+      return await models.Client.sequelize!.transaction(async transaction => {
+        // Primero la escritura: bloquea la fila, y la venta que lleve este cliente espera o ve el borrado.
+        const [affected] = await models.Client.schema(this.tenant).update(
+          { clState: CLIENT_STATUS.DELETED, updatedAt: new Date() },
+          { where: { cliId, idStore, clState: { [Op.ne]: CLIENT_STATUS.DELETED } }, transaction }
+        )
+        if (affected === 0) return 'missing' as const
+        if (await this.countSalesReferencing(cliId, transaction) > 0) throw new Referenced('has-history')
+        if (await this.countOpenOrdersReferencing(cliId, idStore, transaction) > 0) throw new Referenced('has-open-orders')
+        return 'deleted' as const
+      })
+    } catch (e) {
+      if (e instanceof Referenced) return e.outcome
+      throw toError(e)
+    }
+  }
+
+  async countSalesReferencing(cliId: string, transaction?: Transaction): Promise<number> {
+    try {
+      const sql = sequelizeSqlPort(removeTenantPrefix(this.tenant), transaction)
       let total = 0
       for (const sale of await partitionRouter.forRange(sql, 'sale', null, null)) {
         const [row] = await sql.query<{ n: number | string }>(`SELECT COUNT(*) AS "n" FROM ${sale} WHERE "clientId" = :cliId`, { cliId })
         total += Number(row?.n ?? 0)
       }
       return total
+    } catch (e) {
+      throw toError(e)
+    }
+  }
+
+  /**
+   * SQL plano: `table_sessions` y `pending_sales` no tienen modelo Sequelize registrado. El cliente de un pedido en
+   * espera vive dentro de su carrito (JSON): el LIKE descarta los demás y la lectura del JSON confirma.
+   */
+  async countOpenOrdersReferencing(cliId: string, idStore: string, transaction?: Transaction): Promise<number> {
+    try {
+      const sql = sequelizeSqlPort(removeTenantPrefix(this.tenant), transaction)
+      const [tabs] = await sql.query<{ n: number | string }>(`SELECT COUNT(*) AS "n" FROM ${sql.table('table_sessions')}
+        WHERE "idStore" = :idStore AND "clientId" = :cliId AND "status" IN ('OPEN','PAYMENT_PENDING')`, { idStore, cliId })
+      const parked = await sql.query<{ snapshot: string }>(`SELECT "snapshot" FROM ${sql.table('pending_sales')}
+        WHERE "idStore" = :idStore AND "status" IN ('PENDING','IN_PROGRESS') AND "snapshot" LIKE :needle`, { idStore, needle: `%${cliId}%` })
+      const carries = (snapshot: string): boolean => {
+        try {
+          const cart = JSON.parse(snapshot) as { values?: { cliId?: unknown } | null, customer?: { id?: unknown } | null }
+          return cart.values?.cliId === cliId || cart.customer?.id === cliId
+        } catch { return false }
+      }
+      return Number(tabs?.n ?? 0) + parked.filter(row => carries(row.snapshot)).length
     } catch (e) {
       throw toError(e)
     }

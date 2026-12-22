@@ -4,6 +4,8 @@ type SupplierPaymentApplication {
   invoiceNumber: Int
   amount: String!
   status: String!
+  "Lote en que se aplicó el anticipo (asiento compartido); nulo si se aplicó al registrar el pago."
+  advanceBatch: ID
 }
 
 "Pago a proveedor (banco o efectivo de caja). Lo no aplicado queda como anticipo (1330) del proveedor."
@@ -21,6 +23,8 @@ type SupplierPayment {
   status: String!
   createdBy: String!
   voidReason: String
+  "Caja de donde salió el efectivo; nulo si fue por banco."
+  sessionId: ID
   applications: [SupplierPaymentApplication!]!
 }
 
@@ -40,6 +44,8 @@ input SupplierPaymentInput {
 }
 
 type SupplierPaymentPayload {
+  "Al anular: false si la caja ya había revertido ese efectivo y no volvió a entrar; true si entró ahora; nulo en los demás casos."
+  cashReturned: Boolean
   success: Boolean!
   message: String
   code: String
@@ -113,5 +119,6 @@ extend type Query {
 extend type Mutation {
   paySupplier(idempotencyKey: String!, input: SupplierPaymentInput!): SupplierPaymentPayload!
   applySupplierAdvance(paymentId: ID!, idempotencyKey: String, applications: [PaymentApplicationInput!]!): SupplierPaymentPayload!
-  voidSupplierPayment(id: ID!, reason: String!): SupplierPaymentPayload!
+  "returnSessionId: caja abierta de quien anula, donde entra el efectivo cuando la caja del pago ya se cerró. advanceBatch: deshace solo ese anticipo aplicado; el pago sigue vigente."
+  voidSupplierPayment(id: ID!, reason: String!, returnSessionId: ID, advanceBatch: ID): SupplierPaymentPayload!
 }

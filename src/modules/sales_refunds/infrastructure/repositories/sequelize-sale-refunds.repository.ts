@@ -1,6 +1,7 @@
 import type { Transaction } from 'sequelize'
 
 import { bogotaDate } from '@modules/third_parties/domain/third-party'
+import { scheduleInventoryFlush } from '@modules/stock/infrastructure/outbox/inventory-outbox.relay'
 import { InventoryLedger } from '@modules/stock/infrastructure/reservations/inventory-ledger'
 import { stockHistorySourceRow, tableHasColumns, type StockHistoryProbe } from '@modules/stock/infrastructure/stock-history-source'
 import connect from '@shared/infrastructure/db/sequelize/sequelize.connect'
@@ -35,11 +36,25 @@ function active(raw: unknown): boolean { return raw === true || raw === 1 || raw
 function minorAmount(raw: unknown): bigint { return decimalMinor(String(raw ?? '')) }
 
 class SqlRefundUnit implements RefundWork {
+  /** Esta transacción reintegró existencias: al confirmarse hay disponibilidad encolada por publicar. */
+  stockChanged = false
+
   constructor(private readonly tx: TransactionPort, private readonly store: string) {}
 
   async lockSale(reference: string): Promise<void> {
     // Portable pessimistic write lock: PostgreSQL locks this row; SQLite BEGIN IMMEDIATE serializes writers.
     await this.tx.exec(`UPDATE ${this.tx.table('sale_index')} SET "updatedAtMs"="updatedAtMs" WHERE "pCodeRef"=:reference`, { reference, store: this.store })
+  }
+
+  async refundKeyDiscarded(idempotencyKey: string): Promise<boolean> {
+    // Catálogo primero: en Postgres una consulta fallida abortaría la transacción de la devolución (tenant sin cancelaciones).
+    if (!await tableHasColumns(this.catalogProbe(), 'sale_cancellation_operations', ['refundKey', 'refundId', 'phase'])) return false
+    // SQL directo: este repositorio trabaja sobre el TransactionPort de caja (sin modelos Sequelize) y lee la tabla de
+    // otro módulo sin acoplarse a él, como `assertNotManagedByCancellation`.
+    const rows = await this.tx.query<{ id: string }>(`SELECT "id" FROM ${this.tx.table('sale_cancellation_operations')}
+      WHERE "idStore"=:store AND "refundKey"=:key AND "phase"='WITHDRAWN' AND "refundId" IS NULL LIMIT 1`,
+    { store: this.store, key: idempotencyKey })
+    return rows.length > 0
   }
 
   async loadSale(reference: string): Promise<RefundSaleSnapshot> {
@@ -293,8 +308,17 @@ class SqlRefundUnit implements RefundWork {
       FROM ${this.tx.table(table)} WHERE "${pk}"=:id AND "idStore"=:store LIMIT 1`,
       { id: catalogId, store: this.store }))[0]
     ensure(record, 'REFUND_STOCK_MISSING', 'El producto de inventario original ya no existe')
-    ensure(active(record.manageStock), 'REFUND_STOCK_UNMANAGED',
-      'El control de inventario está deshabilitado; selecciona producto no reintegrable o reactívalo')
+    const meta = { reason: 'SALE_REFUND', refundId: refund.id, refundItemId: refundItem.id, saleId: refund.saleId, kind }
+    if (!active(record.manageStock)) {
+      // Producto o complemento sin control de inventario (la línea trae otra unidad que sí: `blockOf`): no mueve existencias ni costo. Queda la fila en 0 (como en la venta,
+      // StockService) para que la conciliación de la devolución sepa que no se esperaba reintegro.
+      await insert(this.tx, 'stock_history', {
+        id: randomUUID(), pId: catalogId, delta: 0, type: 'RESTOCK', meta: JSON.stringify({ ...meta, bypassed: true }),
+        ...await stockHistorySourceRow(this.catalogProbe(), { type: 'REFUND', id: refund.id }),
+        createdAt: now(), updatedAt: now()
+      })
+      return
+    }
     const old = asSafeInt(record.stock, 'Stock')
     const next = old + amount
     ensure(Number.isSafeInteger(next) && next <= 2147483647, 'REFUND_STOCK_RANGE', 'Stock fuera de rango')
@@ -302,22 +326,29 @@ class SqlRefundUnit implements RefundWork {
       WHERE "${pk}"=:id AND "idStore"=:store`, { next, old, id: catalogId, store: this.store })
     // Availability changed: outbox row in the refund transaction (published after commit by the relay).
     await new InventoryLedger(this.tx, this.store).enqueue([{ unitType: kind, unitId: catalogId }])
+    this.stockChanged = true
     // Same stock_history RESTOCK type as StockService; enriched with immutable refund identity.
+    const movementId = randomUUID()
     await insert(this.tx, 'stock_history', {
-      id: randomUUID(), pId: catalogId, delta: amount, type: 'RESTOCK',
-      meta: JSON.stringify({ reason: 'SALE_REFUND', refundId: refund.id,
-        refundItemId: refundItem.id, saleId: refund.saleId, kind }),
+      id: movementId, pId: catalogId, delta: amount, type: 'RESTOCK',
+      meta: JSON.stringify(meta),
       // 2.4: documento de origen del reintegro. Las columnas solo se nombran si el `stock_history` del comercio
       // las tiene (migración 20261201172100); si faltan, la fila queda sin origen y la devolución no falla.
       ...await stockHistorySourceRow(this.catalogProbe(), { type: 'REFUND', id: refund.id }),
       createdAt: now(), updatedAt: now()
-    })    // F11: reintegro al costo congelado de la venta (Dr 1435 / Cr 6135), misma transacción que la devolución.
+    })
+    // F11: reintegro al costo congelado de la venta (Dr 1435 / Cr 6135), misma transacción que la devolución.
     if (this.tx.transaction) {
       // Carga diferida: los modelos de valoración solo se cargan cuando hay transacción real (no en pruebas unitarias).
       const { SaleCosting } = require('@modules/inventory_valuation/application/sale-costing') as typeof import('@modules/inventory_valuation/application/sale-costing')
       await new SaleCosting(this.store, this.tx.transaction as Transaction).restore(this.tx, {
         saleId: refund.saleId, unit: { unitType: kind, unitId: catalogId }, qty: amount, docRef: `${refund.id}:${refundItem.id}`,
         actorId: refund.confirmedBy ?? refund.requestedBy, accountingDate: bogotaDate()
+      })
+      // Procedencia: las unidades vuelven a los lotes de los que salió esta venta.
+      const { InventoryLots } = require('@modules/stock/infrastructure/lots/inventory-lots') as typeof import('@modules/stock/infrastructure/lots/inventory-lots')
+      await new InventoryLots(this.store, this.tx.transaction as Transaction).apply({
+        unit: { unitType: kind, unitId: catalogId }, delta: amount, movementId, source: { type: 'REFUND', id: refund.id }, meta, hint: { saleRef: refund.saleReference }
       })
     }
   }
@@ -377,8 +408,17 @@ export class SequelizeSaleRefundsRepository implements SaleRefundsRepository {
     this.cash = cashRepository ?? new SequelizeCashRepository(storeId)
     ensure(this.cash.idStore === storeId, 'REFUND_TENANT_MISMATCH', 'Repositorio de otro comercio')
   }
-  transaction<T>(fn: (work: RefundWork) => Promise<T>): Promise<T> {
-    return this.cash.transaction(tx => fn(new SqlRefundUnit(tx, this.idStore)))
+  /** Única salida de devoluciones y cancelaciones: si reintegró existencias, avisa tras el commit como una venta. */
+  async transaction<T>(fn: (work: RefundWork) => Promise<T>): Promise<T> {
+    let stockChanged = false
+    const result = await this.cash.transaction(async tx => {
+      const unit = new SqlRefundUnit(tx, this.idStore)
+      const value = await fn(unit)
+      stockChanged = unit.stockChanged
+      return value
+    })
+    if (stockChanged) scheduleInventoryFlush(this.idStore)
+    return result
   }
   read<T>(fn: (work: RefundWork) => Promise<T>): Promise<T> {
     const run = (tx: TransactionPort) => fn(new SqlRefundUnit(tx, this.idStore))

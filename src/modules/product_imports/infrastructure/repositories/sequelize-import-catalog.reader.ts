@@ -138,7 +138,7 @@ export class SequelizeImportCatalogReader implements ImportCatalogReader {
       thirdPartyId: input.thirdPartyId, docKind: input.docKind as SupplierDocKind, issueDate: input.issueDate,
       lines: input.lines.map(line => ({ key: line.key, qty: line.qty, unitPrice: line.unitPrice, taxCode: line.taxCode, taxAmount: line.taxAmount, destination: line.destination as Destination | null }))
     })
-    return { lines: preview.lines.map(line => ({ key: line.key, issue: line.issue, destinationRequired: line.destinationRequired })) }
+    return { lines: preview.lines.map(line => ({ key: line.key, issue: line.issue, destinationRequired: line.destinationRequired, base: line.base, nonRecoverable: line.nonRecoverable })) }
   }
 }
 

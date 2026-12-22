@@ -1,9 +1,13 @@
 import { Product } from '../../domain/entities/products.entity'
+import { DisableProductError } from '../../../stock/application/use-cases/disable-product-inventory.usecase'
+import { ProductStateChangedError } from '../../domain/services/product-edit-conflict'
 import { ProductRepository } from '../../domain/repositories/products.repository'
 
 export interface UpdateStatusProductDTO {
   pId: string
   pState: number
+  /** Estado que mostraba la pantalla. */
+  expectedState?: number
 }
 
 export interface ResponseUpdateStatusProduct {
@@ -34,7 +38,8 @@ export class UpdateStatusProductUseCase {
   ) {}
 
   async execute(
-    input: UpdateStatusProductDTO
+    input: UpdateStatusProductDTO,
+    actor: { canApprove: boolean } = { canApprove: false }
   ): Promise<ResponseUpdateStatusProduct> {
     const pId = String(input?.pId ?? '').trim()
     const pState = input?.pState
@@ -66,7 +71,8 @@ export class UpdateStatusProductUseCase {
       const updatedProduct =
         await this.productRepository.updateStatusProduct(
           pId,
-          pState
+          pState,
+          input.expectedState === undefined ? actor : { ...actor, expectedState: input.expectedState }
         )
 
       if (!updatedProduct) {
@@ -83,6 +89,7 @@ export class UpdateStatusProductUseCase {
         data: updatedProduct
       }
     } catch (error) {
+      if (error instanceof DisableProductError || error instanceof ProductStateChangedError) return { success: false, message: error.message, data: null }
       console.error(
         'UpdateStatusProductUseCase.execute:',
         error

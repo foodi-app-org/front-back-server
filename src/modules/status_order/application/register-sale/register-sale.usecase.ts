@@ -6,6 +6,7 @@ import { AccountingError } from '@modules/accounting/domain/journal'
 import { CashError, requireRule } from '@modules/cash_management/domain/services/cash-money'
 import { displayMinor } from '@modules/delivery/domain/services/delivery-money'
 import { InsufficientStockError, StockValidationError } from '@modules/stock/domain/errors/errors'
+import { InventoryLotError, parseStockOrigin } from '@modules/stock/domain/inventory-lots'
 import { shortfallMessage } from '@modules/stock/domain/inventory-reservation'
 import { Channel } from '@shared/constants/channel'
 import { PickUpMethod } from '@shared/constants/typePickUp'
@@ -209,6 +210,11 @@ export class RegisterSaleUseCase {
           .filter(extra => extra?.exPid != null && Number(extra.quantity ?? 0) > 0).map(extra => String(extra.exPid))))].sort()
         if (extraOrder.length > 0 && deps.catalog.lockExtras) await deps.catalog.lockExtras(extraOrder, tx)
 
+        // The default client cannot be deleted: only an explicitly chosen one is locked and checked.
+        if (command.id && command.id !== defaultClientId && await deps.lookups.clientDeleted?.(String(command.id), tx)) {
+          const message = 'El cliente de esta venta fue eliminado. Quítalo o elige otro y vuelve a cobrar: no se registró la venta.'
+          throw new SaleAbort(saleFailure(message, [{ message, path: ['id'], type: 'client.deleted' }]))
+        }
         const preparedPayment = payment ? await payment.prepare(tx) : null
         if (tableId) {
           // The tenant schema comes from the authenticated session, so a table of another
@@ -231,8 +237,12 @@ export class RegisterSaleUseCase {
         // COMPLETED BEFORE the lines decrement stock (it must not compete with itself).
         // Same transaction: if the sale rolls back, the order and its reservation stay.
         const pendingSaleId = typeof command.pendingSaleId === 'string' ? command.pendingSaleId.trim() : ''
+        // Una venta cobra una sola cuenta: con las dos, la orden en espera se cerraría sin haberse cobrado.
+        if (pendingSaleId && tableSessionId) {
+          throw new SaleAbort(tableFailure('Esta venta trae a la vez la cuenta de una mesa y un pedido en espera: no se registró. Vacía el carrito y cobra cada uno por separado', 'sale.accounts.conflict'))
+        }
         if (pendingSaleId && deps.pendingSales) {
-          const completed = await deps.pendingSales.complete({ id: pendingSaleId, saleReference: String(command.pCodeRef), actorId: actor.userId ?? 'unknown' }, tx)
+          const completed = await deps.pendingSales.complete({ id: pendingSaleId, saleReference: String(command.pCodeRef), actorId: actor.userId ?? 'unknown', expectedVersion: command.expectedPendingSaleVersion ?? null }, tx)
           pendingDiscountBy = completed?.discountSavedBy ?? null
           assertOpenOrderLicense(completed?.openedAt)
         }
@@ -263,7 +273,17 @@ export class RegisterSaleUseCase {
         const products = new Map<string, ReturnType<typeof deps.catalog.getProduct>>()
         const optionalRules = new Map<string, Promise<unknown>>()
         const extrasOf = new Map<string, ReturnType<typeof deps.catalog.getExtras>>()
-        for (const { item, quantity, isFree, sellableExtras } of lines) {
+        const origins = lines.map(({ item }) => parseStockOrigin(item.stockOrigin))
+        if (deps.stock.announceDemands && origins.some(origin => origin !== null)) {
+          const demands: Array<{ pId: string; quantity: number; stockOrigin: string | null }> = []
+          for (const [index, { item, quantity }] of lines.entries()) {
+            const recipe = deps.recipes ? await deps.recipes.explode(String(item.pId), quantity, tx) : null
+            if (recipe) demands.push(...recipe.map(ingredient => ({ pId: ingredient.ingredientId, quantity: ingredient.qty, stockOrigin: null })))
+            else demands.push({ pId: String(item.pId), quantity, stockOrigin: origins[index] })
+          }
+          deps.stock.announceDemands(demands, tx)
+        }
+        for (const [index, { item, quantity, isFree, sellableExtras }] of lines.entries()) {
           // Price always comes from the catalog inside the transaction, never from the client.
           const catalogProduct = await memo(products, String(item.pId), () => deps.catalog.getProduct(String(item.pId), tx))
           const { unitPrice, name } = catalogProduct
@@ -292,7 +312,7 @@ export class RegisterSaleUseCase {
             () => deps.catalog.getExtras(String(item.pId), sellableExtras, tx))
           // 2.4: la salida de inventario apunta a la venta que la originó (su referencia: el id aún no existe).
           const stockSource = { type: SALE_STOCK_SOURCE, id: String(command.pCodeRef) }
-          await identifyShortfall(deps.stock.decrementProduct(item.pId, quantity, tx, stockSource), 'PRODUCT', name)
+          await identifyShortfall(deps.stock.decrementProduct(item.pId, quantity, tx, origins[index] ? { ...stockSource, stockOrigin: origins[index] } : stockSource), 'PRODUCT', name)
           for (const extra of catalogExtras) await identifyShortfall(deps.stock.decrementExtra(extra.exPid, extra.quantity, tx, stockSource), 'EXTRA', extra.extraName)
           // F11: el costo sale de la capa al promedio y queda congelado para la venta (mismo commit).
           const recipe = deps.recipes ? await deps.recipes.explode(String(item.pId), quantity, tx) : null
@@ -567,16 +587,20 @@ export class RegisterSaleUseCase {
     }
     if (error instanceof SaleAbort) return error.response
     if (error instanceof InsufficientStockError) {
-      const { pId, requested, available, reserved = 0, onHand, unitType, name } = error.payload
+      const { pId, requested, available, reserved = 0, blocked = 0, onHand, unitType, name } = error.payload
       LogWarning(`registerSalesStore: stock insuficiente ${unitType ?? 'unidad'} pId=${pId} pedido=${requested} disponible=${available} comprometido=${reserved}`)
-      const message = shortfallMessage({ available, reserved, name: name?.trim() || 'este producto' })
+      const missing = requested - available
+      // Sin unidades físicas para cobrar la cuenta (faltante aprobado): se dice cuántas faltan.
+      const message = `${shortfallMessage({ available, reserved, blocked, name: name?.trim() || 'este producto' })}${available > 0 && requested > (onHand ?? requested) ? ` ${missing === 1 ? 'Falta 1' : `Faltan ${missing}`} para completar el pedido.` : ''}`
 
       // The cart is kept by the POS: the structured context lets it point at the line and fix the quantity.
       return saleFailure(message, [{
         message, path: ['input', 'pId'], type: 'stock.insufficient',
-        context: { key: 'pId', label: 'pId', value: requested, limit: available, pId, reserved, onHand: onHand ?? null, unitType: unitType ?? null, name: name?.trim() || null }
+        context: { key: 'pId', label: 'pId', value: requested, limit: available, pId, reserved, blocked, onHand: onHand ?? null, unitType: unitType ?? null, name: name?.trim() || null }
       }])
     }
+    // El lote elegido ya no cubre la línea: la venta se revirtió completa y se puede reintentar con otro o sin elegir.
+    if (error instanceof InventoryLotError) return saleFailure(error.message, [{ message: error.message, path: ['input', 'stockOrigin'], type: error.code }])
     if (error instanceof StockValidationError) {
       LogDanger(`registerSalesStore: error de validación de stock: ${error.message}`)
 
@@ -612,7 +636,12 @@ export class RegisterSaleUseCase {
     // The waitlist order cannot be charged by this employee (or changed): rolled back, definitive.
     if (error instanceof Error && error.name === 'PendingSaleError') {
       const code = String((error as { code?: unknown }).code ?? 'PENDING_SALE')
-      return saleFailure(error.message, [{ message: error.message, path: ['pendingSaleId'], type: `pendingSale.${code}` }])
+      const chargedBy = (error as { saleReference?: unknown }).saleReference
+      return saleFailure(error.message, [{
+        message: error.message, path: ['pendingSaleId'], type: `pendingSale.${code}`,
+        // Reference of the sale that already charged the order: the POS shows it and never recharges by itself.
+        ...(typeof chargedBy === 'string' ? { context: { key: 'saleReference', label: chargedBy } } : {})
+      }])
     }
     // An accounting rule rejected the sale inside the transaction: nothing was persisted,
     // so this is a definitive rejection and the POS may retry once the cause is fixed.

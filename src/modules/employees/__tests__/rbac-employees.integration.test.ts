@@ -1405,3 +1405,434 @@ describe('Auditoría de acciones sobre empleados (F3)', () => {
     await expectCode(app.enforcePolicy(app.Q.employeeActivity, ctx(null, STORE)), 'UNAUTHENTICATED')
   })
 })
+
+/**
+ * FV-04…FV-07 (formal/models/employees/invitations.tla.ts). Invitar, reenviar, revocar y aceptar no comparten una
+ * transacción: cada prueba reproduce la intercalación exacta del contraejemplo del modelo, metiendo la otra petición
+ * en el punto donde el código espera (el envío al proveedor o una lectura previa a una escritura).
+ */
+describe('Invitaciones: intercalaciones entre invitar, reenviar, revocar y aceptar', () => {
+  const acceptance = () => new app.InvitationAcceptanceService(fakeHasher)
+  // Límites propios: el comercio compartido de la suite ya agotó los 30 envíos por hora y aquí no se prueban.
+  const racing = async () => {
+    const access = await app.loadAccess(ctx(OWNER_A, STORE_A))
+    return new app.EmployeesService({
+      access, gateway: fakeGateway, whatsapp: new app.WhatsappSessionsService(access, fakeGateway), email: fakeEmail,
+      limits: { storePerHour: 10_000, whatsappPerHour: 10_000, personPerHour: 10_000 }
+    })
+  }
+  const employeeOf = async (email: string) => await app.Employee.schema(app.tenant(STORE_A)).findOne({ where: { eEmail: email } })
+  const invitationsOf = async (eId: string) => (await app.Invitation.schema(app.tenant(STORE_A)).findAll({ where: { eId }, order: [['createdAt', 'ASC']], raw: true })) as Array<{ status: string }>
+  const live = (rows: Array<{ status: string }>) => rows.filter(row => ['PENDING', 'SENT', 'FAILED'].includes(row.status))
+  /** Ejecuta `during` mientras el proveedor de correo «tarda» en responder el siguiente envío. */
+  const whileSending = (during: (input: { to: string, html: string }) => Promise<void>) =>
+    jest.spyOn(fakeEmail, 'send').mockImplementationOnce(async input => { sentEmails.push(input); await during(input) })
+
+  it('FV-04: si el WhatsApp del remitente no está conectado, no queda un empleado «invitado» sin invitación', async () => {
+    const owner = await racing()
+    const session = await app.WhatsappSession.schema(app.tenant(STORE_A)).findOne({ where: { scope: 'USER', ownerUserId: OWNER_A } })
+    // Sin sesión vinculada el remitente tampoco está disponible: la prueba no depende de las anteriores.
+    const key = session?.remoteSessionId as string | undefined
+    const before = key ? gatewayState.get(key) : undefined
+    if (key) gatewayState.set(key, 'disconnected')
+    try {
+      await expectCode(
+        owner.invite({ name: 'Sin Remitente', email: 'fv04@example.com', phone: '3009990004', idRole: roleCashier, channel: 'WHATSAPP', sender: 'USER' }),
+        'SENDER_NOT_AVAILABLE'
+      )
+    } finally {
+      if (key && before === undefined) gatewayState.delete(key)
+      else if (key && before !== undefined) gatewayState.set(key, before)
+    }
+    expect(await employeeOf('fv04@example.com')).toBeNull()
+  })
+
+  it('FV-05: revocar mientras el envío está en curso deja la invitación revocada (no vuelve a «enviada»)', async () => {
+    const owner = await racing()
+    const spy = whileSending(async () => {
+      const employee = await employeeOf('fv05a@example.com')
+      await expect((await racing()).revokeInvitation(employee.eId)).resolves.toBe(true)
+    })
+    const { eId, delivery } = await owner.invite({ name: 'Revocada En Vuelo', email: 'fv05a@example.com', idRole: roleCashier, channel: 'EMAIL' })
+    spy.mockRestore()
+    expect((await invitationsOf(eId)).map(row => row.status)).toEqual(['REVOKED'])
+    expect(delivery.status).toBe('REVOKED')
+    await expectCode(acceptance().accept(decodeURIComponent(delivery.inviteUrl.split('/invitation/')[1]), { password: 'secreta123' }), 'INVITATION_INVALID')
+  })
+
+  it('FV-05: aceptar mientras el envío está en curso conserva la invitación aceptada y el reintento del invitado', async () => {
+    const owner = await racing()
+    let token = ''
+    const spy = whileSending(async input => {
+      token = tokenFrom(input.html)
+      await expect(acceptance().accept(token, { password: 'secreta123', name: 'Rápida' })).resolves.toMatchObject({ success: true })
+    })
+    const { eId } = await owner.invite({ name: 'Aceptada En Vuelo', email: 'fv05b@example.com', idRole: roleCashier, channel: 'EMAIL' })
+    spy.mockRestore()
+    expect((await invitationsOf(eId)).map(row => row.status)).toEqual(['ACCEPTED'])
+    expect((await employeeOf('fv05b@example.com')).status).toBe('ACTIVE')
+    // El reintento del mismo invitado (respuesta perdida) sigue devolviendo éxito.
+    await expect(acceptance().accept(token, { password: 'secreta123' })).resolves.toMatchObject({ success: true })
+  })
+
+  it('FV-06: si el invitado acepta entre la lectura y la escritura de la revocación, la revocación falla y no lo desactiva', async () => {
+    const owner = await racing()
+    const { eId, delivery } = await owner.invite({ name: 'Carrera', email: 'fv06@example.com', idRole: roleCashier, channel: 'EMAIL' })
+    const token = decodeURIComponent(delivery.inviteUrl.split('/invitation/')[1])
+    const original = app.Employee.findOne
+    let fired = false
+    // La revocación ya leyó al empleado como INVITED; antes de su primera escritura el invitado acepta.
+    const spy = jest.spyOn(app.Employee, 'findOne').mockImplementation(async function (this: unknown, ...args: unknown[]) {
+      const found = await original.apply(this, args)
+      if (!fired) {
+        fired = true
+        await expect(acceptance().accept(token, { password: 'secreta123' })).resolves.toMatchObject({ success: true })
+      }
+      return found
+    })
+    let outcome: unknown
+    try { outcome = await owner.revokeInvitation(eId) } catch (error) { outcome = error } finally { spy.mockRestore() }
+    expect(outcome).toMatchObject({ extensions: expect.objectContaining({ code: 'EMPLOYEE_ALREADY_ACTIVE' }) })
+    expect((await employeeOf('fv06@example.com')).status).toBe('ACTIVE')
+    expect((await invitationsOf(eId)).map(row => row.status)).toEqual(['ACCEPTED'])
+  })
+
+  it('FV-06: si el comercio revoca entre la validación y la activación, nadie queda activo y el token no sirve', async () => {
+    const owner = await racing()
+    const { eId, delivery } = await owner.invite({ name: 'Carrera Inversa', email: 'fv06b@example.com', idRole: roleCashier, channel: 'EMAIL' })
+    const token = decodeURIComponent(delivery.inviteUrl.split('/invitation/')[1])
+    // La aceptación ya validó la invitación; antes de consumir el token el comercio la revoca.
+    const originalHash = fakeHasher.hash
+    const spy = jest.spyOn(fakeHasher, 'hash').mockImplementationOnce(async value => {
+      await expect(owner.revokeInvitation(eId)).resolves.toBe(true)
+      return await originalHash(value)
+    })
+    let outcome: unknown
+    try { outcome = await acceptance().accept(token, { password: 'secreta123' }) } catch (error) { outcome = error } finally { spy.mockRestore() }
+    expect(outcome).not.toMatchObject({ success: true })
+    expect((await employeeOf('fv06b@example.com')).status).toBe('REVOKED')
+    expect(live(await invitationsOf(eId))).toEqual([])
+  })
+
+  it('FV-06: revocar y volver a invitar mientras se acepta el enlace viejo no activa a nadie con ese enlace', async () => {
+    const owner = await racing()
+    const first = await owner.invite({ name: 'Enlace Viejo', email: 'fv06c@example.com', idRole: roleCashier, channel: 'EMAIL' })
+    const oldToken = decodeURIComponent(first.delivery.inviteUrl.split('/invitation/')[1])
+    const originalHash = fakeHasher.hash
+    // La aceptación ya validó el enlace viejo; antes de escribir, el comercio lo revoca e invita de nuevo.
+    const spy = jest.spyOn(fakeHasher, 'hash').mockImplementationOnce(async value => {
+      await owner.revokeInvitation(first.eId)
+      await owner.invite({ name: 'Enlace Viejo', email: 'fv06c@example.com', idRole: roleCashier, channel: 'EMAIL' })
+      return await originalHash(value)
+    })
+    let outcome: unknown
+    try { outcome = await acceptance().accept(oldToken, { password: 'secreta123' }) } catch (error) { outcome = error } finally { spy.mockRestore() }
+    expect(outcome).toMatchObject({ extensions: expect.objectContaining({ code: 'INVITATION_INVALID' }) })
+    // Sigue invitado, sin cuenta asociada, y solo vale el enlace nuevo.
+    expect(await employeeOf('fv06c@example.com')).toMatchObject({ status: 'INVITED', idUser: null })
+    expect((await invitationsOf(first.eId)).map(row => row.status)).toEqual(['REVOKED', 'SENT'])
+  })
+
+  it('FV-07: dos reenvíos concurrentes dejan un solo enlace vigente', async () => {
+    const owner = await racing()
+    const { eId } = await owner.invite({ name: 'Doble Clic', email: 'fv07@example.com', idRole: roleCashier, channel: 'EMAIL' })
+    const original = app.Invitation.create
+    let fired = false
+    // El primer reenvío ya revocó las anteriores; antes de crear la suya, el segundo reenvío se completa.
+    const spy = jest.spyOn(app.Invitation, 'create').mockImplementation(async function (this: unknown, ...args: unknown[]) {
+      if (!fired) {
+        fired = true
+        await (await racing()).resend(eId, 'EMAIL')
+      }
+      return await original.apply(this, args)
+    })
+    try { await owner.resend(eId, 'EMAIL') } finally { spy.mockRestore() }
+    expect(live(await invitationsOf(eId))).toHaveLength(1)
+  })
+
+  /**
+   * Espía `Invitation.create`: fija `createdAt`/`idInvitation` por orden de llamada (0 = el envío de fuera) y cuela
+   * `during` justo antes o justo después del INSERT del envío de fuera.
+   */
+  const interleaveCreate = (forced: Array<Record<string, unknown>>, at: 'before' | 'after', during: () => Promise<void>) => {
+    const original = app.Invitation.create
+    let calls = 0
+    return jest.spyOn(app.Invitation, 'create').mockImplementation(async function (this: unknown, ...args: unknown[]) {
+      const index = calls++
+      const values = { ...(args[0] as Record<string, unknown>), ...(forced[index] ?? {}) }
+      if (index === 0 && at === 'before') await during()
+      const created = await original.apply(this, [values, ...args.slice(1)])
+      if (index === 0 && at === 'after') await during()
+      return created
+    })
+  }
+  const rowsOf = async (eId: string) => (await app.Invitation.schema(app.tenant(STORE_A)).findAll({
+    where: { eId }, order: [['createdAt', 'ASC'], ['idInvitation', 'ASC']], raw: true
+  })) as Array<{ status: string, idInvitation: string }>
+  const later = (seconds: number) => new Date(Date.now() + seconds * 1000)
+
+  it('FV-07: de dos reenvíos concurrentes sobrevive el enlace más nuevo', async () => {
+    const owner = await racing()
+    const { eId } = await owner.invite({ name: 'Más Nuevo', email: 'fv07b@example.com', idRole: roleCashier, channel: 'EMAIL' })
+    const emails = sentEmails.length
+    // El de fuera ya revocó las anteriores; el otro reenvío se completa y después el de fuera crea la suya (más nueva).
+    const spy = interleaveCreate([{ createdAt: later(20) }, { createdAt: later(10) }], 'before', async () => { await (await racing()).resend(eId, 'EMAIL') })
+    let delivery: { status: string } | undefined
+    try { delivery = await owner.resend(eId, 'EMAIL') } finally { spy.mockRestore() }
+    expect((await rowsOf(eId)).map(row => row.status)).toEqual(['REVOKED', 'REVOKED', 'SENT'])
+    expect(delivery?.status).toBe('SENT')
+    expect(sentEmails.length - emails).toBe(2)
+  })
+
+  it('FV-07/H3: el reenvío cuyo enlace quedó revocado por otro más nuevo no llama al proveedor ni revoca al ganador', async () => {
+    const owner = await racing()
+    const { eId } = await owner.invite({ name: 'Perdedor', email: 'fv07c@example.com', idRole: roleCashier, channel: 'EMAIL' })
+    const emails = sentEmails.length
+    // El de fuera ya insertó su invitación; antes de su siguiente sentencia el otro reenvío (más nuevo) se completa.
+    const spy = interleaveCreate([{ createdAt: later(10) }, { createdAt: later(20) }], 'after', async () => { await (await racing()).resend(eId, 'EMAIL') })
+    let delivery: { status: string } | undefined
+    try { delivery = await owner.resend(eId, 'EMAIL') } finally { spy.mockRestore() }
+    expect((await rowsOf(eId)).map(row => row.status)).toEqual(['REVOKED', 'REVOKED', 'SENT'])
+    expect(delivery?.status).toBe('REVOKED')
+    expect(sentEmails.length - emails).toBe(1)
+  })
+
+  it('FV-07/H3: un INSERT retrasado (más viejo que un enlace ya enviado) se retira solo y no se envía', async () => {
+    const owner = await racing()
+    const { eId } = await owner.invite({ name: 'Retrasado', email: 'fv07d@example.com', idRole: roleCashier, channel: 'EMAIL' })
+    const emails = sentEmails.length
+    // El otro reenvío se completa entero antes de que aterrice el INSERT del de fuera, que lleva una fecha anterior.
+    const spy = interleaveCreate([{ createdAt: later(10) }, { createdAt: later(20) }], 'before', async () => { await (await racing()).resend(eId, 'EMAIL') })
+    let delivery: { status: string } | undefined
+    try { delivery = await owner.resend(eId, 'EMAIL') } finally { spy.mockRestore() }
+    expect((await rowsOf(eId)).map(row => row.status)).toEqual(['REVOKED', 'REVOKED', 'SENT'])
+    expect(delivery?.status).toBe('REVOKED')
+    expect(sentEmails.length - emails).toBe(1)
+  })
+
+  it.each([
+    { caso: 'el de fuera tiene el id menor: se retira y no se envía', outer: '00000000-0000-4000-8000-0000000007a1', inner: '00000000-0000-4000-8000-0000000007a2', email: 'fv07e@example.com', sent: 1 },
+    { caso: 'el de fuera tiene el id mayor: revoca al otro', outer: '00000000-0000-4000-8000-0000000007b2', inner: '00000000-0000-4000-8000-0000000007b1', email: 'fv07f@example.com', sent: 2 }
+  ])('FV-07/H4: con el mismo createdAt sobrevive exactamente uno, el de id mayor ($caso)', async ({ outer, inner, email, sent }) => {
+    const owner = await racing()
+    const { eId } = await owner.invite({ name: 'Empate', email, idRole: roleCashier, channel: 'EMAIL' })
+    const emails = sentEmails.length
+    const createdAt = later(10)
+    const spy = interleaveCreate([{ createdAt, idInvitation: outer }, { createdAt, idInvitation: inner }], 'before', async () => { await (await racing()).resend(eId, 'EMAIL') })
+    try { await owner.resend(eId, 'EMAIL') } finally { spy.mockRestore() }
+    const alive = live(await rowsOf(eId)) as Array<{ status: string, idInvitation: string }>
+    expect(alive.map(row => row.idInvitation)).toEqual([outer > inner ? outer : inner])
+    expect(sentEmails.length - emails).toBe(sent)
+  })
+
+  it('H2: si el invitado acepta entre la lectura y la escritura de una nueva invitación, no vuelve a «invitado» ni cambia de rol', async () => {
+    const owner = await racing()
+    const { eId, delivery } = await owner.invite({ name: 'Ya Aceptó', email: 'h2@example.com', idRole: roleCashier, channel: 'EMAIL' })
+    const token = decodeURIComponent(delivery.inviteUrl.split('/invitation/')[1])
+    const emails = sentEmails.length
+    const original = app.Employee.findOne
+    let fired = false
+    // La nueva invitación ya leyó al empleado como INVITED; antes de su escritura el invitado acepta.
+    const spy = jest.spyOn(app.Employee, 'findOne').mockImplementation(async function (this: unknown, ...args: unknown[]) {
+      const found = await original.apply(this, args)
+      if (!fired) {
+        fired = true
+        await expect(acceptance().accept(token, { password: 'secreta123' })).resolves.toMatchObject({ success: true })
+      }
+      return found
+    })
+    let outcome: unknown
+    try {
+      outcome = await owner.invite({ name: 'Otro Nombre', email: 'h2@example.com', idRole: roleManager, channel: 'EMAIL' })
+    } catch (error) { outcome = error } finally { spy.mockRestore() }
+    expect(outcome).toMatchObject({ extensions: expect.objectContaining({ code: 'EMPLOYEE_ALREADY_ACTIVE' }) })
+    expect(await employeeOf('h2@example.com')).toMatchObject({ status: 'ACTIVE', idRole: roleCashier, name: 'Ya Aceptó' })
+    expect((await employeeOf('h2@example.com')).idUser).toBeTruthy()
+    expect((await invitationsOf(eId)).map(row => row.status)).toEqual(['ACCEPTED'])
+    expect(sentEmails.length).toBe(emails)
+  })
+
+  it('H1: si consumir el token falla, el empleado no queda activo y el mismo enlace sigue sirviendo', async () => {
+    const owner = await racing()
+    const { eId, delivery } = await owner.invite({ name: 'Token Ocupado', email: 'h1@example.com', idRole: roleCashier, channel: 'EMAIL' })
+    const token = decodeURIComponent(delivery.inviteUrl.split('/invitation/')[1])
+    const spy = jest.spyOn(app.Invitation, 'update').mockImplementationOnce(async () => { throw new Error('SQLITE_BUSY: database is locked') })
+    try {
+      await expect(acceptance().accept(token, { password: 'secreta123' })).rejects.toThrow('SQLITE_BUSY')
+    } finally { spy.mockRestore() }
+    expect(await employeeOf('h1@example.com')).toMatchObject({ status: 'INVITED', idUser: null, acceptedAt: null })
+    expect((await invitationsOf(eId)).map(row => row.status)).toEqual(['SENT'])
+    await expect(acceptance().accept(token, { password: 'secreta123' })).resolves.toMatchObject({ success: true })
+    expect((await employeeOf('h1@example.com')).status).toBe('ACTIVE')
+  })
+
+  const PendingIndex = () => require('@modules/employees/infrastructure/db/sequelize/models/sequelize-pending-invitation.model').SequelizePendingInvitationModel.schema('public')
+  /** Cuela `during` justo después de la primera lectura del empleado (la de `resend`), antes de sus escrituras. */
+  const afterFirstEmployeeRead = (during: () => Promise<void>) => {
+    const original = app.Employee.findOne
+    let fired = false
+    return jest.spyOn(app.Employee, 'findOne').mockImplementation(async function (this: unknown, ...args: unknown[]) {
+      const found = await original.apply(this, args)
+      if (!fired) {
+        fired = true
+        await during()
+      }
+      return found
+    })
+  }
+
+  it('H6: si el invitado acepta el enlace anterior entre la lectura del reenvío y su invitación nueva, no se envía un enlace muerto', async () => {
+    const owner = await racing()
+    const first = await owner.invite({ name: 'Aceptó Antes', email: 'h6@example.com', idRole: roleCashier, channel: 'EMAIL' })
+    const token = decodeURIComponent(first.delivery.inviteUrl.split('/invitation/')[1])
+    const emails = sentEmails.length
+    const spy = afterFirstEmployeeRead(async () => {
+      await expect(acceptance().accept(token, { password: 'secreta123' })).resolves.toMatchObject({ success: true })
+    })
+    let delivery: { status: string } | undefined
+    try { delivery = await owner.resend(first.eId, 'EMAIL') } finally { spy.mockRestore() }
+    expect(delivery?.status).toBe('ACCEPTED')
+    expect(sentEmails.length).toBe(emails)
+    expect((await rowsOf(first.eId)).map(row => row.status)).toEqual(['ACCEPTED', 'REVOKED'])
+    expect(await PendingIndex().count({ where: { eId: first.eId } })).toBe(0)
+    expect((await employeeOf('h6@example.com')).status).toBe('ACTIVE')
+  })
+
+  it('H6: si el comercio revoca entre la lectura del reenvío y su invitación nueva, no queda un enlace vivo para un empleado revocado', async () => {
+    const owner = await racing()
+    const first = await owner.invite({ name: 'Revocado Antes', email: 'h6b@example.com', idRole: roleCashier, channel: 'EMAIL' })
+    const emails = sentEmails.length
+    const spy = afterFirstEmployeeRead(async () => {
+      await expect((await racing()).revokeInvitation(first.eId)).resolves.toBe(true)
+    })
+    let delivery: { status: string } | undefined
+    try { delivery = await owner.resend(first.eId, 'EMAIL') } finally { spy.mockRestore() }
+    expect(delivery?.status).toBe('REVOKED')
+    expect(sentEmails.length).toBe(emails)
+    expect(live(await rowsOf(first.eId))).toEqual([])
+    expect(await PendingIndex().count({ where: { eId: first.eId } })).toBe(0)
+    expect((await employeeOf('h6b@example.com')).status).toBe('REVOKED')
+  })
+
+  it('H6: una aceptación en curso con el enlace anterior (empleado reclamado, token sin consumir) no retira el enlace nuevo', async () => {
+    const owner = await racing()
+    const first = await owner.invite({ name: 'Reclamo En Curso', email: 'h6c@example.com', idRole: roleCashier, channel: 'EMAIL' })
+    const token = decodeURIComponent(first.delivery.inviteUrl.split('/invitation/')[1])
+    const emails = sentEmails.length
+    const originalUpdate = app.Invitation.update
+    let release: () => void = () => undefined
+    const gate = new Promise<void>(resolve => { release = resolve })
+    let reached: () => void = () => undefined
+    const claimed = new Promise<void>(resolve => { reached = resolve })
+    let accepting: Promise<unknown> = Promise.resolve()
+    let updateSpy: jest.SpyInstance | undefined
+    // El reenvío ya leyó al empleado como INVITED; la aceptación reclama al empleado y se detiene antes de consumir su token.
+    const readSpy = afterFirstEmployeeRead(async () => {
+      updateSpy = jest.spyOn(app.Invitation, 'update').mockImplementationOnce(async function (this: unknown, ...args: unknown[]) {
+        reached()
+        await gate
+        return await originalUpdate.apply(this, args)
+      })
+      accepting = acceptance().accept(token, { password: 'secreta123' }).catch((error: unknown) => error)
+      await claimed
+    })
+    let delivery: { status: string } | undefined
+    let outcome: unknown
+    try {
+      delivery = await owner.resend(first.eId, 'EMAIL')
+      release()
+      outcome = await accepting
+    } finally {
+      release()
+      readSpy.mockRestore()
+      updateSpy?.mockRestore()
+    }
+    // La aceptación falla (su enlace fue reemplazado), el empleado sigue invitado y el enlace nuevo quedó enviado.
+    expect(outcome).toMatchObject({ extensions: expect.objectContaining({ code: 'INVITATION_INVALID' }) })
+    expect(delivery?.status).toBe('SENT')
+    expect(sentEmails.length - emails).toBe(1)
+    expect((await rowsOf(first.eId)).map(row => row.status)).toEqual(['REVOKED', 'SENT'])
+    expect(await employeeOf('h6c@example.com')).toMatchObject({ status: 'INVITED', idUser: null })
+  })
+
+  it('H7: una aceptación que quedó a medias (empleado activo, token sin consumir) se completa al reintentar la misma cuenta', async () => {
+    const owner = await racing()
+    const { eId, delivery } = await owner.invite({ name: 'A Medias', email: 'h7@example.com', idRole: roleCashier, channel: 'EMAIL' })
+    const token = decodeURIComponent(delivery.inviteUrl.split('/invitation/')[1])
+    // Estado atascado: el reclamo del empleado quedó escrito y el consumo del token no.
+    await app.models.User.schema('public').create({ id: 'h7-user', email: 'h7@example.com', name: 'A Medias', password: 'h:secreta123' })
+    await app.Employee.schema(app.tenant(STORE_A)).update({ status: 'ACTIVE', idUser: 'h7-user', acceptedAt: new Date() }, { where: { eId } })
+
+    await expectCode(acceptance().accept(token, { password: 'otra-clave-1' }), 'INVITATION_INVALID')
+    expect((await invitationsOf(eId)).map(row => row.status)).toEqual(['SENT'])
+    expect(await app.Membership.schema('public').count({ where: { userId: 'h7-user', idStore: STORE_A } })).toBe(0)
+
+    await expect(acceptance().accept(token, { password: 'secreta123' })).resolves.toMatchObject({ success: true, idStore: STORE_A })
+    expect((await invitationsOf(eId)).map(row => row.status)).toEqual(['ACCEPTED'])
+    expect(await app.Membership.schema('public').findOne({ where: { userId: 'h7-user', idStore: STORE_A }, raw: true })).toMatchObject({ eId, status: 'ACTIVE' })
+    expect(await PendingIndex().count({ where: { eId } })).toBe(0)
+  })
+
+  it('H7: la misma aceptación a medias se completa desde la sesión de esa cuenta (sin enlace), no desde otra', async () => {
+    const owner = await racing()
+    const { eId } = await owner.invite({ name: 'A Medias Sesión', email: 'h7b@example.com', idRole: roleCashier, channel: 'EMAIL' })
+    await app.models.User.schema('public').create({ id: 'h7b-user', email: 'h7b@example.com', name: 'A Medias Sesión', password: 'h:random' })
+    const verifiedSecurity = { get: async () => ({ authVersion: 0, passwordSetAt: null, emailVerifiedAt: new Date() }), markPasswordSet: async () => undefined, markEmailVerified: async () => undefined }
+    const bySession = () => new app.InvitationAcceptanceService(fakeHasher, undefined, verifiedSecurity)
+    await app.Employee.schema(app.tenant(STORE_A)).update({ status: 'ACTIVE', idUser: 'otra-cuenta', acceptedAt: new Date() }, { where: { eId } })
+    await expectCode(bySession().acceptForAccount('h7b-user', STORE_A, eId), 'INVITATION_INVALID')
+    expect((await invitationsOf(eId)).map(row => row.status)).toEqual(['SENT'])
+
+    await app.Employee.schema(app.tenant(STORE_A)).update({ idUser: 'h7b-user' }, { where: { eId } })
+    await expect(bySession().acceptForAccount('h7b-user', STORE_A, eId)).resolves.toMatchObject({ success: true, idStore: STORE_A })
+    expect((await invitationsOf(eId)).map(row => row.status)).toEqual(['ACCEPTED'])
+  })
+
+  it('H9: un segundo envío de la misma cuenta mientras la primera aceptación está entre el reclamo y el consumo deja a ambos con éxito y al empleado activo', async () => {
+    const owner = await racing()
+    const { eId, delivery } = await owner.invite({ name: 'Doble Envío', email: 'h9@example.com', idRole: roleCashier, channel: 'EMAIL' })
+    const token = decodeURIComponent(delivery.inviteUrl.split('/invitation/')[1])
+    const audit = { record: jest.fn(async (_event: { type: string }) => undefined) }
+    const withAudit = () => new app.InvitationAcceptanceService(fakeHasher, undefined, undefined, audit)
+    const original = app.Invitation.update
+    let fired = false
+    let second: unknown
+    // La primera aceptación ya reclamó al empleado; antes de consumir su token llega el reintento de la misma cuenta.
+    const spy = jest.spyOn(app.Invitation, 'update').mockImplementation(async function (this: unknown, ...args: unknown[]) {
+      if (!fired && (args[0] as { status?: string })?.status === 'ACCEPTED') {
+        fired = true
+        second = await withAudit().accept(token, { password: 'secreta123' }).catch((error: unknown) => error)
+      }
+      return await original.apply(this, args)
+    })
+    let first: unknown
+    try { first = await withAudit().accept(token, { password: 'secreta123' }).catch((error: unknown) => error) } finally { spy.mockRestore() }
+    expect(fired).toBe(true)
+    expect(second).toMatchObject({ success: true })
+    expect(first).toMatchObject({ success: true })
+    const employee = await employeeOf('h9@example.com')
+    expect(employee.status).toBe('ACTIVE')
+    const account = await app.models.User.schema('public').findOne({ where: { email: 'h9@example.com' }, raw: true }) as { id: string }
+    expect(employee.idUser).toBe(account.id)
+    expect((await invitationsOf(eId)).map(row => row.status)).toEqual(['ACCEPTED'])
+    expect(audit.record.mock.calls.filter(([event]) => event.type === 'EMPLOYEE_INVITATION_ACCEPTED')).toHaveLength(1)
+    expect(await app.Membership.schema('public').count({ where: { userId: account.id, idStore: STORE_A } })).toBe(1)
+  })
+
+  it('H8: con tres invitaciones del mismo createdAt, la sesión encuentra la vigente (id mayor) y no una revocada', async () => {
+    const owner = await racing()
+    const { eId } = await owner.invite({ name: 'Empate Sesión', email: 'h8@example.com', idRole: roleCashier, channel: 'EMAIL' })
+    await app.models.User.schema('public').create({ id: 'h8-user', email: 'h8@example.com', name: 'Empate Sesión', password: 'h:random' })
+    const table = app.Invitation.schema(app.tenant(STORE_A))
+    const current = await table.findOne({ where: { eId }, raw: true }) as Record<string, unknown>
+    // Tres con el mismo `createdAt`: la vigente lleva el id mayor y es la última insertada; las otras dos, revocadas.
+    await table.update({ idInvitation: '00000000-0000-4000-8000-000000000801', status: 'REVOKED' }, { where: { eId } })
+    await table.create({ ...current, idInvitation: 'eeeeeeee-0000-4000-8000-000000000802', tokenHash: 'h8-revocada-2', status: 'REVOKED' })
+    await table.create({ ...current, idInvitation: 'ffffffff-0000-4000-8000-0000000008ff', tokenHash: 'h8-vigente', status: 'SENT' })
+    const verifiedSecurity = { get: async () => ({ authVersion: 0, passwordSetAt: null, emailVerifiedAt: new Date() }), markPasswordSet: async () => undefined, markEmailVerified: async () => undefined }
+    const bySession = () => new app.InvitationAcceptanceService(fakeHasher, undefined, verifiedSecurity)
+    expect((await bySession().listForAccount('h8-user')).items).toEqual([expect.objectContaining({ idStore: STORE_A, eId })])
+    await expect(bySession().acceptForAccount('h8-user', STORE_A, eId)).resolves.toMatchObject({ success: true })
+    expect(live(await rowsOf(eId))).toEqual([])
+  })
+})

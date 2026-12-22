@@ -17,6 +17,10 @@ export class InventoryAdjustmentError extends Error {
 export interface AdjustInventoryInput extends InventoryUnitRef {
   targetStock: number
   reason: string
+  /** Lote del que sale la merma; ausente = orden de entrada. */
+  lotId?: string | null
+  /** Existencia que vio quien ajusta. Si ya no es esa, `targetStock` sacaría otra cantidad: se rechaza. */
+  expectedStock?: number | null
 }
 
 export interface AdjustInventoryResult extends InventoryUnitRef {
@@ -54,14 +58,29 @@ export class AdjustInventoryUseCase {
       const row = (await ledger.stock([unit])).get(key)
       if (!row) throw new InventoryAdjustmentError('INVENTORY_UNIT_NOT_FOUND', 'El producto no existe')
       if (!row.managed) throw new InventoryAdjustmentError('INVENTORY_UNMANAGED', 'Este producto no controla inventario')
+      if (input.expectedStock != null && Number(input.expectedStock) !== row.onHand) {
+        throw new InventoryAdjustmentError('INVENTORY_STOCK_CHANGED', `La existencia cambió: ahora hay ${row.onHand}. Revisa la cantidad y confirma de nuevo.`, { onHand: row.onHand, expected: Number(input.expectedStock) })
+      }
       if (target >= row.onHand) {
         throw new InventoryAdjustmentError('INVENTORY_ONLY_DECREASE', 'Para subir existencias registra una entrada de inventario')
       }
-      const reserved = (await ledger.reserved([unit])).get(key) ?? 0
-      if (target < reserved && !actor.canApprove) {
+      const lotId = input.lotId?.trim() || null
+      // Carga diferida: solo con transacción Sequelize real (las pruebas unitarias usan puertos simulados sin ella).
+      const lots = tx.transaction
+        ? new (require('../../infrastructure/lots/inventory-lots') as typeof import('../../infrastructure/lots/inventory-lots')).InventoryLots(this.storeId, tx.transaction as never)
+        : null
+      // Dar de baja lo que ya estaba apartado en su lote no compite con ese mismo bloqueo.
+      const own = lotId ? Math.min(row.onHand - target, await lots?.blockedOf(unit, { lotId }) ?? 0) : 0
+      const reserved = ((await ledger.reserved([unit])).get(key) ?? 0) - own
+      const blocked = ((await ledger.blocked([unit])).get(key) ?? 0) - own
+      // Solo una cuenta puede quedar sin sus unidades; lo apartado por daño o vencimiento no lo espera nadie.
+      const accounts = Math.max(0, reserved - blocked)
+      const short = accounts > 0 && target < reserved
+      if (short && !actor.canApprove) {
+        const aside = blocked > 0 ? ` y ${blocked} ${blocked === 1 ? 'apartada' : 'apartadas'} por daño o vencimiento` : ''
         throw new InventoryAdjustmentError('INVENTORY_BELOW_COMMITTED',
-          `Quedarían ${target} unidades y hay ${reserved} comprometidas en mesas abiertas. Se necesita autorización para este ajuste.`,
-          { onHand: row.onHand, reserved, target })
+          `Quedarían ${target} unidades y hay ${accounts} comprometidas en mesas o pedidos en espera${aside}. Se necesita autorización para este ajuste.`,
+          { onHand: row.onHand, reserved, blocked, target })
       }
 
       const [table, pk] = unit.unitType === 'PRODUCT' ? ['product_models', 'pId'] : ['products_extras', 'exPid']
@@ -78,14 +97,16 @@ export class AdjustInventoryUseCase {
       await insert(tx, 'stock_history', {
         id: adjustmentId, pId: unit.unitId, delta: target - row.onHand, type: 'ADJUST',
         meta: JSON.stringify({
-          reason, previous: row.onHand, target, reserved, actorId: actor.id,
-          approved: target < reserved, shortage: Math.max(0, reserved - target), unitType: unit.unitType,
+          reason, previous: row.onHand, target, reserved, actorId: actor.id, lotId: lotId ?? undefined,
+          approved: short, shortage: short ? reserved - target : 0, unitType: unit.unitType,
           costMinor: costMinor === null ? null : String(costMinor)
         }),
         createdAt: at, updatedAt: at
       })
+      await lots?.apply({ unit, delta: target - row.onHand, movementId: adjustmentId, source: null, hint: { lotId } })
       await ledger.enqueue([unit])
-      const state = availability(target, reserved, true)
+      // Después de la salida: lo apartado que se dio de baja ya no cuenta.
+      const state = availability(target, (await ledger.reserved([unit])).get(key) ?? 0, true)
 
       return { ...unit, previous: row.onHand, stock: target, reserved: state.reserved, available: state.available, shortage: state.shortage }
     })

@@ -50,9 +50,13 @@ export const expensesResolvers = {
       const actor = sessionActor(context)
       return await guard(noExpense, async () => ({ expense: await repo(actor.storeId).pay(args.expenseId, args.input, args.idempotencyKey, actor.id) }))
     },
-    voidExpense: async (_: unknown, args: { id: string, reason: string }, context: GraphQLContext) => {
+    voidExpense: async (_: unknown, args: { id: string, reason: string, returnSessionId?: string | null, paymentId?: string | null }, context: GraphQLContext) => {
       const actor = sessionActor(context)
-      return await guard(noExpense, async () => ({ expense: await repo(actor.storeId).void(args.id, args.reason, actor.id) }))
+      return await guard({ ...noExpense, cashReturned: null as boolean | null }, async () => ({
+        ...(args.paymentId
+          ? await repo(actor.storeId).voidPayment(args.id, args.paymentId, args.reason, actor.id, args.returnSessionId)
+          : await repo(actor.storeId).void(args.id, args.reason, actor.id, args.returnSessionId))
+      }))
     }
   }
 }

@@ -24,6 +24,8 @@ import {
   GetEmployeeAccessQRStatusUseCase,
   maskEmail,
   RedeemEmployeeAccessQRUseCase,
+  DevicePairingRequired,
+  type AccessDevicePort,
   RevokeEmployeeAccessQRUseCase
 } from '../../../application/employee-access.use-cases'
 import { invitationBaseUrl } from '../../../domain/invitation-token'
@@ -34,6 +36,9 @@ import type { EmailSenderPort } from '../../../domain/ports/invitation-delivery.
 import { getEmailSender } from '../../../../../shared/infrastructure/mail/email-sender.factory'
 import { EmployeeStatus, type InvitationChannel } from '../../../infrastructure/db/sequelize/models/sequelize-employee.model'
 import { clearAccessLocks, readAccessLocks } from '../../../../auth/infrastructure/services/access-locks'
+import { DevicePairingError } from '../../../../device_pairing/domain/device-pairing'
+import { devicePairing } from '../../../../device_pairing/main/device-pairing.factory'
+import { deviceOriginOf } from '../../../../device_pairing/interfaces/http/device-origin'
 
 let emailSender: EmailSenderPort = getEmailSender()
 
@@ -121,6 +126,28 @@ const accessAdminDeps = (context: GraphQLContext) => {
     revokeSessions: AuthServices.revokeTemporarySession,
     events: pubsubAccessEvents(context.pubsub),
     baseUrl: invitationBaseUrl
+  }
+}
+
+/** Device pairing of the device redeeming the access (cookie and address of this request). */
+const accessDevice = (context: GraphQLContext): AccessDevicePort => {
+  const origin = deviceOriginOf(context?.req)
+  return {
+    admit: async (idStore) => {
+      try {
+        return await devicePairing().admit(idStore, origin)
+      } catch (error) {
+        if (error instanceof DevicePairingError && error.code === 'DEVICE_NOT_PAIRED') throw new DevicePairingRequired()
+        throw error
+      }
+    },
+    needsPairing: async (idStore) => {
+      const status = await devicePairing().status(idStore, origin)
+      return status.required && !status.paired
+    },
+    linkTemporarySession: async (pairedDeviceId, sessionId) => {
+      await devicePairing().linkSession(pairedDeviceId, { temporarySessionId: sessionId })
+    }
   }
 }
 
@@ -242,7 +269,7 @@ export const employeesResolvers = {
 
     employeeAccessPreview: async (_: unknown, { token }: { token: string }, context: GraphQLContext) => {
       await throttle('qr-preview:ip', clientIp(context), 60)
-      return await redemption.preview(token, globalSessionUser(context))
+      return await redemption.preview(token, globalSessionUser(context), accessDevice(context))
     },
 
     employeeAccessStatus: async (_: unknown, { codeId }: { codeId: string }, context: GraphQLContext) =>
@@ -266,7 +293,7 @@ export const employeesResolvers = {
     ) => {
       await throttle('qr-challenge:ip', clientIp(context), 10)
       await throttle('qr-challenge:token', tokenKey(token), 3)
-      return await redemption.startChallenge(token, claim, clientIp(context), channel === 'WHATSAPP' ? 'WHATSAPP' : 'EMAIL')
+      return await redemption.startChallenge(token, claim, clientIp(context), channel === 'WHATSAPP' ? 'WHATSAPP' : 'EMAIL', accessDevice(context))
     },
 
     redeemEmployeeAccess: async (
@@ -283,7 +310,7 @@ export const employeesResolvers = {
           ? { method: 'EMAIL_CODE' as const, claim: String(input.claim ?? ''), code: String(input.code ?? '') }
           : { method: 'SESSION' as const }
 
-      const result = await redemption.execute(input.token, proof, { sessionUserId: globalSessionUser(context), ip: clientIp(context) })
+      const result = await redemption.execute(input.token, proof, { sessionUserId: globalSessionUser(context), ip: clientIp(context), device: accessDevice(context) })
 
       // A temporary session never rides on a previous refresh cookie of this
       // device (it could belong to another person on a shared POS).
@@ -312,7 +339,11 @@ export const employeesResolvers = {
         success: true,
         message: result.delivery.status === 'SENT'
           ? 'Invitación enviada.'
-          : 'El empleado fue creado, pero la invitación no pudo enviarse. Comparte el enlace o reintenta.',
+          : result.delivery.status === 'REVOKED'
+            ? 'La invitación fue reemplazada o revocada mientras se enviaba. Revisa el estado del empleado.'
+            : result.delivery.status === 'ACCEPTED'
+              ? 'El empleado ya aceptó la invitación.'
+              : 'El empleado fue creado, pero la invitación no pudo enviarse. Comparte el enlace o reintenta.',
         eId: result.eId,
         delivery: result.delivery
       }

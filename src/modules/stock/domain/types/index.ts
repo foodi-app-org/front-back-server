@@ -40,6 +40,12 @@ export type ManagedUnitRow = {
   /** Mínimo propio (productos); 0 = usa el umbral de la tienda. */
   minStock?: number
   active: boolean
+  /** Imagen propia (ProImage del producto o extraImage del complemento). */
+  image?: string | null
+  /** Última actualización del registro (ISO). */
+  updatedAt?: string | null
+  /** Complementos: producto dueño (pId). Productos: null. */
+  ownerId?: string | null
 }
 
 /** Metadata de paginación (mismo contrato que `productFoodsAll.pagination`). */
@@ -71,6 +77,8 @@ export const STOCK_SOURCE_ID_MAX = 36
 export interface StockSourceDocument {
   type: string
   id: string
+  /** Origen elegido por quien vende (`parseStockOrigin`); ausente = orden de entrada. */
+  stockOrigin?: string | null
 }
 
 /**
@@ -88,6 +96,8 @@ export const stockSourceColumns = (source: StockSourceDocument | null | undefine
 export type StockServiceOptions = {
   /** 2.4: documento de origen del movimiento (venta, devolución). */
   source?: StockSourceDocument | null
+  /** Quién registra el movimiento, para el kardex. */
+  actorId?: string | null
   allowNegativeStock?: boolean
   reservationTTL?: number // ms
   stockThresholdAlert?: number

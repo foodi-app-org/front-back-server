@@ -35,6 +35,8 @@ const DENY: OperationPolicy = { kind: 'deny' }
 
 const can = (...anyOf: Grant[]): OperationPolicy => ({ kind: 'permission', anyOf })
 
+/** Quien importa (crea o edita productos) y quien ya puede ver costos. */
+const IMPORT_READ: Grant[] = [['products', 'create'], ['products', 'update'], ['inventory', 'read'], ['purchases', 'read'], ['finance', 'read']]
 const fill = (names: string[], policy: OperationPolicy): Record<string, OperationPolicy> =>
   Object.fromEntries(names.map(name => [name, policy]))
 
@@ -61,6 +63,15 @@ export const QUERY_POLICIES: Record<string, OperationPolicy> = {
   storeSetupStatus: can(['settings', 'read']),
   // Everyone in the store sees whether sales are blocked; billing details are owner-only in the resolver.
   licenseStatus: MEMBER,
+  // device_pairing: whoever configures the store manages its devices
+  pairedDevices: can(['settings', 'read']),
+  mainComputer: can(['settings', 'read']),
+  // Realtime: employees of the store signing in (who and from which device).
+  employeeSignedIn: can(['employees', 'read']),
+  // Realtime: a pairing code of the store was redeemed (hide it on screen).
+  devicePaired: can(['settings', 'read']),
+  // Also for whoever issues employee temporary access: the QR carries a pairing code when required.
+  devicePairingSettings: can(['settings', 'read'], ['employees', 'update']),
   licensePlans: OWNER,
   licenseCheckoutAttempt: OWNER,
   // Printer status for cashiers and admins (workstation print manager).
@@ -118,7 +129,8 @@ export const QUERY_POLICIES: Record<string, OperationPolicy> = {
   // dashboard_commercial
   ...fill([
     'getProductSalesByMonth', 'getDashboardSummary', 'getDashboardSalesTrend', 'getDashboardSalesByCategory',
-    'getDashboardTopProducts', 'getDashboardRecentOrders', 'getDashboardMetricCatalog', 'getDashboardProfitability'
+    'getDashboardTopProducts', 'getDashboardRecentOrders', 'getDashboardMetricCatalog', 'getDashboardProfitability',
+    'getProductProfitability', 'getProductOriginProfitability', 'getProductProfitabilityTrend', 'getUnprofitableProducts'
   ], can(['dashboard', 'read'])),
 
   // delivery
@@ -152,12 +164,13 @@ export const QUERY_POLICIES: Record<string, OperationPolicy> = {
   supplierProductCounts: can(['purchases', 'read'], ['suppliers', 'read']),
   supplierProductCandidates: can(['purchases', 'update'], ['suppliers', 'update']),
   ...fill(['goodsReceipts', 'goodsReceipt', 'goodsReceiptsSummary', 'goodsReceiptMovements'], can(['purchases', 'read'])),
+  inventoryEntryContext: can(['inventory', 'read'], ['inventory', 'create']),
   inventoryValuations: can(['purchases', 'read'], ['inventory', 'read'], ['finance', 'read']),
   productRecipe: can(['products', 'read'], ['inventory', 'read']),
-  // product_imports: el borrador y su historial se leen con el catálogo.
-  ...fill(['productImportTemplate', 'productImport', 'productImportRows', 'productImports', 'productImportFailedRows', 'productImportReportFile'], can(['products', 'read'])),
+  // product_imports: filas, resumen y reporte traen costos y márgenes; leer el catálogo no basta.
+  ...fill(['productImportTemplate', 'productImport', 'productImportRows', 'productImports', 'productImportFailedRows', 'productImportReportFile'], can(...IMPORT_READ)),
   // Política de socket de la suscripción de progreso de una importación.
-  productImportProgress: can(['products', 'read']),
+  productImportProgress: can(...IMPORT_READ),
   ...fill(['supplierInvoices', 'supplierInvoice', 'supplierInvoiceSummary', 'pendingReceiptLines', 'supplierPayments', 'supplierPayables', 'supplierCreditNotes'], can(['purchases', 'read'], ['finance', 'read'])),
   // Vista previa tributaria del registro de facturas: mismo permiso que registrar.
   supplierInvoiceTaxPreview: can(['purchases', 'approve']),
@@ -180,7 +193,8 @@ export const QUERY_POLICIES: Record<string, OperationPolicy> = {
   ...fill([
     'features', 'areas', 'getAreas', 'getAllAvailableProduct', 'typeFeatures', 'getProductFoods',
     'productFoods', 'productFoodsOne', 'priceMin', 'priceMax', 'orderBy', 'productFoodsLogis',
-    'getMinPrice', 'findProductByBarcode', 'productFoodsAll', 'productTaxChanges', 'unclassifiedProducts'
+    'getMinPrice', 'findProductByBarcode', 'productFoodsAll', 'productTaxChanges', 'unclassifiedProducts',
+    'productInventorySummary'
   ], PRODUCT_CATALOG),
 
   // reports
@@ -238,9 +252,11 @@ export const QUERY_POLICIES: Record<string, OperationPolicy> = {
   ...fill(['inventoryCommitmentLocator'], can(SELLING, ['inventory', 'read'], ['tables', 'read'])),
   // Vista previa del diálogo de desactivar producto (solo lectura).
   productDisableImpact: can(['products', 'update'], ['products', 'delete']),
-  ...fill(['productStockMovements', 'productStockMovementsByMonth'], can(['inventory', 'read'], ['products', 'read'])),
+  // Los costos y proveedores de estas lecturas exigen además compras, inventario o finanzas (se decide en el resolver).
+  ...fill(['productStockMovements', 'productStockMovementsByMonth', 'inventoryLots', 'inventoryMovements'], can(['inventory', 'read'], ['products', 'read'])),
   // R7.01: conciliación kardex vs stock.
-  ...fill(['stockReconciliation'], can(['inventory', 'read'])),
+  ...fill(['stockReconciliation', 'inventoryOriginReport'], can(['inventory', 'read'])),
+  saleInventoryLots: can(['inventory', 'read'], ['orders', 'read']),
   // Socket policy of the legacy `newStoreOrder` subscription (it had no authorization).
   newStoreOrder: can(ORDERS_READ),
 
@@ -453,6 +469,8 @@ export const MUTATION_POLICIES: Record<string, OperationPolicy> = {
   // stock
   updateManageStock: can(['inventory', 'update']),
   restockProduct: can(['inventory', 'create']),
+  // COUNT also needs inventory.update and OPENING finance.approve (checked in the use case).
+  registerInventoryEntry: can(['inventory', 'create']),
 
   // store
   ...fill(['registerBanner', 'deleteOneBanner', 'registerLogo', 'deleteALogoStore'], can(['settings', 'update'])),
@@ -472,6 +490,7 @@ export const MUTATION_POLICIES: Record<string, OperationPolicy> = {
   ...fill(['updateStoreTable', 'storeTablesCreate', 'saveFloorLayout'], can(['settings', 'update'])),
   // Physical count / waste. Going below committed units additionally needs inventory.approve (checked in the use case).
   adjustInventoryStock: can(['inventory', 'update']),
+  holdInventoryLot: can(['inventory', 'update']),
   // Disable a product with its inventory: products update/delete (WRITE_OFF also needs inventory.update, checked in the resolver).
   disableProductWithInventory: can(['products', 'update'], ['products', 'delete']),
   // Anomaly release: inventory.update here; ALL scope on tables AND orders is checked in the use case.
@@ -504,6 +523,9 @@ export const MUTATION_POLICIES: Record<string, OperationPolicy> = {
   acceptMyInvitation: ACCOUNT,
   transferStoreOwnership: OWNER,
   ...fill(['generateEmployeeAccess', 'revokeEmployeeAccess'], can(['employees', 'update'])),
+  // device_pairing: the code is also issued with an employee's temporary access
+  createDevicePairingCode: can(['settings', 'update'], ['employees', 'update']),
+  ...fill(['renamePairedDevice', 'revokePairedDevice', 'setDevicePairingRequired'], can(['settings', 'update'])),
   ...fill(['startEmployeeAccessChallenge', 'redeemEmployeeAccess'], PUBLIC),
   requestPasswordSetupLink: ACCOUNT,
 

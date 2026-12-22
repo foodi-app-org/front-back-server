@@ -97,6 +97,11 @@ describe('Venta real cobrando una cuenta de mesa — integración SQLite', () =>
 
     // Cobrar la Mesa 1 con la venta real.
     await service().assign({ sessionId: tab1.sessionId, assignee: 'table-attendant' }, actor)
+    // Un carrito que arrastra además un pedido en espera no cobra ninguna de las dos cuentas.
+    const both = await sell([line('combo', 3, [{ exPid: 'cheese', quantity: 2 }])], 3200, { tableId: T1, tableSessionId: tab1.sessionId, pendingSaleId: 'order_other_0001' })
+    expect(both.result).toMatchObject({ success: false, errors: [expect.objectContaining({ type: 'sale.accounts.conflict' })] })
+    expect([await stock('product_models', 'pId', 'combo'), await reserved('combo'), await reserved('cheese')]).toEqual([12, 10, 2])
+    expect((await sql<{ status: string }>(`SELECT "status" FROM ${table('table_sessions')} WHERE "sessionId"=:s`, { s: tab1.sessionId }))[0].status).toBe('OPEN')
     const charged = await sell([line('combo', 3, [{ exPid: 'cheese', quantity: 2 }])], 3200, { tableId: T1, tableSessionId: tab1.sessionId })
     expect(charged.result).toMatchObject({ success: true })
     expect(await stock('product_models', 'pId', 'combo')).toBe(9)
@@ -184,6 +189,30 @@ describe('Venta real cobrando una cuenta de mesa — integración SQLite', () =>
       { pId: 'kardex-extra', delta: -1, type: 'DECREMENT', sourceDocType: 'SALE', sourceDocId: sold.pCodeRef }
     ])
     expect(await sql(`SELECT COUNT(*) AS "n" FROM ${table('stock_history')} WHERE "sourceDocType" IS NOT NULL AND "sourceDocType" <> 'SALE'`)).toEqual(untouched)
+  })
+
+  it('faltante aprobado: cada cuenta cobra lo que reservó mientras alcance lo físico', async () => {
+    const { models } = await import('@shared/infrastructure/db/sequelize/orm/models')
+    await models.Product.schema(sandbox.db.tenant).create({ pId: 'arepa', idStore: STORE, pName: 'Arepa', pCode: 'A1', pState: 1, sTateLogistic: 1, ProPrice: 1000, stock: 9, manageStock: true } as never)
+    const [t3, t4] = ['33333333-3333-4333-8333-333333333331', '33333333-3333-4333-8333-333333333332']
+    const now = new Date().toISOString()
+    for (const tableId of [t3, t4]) await exec(`INSERT INTO ${table('store_tables')} ("tableId","tableName","seats","section","tableState","createdAt","updatedAt") VALUES (:tableId,:tableId,4,'Salón',1,:now,:now)`, { tableId, now })
+    const a = (await service().open({ tableId: t3 }, actor)).session
+    await service().addItems({ sessionId: a.sessionId, items: [{ pId: 'arepa', quantity: 4 }] }, actor)
+    const b = (await service().open({ tableId: t4 }, actor)).session
+    await service().addItems({ sessionId: b.sessionId, items: [{ pId: 'arepa', quantity: 3 }] }, actor)
+    const { AdjustInventoryUseCase } = await import('../../stock/application/use-cases/adjust-inventory.usecase')
+    const { SequelizeCashRepository } = await import('../../cash_management/infrastructure/repositories/sequelize-cash.repository')
+    await new AdjustInventoryUseCase(STORE, new SequelizeCashRepository(STORE)).execute({ unitType: 'PRODUCT', unitId: 'arepa', targetStock: 5, reason: 'Conteo' }, { id: 'owner-1', canApprove: true })
+    // Una venta directa sigue sin poder tomar lo comprometido.
+    expect((await sell([line('arepa', 1)], 1000)).result.success).toBe(false)
+    expect((await sell([line('arepa', 4)], 4000, { tableId: t3, tableSessionId: a.sessionId })).result).toMatchObject({ success: true })
+    expect(await stock('product_models', 'pId', 'arepa')).toBe(1)
+    const short = (await sell([line('arepa', 3)], 3000, { tableId: t4, tableSessionId: b.sessionId })).result
+    expect(short.success).toBe(false)
+    expect(short.errors?.[0]).toMatchObject({ type: 'stock.insufficient', message: expect.stringContaining('Faltan 2'), context: { value: 3, limit: 1 } })
+    expect(await stock('product_models', 'pId', 'arepa')).toBe(1)
+    expect(await reserved('arepa')).toBe(3)
   })
 
   it('unificar mesas: una sola venta para el grupo, con todas sus mesas en el ticket, y el grupo queda libre', async () => {

@@ -1,7 +1,8 @@
 import { createSaleCostStore } from '../infrastructure/persistence/create-sale-cost-store'
 import type { SaleCostStore } from './sale-cost-store'
 
-export interface UnitCostTotals { costMinor: bigint, unknownQty: number }
+/** `soldQty`: unidades vendidas con línea de costo (en un plato con receta, unidades de insumo); si son menos que las vendidas, falta costo. */
+export interface UnitCostTotals { costMinor: bigint, unknownQty: number, soldQty: number }
 
 /**
  * Costo neto (ventas − reintegros) por unidad del catálogo reconocido en [from, to), desde el costo congelado (F11).
@@ -14,11 +15,11 @@ export async function loadUnitCosts (storeId: string, from: Date, to: Date, stor
   const totals = new Map<string, UnitCostTotals>()
   for (const row of await store.unitTotals({ fromMs: from.getTime(), toMs: to.getTime() })) {
     const key = `${row.unitType}:${row.unitId}`
-    const current = totals.get(key) ?? { costMinor: 0n, unknownQty: 0 }
+    const current = totals.get(key) ?? { costMinor: 0n, unknownQty: 0, soldQty: 0 }
     const sign = row.kind === 'RETURN' ? -1n : 1n
     // Una devolución sin costo de una venta sin costo no deja pendiente: solo cuentan las ventas sin costo netas.
     const unknown = row.kind === 'RETURN' ? -row.unknownQty : row.unknownQty
-    totals.set(key, { costMinor: current.costMinor + sign * row.costMinor, unknownQty: current.unknownQty + unknown })
+    totals.set(key, { costMinor: current.costMinor + sign * row.costMinor, unknownQty: current.unknownQty + unknown, soldQty: current.soldQty + (row.kind === 'SALE' ? row.qty : 0) })
   }
   for (const total of totals.values()) total.unknownQty = Math.max(0, total.unknownQty)
 

@@ -4,7 +4,7 @@ import {
   ClientProfilePatch
 } from '../../domain/entities/clients.entity'
 import { ClientsRepository } from '../../domain/repositories/clients.repository'
-import { ClientResult, fail, ok } from './client-result'
+import { ClientResult, fail, isUniqueViolation, ok } from './client-result'
 import { validateClientProfile, ClientProfileInput } from './client-profile.input'
 
 export interface UpdateClientInput extends ClientProfileInput {
@@ -12,16 +12,13 @@ export interface UpdateClientInput extends ClientProfileInput {
   expectedUpdatedAt?: Date | string | null
 }
 
-const isSameProfile = (current: Clients, next: ClientProfilePatch): boolean =>
+export const isSameProfile = (current: Clients, next: ClientProfilePatch): boolean =>
   (current.clientName ?? null) === next.clientName &&
   (current.clientLastName ?? null) === next.clientLastName &&
   (current.clientAddress ?? null) === next.clientAddress &&
   (current.clientNumber ?? null) === next.clientNumber &&
   (current.ccClient ?? null) === next.ccClient &&
   Number(current.gender ?? 0) === next.gender
-
-const isUniqueViolation = (error: unknown): boolean =>
-  error instanceof Error && error.name === 'SequelizeUniqueConstraintError'
 
 /**
  * Edita el perfil de un cliente activo o inactivo. No crea registros ni cambia el estado.

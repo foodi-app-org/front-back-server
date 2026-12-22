@@ -115,6 +115,14 @@ class FakeClientsRepository implements ClientsRepository {
   async countSalesReferencing(cliId: string): Promise<number> {
     return this.salesByClient.get(cliId) ?? 0
   }
+
+  // Mesas y pedidos en espera reales: clients/__tests__/clients.integration.test.ts
+  async countOpenOrdersReferencing(): Promise<number> { return 0 }
+
+  async deleteIfUnreferenced(cliId: string, idStore: string) {
+    if ((this.salesByClient.get(cliId) ?? 0) > 0) return 'has-history' as const
+    return await this.setStatus(cliId, idStore, -1) ? 'deleted' as const : 'missing' as const
+  }
 }
 
 const profile = {

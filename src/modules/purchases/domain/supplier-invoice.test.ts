@@ -1,4 +1,4 @@
-import { checkInvoicedTax, destinationMatters, dueDateOf, resolvePurchaseLineTax, signedDivHalfUp, splitCostDelta } from './supplier-invoice'
+import { checkInvoicedTax, destinationMatters, dueDateOf, resolvePurchaseLineTax, signedDivHalfUp, splitCostDelta, splitReturnCost } from './supplier-invoice'
 
 const retail = { vatResponsible: true, activity: 'RETAIL_IVA' as const, isFranchise: false }
 
@@ -36,6 +36,14 @@ describe('factura de proveedor — reglas', () => {
     expect(splitCostDelta(-1_000n, 10, 4, 5_000n)).toEqual({ inStockMinor: -400n, soldMinor: -600n })
     expect(splitCostDelta(-1_000n, 10, 10, 300n)).toEqual({ inStockMinor: -300n, soldMinor: -700n })
     expect(splitCostDelta(5n, 3, 0, 0n)).toEqual({ inStockMinor: 0n, soldMinor: 5n })
+    // Devolución: solo al vaciar la existencia sale todo el valor de la capa.
+    expect(splitReturnCost(1_000n, 4, 10, 5_000n)).toEqual({ inStockMinor: 1_000n, soldMinor: 0n })
+    expect(splitReturnCost(1_000n, 10, 10, 1_500n)).toEqual({ inStockMinor: 1_500n, soldMinor: -500n })
+    expect(splitReturnCost(2_000n, 10, 10, 1_500n)).toEqual({ inStockMinor: 1_500n, soldMinor: 500n })
+    // Parcial que consumiría todo el valor (o más): sale al promedio; uno menos caro sale al costo de compra.
+    expect(splitReturnCost(1_000n, 1, 2, 800n)).toEqual({ inStockMinor: 400n, soldMinor: 600n })
+    expect(splitReturnCost(800n, 1, 2, 800n)).toEqual({ inStockMinor: 400n, soldMinor: 400n })
+    expect(splitReturnCost(799n, 1, 2, 800n)).toEqual({ inStockMinor: 799n, soldMinor: 0n })
     expect(signedDivHalfUp(-5n, 2n)).toBe(-3n)
   })
 

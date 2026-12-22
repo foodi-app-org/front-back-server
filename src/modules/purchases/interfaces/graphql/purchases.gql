@@ -39,6 +39,8 @@ type PurchaseOrder {
   closedAt: String
   closeReason: String
   createdAt: String!
+  "Versión del documento: se devuelve en expectedUpdatedAt al editar o aprobar."
+  updatedAt: String
   lines: [PurchaseOrderLine!]!
 }
 
@@ -182,6 +184,8 @@ input SupplierProductInput {
   preferred: Boolean
   "Rechaza una relación existente sin modificar sus datos."
   createOnly: Boolean
+  "updatedAt que vio quien edita; si cambió, responde SUPPLIER_PRODUCT_CHANGED."
+  expectedUpdatedAt: String
 }
 
 type Query {
@@ -201,12 +205,12 @@ type Mutation {
   "Crea en borrador. idempotencyKey (8-100) hace seguro el reintento."
   createPurchaseOrder(idempotencyKey: String!, input: PurchaseOrderInput!): PurchaseOrderPayload!
   "Solo en borrador: reemplaza encabezado y líneas."
-  updatePurchaseOrder(id: ID!, input: PurchaseOrderInput!): PurchaseOrderPayload!
-  approvePurchaseOrder(id: ID!): PurchaseOrderPayload!
+  updatePurchaseOrder(id: ID!, input: PurchaseOrderInput!, expectedUpdatedAt: String): PurchaseOrderPayload!
+  approvePurchaseOrder(id: ID!, expectedUpdatedAt: String): PurchaseOrderPayload!
   "Borrador o aprobada sin recepciones."
   cancelPurchaseOrder(id: ID!, reason: String!): PurchaseOrderPayload!
   "Cierra una orden recibida total o parcialmente (lo pendiente ya no se espera)."
-  closePurchaseOrder(id: ID!, reason: String!): PurchaseOrderPayload!
+  closePurchaseOrder(id: ID!, reason: String!, expectedUpdatedAt: String): PurchaseOrderPayload!
   upsertSupplierProduct(input: SupplierProductInput!): SupplierProductPayload!
   removeSupplierProduct(id: ID!): PurchaseResult!
 }

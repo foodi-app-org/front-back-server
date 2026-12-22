@@ -91,7 +91,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
   {
     id: 'sales.byDay',
     name: 'Ventas por día',
-    description: 'Ventas confirmadas menos devoluciones (por su fecha de confirmación), agrupadas por día local.',
+    description: 'Total neto por día: ventas confirmadas menos devoluciones, según el día en que se confirmaron.',
     category: 'SALES',
     enabled: true,
     supportedFormats: BOTH_FORMATS,
@@ -107,7 +107,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
   {
     id: 'sales.byPaymentMethod',
     name: 'Ventas por método de pago',
-    description: 'Pagos confirmados de ventas concluidas por método de pago: cobrado menos devuelto (montos aplicados) y redondeo de efectivo aparte. Un pago mixto suma en cada medio.',
+    description: 'Cuánto se cobró y cuánto se devolvió en cada medio de pago de las ventas cerradas, con el redondeo de efectivo aparte. Un pago mixto suma en cada medio.',
     category: 'SALES',
     enabled: true,
     supportedFormats: BOTH_FORMATS,
@@ -126,7 +126,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
     id: 'sales.byProduct',
     name: 'Ventas por producto',
     description:
-      'Unidades vendidas e ingreso por producto, derivados de las líneas de venta del periodo.',
+      'Unidades vendidas e ingreso de cada producto en el periodo.',
     category: 'SALES',
     enabled: true,
     supportedFormats: BOTH_FORMATS,
@@ -161,7 +161,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
     id: 'sales.cancelled',
     name: 'Ventas canceladas / pedidos no confirmados',
     description:
-      'Pedidos que no alcanzaron el estado confirmado (state distinto de concluido) en el periodo.',
+      'Pedidos del periodo que no llegaron a confirmarse (cancelados o sin cerrar) y ventas cobradas que se cancelaron con devolución.',
     category: 'SALES',
     enabled: true,
     supportedFormats: BOTH_FORMATS,
@@ -202,7 +202,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
     id: 'products.lowStock',
     name: 'Productos con stock bajo / agotados',
     description:
-      'Productos y complementos que gestionan inventario con existencias menores o iguales a su mínimo o al umbral de stock bajo de la tienda.',
+      'Productos y complementos con inventario igual o por debajo de su mínimo o del umbral de stock bajo del comercio.',
     category: 'PRODUCTS',
     enabled: true,
     supportedFormats: BOTH_FORMATS,
@@ -223,7 +223,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
     id: 'inventory.current',
     name: 'Existencias actuales',
     description:
-      'Stock actual por producto y complemento gestionado, con valor estimado al precio de venta.',
+      'Existencias actuales de cada producto y complemento que controla inventario, con un valor estimado al precio de venta (no al costo).',
     category: 'INVENTORY',
     enabled: true,
     supportedFormats: BOTH_FORMATS,
@@ -243,7 +243,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
     id: 'inventory.movements',
     name: 'Historial de movimientos de inventario',
     description:
-      'Movimientos reales de stock (entradas, salidas y ajustes) registrados en el periodo, a partir del historial de inventario.',
+      'Entradas, salidas y ajustes de inventario registrados en el periodo.',
     category: 'INVENTORY',
     enabled: true,
     supportedFormats: BOTH_FORMATS,
@@ -273,6 +273,28 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
       { key: 'reference', label: 'Referencia', type: 'string' }
     ]
   },
+  {
+    id: 'inventory.byOrigin',
+    name: 'Existencias por origen',
+    description:
+      'De dónde vinieron las unidades: preparadas, compradas a cada proveedor o sin origen registrado. Entradas y salidas del periodo; lo que queda es de hoy.',
+    category: 'INVENTORY',
+    enabled: true,
+    supportedFormats: BOTH_FORMATS,
+    supportsMultipleSelection: true,
+    filters: [],
+    availableFields: [
+      { key: 'origin', label: 'Origen', type: 'string' },
+      { key: 'supplier', label: 'Proveedor', type: 'string' },
+      { key: 'entered', label: 'Entraron', type: 'number' },
+      { key: 'sold', label: 'Vendidas o usadas en platos', type: 'number' },
+      { key: 'otherOut', label: 'Otras salidas', type: 'number' },
+      { key: 'onHand', label: 'Quedan hoy', type: 'number' },
+      { key: 'blocked', label: 'Apartadas', type: 'number' },
+      { key: 'soldCost', label: 'Costo de entrada de lo vendido', type: 'currency' },
+      { key: 'soldWithoutCost', label: 'Vendidas sin costo', type: 'number' }
+    ]
+  },
 
   // -------------------------------------------------------------- CLIENTS
   {
@@ -299,7 +321,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
   {
     id: 'purchases.list',
     name: 'Compras realizadas',
-    description: 'Facturas de proveedor del periodo (fecha contable) con impuesto descontable y saldo por pagar.',
+    description: 'Facturas de proveedores del periodo (por fecha contable), con su IVA descontable y lo que queda por pagar.',
     category: 'PURCHASES',
     enabled: true,
     supportedFormats: BOTH_FORMATS,
@@ -322,7 +344,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
   {
     id: 'purchases.payablesAging',
     name: 'Cuentas por pagar por antigüedad',
-    description: 'Saldo por proveedor al cierre del periodo, por rango de vencimiento, conciliado con el libro (2205 y 1330).',
+    description: 'Lo que se debe a cada proveedor al cierre del periodo, por días de vencimiento. Se compara con la contabilidad (cuentas 2205 y 1330).',
     category: 'PURCHASES',
     enabled: true,
     supportedFormats: BOTH_FORMATS,
@@ -343,7 +365,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
   {
     id: 'purchases.vatDeductible',
     name: 'IVA descontable en compras',
-    description: 'Base, impuesto, IVA descontable y no recuperable por tarifa y motivo, menos el revertido por notas crédito. [VALIDAR CONTADOR]',
+    description: 'Base e IVA de las compras por tarifa: cuánto es descontable y cuánto no, menos lo revertido por notas crédito. Pendiente de validación del contador.',
     category: 'PURCHASES',
     enabled: true,
     supportedFormats: BOTH_FORMATS,
@@ -361,7 +383,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
   {
     id: 'purchases.notInvoiced',
     name: 'Recepciones sin factura',
-    description: 'Mercancía recibida aún no facturada ni devuelta (cuenta 220510), a la fecha actual.',
+    description: 'Mercancía recibida que todavía no tiene factura ni fue devuelta, a la fecha de hoy (cuenta 220510).',
     category: 'PURCHASES',
     enabled: true,
     supportedFormats: BOTH_FORMATS,
@@ -404,7 +426,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
   {
     id: 'billing.invoices',
     name: 'Facturas emitidas',
-    description: 'Documentos electrónicos y su estado (DIAN/CUFE).',
+    description: 'Facturas electrónicas emitidas y su estado ante la DIAN (CUFE).',
     category: 'BILLING',
     enabled: false,
     disabledReason: PENDING_NO_MODEL,
@@ -418,7 +440,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
     id: 'financial.taxes',
     name: 'Impuestos por tarifa',
     description:
-      'Base e impuesto (IVA/INC/bolsa) por tarifa de las ventas concluidas del periodo menos las devoluciones confirmadas en el periodo, desde el snapshot fiscal.',
+      'Base e impuesto (IVA, INC y bolsas) por tarifa de las ventas cerradas del periodo, menos las devoluciones confirmadas. Usa el impuesto guardado al momento de cada venta.',
     category: 'FINANCIAL',
     enabled: true,
     supportedFormats: BOTH_FORMATS,
@@ -442,7 +464,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
     id: 'financial.taxesDetail',
     name: 'Impuestos por tarifa — detalle por venta',
     description:
-      'Cada venta y devolución que compone «Impuestos por tarifa», con su base, su impuesto y el número de asiento contable.',
+      'Cada venta y devolución que suma en «Impuestos por tarifa», con su base, su impuesto y el número de asiento contable.',
     category: 'FINANCIAL',
     enabled: true,
     supportedFormats: BOTH_FORMATS,
@@ -473,7 +495,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
     id: 'financial.profit',
     name: 'Estado de resultados (P&G)',
     description:
-      'Ingresos, devoluciones, costo de ventas, gastos y utilidad del periodo desde el libro diario. Impuestos y propinas no son ingreso; el margen no está disponible mientras no haya costo registrado.',
+      'Ingresos, devoluciones, costo de ventas, gastos y utilidad del periodo según la contabilidad. Impuestos y propinas no son ingreso; sin costos registrados no se calcula el margen.',
     category: 'FINANCIAL',
     enabled: true,
     supportedFormats: BOTH_FORMATS,
@@ -488,7 +510,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
     // Roadmap 07 F12: margen por producto con el costo congelado de cada venta (sale_cost_lines).
     id: 'financial.productMargin',
     name: 'Margen por producto',
-    description: 'Ingreso neto, costo de ventas y margen bruto por producto y complemento en el periodo. El costo es el congelado al vender (promedio ponderado); sin apertura valorada el costo queda pendiente.',
+    description: 'Ingreso neto, costo y margen bruto de cada producto y complemento. El costo es el promedio ponderado que quedó fijo al momento de cada venta; si el inventario inicial no tiene costo, queda pendiente.',
     category: 'FINANCIAL',
     enabled: true,
     supportedFormats: BOTH_FORMATS,
@@ -575,7 +597,9 @@ const REPORT_CATEGORY_GRANTS: Record<ReportCategory, readonly ReportGrant[]> = {
 /** Excepciones por informe al permiso de su categoría. */
 const REPORT_GRANT_OVERRIDES: Readonly<Record<string, readonly ReportGrant[]>> = {
   'sales.cancelled': [['refunds', 'read'], ORDERS_READ],
-  'products.lowStock': [['inventory', 'read']]
+  'products.lowStock': [['inventory', 'read']],
+  // Lleva proveedor y costo de entrada.
+  'inventory.byOrigin': [FINANCE_READ]
 }
 
 /**

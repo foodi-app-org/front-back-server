@@ -1,5 +1,5 @@
 import {
-  saleViewsForTenant, salesTotalsInRange, SALE_SLOT_MS, perPartitionSql, salePartitionKeys, saleTimestampSql,
+  saleViewsForTenant, salesTotalsInRange, SALE_SLOT_MS, perPartitionSql, salePartitionKeys, salePartitionSubset, saleTimestampSql,
   type SalePartitionTables
 } from '../../../status_order/infrastructure/persistence/sale-history.views'
 
@@ -31,7 +31,11 @@ import { resolveMetrics } from '../../domain/metrics/metric-registry'
 import type { MetricSources } from '../../domain/metrics/metric-sources'
 import { createCostMetricSource } from '../metrics/cost-metric-source'
 import { createPurchaseMetricSource } from '../metrics/purchase-metric-source'
-import { readProfitability } from '../metrics/profitability-reader'
+import { StoreImportSettings } from '../../../product_imports/infrastructure/repositories/sequelize-import-catalog.reader'
+import { readProductOriginProfitability } from '../metrics/product-origin-profitability'
+import { readProductProfitability } from '../metrics/product-profitability-reader'
+import { readProductProfitabilityTrend, readUnprofitableProducts } from '../metrics/product-profitability-trend'
+import { type ProfitabilityDeps, readProfitability } from '../metrics/profitability-reader'
 import { createSalesMetricSource } from '../metrics/sales-metric-source'
 import { createWriteOffMetricSource } from '../metrics/write-off-metric-source'
 import { buildKpiMetric, revenueExcludingTaxMinor, roundMoney, toMinor } from '../../application/kpi.math'
@@ -42,6 +46,10 @@ import {
   DashboardSummary,
   IDashboardCommercialRepository,
   ProductSalesByMonth,
+  ProductProfitabilityView,
+  ProductOriginProfitability, ProductProfitabilityTrendPoint,
+  UnprofitableProducts,
+  ZonedMonthRange,
   ProfitabilityDimension,
   ProfitabilityPage,
   ProfitabilityQuery,
@@ -53,13 +61,50 @@ import {
   TrendPoint
 } from '../../domain/types'
 
-/** A completed order (CONCLUIDA) has `order_status_types.state = 4`. */
+/** A concluded order (CONCLUIDA) has `order_status_types.state = 4`. */
 const ORDER_STATE_CONCLUDED = 4
+
+/** Partition keys are internal identifiers inlined in SQL (registry-validated; checked again here). */
+const PARTITION_KEY_PATTERN = /^[A-Za-z0-9_]{1,16}$/
+
+/** One sale of a recent-orders page before its display fields are read. */
+interface RecentOrderCandidate {
+  saleId: string
+  saleNo: number | string
+  partitionKey: string
+  idStatus: string
+  sortValue: number | string
+}
+
+/** Position of the last row of a recent-orders page: (createdAtMs, partitionKey, saleNo). */
+interface RecentOrdersCursor {
+  ms: number
+  partitionKey: string
+  saleNo: number
+}
+
+/** Opaque cursor: base64url of `ms.partitionKey.saleNo`. */
+export const encodeRecentOrdersCursor = (cursor: RecentOrdersCursor): string =>
+  Buffer.from(`${cursor.ms}.${cursor.partitionKey}.${cursor.saleNo}`, 'utf8').toString('base64url')
+
+/** Decodes a cursor; anything malformed reads as no cursor (first page), never as SQL. */
+export const decodeRecentOrdersCursor = (value?: string | null): RecentOrdersCursor | null => {
+  if (!value) return null
+  const parts = Buffer.from(value, 'base64url').toString('utf8').split('.')
+
+  if (parts.length !== 3) return null
+  const [ms, partitionKey, saleNo] = [Number(parts[0]), parts[1], Number(parts[2])]
+
+  if (!Number.isSafeInteger(ms) || !Number.isSafeInteger(saleNo) || !PARTITION_KEY_PATTERN.test(partitionKey)) return null
+
+  return { ms, partitionKey, saleNo }
+}
 
 /** Active client state (`clients.clState = 1`). */
 const CLIENT_STATE_ACTIVE = 1
 
 /** Active product state (`product_models.pState = 1`). */
+
 const PRODUCT_STATE_ACTIVE = 1
 
 /** Hard cap for the top-products ranking. */
@@ -754,11 +799,12 @@ implements IDashboardCommercialRepository {
     previousEvents: RevenueEvents
   ): MetricSources {
     const storeId = removeTenantPrefix(this.tenant)
+    const eventsOf = (range: { startAt: string }): RevenueEvents => range.startAt === filter.startAt ? events : previousEvents
 
     return {
       // Reutiliza lo ya cargado para la serie base: no hay segunda lectura de ventas.
-      sales: createSalesMetricSource(async range => range.startAt === filter.startAt ? events : previousEvents),
-      cost: createCostMetricSource(storeId),
+      sales: createSalesMetricSource(async range => eventsOf(range)),
+      cost: createCostMetricSource(storeId, range => eventsOf(range).sales.map(sale => ({ slot: Math.floor(new Date(sale.createdAt).getTime() / SALE_SLOT_MS), units: sale.units }))),
       purchases: createPurchaseMetricSource(storeId),
       writeOffs: createWriteOffMetricSource(storeId)
     }
@@ -766,15 +812,46 @@ implements IDashboardCommercialRepository {
 
   /** Rentabilidad bruta por producto o categoría (consulta pesada: costo en vivo; no se usa en la gráfica). */
   async getProfitability (filter: DashboardFilter, query: ProfitabilityQuery): Promise<ProfitabilityPage> {
-    return await readProfitability({
-      storeId: removeTenantPrefix(this.tenant),
+    return await readProfitability(this.profitabilityDeps(), { startAt: filter.startAt, endAt: filter.endAt }, query)
+  }
+
+  /** Diagnóstico de rentabilidad de un producto con el mismo motor y la misma computación de la tabla. */
+  async getProductProfitability (filter: DashboardFilter, productId: string): Promise<ProductProfitabilityView | null> {
+    return await readProductProfitability(this.profitabilityDeps(), productId, { startAt: filter.startAt, endAt: filter.endAt })
+  }
+
+  /** Rentabilidad analítica por procedencia; no cambia ni reemplaza la contable. */
+  async getProductOriginProfitability (filter: DashboardFilter, productId: string): Promise<ProductOriginProfitability> {
+    return await readProductOriginProfitability(this.profitabilityDeps(), productId, { startAt: filter.startAt, endAt: filter.endAt })
+  }
+
+  /** Tendencia mensual de un producto con el mismo motor (una computación filtrada por producto por mes). */
+  async getProductProfitabilityTrend (productId: string, months: readonly ZonedMonthRange[]): Promise<ProductProfitabilityTrendPoint[]> {
+    return await readProductProfitabilityTrend(this.profitabilityDeps(), productId, months)
+  }
+
+  /** Productos no rentables del periodo con el veredicto del motor único. */
+  async getUnprofitableProducts (filter: DashboardFilter, limit: number): Promise<UnprofitableProducts> {
+    return await readUnprofitableProducts(this.profitabilityDeps(), { startAt: filter.startAt, endAt: filter.endAt }, limit)
+  }
+
+  private profitabilityDeps (): ProfitabilityDeps {
+    const storeId = removeTenantPrefix(this.tenant)
+
+    return {
+      storeId,
       tenant: this.tenant,
       sequelize: this.getSequelize(),
       port: this.port(),
       concludedStatusIds: async () => await this.concludedStatusIds(),
       table: name => this.table(name),
-      namesOf: async (dimension, ids) => await this.dimensionNames(dimension, ids)
-    }, { startAt: filter.startAt, endAt: filter.endAt }, query)
+      namesOf: async (dimension, ids) => await this.dimensionNames(dimension, ids),
+      // Mismo margen objetivo que la importación de productos (app_configurations, alcance STORE).
+      targetMarginPct: async () => {
+        const bps = await new StoreImportSettings(storeId).targetMarginBps()
+        return bps === null ? null : Number(bps) / 100
+      }
+    }
   }
 
   private async dimensionNames (dimension: ProfitabilityDimension, ids: string[]): Promise<Map<string, string>> {
@@ -803,7 +880,8 @@ implements IDashboardCommercialRepository {
    * units and revenue on the line's product and category. Same period rule as
    * the revenue KPI: a refund reduces the period in which it is confirmed.
    * The item amount is already net of discount (allocated by the refund
-   * engine), so it is subtracted as is. Only refunds of concluded sales.
+   * engine); only the tax added on top of the price is taken out of it.
+   * Only refunds of concluded sales.
    */
   /**
    * Completed refunds confirmed in the period, one negative row per refunded line, partition by
@@ -822,7 +900,8 @@ implements IDashboardCommercialRepository {
         COALESCE(l."categoryId", pr."carProId") AS "catId",
         COALESCE(catSold."pName", catCat."pName") AS "categoryName",
         -COALESCE(i."quantity", 0) AS "units",
-        -(COALESCE(i."amountMinor", 0) / 100.0) AS "revenue"
+        -- The sale side excludes the tax added on top of the price (taxAddedTotal): so does its refund.
+        -((COALESCE(i."amountMinor", 0) - CASE WHEN COALESCE(l."taxIncluded", 1) = 1 THEN 0 ELSE COALESCE(i."taxAmountMinor", 0) END) / 100.0) AS "revenue"
       FROM ${this.table('sale_refunds')} r
       INNER JOIN ${this.table('sale_refund_items')} i ON i."refundId" = r."id"
       INNER JOIN ${p.index} ro ON ro."saleId" = r."saleId" AND ro."partitionKey" = '${p.key}'
@@ -1147,109 +1226,199 @@ implements IDashboardCommercialRepository {
   }
 
   /**
-   * Recent orders.
+   * Recent orders (widget «Pedidos recientes»).
    *
-   * total = gross sale value.
-   * discountAmount = actual money discounted.
-   * netTotal = final sale value.
+   * total = gross sale value; discountAmount = money actually discounted; netTotal = final sale value
+   * (legacy orders without netTotal: grossTotal - discountAmount).
    *
-   * Legacy orders without netTotal reconstruct the net value
-   * from grossTotal - discountAmount.
+   * Read path (createdAt order, the widget's): sale_index only, through its ("idStatus", "partitionKey",
+   * "createdAtMs", "saleNo") index: one arm per partition and selected status that walks the index from the
+   * cursor and stops after pageSize + 1 rows (the extra row says whether there is a next page). Partitions
+   * past the cursor are not visited. Only the page's sales are read from their partitions afterwards, and
+   * only their header and lines (two registry lookups per partition on the page).
+   * Order: createdAtMs, partitionKey, saleNo — total and deterministic across quarters; the cursor carries
+   * the three values of the last row. `page` > 1 without a cursor keeps the offset read (older clients) and
+   * sorting by total keeps it too.
+   * Counting: the per-status rollup (no COUNT over the history). With a free-text search the total is null:
+   * counting would scan the whole period and the widget pages with `hasMore`.
    */
-  async getRecentOrders(
-    filter: DashboardFilter
-  ): Promise<RecentOrdersPage> {
-
+  async getRecentOrders (filter: DashboardFilter): Promise<RecentOrdersPage> {
     const page = filter.page ?? 1
     const pageSize = filter.pageSize ?? 10
-    const offset = (page - 1) * pageSize
-
-    const sortColumn =
-      RECENT_ORDERS_SORT_ALLOWLIST[
-        filter.sortBy ?? 'createdAt'
-      ] ?? 'createdAt'
-
-    const direction =
-      filter.sortDirection === 'ASC'
-        ? 'ASC'
-        : 'DESC'
-
-    const search = filter.search
-      ? `%${filter.search.toLowerCase()}%`
-      : null
-
-    const searchClause = search
-      ? 'AND LOWER(i."pCodeRef") LIKE :search'
-      : ''
-
-    const scope = await this.periodScope(filter.startAt, filter.endAt)
-    const port = this.port()
-    const params = {
-      concludedIds: scope.concludedIds,
-      fromMs: scope.fromMs,
-      toMs: scope.toMs,
-      ...(search ? { search } : {})
-    }
-    // Count and page come from sale_index (status + period index); only the page's sales are read
-    // from their partitions. Through the projection every sale of the period computed its gross
-    // with correlated subqueries before sorting (5 s for a year of 400 k sales).
-    // Without a search the total comes from the per-status rollup (counts of sale_index by idStatus);
-    // counting every concluded sale of a long range on sale_index took ~1 s at 416k sales.
-    const rolled = !search && scope.concludedIds.length ? await rollupStatusCounts(port, { fromMs: scope.fromMs, toMs: scope.toMs }) : null
-    const total = rolled
-      ? scope.concludedIds.reduce((sum, id) => sum + (rolled.get(id) ?? 0), 0)
-      : scope.concludedIds.length
-        ? Number((await port.query(
-          `SELECT COUNT(*) AS "total" FROM ${this.table('sale_index')} i
-            WHERE i."idStatus" IN (:concludedIds) AND i."createdAtMs" >= :fromMs AND i."createdAtMs" < :toMs ${searchClause}`,
-          params
-        ) as Array<{ total: number | string | null }>)[0]?.total ?? 0)
-        : 0
-
+    const direction = filter.sortDirection === 'ASC' ? 'ASC' : 'DESC'
+    const sortColumn = RECENT_ORDERS_SORT_ALLOWLIST[filter.sortBy ?? 'createdAt'] ?? 'createdAt'
     const byTotal = sortColumn !== 'createdAt'
-    // By date: one arm per quarter and concluded status that walks the (idStatus, partitionKey, createdAtMs,
-    // saleNo) index backwards or forwards and stops after offset + pageSize rows. Several statuses in one
-    // IN, or a tie-break outside the index, made SQLite sort every sale of the range. Ties at the same
-    // millisecond follow saleNo (insertion order) inside a quarter, then the quarter.
-    const statusParams = Object.fromEntries(scope.concludedIds.map((id, n) => [`status${n}`, id]))
-    const take = offset + pageSize
-    const candidates = await perPartitionSql(port, scope.keys, p => byTotal
-      ? `
-      SELECT i."saleId" AS "saleId", i."saleNo" AS "saleNo", '${p.key}' AS "partitionKey", s."${sortColumn}" AS "sortValue"
-      FROM ${p.index} i
-      INNER JOIN ${p.sale} s ON s."saleNo" = i."saleNo"
-      WHERE i."idStatus" IN (:concludedIds) AND i."partitionKey" = '${p.key}'
-        AND i."createdAtMs" >= :fromMs AND i."createdAtMs" < :toMs ${searchClause}
-      ORDER BY "sortValue" ${direction}, i."saleId" ${direction}
-      LIMIT ${take}`
-      : scope.concludedIds.map((_, n) => `SELECT "saleId", "saleNo", "partitionKey", "sortValue" FROM (
-        SELECT i."saleId" AS "saleId", i."saleNo" AS "saleNo", '${p.key}' AS "partitionKey", i."createdAtMs" AS "sortValue"
-        FROM ${p.index} i
-        WHERE i."idStatus" = :status${n} AND i."partitionKey" = '${p.key}'
-          AND i."createdAtMs" >= :fromMs AND i."createdAtMs" < :toMs ${searchClause}
-        ORDER BY i."createdAtMs" ${direction}, i."saleNo" ${direction}
-        LIMIT ${take}) a${n}`).join(' UNION ALL '),
-    'SELECT NULL AS "saleId", NULL AS "saleNo", NULL AS "partitionKey", NULL AS "sortValue" WHERE 1 = 0')
-    const tieBreak = byTotal ? `"saleId" ${direction}` : `"partitionKey" ${direction}, "saleNo" ${direction}`
-    const pageRows = scope.keys.length && scope.concludedIds.length
-      ? await port.query(
-        `SELECT "saleId", "saleNo", "partitionKey" FROM (${candidates}) c ORDER BY "sortValue" ${direction}, ${tieBreak} LIMIT :limit OFFSET :offset`,
-        { ...params, ...statusParams, limit: pageSize, offset }
-      ) as Array<{ saleId: string, saleNo: number | string, partitionKey: string }>
-      : []
+    const cursor = byTotal ? null : decodeRecentOrdersCursor(filter.after)
+    const offset = cursor ? 0 : (page - 1) * pageSize
+    const port = this.port()
+    const fromMs = Date.parse(filter.startAt)
+    const toMs = Date.parse(filter.endAt)
+    const stateById = await this.statusStatesById(filter.statusStates ?? [ORDER_STATE_CONCLUDED])
+    const statusIds = [...stateById.keys()]
 
+    if (!statusIds.length || !(toMs > fromMs)) {
+      return { rows: [], total: 0, page, pageSize, hasMore: false, nextCursor: null }
+    }
+
+    const term = filter.search?.trim() ?? ''
+    // Exact code first: pCodeRef is unique, one index seek. A hit inside the filters is the answer.
+
+    if (term) {
+      const exact = await this.recentOrderByCode(port, term, { fromMs, toMs, statusIds })
+
+      if (exact) {
+        const rows = cursor || offset ? [] : await this.recentOrderDetails(port, [exact], stateById)
+
+        return { rows, total: 1, page, pageSize, hasMore: false, nextCursor: null }
+      }
+    }
+    // Substring of the code (existing criterion). LIKE wildcards typed by the user match literally.
+    const search = term ? `%${term.toLowerCase().replace(/[\\%_]/g, char => `\\${char}`)}%` : null
+    const searchClause = search ? 'AND LOWER(i."pCodeRef") LIKE :search ESCAPE \'\\\'' : ''
+
+    let total: number | null = null
+    if (!search) {
+      const rolled = await rollupStatusCounts(port, { fromMs, toMs })
+
+      total = rolled
+        ? statusIds.reduce((sum, id) => sum + (rolled.get(id) ?? 0), 0)
+        : Number((await port.query(
+          `SELECT COUNT(*) AS "total" FROM ${this.table('sale_index')} i
+            WHERE i."idStatus" IN (:statusIds) AND i."createdAtMs" >= :fromMs AND i."createdAtMs" < :toMs`,
+          { statusIds, fromMs, toMs }
+        ) as Array<{ total: number | string | null }>)[0]?.total ?? 0)
+    }
+
+    // A cursor narrows the range to its side: older (DESC) or newer (ASC) partitions only.
+    const window = !cursor
+      ? { fromMs, toMs }
+      : direction === 'DESC'
+        ? { fromMs, toMs: Math.min(toMs, cursor.ms + 1) }
+        : { fromMs: Math.max(fromMs, cursor.ms), toMs }
+    const keys = window.toMs > window.fromMs ? await salePartitionKeys(port, window) : []
+    const take = offset + pageSize + 1
+    const op = direction === 'DESC' ? '<' : '>'
+    // Rows strictly after the cursor in (createdAtMs, partitionKey, saleNo) order. Inside the cursor's
+    // partition the date bound stays an index range and saleNo breaks the tie; in another partition a row
+    // at the cursor's instant comes after it only when its partition sorts after the cursor's.
+    const afterCursor = (key: string): string => {
+      if (!cursor) return ''
+      if (key === cursor.partitionKey) {
+        return `AND i."createdAtMs" ${op}= :cursorMs AND (i."createdAtMs" ${op} :cursorMs OR i."saleNo" ${op} :cursorNo)`
+      }
+
+      return (direction === 'DESC') === (key < cursor.partitionKey)
+        ? `AND i."createdAtMs" ${op}= :cursorMs`
+        : `AND i."createdAtMs" ${op} :cursorMs`
+    }
+    const statusParams = Object.fromEntries(statusIds.map((id, n) => [`status${n}`, id]))
+    const saleTables = byTotal ? new Map((await salePartitionSubset(port, keys, ['sale'])).map(p => [p.key, p.sale])) : null
+    const arms = keys.flatMap(key => {
+      if (!PARTITION_KEY_PATTERN.test(key)) throw new Error(`Invalid partition key: ${key}`)
+
+      return byTotal
+        ? [`SELECT * FROM (
+          SELECT i."saleId" AS "saleId", i."saleNo" AS "saleNo", i."partitionKey" AS "partitionKey", i."idStatus" AS "idStatus",
+            s."${sortColumn}" AS "sortValue"
+          FROM ${this.table('sale_index')} i
+          INNER JOIN ${saleTables?.get(key) ?? ''} s ON s."saleNo" = i."saleNo"
+          WHERE i."idStatus" IN (:statusIds) AND i."partitionKey" = '${key}'
+            AND i."createdAtMs" >= :fromMs AND i."createdAtMs" < :toMs ${searchClause}
+          ORDER BY "sortValue" ${direction}, i."saleId" ${direction}
+          LIMIT ${take})`]
+        : statusIds.map((_, n) => `SELECT * FROM (
+          SELECT i."saleId" AS "saleId", i."saleNo" AS "saleNo", i."partitionKey" AS "partitionKey", i."idStatus" AS "idStatus",
+            i."createdAtMs" AS "sortValue"
+          FROM ${this.table('sale_index')} i
+          WHERE i."idStatus" = :status${n} AND i."partitionKey" = '${key}'
+            AND i."createdAtMs" >= :fromMs AND i."createdAtMs" < :toMs ${afterCursor(key)} ${searchClause}
+          ORDER BY i."createdAtMs" ${direction}, i."saleNo" ${direction}
+          LIMIT ${take})`)
+    })
+    const tieBreak = byTotal ? `"saleId" ${direction}` : `"partitionKey" ${direction}, "saleNo" ${direction}`
+    const candidates = arms.length
+      ? await port.query(
+        `SELECT "saleId", "saleNo", "partitionKey", "idStatus", "sortValue" FROM (${arms.join('\n        UNION ALL\n')}) c
+          ORDER BY "sortValue" ${direction}, ${tieBreak} LIMIT :limit OFFSET :offset`,
+        {
+          ...statusParams,
+          statusIds,
+          fromMs: window.fromMs,
+          toMs: window.toMs,
+          limit: pageSize + 1,
+          offset,
+          ...(search ? { search } : {}),
+          ...(cursor ? { cursorMs: cursor.ms, cursorNo: cursor.saleNo } : {})
+        }
+      ) as RecentOrderCandidate[]
+      : []
+    const hasMore = candidates.length > pageSize
+    const pageRows = candidates.slice(0, pageSize)
+    const last = pageRows[pageRows.length - 1]
+
+    return {
+      rows: await this.recentOrderDetails(port, pageRows, stateById),
+      total,
+      page,
+      pageSize,
+      hasMore,
+      nextCursor: hasMore && !byTotal && last
+        ? encodeRecentOrdersCursor({ ms: Number(last.sortValue), partitionKey: last.partitionKey, saleNo: Number(last.saleNo) })
+        : null
+    }
+  }
+
+  /**
+   * Status ids of the given persisted states, with their state. Plain SQL on purpose: same connection
+   * and tenant-qualified naming as the partition reads of this repository (see port()).
+   */
+  private async statusStatesById (states: readonly number[]): Promise<Map<string, number>> {
+    if (!states.length) return new Map()
+    const rows = await this.port().query(
+      `SELECT "idStatus", "state" FROM ${this.table(ORDER_STATUS_TYPE_MODEL)} WHERE "state" IN (:states)`,
+      { states: [...states] }
+    ) as Array<{ idStatus: string, state: number | string }>
+
+    return new Map(rows.map(row => [String(row.idStatus), Number(row.state)]))
+  }
+
+  /** The sale whose code is exactly `term` (as typed or upper-cased), when it passes the filters. */
+  private async recentOrderByCode (
+    port: ReturnType<SequelizeDashboardCommercialRepository['port']>,
+    term: string,
+    scope: { fromMs: number, toMs: number, statusIds: readonly string[] }
+  ): Promise<RecentOrderCandidate | null> {
+    const rows = await port.query(
+      `SELECT "saleId", "saleNo", "partitionKey", "idStatus", "createdAtMs" AS "sortValue"
+        FROM ${this.table('sale_index')} WHERE "pCodeRef" IN (:codes)`,
+      { codes: [...new Set([term, term.toUpperCase()])] }
+    ) as RecentOrderCandidate[]
+
+    return rows.find(row => scope.statusIds.includes(String(row.idStatus)) &&
+      Number(row.sortValue) >= scope.fromMs && Number(row.sortValue) < scope.toMs) ?? null
+  }
+
+  /** Display fields of the page's sales, read from their partitions (header + lines), in page order. */
+  private async recentOrderDetails (
+    port: ReturnType<SequelizeDashboardCommercialRepository['port']>,
+    pageRows: readonly RecentOrderCandidate[],
+    stateById: ReadonlyMap<string, number>
+  ): Promise<RecentOrderRow[]> {
+    if (!pageRows.length) return []
     const saleNos = new Map<string, number[]>()
+
     for (const row of pageRows) {
       const list = saleNos.get(row.partitionKey) ?? []
+
       list.push(Number(row.saleNo))
       saleNos.set(row.partitionKey, list)
     }
-    const details = await perPartitionSql(port, [...saleNos.keys()], p => `
+    const parts = await salePartitionSubset(port, [...saleNos.keys()], ['sale', 'line', 'extra'])
+    const details = parts.map(p => `SELECT * FROM (
       SELECT
         s."saleId" AS "orderId",
         s."pCodeRef" AS "code",
         ${saleTimestampSql('s."createdAtMs"')} AS "createdAt",
-        ${ORDER_STATE_CONCLUDED} AS "statusState",
         -- Gross sale value, including products and extras.
         COALESCE(
           NULLIF(s."totalProductsPrice", 0),
@@ -1267,10 +1436,9 @@ implements IDashboardCommercialRepository {
           WHERE l2."saleNo" = s."saleNo" ORDER BY l2."lineNo" LIMIT 1) AS "productName",
         (SELECT COUNT(*) FROM ${p.line} l3 WHERE l3."saleNo" = s."saleNo") AS "itemCount"
       FROM ${p.sale} s
-      WHERE s."saleNo" IN (${(saleNos.get(p.key) ?? []).filter(Number.isSafeInteger).join(', ') || 'NULL'})`, '')
-    const detailRows = details
-      ? await port.query(`
-        SELECT d."orderId", d."code", d."createdAt", d."statusState", d."discountType", d."productName", d."itemCount",
+      WHERE s."saleNo" IN (${(saleNos.get(p.key) ?? []).filter(Number.isSafeInteger).join(', ') || 'NULL'}))`)
+    const detailRows = await port.query(`
+        SELECT d."orderId", d."code", d."createdAt", d."discountType", d."productName", d."itemCount",
           d."grossTotal" AS "total", COALESCE(d."discountAmount", 0) AS "discountAmount",
           -- Prefer persisted netTotal. Legacy fallback: grossTotal minus discountAmount.
           CASE
@@ -1281,59 +1449,39 @@ implements IDashboardCommercialRepository {
               ELSE 0
             END
           END AS "netTotal"
-        FROM (${details}) d`) as Array<{
-        orderId: string
-        code: string
-        createdAt: string | Date
-        statusState: number | string | null
-        total: number | string | null
-        discountType: string | null
-        discountAmount: number | string | null
-        netTotal: number | string | null
-        productName: string | null
-        itemCount: number | string | null
-      }>
-      : []
+        FROM (${details.join('\n        UNION ALL\n')}) d`) as Array<{
+      orderId: string
+      code: string
+      createdAt: string | Date
+      total: number | string | null
+      discountType: string | null
+      discountAmount: number | string | null
+      netTotal: number | string | null
+      productName: string | null
+      itemCount: number | string | null
+    }>
     const detailById = new Map(detailRows.map(row => [row.orderId, row]))
-    const rows = pageRows.flatMap(row => detailById.get(row.saleId) ?? [])
 
-    const mapped: RecentOrderRow[] = rows.map((row) => {
+    return pageRows.flatMap((candidate) => {
+      const row = detailById.get(candidate.saleId)
+
+      if (!row) return []
       const itemCount = Number(row.itemCount ?? 0)
 
-      const extraItems = itemCount > 1
-        ? itemCount - 1
-        : 0
-
-      const discountAmount = roundMoney(
-        Number(row.discountAmount ?? 0)
-      )
-
-      return {
+      return [{
         orderId: row.orderId,
         code: row.code,
         productSummary: row.productName ?? 'Pedido',
-        extraItems,
+        extraItems: itemCount > 1 ? itemCount - 1 : 0,
         createdAt: normalizeToIso(row.createdAt),
-        statusState: Number(row.statusState ?? 0),
-
+        statusState: stateById.get(String(candidate.idStatus)) ?? -1,
         // Gross sale value before discount.
         total: roundMoney(Number(row.total ?? 0)),
-
         discountType: row.discountType ?? null,
-        discountAmount,
-
+        discountAmount: roundMoney(Number(row.discountAmount ?? 0)),
         // Final revenue after discount.
-        netTotal: roundMoney(
-          Number(row.netTotal ?? row.total ?? 0)
-        )
-      }
+        netTotal: roundMoney(Number(row.netTotal ?? row.total ?? 0))
+      }]
     })
-
-    return {
-      rows: mapped,
-      total,
-      page,
-      pageSize
-    }
   }
 }

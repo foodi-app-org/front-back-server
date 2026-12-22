@@ -567,6 +567,14 @@ describe('Contabilidad de partida doble — integración SQLite', () => {
     const audit = await read(tx => tx.query(`SELECT * FROM ${tx.table('accounting_mapping_changes')} WHERE "concept"='SALES_REVENUE'`))
     expect(audit).toEqual([expect.objectContaining({ previousAccountId: revenue.id, nextAccountId: other.id, actorId: 'owner', reason: 'Plan del contador' })])
     await write(tx => mappings.updateAccountingMapping(tx, STORE, 'owner', { concept: 'SALES_REVENUE', accountId: revenue.id, reason: 'Revertir' }))
+    // Repetir el mismo cambio no agrega bitácora; quien vio otra cuenta no pisa la vigente.
+    const trail = async () => (await read(tx => tx.query(`SELECT "nextAccountId" FROM ${tx.table('accounting_mapping_changes')} WHERE "concept"='SALES_REVENUE' ORDER BY "createdAt"`))).map((row: { nextAccountId: string }) => row.nextAccountId)
+    expect(await trail()).toEqual([other.id, revenue.id])
+    await write(tx => mappings.updateAccountingMapping(tx, STORE, 'owner', { concept: 'SALES_REVENUE', accountId: revenue.id, reason: 'Repetido', expectedAccountId: other.id }))
+    expect(await trail()).toEqual([other.id, revenue.id])
+    await expect(write(tx => mappings.updateAccountingMapping(tx, STORE, 'owner', { concept: 'SALES_REVENUE', accountId: other.id, reason: 'Vieja', expectedAccountId: tips.id })))
+      .rejects.toMatchObject({ code: 'ACCOUNTING_MAPPING_CHANGED' })
+    expect(await trail()).toEqual([other.id, revenue.id])
     // La cuenta que tuvo SALES_REVENUE queda ligada a su historia: otro concepto no la toma.
     await expect(write(tx => mappings.updateAccountingMapping(tx, STORE, 'owner', { concept: 'DELIVERY_REVENUE', accountId: other.id, reason: 'x' })))
       .rejects.toMatchObject({ code: 'ACCOUNTING_ACCOUNT_IN_USE' })

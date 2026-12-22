@@ -16,10 +16,10 @@ export class GetAllProductSubOptionalByProductIdUseCase {
     private readonly repo: IProductOptionalExtraRepo
   ) {}
 
-  async execute(pId: string): Promise<UseCaseResponse> {
+  async execute(pId: string, deleted = false): Promise<UseCaseResponse> {
     try {
 
-      const updated = await this.repo.getAllProductOptionalByProductId(pId)
+      const updated = await this.repo.getAllProductOptionalByProductId(pId, deleted)
 
       return {
         success: true,

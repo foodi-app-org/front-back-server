@@ -51,6 +51,10 @@ export interface IProductRepository {
 
   /** Units committed to active orders (reservations), read in the same transaction. Absent = 0. */
   reservedQuantity?: (id: string, transaction?: Transaction) => Promise<number>
+  /** Part of `reservedQuantity` set aside for damage or expiry (not waiting for any tab or order). */
+  blockedQuantity?: (id: string, transaction?: Transaction) => Promise<number>
+  /** Units (up to `quantity`) this transaction already took from the reservations of the order it charges. */
+  takeConsumedUnits?: (id: string, quantity: number, transaction?: Transaction) => number
 
   /** Records (outbox) that the availability of this unit changed, in the same transaction. */
   recordAvailabilityChange?: (id: string, idStore?: string, transaction?: Transaction) => Promise<void>

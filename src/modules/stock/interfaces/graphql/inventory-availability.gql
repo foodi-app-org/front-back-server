@@ -11,8 +11,10 @@ type InventoryCommitment {
 }
 
 extend type ProductFood {
-  """Units committed to active orders (open table tabs)."""
+  """Units not for sale: committed in open tabs and waitlist orders, plus `blockedStock`."""
   reservedStock: Int
+  """Part of `reservedStock` set aside for damage or expiry; no tab or order is waiting for it."""
+  blockedStock: Int
   """max(0, stock − reservedStock): what any channel can still sell or reserve."""
   availableStock: Int
   """max(0, reservedStock − stock): committed beyond what physically exists."""
@@ -21,6 +23,7 @@ extend type ProductFood {
 
 extend type ExtProductFood {
   reservedStock: Int
+  blockedStock: Int
   availableStock: Int
   shortageStock: Int
 }
@@ -63,9 +66,11 @@ type InventoryCommitmentLocation {
 type InventoryCommitmentLocator {
   unitType: String!
   unitId: ID!
-  """Physical units / ACTIVE committed units / onHand − reserved (not clamped: negative = inconsistent)."""
+  """Physical units / ACTIVE committed units / onHand − reserved − held (not clamped: negative = inconsistent)."""
   onHand: Int!
   reserved: Int!
+  """Units set aside for damage or expiry: not in `reserved`, already subtracted from `available`."""
+  held: Int!
   available: Int!
   managed: Boolean!
   """INCONSISTENT_RESERVED_STOCK: committed units exceed physical stock."""
@@ -83,8 +88,10 @@ type ProductDisableImpactUnit {
   unitId: ID!
   name: String!
   stock: Int!
-  """Units committed in open tabs / waitlist orders."""
+  """Units not for sale: committed in open tabs / waitlist orders, plus `blocked`."""
   reserved: Int!
+  """Part of `reserved` set aside for damage or expiry; no tab or order is waiting for it."""
+  blocked: Int!
 }
 
 """What disabling a product touches: the product and its active extras that control stock. Options and sub-options carry no stock."""
@@ -96,6 +103,13 @@ type ProductDisableImpact {
   units: [ProductDisableImpactUnit!]!
   totalUnits: Int!
   totalReserved: Int!
+  """Part of `totalReserved` set aside for damage or expiry. Approval is needed when totalReserved > totalBlocked or an account carries the product."""
+  totalBlocked: Int!
+  """Dishes whose active recipe uses this product: they keep selling and deducting it. Warn, never block."""
+  recipeDishes: [String!]!
+  """Open tabs and waitlist orders that carry the product, with or without stock control. Approval is needed when either is above 0."""
+  openTabs: Int!
+  openOrders: Int!
 }
 
 extend type Query {
@@ -114,6 +128,10 @@ input AdjustInventoryStockInput {
   """New physical quantity (lower than the current one)."""
   targetStock: Int!
   reason: String!
+  """Lote del que salen las unidades. Ausente = orden de entrada."""
+  lotId: ID
+  """Existencia que vio quien ajusta. Si ya no es esa, se rechaza con INVENTORY_STOCK_CHANGED y `stock` trae la actual."""
+  expectedStock: Int
 }
 
 type AdjustInventoryStockResult {
@@ -219,4 +237,66 @@ extend type Query {
   productStockMovementsByMonth(pId: ID!, year: Int, timezone: String): [ProductStockMovementsMonth!]!
   "R7.01: productos cuyo stock no cuadra con la suma de su kardex (stock ≠ Σ delta)."
   stockReconciliation: [StockReconciliationRow!]!
+}
+
+enum InventoryEntryOrigin {
+  """Found when counting: enters at the current average cost (surplus)."""
+  COUNT
+  """Already there when the store started: only for units without a known cost."""
+  OPENING
+  """Prepared by the store itself (no supplier, no debt)."""
+  PRODUCTION
+}
+
+input RegisterInventoryEntryInput {
+  idempotencyKey: String!
+  """PRODUCT (default) or EXTRA."""
+  unitType: String
+  unitId: ID!
+  origin: InventoryEntryOrigin!
+  """Units that enter (not the resulting stock)."""
+  units: Int!
+  """Cost per unit. Required for OPENING, optional for PRODUCTION and for units without a known cost."""
+  unitCost: String
+  """Required for COUNT."""
+  note: String
+}
+
+type RegisterInventoryEntryResult {
+  success: Boolean!
+  message: String!
+  code: String
+  unitType: String
+  unitId: ID
+  origin: String
+  units: Int
+  stock: Int
+  unitCost: String
+  value: String
+  replayed: Boolean
+}
+
+"""What the entry form needs to offer the possible origins of the units."""
+type InventoryEntryContext {
+  unitType: String!
+  unitId: ID!
+  stock: Int!
+  managed: Boolean!
+  averageCost: String
+  """Units on hand whose cost is unknown."""
+  uncostedUnits: Int!
+  lastOrigin: String
+  """PREPARED | PURCHASED; null = not indicated yet (extras never have it)."""
+  supplyType: String
+  """Has an active recipe: the sale consumes its ingredients."""
+  hasRecipe: Boolean!
+}
+
+extend type Query {
+  inventoryEntryContext(unitType: String, unitId: ID!): InventoryEntryContext
+}
+
+extend type Mutation {
+  """Units that enter without a purchase: stock, cost and journal entry in one transaction."""
+  registerInventoryEntry(input: RegisterInventoryEntryInput!): RegisterInventoryEntryResult!
 }

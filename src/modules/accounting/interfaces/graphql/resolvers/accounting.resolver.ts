@@ -47,7 +47,7 @@ export const accountingResolvers = {
       readLedger(context, 'moneyAlerts', (tx, store) => moneyAlertsAt(tx, store, args))
   },
   Mutation: {
-    updateAccountingMapping: (_: unknown, args: { input: { concept: string, accountId: string, reason: string } }, context: GraphQLContext) =>
+    updateAccountingMapping: (_: unknown, args: { input: { concept: string, accountId: string, reason: string, expectedAccountId?: string | null } }, context: GraphQLContext) =>
       writeLedger(context, 'updateAccountingMapping', (tx, store, actorId) => updateAccountingMapping(tx, store, actorId, args.input)),
     reclassifyUnclassifiedCharges: (_: unknown, args: { input: { target: string, amount: string, reason: string, idempotencyKey: string } }, context: GraphQLContext) =>
       writeLedger(context, 'reclassifyUnclassifiedCharges', (tx, store, actorId) => reclassifyUnclassifiedCharges(tx, store, actorId, {

@@ -18,6 +18,8 @@ type Clients {
 # Inputs    
 input IClients {
     cliId: ID #Solo para actualizar
+    "Solo alta: UUID del dispositivo; repetir el alta con la misma clave no registra dos veces al cliente."
+    createKey: ID
     idStore: ID
     idUser: ID
     clState: Int

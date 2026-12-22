@@ -4,11 +4,24 @@ import { clientDeviceName, parseExtendedUserAgent } from '../../../../../shared/
 import { DeviceServicesFactory } from '../../../infrastructure/services'
 import { DeviceUserInput, deviceUserSchema } from '../../../infrastructure/validators'
 
+/** IPv4 clients reach a dual-stack server as ::ffff:a.b.c.d: show the plain address. */
+const displayIp = (ip?: string | null): string | null => (ip ? ip.replace(/^::ffff:/i, '') : null)
+
 export const deviceUserResolvers = {
   Query: {
-    getDeviceUsers: async (_: unknown, _args: { userId: string }, context: GraphQLContext) => {
+    getDeviceUsers: async (_: unknown, args: { deviceId?: string | null }, context: GraphQLContext) => {
       const deviceServices = DeviceServicesFactory(context.restaurant ?? '')
-      return await deviceServices.getAll.execute()
+      // The policy resolved the membership (context.access) for the store in use.
+      const devices = await deviceServices.getAll.execute({
+        userId: context.User?.id ? String(context.User.id) : null,
+        isOwner: context.access?.isOwner === true,
+        deviceId: typeof args?.deviceId === 'string' && args.deviceId !== '' ? args.deviceId.slice(0, 200) : null
+      })
+      const viewerId = context.User?.id ? String(context.User.id) : null
+      return devices?.map(device => Object.assign(device, {
+        ip: displayIp(device.ip),
+        mine: viewerId !== null && device.userId === viewerId
+      })) ?? devices
     }
   },
   Mutation: {

@@ -13,9 +13,9 @@ describe('CreateProductTypeUseCase - unicidad de barcode por tienda', () => {
     getAll: jest.fn(),
     findById: jest.fn(),
     getAllByCategoryId: jest.fn(),
-    update: jest.fn(),
+    update: jest.fn(), updateStatusProduct: jest.fn(),
     findByProductAndStore: jest.fn(),
-    createAvailableProduct: jest.fn(),
+    registerAvailableDays: jest.fn(),
     getAvailableProductsByProduct: jest.fn(),
     syncAvailableProductSchedule: jest.fn(),
     createProductSold: jest.fn(),
@@ -39,7 +39,23 @@ describe('CreateProductTypeUseCase - unicidad de barcode por tienda', () => {
     productRepo.findCode.mockResolvedValue(null)
     productRepo.getLastSkuSequence.mockResolvedValue(0)
     categoryRepo.getByName.mockResolvedValue(null)
-    categoryRepo.findById.mockResolvedValue(null)
+    // La categoría elegida tiene que existir; sin nombre el prefijo del SKU es el genérico.
+    categoryRepo.findById.mockResolvedValue({ carProId: 'c1', pName: '' } as any)
+  })
+
+  it('dos envíos simultáneos de la misma alta: el código o SKU que choca es el del primero y se devuelve ese producto', async () => {
+    const saved = { pId: 'key-1', pName: 'Doble carne' } as Product
+    for (const clash of ['barcode', 'sku'] as const) {
+      productRepo.findByProductAndStore.mockReset().mockResolvedValueOnce(null).mockResolvedValueOnce(saved)
+      productRepo.findAnyByProBarCode.mockResolvedValue(clash === 'barcode' ? saved : null)
+      productRepo.findCode.mockResolvedValue(clash === 'sku' ? saved as never : null)
+      const result = await useCase.execute({ createKey: 'key-1', pName: 'Doble carne', idStore: 'storeA', ProBarCode: '770', pCode: 'SKU-1' } as any)
+      expect(result).toEqual(expect.objectContaining({ success: true, replayed: true, data: saved }))
+      // Otra alta con el mismo código sí es un duplicado.
+      productRepo.findByProductAndStore.mockReset().mockResolvedValue(null)
+      expect(await useCase.execute({ createKey: 'key-2', pName: 'Otra', idStore: 'storeA', ProBarCode: '770', pCode: 'SKU-1' } as any)).toMatchObject({ success: false })
+    }
+    expect(productRepo.create).not.toHaveBeenCalled()
   })
 
   describe('SKU (pCode) {CAT}-{NNNNNN}', () => {
@@ -165,5 +181,48 @@ describe('CreateProductTypeUseCase - unicidad de barcode por tienda', () => {
     expect(result?.success).toBe(false)
     expect(result?.data).toBeNull()
     expect(result?.message).toMatch(/ya existe un producto con este código de barras/i)
+  })
+
+  describe('createKey: repetir un alta sin respuesta', () => {
+    const createKey = '3f0c7a52-6f0e-4a53-9d0b-0c2f7f4f9a11'
+    const input = { pName: 'Gaseosa', idStore: 'storeA', carProId: 'c1', createKey } as any
+    beforeEach(() => {
+      productRepo.findAnyByProBarCode.mockResolvedValue(null)
+      productRepo.findByProductAndStore.mockResolvedValue(null)
+      productRepo.create.mockReset().mockImplementation(async (data) => data as Product)
+    })
+
+    it('la primera vez guarda el producto con ese id y no pasa la clave como columna', async () => {
+      const result = await useCase.execute(input)
+      expect(result).toMatchObject({ success: true, data: { pId: createKey } })
+      expect(result?.replayed).toBeUndefined()
+      expect(productRepo.create.mock.calls[0][0]).not.toHaveProperty('createKey')
+    })
+
+    it('la segunda devuelve el ya creado sin crear ni alternar su estado', async () => {
+      productRepo.findByProductAndStore.mockResolvedValue({ pId: createKey, pName: 'Gaseosa' } as Product)
+      expect(await useCase.execute(input)).toMatchObject({ success: true, replayed: true, data: { pId: createKey } })
+      expect(productRepo.findByProductAndStore).toHaveBeenCalledWith(createKey, 'storeA')
+      expect(productRepo.create).not.toHaveBeenCalled()
+      expect(productRepo.update).not.toHaveBeenCalled()
+    })
+
+    it('dos envíos simultáneos: el que choca con la clave primaria devuelve el primero', async () => {
+      productRepo.findByProductAndStore.mockResolvedValueOnce(null).mockResolvedValueOnce({ pId: createKey } as Product)
+      productRepo.create.mockRejectedValue(new Error('Validation error'))
+      expect(await useCase.execute(input)).toMatchObject({ success: true, replayed: true, data: { pId: createKey } })
+    })
+
+    it('un fallo sin producto guardado se propaga', async () => {
+      productRepo.create.mockRejectedValue(new Error('disk full'))
+      await expect(useCase.execute(input)).rejects.toThrow('disk full')
+    })
+
+    it('con pId no es un alta: la clave se ignora', async () => {
+      productRepo.findById.mockResolvedValue({ pId: 'p-1', pState: 1 } as Product)
+      await useCase.execute({ ...input, pId: 'p-1' })
+      expect(productRepo.findByProductAndStore).not.toHaveBeenCalled()
+      expect(productRepo.updateStatusProduct).toHaveBeenCalledWith('p-1', 0, { canApprove: false })
+    })
   })
 })

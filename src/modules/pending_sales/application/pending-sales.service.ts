@@ -2,6 +2,8 @@ import { handlesWaitlistOrder } from '@shared/infrastructure/authorization/visib
 import { randomUUID } from 'node:crypto'
 
 import type { TransactionPort } from '@modules/cash_management/domain/repositories/cash.repository'
+import { expandRecipeLines } from '@modules/recipes/infrastructure/expand-recipe-lines'
+import { InventoryLotError } from '@modules/stock/domain/inventory-lots'
 import { InventoryLedger, InventoryUnavailableError } from '@modules/stock/infrastructure/reservations/inventory-ledger'
 
 import {
@@ -108,28 +110,42 @@ const updateVersioned = async (
   return updated
 }
 
+/** La orden ya la cobró otra venta: se devuelve cuál, para que nadie la cobre dos veces. */
+const alreadyCharged = (sale: PendingSale): PendingSaleError =>
+  new PendingSaleError('ALREADY_CHARGED', `La orden ${sale.ticket} ya se cobró${sale.saleReference ? ` con la venta ${sale.saleReference}` : ''}: no se registró otra venta.`, sale.saleReference)
+
 /** Las reservas de la lista de espera no pertenecen a una mesa. */
 const WAITLIST_TABLE = 'POS_WAITLIST'
 
+/** Lo que un carrito ya guardado pidió de cada producto y con qué origen. Uno ilegible no aporta elecciones. */
+const orderedOrigins = (snapshot: string): Array<{ pId: string, quantity: number, stockOrigin: string | null }> => {
+  try {
+    return reservationLines(snapshot).map(({ pId, quantity, stockOrigin }) => ({ pId, quantity, stockOrigin: stockOrigin ?? null }))
+  } catch { return [] }
+}
+
 /**
  * Aparta en inventario lo que trae el carrito. Libera primero lo apartado
- * antes (un nuevo guardado reemplaza la reserva) y valida contra lo
+ * antes (un nuevo guardado reemplaza la reserva, conservando lo que `previous`
+ * ya tenía asignado de lotes vencidos o movidos por una merma) y valida contra lo
  * disponible (stock − otras reservas). Lanza INSUFFICIENT_STOCK si no alcanza.
  */
-const reserveStock = async (tx: TransactionPort, storeId: string, sale: { id: string, snapshot: string }, actorId: string): Promise<void> => {
+const reserveStock = async (tx: TransactionPort, storeId: string, sale: { id: string, snapshot: string }, actorId: string, previous: string | null = null): Promise<void> => {
   const ledger = new InventoryLedger(tx, storeId)
-  await ledger.releaseSession(sale.id)
-  const lines = reservationLines(sale.snapshot)
+  if (previous === null) await ledger.releaseSession(sale.id)
+  else await ledger.releaseForReplace(sale.id, orderedOrigins(previous))
   try {
+    // Un plato con receta aparta sus insumos: es lo que descuenta su venta (igual que en las mesas).
+    const lines = await expandRecipeLines(storeId, tx, reservationLines(sale.snapshot).map(line => ({ itemId: randomUUID(), ...line })))
     await ledger.reserve({
       sessionId: sale.id,
       tableId: WAITLIST_TABLE,
       actorId,
       sourceType: 'PENDING_SALE_LINE',
-      lines: lines.map(line => ({ itemId: randomUUID(), ...line }))
+      lines
     })
   } catch (error) {
-    if (error instanceof InventoryUnavailableError) throw new PendingSaleError('INSUFFICIENT_STOCK', error.message)
+    if (error instanceof InventoryUnavailableError || error instanceof InventoryLotError) throw new PendingSaleError('INSUFFICIENT_STOCK', error.message)
     throw error
   }
 }
@@ -207,7 +223,7 @@ export class PendingSalesService {
         if (raw.expectedVersion != null && Number(raw.expectedVersion) !== existing.version) {
           throw new PendingSaleError('CONFLICT', `La orden ${existing.ticket} cambió en otro dispositivo. Revisa los cambios antes de guardar.`)
         }
-        await reserveStock(tx, this.storeId, input, actorId)
+        await reserveStock(tx, this.storeId, input, actorId, existing.snapshot)
         return await updateVersioned(tx, existing, {
           status: 'PENDING',
           reference: input.reference,
@@ -265,6 +281,8 @@ export class PendingSalesService {
     return await this.uow.transaction(async tx => {
       const sale = await mustLock(tx, id)
       this.assertVisible(sale)
+      // Repetir una cancelación (respuesta perdida) no es un error: ya quedó cancelada.
+      if (status === 'CANCELLED' && sale.status === 'CANCELLED') return sale
       assertWritable(sale, actorId, now.getTime())
       if (sale.status === status) return sale
       // Cancelar devuelve al inventario lo apartado; liberar (PENDING) lo conserva.
@@ -274,13 +292,17 @@ export class PendingSalesService {
   }
 
   /** Cambia solo la referencia visible ("Mesa 12", "cliente vuelve"). */
-  async setReference (id: string, reference: string | null, actorId: string): Promise<PendingSale> {
+  async setReference (id: string, reference: string | null, actorId: string, expectedVersion?: number | null): Promise<PendingSale> {
     const value = reference == null ? null : String(reference).trim().slice(0, MAX_REFERENCE_LENGTH) || null
     const now = this.clock()
     return await this.uow.transaction(async tx => {
       const sale = await mustLock(tx, id)
       this.assertVisible(sale)
       assertWritable(sale, actorId, now.getTime())
+      if (sale.reference === value) return sale
+      if (expectedVersion != null && Number(expectedVersion) !== sale.version) {
+        throw new PendingSaleError('CONFLICT', `La orden ${sale.ticket} cambió en otro dispositivo. Revisa la referencia antes de cambiarla.`)
+      }
       return await updateVersioned(tx, sale, { reference: value, updatedBy: actorId, updatedAt: now })
     })
   }
@@ -312,22 +334,27 @@ export class PendingSalesService {
    * relee; si no quedó COMPLETED con ESTA referencia, lanza un error definitivo
    * que aborta la venta (dos cajeros no cobran la misma orden). Un reintento de
    * la misma venta (misma referencia) es idempotente. Orden inexistente →
-   * NOT_FOUND; cerrada por otra venta o cancelada → CLOSED. Con alcance OWN
-   * aborta (FORBIDDEN) cuando la orden la atiende otro empleado.
+   * NOT_FOUND; cobrada por otra venta → ALREADY_CHARGED (con su referencia); cancelada → CLOSED. Con
+   * alcance OWN aborta (FORBIDDEN) cuando la orden la atiende otro empleado. `expectedVersion` (opcional)
+   * es la versión que leyó el POS: si otro equipo la cambió después → CONFLICT, no se cobra un carrito viejo.
    */
-  static async complete (tx: TransactionPort, input: { id: string, storeId: string, saleReference: string, actorId: string, now?: Date, scope?: 'ALL' | 'OWN' }): Promise<{ discountSavedBy: string | null, openedAt: string }> {
+  static async complete (tx: TransactionPort, input: { id: string, storeId: string, saleReference: string, actorId: string, expectedVersion?: number | null, now?: Date, scope?: 'ALL' | 'OWN' }): Promise<{ discountSavedBy: string | null, openedAt: string }> {
     const sale = await lockById(tx, input.id)
     if (!sale) throw new PendingSaleError('NOT_FOUND', 'La orden en espera no existe: la venta no se registró.')
     // D-12 (R2): quien guardó el carrito con la cortesía o el descuento (guardarlo ya exige el permiso).
     const saved = snapshotDiscount(sale.snapshot)
     const discountSavedBy = saved.hasFree || saved.discount ? sale.updatedBy : null
     if (sale.status === 'COMPLETED' && sale.saleReference === input.saleReference) return { discountSavedBy, openedAt: sale.createdAt }
+    if (sale.status === 'COMPLETED') throw alreadyCharged(sale)
     if (!ACTIVE_STATUSES.includes(sale.status)) {
-      throw new PendingSaleError('CLOSED', `La orden ${sale.ticket} ya fue cobrada o cancelada: la venta no se registró.`)
+      throw new PendingSaleError('CLOSED', `La orden ${sale.ticket} fue cancelada: la venta no se registró.`)
     }
     // OWN scope cannot charge another employee's order (its reservation is consumed by this sale).
     if (input.scope === 'OWN' && !handlesWaitlistOrder(sale, input.actorId)) {
       throw new PendingSaleError('FORBIDDEN', 'Esta orden la atiende otro empleado')
+    }
+    if (input.expectedVersion != null && Number(input.expectedVersion) !== sale.version) {
+      throw new PendingSaleError('CONFLICT', `La orden ${sale.ticket} cambió en otro equipo después de que la abriste: la venta no se registró. Actualízala antes de cobrar.`)
     }
     const now = input.now ?? new Date()
     await tx.exec(
@@ -336,10 +363,11 @@ export class PendingSalesService {
     )
     // `exec` no devuelve filas afectadas: se relee dentro de la misma transacción.
     const after = await findById(tx, input.id)
-    if (after?.status !== 'COMPLETED' || after.saleReference !== input.saleReference) {
-      throw new PendingSaleError('CLOSED', `La orden ${sale.ticket} la cobró otro cajero: la venta no se registró.`)
+    if (after?.status === 'COMPLETED' && after.saleReference !== input.saleReference) throw alreadyCharged(after)
+    if (after?.status !== 'COMPLETED') {
+      throw new PendingSaleError('CLOSED', `La orden ${sale.ticket} ya no está activa: la venta no se registró.`)
     }
-    await new InventoryLedger(tx, input.storeId).consumeSession(sale.id)
+    await new InventoryLedger(tx, input.storeId).consumeSession(sale.id, orderedOrigins(sale.snapshot))
     // `openedAt`: the license grace for charging the order is measured from its creation.
     return { discountSavedBy, openedAt: sale.createdAt }
   }

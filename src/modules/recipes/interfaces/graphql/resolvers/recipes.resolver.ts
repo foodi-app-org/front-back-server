@@ -22,14 +22,14 @@ export const recipesResolvers = {
       await new SequelizeRecipeRepository(sessionActor(context).storeId).get(String(args.productId))
   },
   Mutation: {
-    saveProductRecipe: async (_: unknown, args: { productId: string, lines: RecipeLineInput[] }, context: GraphQLContext) => {
+    saveProductRecipe: async (_: unknown, args: { productId: string, lines: RecipeLineInput[], expectedVersion?: number | null }, context: GraphQLContext) => {
       const actor = sessionActor(context)
-      return await guard(async () => await new SequelizeRecipeRepository(actor.storeId).save(String(args.productId), args.lines, actor.id))
+      return await guard(async () => await new SequelizeRecipeRepository(actor.storeId).save(String(args.productId), args.lines, actor.id, args.expectedVersion))
     },
-    removeProductRecipe: async (_: unknown, args: { productId: string }, context: GraphQLContext) => {
+    removeProductRecipe: async (_: unknown, args: { productId: string, expectedVersion?: number | null }, context: GraphQLContext) => {
       const repository = new SequelizeRecipeRepository(sessionActor(context).storeId)
       return await guard(async () => {
-        if (!await repository.remove(String(args.productId))) throw new RecipeError('RECIPE_NOT_FOUND', 'El plato no tiene receta activa')
+        if (!await repository.remove(String(args.productId), args.expectedVersion)) throw new RecipeError('RECIPE_NOT_FOUND', 'El plato no tiene receta activa')
         return null
       })
     }

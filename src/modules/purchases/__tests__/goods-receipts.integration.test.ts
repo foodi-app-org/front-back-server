@@ -152,6 +152,58 @@ describe('Recepciones de mercancía y valoración — integración SQLite', () =
     await product.update({ stock: 4 }, { where: { pId: rice } })
   })
 
+  it('capa vacía con existencias: se informa sin costo y su apertura postea 1435 una sola vez; sin control no cambia', async () => {
+    const { SequelizeCostLayerModel } = require('@modules/inventory_valuation/infrastructure/db/sequelize/models/sequelize-cost-layer.model')
+    const extras = sandbox.db.models.ProductExtra.schema(sandbox.db.tenant)
+    const extra = async (extraName: string, manageStock: boolean) => {
+      const unitId = String((await extras.create({ pId: rice, extraName, extraPrice: 500, manageStock, stock: 3, state: 1, idStore: STORE })).get('exPid'))
+      await SequelizeCostLayerModel.schema(sandbox.db.tenant).create({ idStore: STORE, unitType: 'EXTRA', unitId, qtyOnHand: 0, valueMinor: '0', costSource: 'VALUED', version: 1, updatedAt: new Date() })
+      return { unitType: 'EXTRA', unitId }
+    }
+    const cheese = await extra('Queso reactivado', true)
+    const sauce = await extra('Salsa sin control', false)
+    const valuationOf = async (unit: { unitType: string, unitId: string }) => (await purchases().Query.inventoryValuations(null, { units: [unit] }, context())).items[0]
+    expect(await valuationOf(cheese)).toMatchObject({ qtyOnHand: 3, value: null, averageCost: null, opened: false })
+    expect(await valuationOf(sauce)).toMatchObject({ qtyOnHand: 0, value: '0.00', opened: true })
+
+    const direct = { thirdPartyId: supplierId, lines: [{ ...cheese, qty: 1, unitCost: '50' }] }
+    expect(await purchases().Mutation.receiveGoods(null, { idempotencyKey: 'gr-key-0040', input: direct }, context())).toMatchObject({ success: false, code: 'VALUATION_OPENING_REQUIRED' })
+
+    const openings = async () => await db().query(`SELECT "sourceId" FROM ${t('journal_entries')} WHERE "sourceType"='INVENTORY_VALUATION'`, { type: 'SELECT' }) as Array<{ sourceId: string }>
+    const before = new Set((await openings()).map(row => row.sourceId))
+    const open = async () => await purchases().Mutation.openInventoryValuation(null, { idempotencyKey: 'open-key-0040', lines: [{ ...cheese, unitCost: '40.25' }] }, context())
+    expect(await open()).toMatchObject({ success: true, value: '120.75', units: 3, replayed: false })
+    expect(await open()).toMatchObject({ success: true, replayed: true })
+    expect(await layer(cheese.unitId)).toMatchObject({ qtyOnHand: 3, valueMinor: 12075, costSource: 'VALUED' })
+    const created = (await openings()).filter(row => !before.has(row.sourceId))
+    expect(created).toHaveLength(1)
+    expect(await entryLines('INVENTORY_VALUATION', created[0].sourceId)).toEqual([
+      { account: '1435', debit: 12075, credit: 0, thirdPartyId: null },
+      { account: '360510', debit: 0, credit: 12075, thirdPartyId: null }
+    ])
+    expect(await valuationOf(cheese)).toMatchObject({ qtyOnHand: 3, value: '120.75', averageCost: '40.25', opened: true })
+    expect(await purchases().Mutation.receiveGoods(null, { idempotencyKey: 'gr-key-0041', input: direct }, context())).toMatchObject({ success: true, receipt: { cost: '50.00' } })
+    expect(await layer(cheese.unitId)).toMatchObject({ qtyOnHand: 4, valueMinor: 17075 })
+  })
+
+  it('sin control de inventario no se pide costo ni se registra apertura', async () => {
+    const { SequelizeCostLayerModel } = require('@modules/inventory_valuation/infrastructure/db/sequelize/models/sequelize-cost-layer.model')
+    const product = async (pName: string, stock: number) => String((await sandbox.db.models.Product.schema(sandbox.db.tenant).create({ pName, pCode: pName, ProPrice: 1000, pState: 1, idStore: STORE, manageStock: false, stock })).get('pId'))
+    // Control apagado con su capa sin costo, y existencias sin capa.
+    const paused = await product('Control apagado', 0)
+    await SequelizeCostLayerModel.schema(sandbox.db.tenant).create({ idStore: STORE, unitType: 'PRODUCT', unitId: paused, qtyOnHand: 5, valueMinor: null, costSource: 'VALUED', version: 1, updatedAt: new Date() })
+    const loose = await product('Nunca controlado', 7)
+    const units = [paused, loose].map(unitId => ({ unitType: 'PRODUCT', unitId }))
+    const empty = { qtyOnHand: 0, value: '0.00', averageCost: null, opened: true }
+    expect((await purchases().Query.inventoryValuations(null, { units }, context())).items).toEqual([expect.objectContaining(empty), expect.objectContaining(empty)])
+    const entries = async () => (await db().query(`SELECT "id" FROM ${t('journal_entries')}`, { type: 'SELECT' })).length
+    const before = await entries()
+    for (const [index, unit] of units.entries()) {
+      expect(await purchases().Mutation.openInventoryValuation(null, { idempotencyKey: `open-key-005${index}`, lines: [{ ...unit, unitCost: '10' }] }, context())).toMatchObject({ success: false, code: 'INVENTORY_UNIT_NOT_MANAGED' })
+    }
+    expect(await entries()).toBe(before)
+  })
+
   it('validaciones: sin costo en recepción directa y producto sin control de inventario no mueven stock', async () => {
     expect(await purchases().Mutation.receiveGoods(null, { idempotencyKey: 'gr-key-0020', input: { thirdPartyId: supplierId, lines: [{ unitType: 'PRODUCT', unitId: rice, qty: 1 }] } }, context()))
       .toMatchObject({ success: false, code: 'PURCHASE_LINE_COST_REQUIRED' })

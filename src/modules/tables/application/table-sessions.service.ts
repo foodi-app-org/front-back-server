@@ -1,5 +1,5 @@
 import { handlesTab, isPersonId } from '@shared/infrastructure/authorization/visibility-scope'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 
 import {
   assertActive, assertVersion, deriveTableStatus, failSession, isActiveSession, lineTotalMinor, mergeSessionFields, optionalText, positiveInt,
@@ -7,6 +7,7 @@ import {
   TableSessionError
 } from '../domain/table-session'
 import { InsufficientStockError } from '@modules/stock/domain/errors/errors'
+import { InventoryLotError, parseStockOrigin } from '@modules/stock/domain/inventory-lots'
 
 import { tableTicket, type TableTicketKind } from '../domain/table-ticket'
 import type {
@@ -43,6 +44,12 @@ export interface NewItemInput {
   extras?: Array<{ exPid: string; quantity: number }> | null
   optionals?: unknown[] | null
   comment?: string | null
+  /** Origen elegido de las unidades (`parseStockOrigin`). */
+  stockOrigin?: string | null
+}
+
+const originOf = (value: unknown): string | null => {
+  try { return parseStockOrigin(value) } catch { return failSession('TABLE_SESSION_INVALID_INPUT', 'El origen elegido no es válido') }
 }
 
 const MAX_ITEMS_PER_ORDER = 100
@@ -124,6 +131,9 @@ async function assertCurrentPrices (
   }
 }
 
+/** The unique request key of the event is what tells a first print from a copy, on any device. */
+const printedOrderKey = (sessionId: string, orderNumber?: number | null): string => `print:${sessionId}:${orderNumber}`
+
 export class TableSessionService {
   constructor (
     private readonly storeId: string,
@@ -204,7 +214,19 @@ export class TableSessionService {
       // A grouped tab prints every table it serves: "Mesa 3 + Mesa 4".
       const tableName = group.length > 1 ? group.map(entry => entry.tableName).join(' + ') : table?.tableName ?? 'Mesa'
 
-      return tableTicket({ kind, tableName, section: table?.section ?? null, session, items, orderNumber })
+      const copy = kind === 'KITCHEN_ORDER' && await tx.findEventByRequestKey(printedOrderKey(session.sessionId, orderNumber)) !== null
+
+      return tableTicket({ kind, tableName, section: table?.section ?? null, session, items, orderNumber, copy })
+    })
+  }
+
+  /** Records that a kitchen order came out of the printer (once): the next print of it is marked as a copy. */
+  async markOrderPrinted (sessionId: string, orderNumber: number, actor: SessionActor): Promise<void> {
+    await this.repository.transaction(async tx => {
+      const session = await tx.lockSession(sessionId)
+      const key = printedOrderKey(sessionId, orderNumber)
+      if (!session || await tx.findEventByRequestKey(key)) return
+      await tx.insertEvent(this.event(session, 'TABLE_ORDER_PRINTED', actor, key, { orderNumber }))
     })
   }
 
@@ -225,6 +247,7 @@ export class TableSessionService {
       if (Number(table!.tableState) === 0) failSession('TABLE_INACTIVE', 'La mesa está desactivada')
       if (await tx.findActiveByTable(table!.tableId)) failSession('TABLE_ALREADY_OPEN', 'La mesa ya tiene una cuenta abierta')
       await this.assertNotLinked(tx, table!)
+      await this.assertClient(tx, clientId)
 
       const at = now()
       const session: TableSession = {
@@ -243,7 +266,7 @@ export class TableSessionService {
       }
 
       return { session, items: [], event: this.event(session, 'TABLE_SESSION_OPENED', actor, requestKey, { guests }) }
-    }, { types: ['TABLE_SESSION_OPENED'], actor })
+    }, { types: ['TABLE_SESSION_OPENED'], actor, content: { tableId: input.tableId, guests, clientId, note } })
   }
 
   async addItems (input: { sessionId: string; expectedVersion?: number | null; items: NewItemInput[]; requestKey?: string | null },
@@ -259,6 +282,7 @@ export class TableSessionService {
       extras: Awaited<ReturnType<SessionCatalog['extras']>>
       optionals: unknown[]
       comment: string | null
+      stockOrigin: string | null
     }> = []
     for (const raw of input.items) {
       const quantity = positiveInt(raw.quantity, 'Cantidad')
@@ -270,7 +294,7 @@ export class TableSessionService {
       const optionals = Array.isArray(raw.optionals) ? raw.optionals : []
       // Optionals are free choices (no price in the tab); kept bounded since they are client JSON.
       if (JSON.stringify(optionals).length > 5000) failSession('TABLE_SESSION_INVALID_INPUT', 'Demasiadas opciones en un producto')
-      priced.push({ product: product!, quantity, extras, optionals, comment: optionalText(raw.comment, 'Observación') })
+      priced.push({ product: product!, quantity, extras, optionals, comment: optionalText(raw.comment, 'Observación'), stockOrigin: originOf(raw.stockOrigin) })
     }
 
     return this.write(requestKey, async tx => {
@@ -295,14 +319,14 @@ export class TableSessionService {
         sessionId: session.sessionId,
         tableId: session.tableId,
         actorId: actor.id,
-        items: items.map(item => ({ itemId: item.itemId, pId: item.pId, quantity: item.quantity, extras: item.extras.map(extra => ({ exPid: extra.exPid, quantity: extra.quantity })) }))
+        items: items.map((item, index) => ({ itemId: item.itemId, pId: item.pId, quantity: item.quantity, stockOrigin: priced[index].stockOrigin, extras: item.extras.map(extra => ({ exPid: extra.exPid, quantity: extra.quantity })) }))
       })
       // Adding to a tab whose bill was requested reopens it: the bill is no longer accurate.
       const next = this.bump(session, { nextOrderNumber: orderNumber + 1, status: 'OPEN' })
       await tx.updateSession(next)
 
       return { session: next, items: await tx.listItems([next.sessionId]), event: this.event(next, 'TABLE_ORDER_ADDED', actor, requestKey, { orderNumber, lines: items.length }) }
-    }, { types: ['TABLE_ORDER_ADDED'], sessionId: input.sessionId, actor })
+    }, { types: ['TABLE_ORDER_ADDED'], sessionId: input.sessionId, actor, content: input.items })
   }
 
   async voidItem (input: { sessionId: string; expectedVersion?: number | null; itemId: string; reason: string; requestKey?: string | null },
@@ -327,7 +351,7 @@ export class TableSessionService {
       await tx.updateSession(next)
 
       return { session: next, items: await tx.listItems([next.sessionId]), event: this.event(next, 'TABLE_SESSION_UPDATED', actor, requestKey, { voidedItemId: item!.itemId, reason }) }
-    }, { types: ['TABLE_SESSION_UPDATED'], sessionId: input.sessionId, actor })
+    }, { types: ['TABLE_SESSION_UPDATED'], sessionId: input.sessionId, actor, content: { voidItemId: input.itemId, reason } })
   }
 
   async update (input: { sessionId: string; expectedVersion?: number | null; guests?: number | null; clientId?: string | null; note?: string | null; requestKey?: string | null },
@@ -343,11 +367,12 @@ export class TableSessionService {
       this.assertHandles(session, actor)
       assertActive(session)
       assertVersion(session, input.expectedVersion)
+      if (changes.clientId !== session.clientId) await this.assertClient(tx, changes.clientId ?? null)
       const next = this.bump(session, changes)
       await tx.updateSession(next)
 
       return { session: next, items: await tx.listItems([next.sessionId]), event: this.event(next, 'TABLE_SESSION_UPDATED', actor, requestKey, { fields: Object.keys(changes) }) }
-    }, { types: ['TABLE_SESSION_UPDATED'], sessionId: input.sessionId, actor })
+    }, { types: ['TABLE_SESSION_UPDATED'], sessionId: input.sessionId, actor, content: { update: changes } })
   }
 
   async requestBill (input: { sessionId: string; expectedVersion?: number | null; requestKey?: string | null }, actor: SessionActor): Promise<SessionView> {
@@ -392,7 +417,7 @@ export class TableSessionService {
       }
 
       return { session: next, items: await tx.listItems([next.sessionId]), event: this.event(next, 'TABLE_SESSION_TRANSFERRED', actor, requestKey, { fromTableId, toTableId: next.tableId }) }
-    }, { types: ['TABLE_SESSION_TRANSFERRED'], sessionId: input.sessionId, actor })
+    }, { types: ['TABLE_SESSION_TRANSFERRED'], sessionId: input.sessionId, actor, content: { toTableId: input.toTableId } })
   }
 
   /**
@@ -506,7 +531,7 @@ export class TableSessionService {
         }),
         extra
       }
-    }, { types: ['TABLE_SESSIONS_MERGED', 'TABLE_LINKED'], sessionId: input.sessionId, actor })
+    }, { types: ['TABLE_SESSIONS_MERGED', 'TABLE_LINKED'], sessionId: input.sessionId, actor, content: { tableIds: [...tableIds].sort() } })
   }
 
   /** Frees a table joined to this tab. The tab's own table cannot be removed (transfer the tab instead). */
@@ -538,7 +563,7 @@ export class TableSessionService {
         event: this.event(next, 'TABLE_UNLINKED', actor, requestKey, { tableId }),
         extra: [this.event({ ...next, tableId }, 'TABLE_UNLINKED', actor, null, { hostTableId: next.tableId })]
       }
-    }, { types: ['TABLE_UNLINKED'], sessionId: input.sessionId, actor })
+    }, { types: ['TABLE_UNLINKED'], sessionId: input.sessionId, actor, content: { tableId } })
   }
 
   /**
@@ -628,7 +653,7 @@ export class TableSessionService {
         event: this.event(next, 'TABLE_ITEMS_MOVED', actor, requestKey, payload),
         extra: [this.event(nextDestination, opened ? 'TABLE_SESSION_OPENED' : 'TABLE_ITEMS_MOVED', actor, null, payload)]
       }
-    }, { types: ['TABLE_ITEMS_MOVED'], sessionId: input.sessionId, actor })
+    }, { types: ['TABLE_ITEMS_MOVED'], sessionId: input.sessionId, actor, content: { itemIds: [...itemIds].sort(), toTableId } })
   }
 
   /**
@@ -655,7 +680,7 @@ export class TableSessionService {
       await tx.touchSession(next.sessionId)
 
       return { session: next, items: await tx.listItems([next.sessionId]), event: this.event(next, 'TABLE_SESSION_ASSIGNED', actor, requestKey, { fromAssignee, toAssignee: assignee }) }
-    }, { types: ['TABLE_SESSION_ASSIGNED'], sessionId: input.sessionId, actor }).catch(error => {
+    }, { types: ['TABLE_SESSION_ASSIGNED'], sessionId: input.sessionId, actor, content: { assignee } }).catch(error => {
       // Replay of an applied hand-over: success without the tab (null), see write().
       if (error instanceof AssignedAwayReplay) return null
       throw error
@@ -704,7 +729,7 @@ export class TableSessionService {
           repriced: true, previousTotalMinor: before.toString(), totalMinor: sessionTotals(next, updated).consumedMinor.toString()
         })
       }
-    }, { types: ['TABLE_SESSION_UPDATED'], sessionId: input.sessionId, actor })
+    }, { types: ['TABLE_SESSION_UPDATED'], sessionId: input.sessionId, actor, content: { reprice: true } })
   }
 
   /**
@@ -741,7 +766,7 @@ export class TableSessionService {
         event: this.event(next, 'TABLE_SESSION_CANCELLED', actor, requestKey, { reason, pendingMinor: totals.pendingMinor.toString() }),
         extra: links.map(link => this.event({ ...next, tableId: link.tableId }, 'TABLE_UNLINKED', actor, null, { reason: 'CANCELLED' }))
       }
-    }, { types: ['TABLE_SESSION_CANCELLED'], sessionId: input.sessionId, actor })
+    }, { types: ['TABLE_SESSION_CANCELLED'], sessionId: input.sessionId, actor, content: { reason } })
   }
 
   /**
@@ -835,6 +860,11 @@ export class TableSessionService {
 
   /* ----------------------------- helpers ----------------------------- */
 
+  /** The client of a tab must exist and not be deleted (row lock: a deletion in progress is seen). */
+  private async assertClient (tx: SessionTx, clientId: string | null): Promise<void> {
+    if (clientId && !(await tx.lockClient(clientId))) failSession('TABLE_SESSION_INVALID_INPUT', 'El cliente no existe o fue eliminado. Elige otro.')
+  }
+
   /** A table joined to another tab cannot get its own tab nor receive a transferred one. */
   private async assertNotLinked (tx: SessionTx, table: FloorTableRow): Promise<void> {
     const link = await tx.findActiveLink(table.tableId)
@@ -873,7 +903,7 @@ export class TableSessionService {
       await tx.updateSession(next)
 
       return { session: next, items, event: this.event(next, type, actor, requestKey, {}) }
-    }, { types: [type], sessionId: input.sessionId, actor })
+    }, { types: [type], sessionId: input.sessionId, actor, content: { status } })
   }
 
   /**
@@ -881,7 +911,8 @@ export class TableSessionService {
    */
   private async write (requestKey: string | null,
     work: (tx: SessionTx) => Promise<{ session: TableSession; items: TableSessionItem[]; event: SessionEventDraft; extra?: SessionEventDraft[] }>,
-    expected?: { types: TableEventType[]; sessionId?: string; actor?: SessionActor }): Promise<SessionView> {
+    expected?: { types: TableEventType[]; sessionId?: string; actor?: SessionActor; content?: unknown }): Promise<SessionView> {
+    const contentHash = requestKey && expected?.content !== undefined ? createHash('sha256').update(JSON.stringify(expected.content)).digest('hex') : null
     const run = () => this.repository.transaction(async tx => {
       if (requestKey) {
         const previous = await tx.findEventByRequestKey(requestKey)
@@ -893,6 +924,11 @@ export class TableSessionService {
           // Another user reusing the key must not get a silent success with someone else's result.
           if (expected?.actor && previous.actorId && previous.actorId !== expected.actor.id) {
             failSession('TABLE_SESSION_REQUEST_CONFLICT', 'La solicitud ya fue usada por otro usuario; intenta de nuevo')
+          }
+          // Same key, other content: answering "done" would silently drop what this request asked for.
+          // Events recorded before this check carry no hash and replay as before.
+          if (contentHash && previous.payload.contentHash && previous.payload.contentHash !== contentHash) {
+            failSession('TABLE_SESSION_REQUEST_REUSED', 'Esta operación ya se registró con otros datos. Actualiza la mesa y revisa la cuenta antes de repetirla.')
           }
           const session = await tx.findSession(previous.sessionId)
           if (!session) failSession('TABLE_SESSION_NOT_FOUND', 'La cuenta de la mesa no existe')
@@ -907,7 +943,7 @@ export class TableSessionService {
         }
       }
       const outcome = await work(tx)
-      await tx.insertEvent(outcome.event)
+      await tx.insertEvent(contentHash ? { ...outcome.event, payload: { ...outcome.event.payload, contentHash } } : outcome.event)
       // Other tables touched by the same operation (no requestKey: the main event carries it).
       for (const extra of outcome.extra ?? []) await tx.insertEvent(extra)
 
@@ -921,6 +957,7 @@ export class TableSessionService {
         const { pId, requested, available, onHand, reserved, unitType, name } = error.payload
         throw new TableSessionError('TABLE_STOCK_UNAVAILABLE', error.message, { unitType: unitType ?? 'PRODUCT', unitId: pId, name: name ?? null, requested, available, onHand: onHand ?? null, reserved: reserved ?? null })
       }
+      if (error instanceof InventoryLotError) throw new TableSessionError('TABLE_STOCK_UNAVAILABLE', error.message)
       if (error instanceof TableSessionError || !isUniqueViolation(error)) throw error
       // A concurrent twin committed first: the same request is replayed; otherwise the
       // one-active-session-per-table index rejected a second opening/transfer.

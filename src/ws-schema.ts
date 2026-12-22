@@ -5,6 +5,8 @@ import { tableActivity } from '@modules/tables/interfaces/graphql/subscriptions/
 import { pendingSalesActivity } from '@modules/pending_sales/interfaces/graphql/subscriptions/pending-sales-activity.subscription'
 import { inventoryAvailability } from '@modules/stock/interfaces/graphql/subscriptions/inventory-availability.subscription'
 import { productImportProgress } from '@modules/product_imports/interfaces/graphql/subscriptions/product-import-progress.subscription'
+import { devicePaired } from '@modules/device_pairing/infrastructure/realtime/device-paired'
+import { employeeSignedIn } from '@modules/device_pairing/infrastructure/realtime/employee-sign-in'
 import { whatsappSessionChanged } from '@modules/whatsapp_sessions/interfaces/graphql/subscriptions/whatsapp-session-changed.subscription'
 import { QUERY_POLICIES } from '@shared/infrastructure/authorization/operation-policies'
 import { enforcePolicy } from '@shared/infrastructure/authorization/authorize'
@@ -137,6 +139,10 @@ export const wsSchema = new GraphQLSchema({
       productImportProgress,
       // WhatsApp session status/QR invalidations per store (authorized per event, no QR in the payload).
       whatsappSessionChanged,
+      // Employees of the store signing in (employees:read).
+      employeeSignedIn,
+      // Pairing codes of the store redeemed (settings:read).
+      devicePaired,
       greetings: {
         type: GraphQLString,
         subscribe: async function* () {

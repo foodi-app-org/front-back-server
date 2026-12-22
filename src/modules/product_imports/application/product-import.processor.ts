@@ -1,6 +1,5 @@
+import type { SupplyType } from '@modules/products/domain/supply-type'
 import { createHash } from 'node:crypto'
-
-import { minor } from 'exact-cart-totals'
 
 import { buildImportReport, type ImportReport } from './import-report'
 import { purchaseLineOf } from './purchase-lines'
@@ -8,6 +7,7 @@ import type { ImportJobRecord, ImportRowRecord, RowSelection } from './product-i
 import {
   foldName, type ImportDocument, type ImportField, type ImportJobContext, type JobStatus, PROCESS_BATCH, ProductImportError, type RowResult, type RowState
 } from '../domain/product-import'
+import { parseSupplyType } from '../domain/normalize-row'
 
 export interface RowMark {
   id: string
@@ -40,6 +40,7 @@ export interface NewProduct {
   /** Decimal canónico o null (sin precio). */
   salePrice: string | null
   taxCode: string | null
+  supplyType: SupplyType | null
 }
 export interface ProductFields {
   name?: string
@@ -70,6 +71,8 @@ export interface PurchaseInput {
 }
 export interface PurchaseOutcome {
   invoiceId: string
+  /** Costo de cada línea en el inventario (base + IVA no recuperable), en centavos y en el orden recibido. */
+  lineCostsMinor: string[]
   stockMovements: number
   journalEntries: number
 }
@@ -209,7 +212,10 @@ export class ProductImportProcessor {
       if (evaluation.action === 'CREATE') {
         if (row.row.name === null) throw new ProductImportError('PRODUCT_IMPORT_ROW_INVALID', 'Falta el nombre del producto.')
         const id = productId ?? productIdOf(row.operationKey)
-        await this.writer.ensureProduct({ id, name: row.row.name, barcode: row.row.barcode, sku: row.row.sku, categoryId, salePrice: row.row.salePrice, taxCode: row.row.taxCode }, context.actorId)
+        await this.writer.ensureProduct({ id, name: row.row.name, barcode: row.row.barcode, sku: row.row.sku, categoryId, salePrice: row.row.salePrice, taxCode: row.row.taxCode,
+          // Sin tipo en el archivo, una fila que entra con factura de compra es un producto comprado.
+          supplyType: parseSupplyType(row.raw.supplyType) ?? (evaluation.stockMode === 'PURCHASE' ? 'PURCHASED' : null)
+        }, context.actorId)
         productId = id
         result.created = true
       } else {
@@ -292,7 +298,7 @@ export class ProductImportProcessor {
           productId: lines[index].productId,
           result: {
             ...emptyResult(), ...(row.result ?? {}), unitsIn: lines[index].qty, purchaseDocument: documentKey,
-            inventoryValueMinor: String(BigInt(lines[index].qty) * minor(lines[index].unitPrice, 'unitPrice')),
+            inventoryValueMinor: outcome.lineCostsMinor[index],
             stockMovements: index === 0 ? outcome.stockMovements : 0, journalEntries: index === 0 ? outcome.journalEntries : 0
           }
         })))

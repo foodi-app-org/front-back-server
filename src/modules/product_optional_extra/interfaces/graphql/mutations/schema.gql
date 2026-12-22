@@ -24,8 +24,14 @@ type Mutation {
 	"Quita la imagen de un complemento"
 	removeImageExtraProduct(exPid: ID!): ResponseExtraProductImage!
 	editExtProductFoods(input: InputExtProductFood!): Response
-	deleteExtraProduct(id: ID, state: Int): Response
-	editExtraProductFoods(exPid: ID, state: Int, extraName: String, extraPrice: Float, manageStock: Boolean, stock: Int): Response
+	"""
+	Con el complemento en cuentas o pedidos abiertos, eliminarlo exige inventory.approve y `confirmOpenAccounts: true`:
+	esas cuentas no se podrán cobrar hasta restaurarlo o anular la línea. errors[].type: EXTRA_IN_OPEN_ACCOUNTS (sin
+	permiso) o EXTRA_CONFIRM_OPEN_ACCOUNTS (falta confirmar).
+	"""
+	deleteExtraProduct(id: ID, state: Int, confirmOpenAccounts: Boolean): Response
+	"expected*: valor que se leyó de cada campo; si otra persona ya lo cambió no se guarda (errors.type INVENTORY_STOCK_CHANGED | EXTRA_CHANGED)."
+	editExtraProductFoods(exPid: ID, state: Int, extraName: String, extraPrice: Float, manageStock: Boolean, stock: Int, expectedName: String, expectedPrice: Float, expectedStock: Int): Response
 	DeleteExtProductFoodsOptional(opExPid: ID, state: Int isCustomOpExPid: Boolean): Response
 	"Registra un ExtProductFoodOptional"
 	updateExtProductOptional(input: InputExtProductFoodOptional): Response

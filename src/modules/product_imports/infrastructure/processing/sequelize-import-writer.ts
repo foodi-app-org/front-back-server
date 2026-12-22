@@ -77,7 +77,8 @@ export class SequelizeImportWriter implements ImportWriter {
       ...(product.categoryId !== null ? { carProId: product.categoryId } : {}),
       // El catálogo guarda el precio como número de dos decimales: es una conversión de representación, no un cálculo.
       ...(product.salePrice !== null ? { ProPrice: Number(product.salePrice) } : {}),
-      ...(product.taxCode !== null ? { taxCode: product.taxCode } : {})
+      ...(product.taxCode !== null ? { taxCode: product.taxCode } : {}),
+      ...(product.supplyType !== null ? { supplyType: product.supplyType } : {})
     }
     const response = await ProductServicesTenantFactory(this.storeId).create.execute(input, { actorId, source: 'BULK' })
     if (!response?.success) {
@@ -146,7 +147,7 @@ export class SequelizeImportWriter implements ImportWriter {
           const openingId = randomUUID()
           await applyValuedMovement(port, transaction, this.storeId, {
             unit, delta: units, type: 'RESTOCK',
-            meta: { reason: 'PRODUCT_IMPORT_OPENING', importJobId: input.jobId, importRow: row.rowNumber, operationKey: row.operationKey },
+            meta: { reason: 'PRODUCT_IMPORT_OPENING', importJobId: input.jobId, importRow: row.rowNumber, operationKey: row.operationKey, actorId: actor.id },
             source: { type: 'INVENTORY_VALUATION', id: openingId }, unitCostMinor: cost, valueDeltaMinor: value
           })
           await openings.create({
@@ -194,9 +195,15 @@ export class SequelizeImportWriter implements ImportWriter {
     }, input.key, input.actorId)
     this.moved = true
     const receipt = await models.GoodsReceipt.schema(this.tenant).findOne({ attributes: ['id'], where: { idStore: this.storeId, idempotencyKey: `direct-r:${input.key}` }, raw: true }) as unknown as Row | null
+    const costs = await models.SupplierInvoiceLine.schema(this.tenant).findAll({
+      attributes: ['baseMinor', 'nonRecoverableMinor'], where: { idStore: this.storeId, invoiceId: invoice.id }, order: [['lineNo', 'ASC']], raw: true
+    }) as unknown as Row[]
+
+    if (costs.length !== input.lines.length) throw new Error('La factura registrada no tiene las líneas de la importación.')
     const sources = [invoice.id, ...(receipt ? [String(receipt.id)] : [])]
     return {
       invoiceId: invoice.id,
+      lineCostsMinor: costs.map(line => String(BigInt(String(line.baseMinor)) + BigInt(String(line.nonRecoverableMinor)))),
       stockMovements: await models.StockHistory.schema(this.tenant).count({ where: { sourceDocId: { [Op.in]: sources } } }),
       journalEntries: await this.unit.read(async port => await this.journalEntries(port, sources))
     }

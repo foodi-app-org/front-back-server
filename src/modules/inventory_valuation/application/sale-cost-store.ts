@@ -52,8 +52,8 @@ export interface CostTotals { qty: number, costMinor: bigint, unknownQty: number
 export interface CostSlotTotals extends CostTotals { slot: number, kind: CostKind }
 /** Unit the cost is charged to: the sold dish for a recipe ingredient, the unit itself otherwise. */
 export interface CostUnitTotals extends CostTotals { unitType: string, unitId: string, kind: CostKind }
-/** `categoryId` '' = no category. */
-export interface CostCategoryTotals extends CostTotals { categoryId: string, kind: CostKind }
+/** `categoryId` '' = no category. `extraQty`: part of `qty` that are extras, sold inside their product's line (not comparable with units sold). */
+export interface CostCategoryTotals extends CostTotals { categoryId: string, kind: CostKind, extraQty: number }
 
 export interface SaleCostStore {
   /** Whether the cost can be written now (tables present). Never throws. */

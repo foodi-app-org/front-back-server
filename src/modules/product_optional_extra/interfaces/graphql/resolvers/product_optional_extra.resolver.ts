@@ -16,11 +16,11 @@ type CreateStatusTypeOrderInput = {
 
 export const productOptionalExtraResolvers = {
   Query: {
-    ExtProductFoodsOptionalAll: async (_: GraphQLResolveInfo, { pId }: { pId: string }, context: GraphQLContext) => {
+    ExtProductFoodsOptionalAll: async (_: GraphQLResolveInfo, { pId, deleted }: { pId: string, deleted?: boolean | null }, context: GraphQLContext) => {
       try {
         const store = context.restaurant ?? ''
         const services = ProductOptionalServicesTenantFactory(store)
-        const result = await services.getAllProductOptionalByProductId.execute(pId)
+        const result = await services.getAllProductOptionalByProductId.execute(pId, deleted === true)
         const { data } = result ?? {
           data: null
         }
@@ -61,12 +61,9 @@ export const productOptionalExtraResolvers = {
       return await services.create.execute(value, context.restaurant ?? '')
     },
 
-    DeleteExtProductFoodsOptional: async (_: GraphQLResolveInfo, args: { opExPid: string, state: number }, context: GraphQLContext) => {
+    DeleteExtProductFoodsOptional: async (_: GraphQLResolveInfo, args: { opExPid: string, state?: number }, context: GraphQLContext) => {
       const services = ProductOptionalServicesTenantFactory(context.restaurant ?? '')
-      const { opExPid, state } = args ?? {
-        opExPid: '',
-        state: null
-      }
+      const { opExPid, state } = args
       return await services.delete.execute({ code: opExPid, state })
     }
   }

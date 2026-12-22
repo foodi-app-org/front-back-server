@@ -71,7 +71,7 @@ describe('Órdenes de compra y producto-proveedor — integración', () => {
       .toMatchObject({ success: false, code: 'PURCHASE_UNIT_NOT_FOUND' })
     const ok = await purchases().Mutation.createPurchaseOrder(null, { idempotencyKey: 'po-key-0003', input: { thirdPartyId: supplierId, lines: [line] } }, context())
     expect(ok.order.number).toBe(2)
-    await parties().Mutation.archiveThirdParty(null, { id: supplierId }, context())
+    await parties().Mutation.archiveThirdParty(null, { id: supplierId, confirmPending: true }, context())
     expect(await purchases().Mutation.approvePurchaseOrder(null, { id: ok.order.id }, context())).toMatchObject({ success: false, code: 'PURCHASE_SUPPLIER_INACTIVE' })
     await parties().Mutation.restoreThirdParty(null, { id: supplierId }, context())
   })

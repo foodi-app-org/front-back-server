@@ -173,7 +173,7 @@ type SaleCancellationRecoveryResult {
   cancellation: SaleCancellationView!
 }
 extend type Mutation {
-  "Supervisor action for a paid cancellation stuck before its refund was linked."
+  "Supervisor action: a paid cancellation stuck before its refund was linked, or a manual review without effects on money or stock."
   recoverStuckSaleCancellation(input: RecoverStuckSaleCancellationInput!): SaleCancellationRecoveryResult!
   cancelUnpaidSaleOrder(input: CancelUnpaidOrderInput!): SaleCancellationView!
   requestCancellationManualReview(input: RequestCancellationManualReviewInput!): SaleCancellationView!

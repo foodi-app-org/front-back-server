@@ -60,13 +60,22 @@ export const sqliteFiles = (): { database: string, backups: string } | null =>
   useSQLITE ? { database: sqliteDatabasePath, backups: path.join(userDataPath, 'backups') } : null
 
 /**
+ * Opt-in diagnosis of slow SQLite statements (SQLITE_SLOW_QUERY_MS > 0): logs to stderr the statements
+ * slower than the threshold, truncated. Off by default: the SQL may carry business values.
+ */
+const SQLITE_SLOW_QUERY_MS: number = Number(process.env.SQLITE_SLOW_QUERY_MS) || 0
+const slowQueryLogging = (sql: string, ms?: number): void => {
+  if ((ms ?? 0) >= SQLITE_SLOW_QUERY_MS) console.warn(`[sqlite lenta] ${ms} ms ${sql.replace(/\s+/g, ' ').slice(0, 600)}`)
+}
+/**
  * Sequelize connection configuration
  */
 const connectConfig: Options = useSQLITE
   ? {
       dialect: 'sqlite',
       storage: sqliteDatabasePath,
-      logging: false,
+      logging: SQLITE_SLOW_QUERY_MS > 0 ? slowQueryLogging : false,
+      benchmark: SQLITE_SLOW_QUERY_MS > 0,
       // The domain logic queries tables under the `public` schema
       // (e.g. Model.schema('public')). SQLite has no native schemas, so we set
       // it as the default schema: sync() then creates tables as `public.<table>`

@@ -104,4 +104,28 @@ describe('CreateScheduleStoreUseCase', () => {
 
     await expect(useCase.execute(baseDTO)).rejects.toThrow('DB error')
   })
+
+  it('rechaza un horario activo con apertura igual al cierre sin tocar el repositorio', async () => {
+    const result = await useCase.execute({ ...baseDTO, schHoSta: '08:00', schHoEnd: '08:00' })
+    expect(result.success).toBe(false)
+    expect(mockRepository.findByDay).not.toHaveBeenCalled()
+  })
+
+  it('rechaza un nocturno que invade la apertura del día siguiente', async () => {
+    const tuesday = new ScheduleStore('sch-002', 'store-123', 'id-123', 2, '02:00', '10:00', 1, new Date(), new Date())
+    mockRepository.findByDay.mockImplementation(async (value: number) => (value === 2 ? tuesday : null))
+    const result = await useCase.execute({ ...baseDTO, schHoSta: '22:00', schHoEnd: '03:00' })
+    expect(result.success).toBe(false)
+    expect(result.message).toMatch(/termina a las 03:00 del martes/)
+    expect(mockRepository.create).not.toHaveBeenCalled()
+    expect(mockRepository.update).not.toHaveBeenCalled()
+  })
+
+  it('guarda 24 horas y segundos sin alterar el texto', async () => {
+    mockRepository.findByDay.mockResolvedValue(null)
+    mockRepository.create.mockImplementation(async (schedule: ScheduleStore) => schedule)
+    await useCase.execute({ ...baseDTO, schHoSta: '00:00', schHoEnd: '24:00' })
+    await useCase.execute({ ...baseDTO, schHoSta: '13:45:30', schHoEnd: '18:15:45' })
+    expect(mockRepository.create.mock.calls.map(([schedule]) => [schedule.schHoSta, schedule.schHoEnd])).toEqual([['00:00', '24:00'], ['13:45:30', '18:15:45']])
+  })
 })

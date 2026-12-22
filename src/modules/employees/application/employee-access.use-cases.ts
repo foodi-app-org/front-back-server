@@ -281,7 +281,19 @@ export interface AccessPreview {
   maskedEmail: string | null
   maskedPhone: string | null
   claimed: boolean
+  /** The store requires paired devices and this one is not: it must be paired before continuing. */
+  devicePairingRequired: boolean
 }
+
+/** Device pairing as the redemption needs it (implemented by the device_pairing module). */
+export interface AccessDevicePort {
+  /** Paired device to link the session to; throws `DevicePairingRequired` when the store requires one. */
+  admit (idStore: string): Promise<string | null>
+  needsPairing (idStore: string): Promise<boolean>
+  linkTemporarySession (pairedDeviceId: string | null, sessionId: string): Promise<void>
+}
+
+export class DevicePairingRequired extends Error {}
 
 interface RedemptionDeps {
   accounts: AccountRepository
@@ -311,6 +323,19 @@ export interface RedeemResult {
   passwordSetupToken: string | null
 }
 
+/** Paired device id (or null); an unpaired device of a store that requires pairing is refused. */
+const admitDevice = async (device: AccessDevicePort | undefined, idStore: string): Promise<string | null> => {
+  if (!device) return null
+  try {
+    return await device.admit(idStore)
+  } catch (error) {
+    if (error instanceof DevicePairingRequired) {
+      throw new EmployeeError('DEVICE_NOT_PAIRED', 'Este dispositivo no está vinculado al comercio. Vincúlalo con el código que te muestra el administrador.')
+    }
+    throw error
+  }
+}
+
 const INVALID = (): EmployeeError => new EmployeeError('ACCESS_CODE_INVALID', 'El código QR no es válido.')
 
 const statusError = (status: AccessCodeStatus): EmployeeError => {
@@ -335,11 +360,11 @@ export class RedeemEmployeeAccessQRUseCase {
     return await codes().findOne({ where: { tokenHash: sha256(token) } })
   }
 
-  async preview (token: unknown, sessionUserId: string | null): Promise<AccessPreview> {
+  async preview (token: unknown, sessionUserId: string | null, device?: AccessDevicePort): Promise<AccessPreview> {
     const row = await this.findByToken(token)
     const empty: AccessPreview = {
       status: 'INVALID', storeName: '', roleName: '', employeeName: '', expiresAt: null,
-      sessionMatches: false, sessionMismatch: false, methods: { session: false, password: false, emailCode: false, whatsappCode: false }, maskedEmail: null, maskedPhone: null, claimed: false
+      sessionMatches: false, sessionMismatch: false, methods: { session: false, password: false, emailCode: false, whatsappCode: false }, maskedEmail: null, maskedPhone: null, claimed: false, devicePairingRequired: false
     }
     if (!row) return empty
 
@@ -369,7 +394,8 @@ export class RedeemEmployeeAccessQRUseCase {
       },
       maskedEmail: emailCode ? maskEmail(account.email) : null,
       maskedPhone: phone ? maskPhone(phone) : null,
-      claimed: Boolean(row.claimHash)
+      claimed: Boolean(row.claimHash),
+      devicePairingRequired: status === AccessCodeStatus.GENERATED && device ? await device.needsPairing(row.idStore) : false
     }
   }
 
@@ -379,13 +405,15 @@ export class RedeemEmployeeAccessQRUseCase {
    * registered for this employee, and binds the QR to this device (claim
    * secret). A second device cannot start another one.
    */
-  async startChallenge (token: unknown, claim?: unknown, ip?: string | null, channel: ChallengeChannel = 'EMAIL'): Promise<{ claim: string, destination: string, expiresAt: Date, channel: ChallengeChannel }> {
+  async startChallenge (token: unknown, claim?: unknown, ip?: string | null, channel: ChallengeChannel = 'EMAIL', device?: AccessDevicePort): Promise<{ claim: string, destination: string, expiresAt: Date, channel: ChallengeChannel }> {
     const row = await this.findByToken(token)
     if (!row) throw INVALID()
 
     const now = this.now()
     const status = await settleExpiry(row, now, this.deps.audit)
     if (status !== AccessCodeStatus.GENERATED) throw statusError(status)
+    // No identity code is sent to a device the store would not admit.
+    await admitDevice(device, row.idStore)
 
     const account = await this.deps.accounts.findById(row.userId)
     const state = await this.deps.security.get(row.userId)
@@ -458,7 +486,7 @@ export class RedeemEmployeeAccessQRUseCase {
     }
   }
 
-  async execute (token: unknown, proof: AccessProof, context: { sessionUserId: string | null, ip?: string | null }): Promise<RedeemResult> {
+  async execute (token: unknown, proof: AccessProof, context: { sessionUserId: string | null, ip?: string | null, device?: AccessDevicePort }): Promise<RedeemResult> {
     const row = await this.findByToken(token)
     if (!row) throw INVALID()
 
@@ -481,6 +509,8 @@ export class RedeemEmployeeAccessQRUseCase {
 
     const status = await settleExpiry(row, now, this.deps.audit)
     if (status !== AccessCodeStatus.GENERATED) throw statusError(status)
+    // Before the identity proof: an unpaired device spends no attempts and consumes nothing.
+    const pairedDeviceId = await admitDevice(context.device, row.idStore)
 
     const account = await this.deps.accounts.findById(row.userId)
     if (!account) throw INVALID()
@@ -557,6 +587,8 @@ export class RedeemEmployeeAccessQRUseCase {
       ip: context.ip ?? null
     })
     await codes().update({ sessionId: session.id }, { where: { id: row.id } })
+    // Revoking the device ends this session. Supplementary: a failure must not undo the access.
+    await context.device?.linkTemporarySession(pairedDeviceId, session.id).catch(() => undefined)
 
     await this.deps.audit.record({
       type: 'EMPLOYEE_QR_REDEEMED',

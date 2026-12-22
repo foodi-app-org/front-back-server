@@ -20,7 +20,8 @@ export const CANCELLATION_TRANSITIONS: Readonly<Record<CancellationOperationPhas
   RECOVERY_REQUIRED: ['PENDING_EXTERNAL', 'RECORDED_CASH', 'OPERATOR_CONFIRMED', 'WITHDRAWN'],
   PENDING_EXTERNAL: ['OPERATOR_CONFIRMED', 'WITHDRAWN'],
   OPERATOR_CONFIRMED: ['PROVIDER_VERIFIED'],
-  NEEDS_REVIEW: [],
+  // Una revisión manual no mueve dinero ni inventario: un supervisor puede cerrarla (closeManualReview).
+  NEEDS_REVIEW: ['WITHDRAWN'],
   RECORDED_CASH: [],
   PROVIDER_VERIFIED: [],
   ORDER_REJECTED: [],

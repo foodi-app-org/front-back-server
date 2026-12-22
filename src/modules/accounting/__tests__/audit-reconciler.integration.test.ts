@@ -138,6 +138,21 @@ describe('Fase 8 — el conciliador encuentra defectos sembrados', () => {
     expect(m.audit).toEqual(expect.arrayContaining(['duplicatedEconomicEntries']))
   })
 
+  it.each(['REFUND_PAYMENT', 'REFUND_COST', 'PURCHASE_RECEIPT', 'SUPPLIER_INVOICE', 'SUPPLIER_PAYMENT', 'SUPPLIER_CREDIT_NOTE'])('1b. %s duplicado sin documento propio que lo respalde', async (sourceType) => {
+    const e = await entryOf(sourceType)
+    const id = `dup-${sourceType}`
+    const m = await seed(`duplicado ${sourceType}`, async () => {
+      await exec(`INSERT INTO ${T('journal_entries')} ("id","idStore","number","sourceType","sourceId","requestHash","accountingDate","description","currency","status","createdBy","createdAt","postedAt")
+        SELECT :id,"idStore",(SELECT MAX("number")+1 FROM ${T('journal_entries')}),"sourceType",'dup-refund',"requestHash","accountingDate","description","currency","status","createdBy","createdAt","postedAt" FROM ${T('journal_entries')} WHERE "id"=:src`, { id, src: e.id })
+      await exec(`INSERT INTO ${T('journal_entry_lines')} ("id","idStore","entryId","lineNo","accountId","debitMinor","creditMinor","memo","saleId","thirdPartyId")
+        SELECT "id" || '-dup',"idStore",:id,"lineNo","accountId","debitMinor","creditMinor","memo","saleId","thirdPartyId" FROM ${T('journal_entry_lines')} WHERE "entryId"=:src`, { id, src: e.id })
+    }, async () => {
+      await exec(`DELETE FROM ${T('journal_entry_lines')} WHERE "entryId"=:id`, { id })
+      await exec(`DELETE FROM ${T('journal_entries')} WHERE "id"=:id`, { id })
+    })
+    expect(m.audit).toEqual(expect.arrayContaining(['duplicatedEconomicEntries']))
+  })
+
   it('2. asiento omitido (pago a proveedor sin su asiento)', async () => {
     const e = await entryOf('SUPPLIER_PAYMENT')
     const m = await seed('omitido', async () => exec(`UPDATE ${T('journal_entries')} SET "sourceId"='perdido' WHERE "id"=:id`, { id: e.id }),
@@ -178,6 +193,24 @@ describe('Fase 8 — el conciliador encuentra defectos sembrados', () => {
     const m = await seed('sinCosto', async () => exec(`UPDATE ${T('journal_entries')} SET "sourceType"='ADJUSTMENT' WHERE "id"=:id`, { id: e.id }),
       async () => exec(`UPDATE ${T('journal_entries')} SET "sourceType"='SALE_COST' WHERE "id"=:id`, { id: e.id }))
     expect(m.audit).toContain('salesWithoutCost')
+  })
+
+  it('6b. producto de inventario vendido sin costo conocido ni asiento; y costo congelado distinto del asentado', async () => {
+    const e = await entryOf('SALE_COST')
+    const [part] = await q(`SELECT "name" FROM sqlite_master WHERE "type"='table' AND "name" LIKE :like AND "name" NOT LIKE '%_all'`, { like: `${t()}.sale_cost_line_p_%` })
+    const costLine = `"${String(part.name)}"`
+    const [sold] = await q(`SELECT "costNo","costMinor" FROM ${costLine} WHERE "kind"='SALE'`)
+    const setCost = async (cost: unknown) => exec(`UPDATE ${costLine} SET "costMinor"=:cost WHERE "costNo"=:no`, { cost, no: sold.costNo })
+    const unknown = await seed('sinCostoConocido', async () => {
+      await setCost(null)
+      await exec(`UPDATE ${T('journal_entries')} SET "sourceType"='ADJUSTMENT' WHERE "id"=:id`, { id: e.id })
+    }, async () => {
+      await setCost(sold.costMinor)
+      await exec(`UPDATE ${T('journal_entries')} SET "sourceType"='SALE_COST' WHERE "id"=:id`, { id: e.id })
+    })
+    expect(unknown.audit).toEqual(['salesWithoutCost'])
+    const mismatch = await seed('costoDistinto', async () => setCost(Number(sold.costMinor) + 1), async () => setCost(sold.costMinor))
+    expect(mismatch.audit).toEqual(['costAmountMismatch'])
   })
 
   it('7. devolución duplicada (la misma devolución completada dos veces; el esquema impide compartir el pago)', async () => {

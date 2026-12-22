@@ -5,7 +5,10 @@ import { ThirdPartiesService } from '../../../application/third-parties.usecases
 import { ThirdPartyError, type TaxProfileFlags, type ThirdParty, type ThirdPartyInput, type ThirdPartySearch } from '../../../domain/third-party'
 import { SequelizeThirdPartyRepository } from '../../../infrastructure/repositories/sequelize-third-party.repository'
 
-const service = (storeId: string): ThirdPartiesService => new ThirdPartiesService(new SequelizeThirdPartyRepository(storeId))
+const service = (storeId: string, showAmounts = false): ThirdPartiesService => new ThirdPartiesService(new SequelizeThirdPartyRepository(storeId, undefined, showAmounts))
+/** Los saldos con el proveedor son de compras y finanzas: quien solo administra proveedores recibe el aviso sin importes. */
+const seesAmounts = ({ rbac }: ReturnType<typeof sessionActor>): boolean =>
+  !rbac || rbac.isOwner || ['purchases', 'finance'].some(view => rbac.permissions[view]?.includes('read'))
 
 /** Errores de negocio → payload con código; el resto sube como error del servidor. */
 async function guard<T extends object> (empty: T, run: () => Promise<T>): Promise<T & { success: boolean, message: string | null, code: string | null }> {
@@ -39,21 +42,21 @@ export const thirdPartiesResolvers = {
       const actor = sessionActor(context)
       return await guard<{ thirdParty: ThirdParty | null }>({ thirdParty: null }, async () => ({ thirdParty: await service(actor.storeId).create(args.input, args.profile ?? null, actor.id) }))
     },
-    updateThirdParty: async (_: unknown, args: { id: string, input: ThirdPartyInput }, context: GraphQLContext) => {
+    updateThirdParty: async (_: unknown, args: { id: string, input: ThirdPartyInput, expectedUpdatedAt?: string | null }, context: GraphQLContext) => {
       const actor = sessionActor(context)
-      return await guard<{ thirdParty: ThirdParty | null }>({ thirdParty: null }, async () => ({ thirdParty: await service(actor.storeId).update(args.id, args.input, actor.id) }))
+      return await guard<{ thirdParty: ThirdParty | null }>({ thirdParty: null }, async () => ({ thirdParty: await service(actor.storeId, seesAmounts(actor)).update(args.id, args.input, actor.id, args.expectedUpdatedAt) }))
     },
-    archiveThirdParty: async (_: unknown, args: { id: string }, context: GraphQLContext) => {
+    archiveThirdParty: async (_: unknown, args: { id: string, confirmPending?: boolean | null }, context: GraphQLContext) => {
       const actor = sessionActor(context)
-      return await guard<{ thirdParty: ThirdParty | null }>({ thirdParty: null }, async () => ({ thirdParty: await service(actor.storeId).archive(args.id, actor.id) }))
+      return await guard<{ thirdParty: ThirdParty | null }>({ thirdParty: null }, async () => ({ thirdParty: await service(actor.storeId, seesAmounts(actor)).archive(args.id, actor.id, args.confirmPending === true) }))
     },
     restoreThirdParty: async (_: unknown, args: { id: string }, context: GraphQLContext) => {
       const actor = sessionActor(context)
       return await guard<{ thirdParty: ThirdParty | null }>({ thirdParty: null }, async () => ({ thirdParty: await service(actor.storeId).restore(args.id, actor.id) }))
     },
-    scheduleThirdPartyTaxProfile: async (_: unknown, args: { thirdPartyId: string, input: TaxProfileFlags & { validFrom: string, reason: string } }, context: GraphQLContext) => {
+    scheduleThirdPartyTaxProfile: async (_: unknown, args: { thirdPartyId: string, input: TaxProfileFlags & { validFrom: string, reason: string }, correctsVersionId?: string | null }, context: GraphQLContext) => {
       const actor = sessionActor(context)
-      return await guard({ profiles: [] }, async () => ({ profiles: await service(actor.storeId).scheduleProfile(args.thirdPartyId, args.input, actor.id) }))
+      return await guard({ profiles: [] }, async () => ({ profiles: await service(actor.storeId).scheduleProfile(args.thirdPartyId, args.input, actor.id, args.correctsVersionId) }))
     }
   }
 }

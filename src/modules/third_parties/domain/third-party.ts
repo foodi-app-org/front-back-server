@@ -178,6 +178,27 @@ export function validateTaxProfile (input: TaxProfileInput): TaxProfileInput {
   }
 }
 
+/** Hasta cuántos años por delante se acepta una vigencia: un 2062 digitado por 2026 congelaría el perfil del tercero. */
+const MAX_PROFILE_YEARS_AHEAD = 1
+export function assertProfileDateReasonable (validFrom: string, today: string): void {
+  const limit = `${Number(today.slice(0, 4)) + MAX_PROFILE_YEARS_AHEAD}-12-31`
+  if (validFrom > limit) fail('THIRD_PARTY_PROFILE_DATE_TOO_FAR', `Revisa el año: la vigencia puede empezar como máximo el ${limit}`)
+}
+
+const FLAG_LABELS: ReadonlyArray<readonly [keyof TaxProfileFlags, string]> = [
+  ['vatResponsible', 'IVA'], ['incResponsible', 'INC'], ['largeTaxpayer', 'GC'], ['selfWithholder', 'AR'], ['simpleRegime', 'SIMPLE'], ['invoicingObligation', 'factura']
+]
+const MAX_REASON = 300
+
+/** La corrección se hace sobre la misma fila (una versión por fecha): el motivo guarda qué decía antes, desde cuándo y quién la registró. */
+export function correctionReason (reason: string, previous: Pick<TaxProfileVersion, 'validFrom' | 'actorId'> & TaxProfileFlags): string {
+  const flags = FLAG_LABELS.map(([key, label]) => `${label} ${previous[key] ? 'sí' : 'no'}`).join(', ')
+  const trace = ` [Antes: desde ${previous.validFrom}, ${flags}, por ${previous.actorId}]`
+  const room = MAX_REASON - trace.length
+  if (reason.length > room) fail('THIRD_PARTY_PROFILE_REASON_REQUIRED', `Para corregir, el motivo admite máximo ${room} caracteres`)
+  return `${reason}${trace}`
+}
+
 /** Versión vigente en `date` (AAAA-MM-DD): desde `validFrom` inclusive hasta `validTo` exclusive. */
 export function profileAt<T extends { validFrom: string, validTo: string | null }> (versions: readonly T[], date: string): T | null {
   return versions.find(version => version.validFrom <= date && (version.validTo === null || version.validTo > date)) ?? null
@@ -246,8 +267,9 @@ export interface ThirdPartyRepository {
   search: (filter: ThirdPartySearch, today: string) => Promise<ThirdPartyPage>
   findById: (id: string, today: string) => Promise<ThirdParty | null>
   create: (data: ThirdPartyData, profile: TaxProfileInput, actorId: string, today: string) => Promise<ThirdParty>
-  update: (id: string, data: ThirdPartyData, actorId: string, today: string) => Promise<ThirdParty>
-  setStatus: (id: string, status: ThirdPartyStatus, actorId: string, today: string) => Promise<ThirdParty>
+  update: (id: string, data: ThirdPartyData, actorId: string, today: string, expectedUpdatedAt?: string | null) => Promise<ThirdParty>
+  setStatus: (id: string, status: ThirdPartyStatus, actorId: string, today: string, confirmPending?: boolean) => Promise<ThirdParty>
   scheduleProfile: (id: string, profile: TaxProfileInput, actorId: string) => Promise<TaxProfileVersion[]>
+  correctProfile: (id: string, versionId: string, profile: TaxProfileInput, actorId: string) => Promise<TaxProfileVersion[]>
   profiles: (id: string) => Promise<TaxProfileVersion[]>
 }

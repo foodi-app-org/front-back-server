@@ -452,6 +452,8 @@ type EmployeeAccessPreview {
   maskedEmail: String
   maskedPhone: String
   claimed: Boolean!
+  "El comercio exige dispositivos vinculados y este no lo está: vincularlo antes de continuar."
+  devicePairingRequired: Boolean!
 }
 
 type EmployeeAccessChallenge {

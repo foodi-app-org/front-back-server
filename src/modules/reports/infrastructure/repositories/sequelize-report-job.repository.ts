@@ -216,23 +216,23 @@ export class SequelizeReportJobRepository {
    *
    * @returns The claimed job or null when the queue is empty.
    */
-  async claimNextPending(): Promise<ReportJob | null> {
+  async claimNextPending(jobId?: string): Promise<ReportJob | null> {
     await this.ensureTable()
     const sequelize = models.ReportJob.sequelize
     if (!sequelize) throw new Error('Sequelize instance is not available')
 
     return sequelize.transaction(async (transaction) => {
       const row = await models.ReportJob.schema(this.tenant).findOne({
-        where: { status: 'PENDING' },
+        where: { status: 'PENDING', ...(jobId ? { id: jobId } : {}) },
         order: [['createdAt', 'ASC']],
         transaction
       })
       if (!row) return null
-      await row.update(
-        { status: 'PROCESSING', startedAt: new Date(), progress: 1, stage: 'Iniciando' },
-        { transaction }
-      )
-      return this.toDomain(row.get({ plain: true }) as SequelizeReportRow)
+      const patch = { status: 'PROCESSING', startedAt: new Date(), progress: 1, stage: 'Iniciando' }
+      const [claimed] = await models.ReportJob.schema(this.tenant).update(patch, {
+        where: { id: row.get('id'), status: 'PENDING' }, transaction
+      })
+      return claimed ? this.toDomain({ ...row.get({ plain: true }), ...patch } as SequelizeReportRow) : null
     })
   }
 
@@ -244,16 +244,21 @@ export class SequelizeReportJobRepository {
    * @returns The updated job or null when not found.
    * @throws {InvalidJobTransitionError} When a status change is not allowed.
    */
-  async update(id: string, patch: UpdateReportJobInput): Promise<ReportJob | null> {
+  async update(id: string, patch: UpdateReportJobInput, expectedStatus?: ReportJobStatus): Promise<ReportJob | null> {
     await this.ensureTable()
     const row = await models.ReportJob.schema(this.tenant).findByPk(id)
     if (!row) return null
 
+    const current = row.get('status') as ReportJobStatus
+    if (expectedStatus && current !== expectedStatus) return null
     if (patch.status) {
-      const current = row.get('status') as ReportJobStatus
       if (current !== patch.status && !canTransition(current, patch.status)) {
         throw new InvalidJobTransitionError(current, patch.status)
       }
+    }
+    if (expectedStatus) {
+      const [updated] = await models.ReportJob.schema(this.tenant).update(patch, { where: { id, status: expectedStatus } })
+      return updated ? this.findById(id) : null
     }
     await row.update(patch)
     return this.toDomain(row.get({ plain: true }) as SequelizeReportRow)

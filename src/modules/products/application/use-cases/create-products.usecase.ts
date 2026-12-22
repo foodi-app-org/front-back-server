@@ -3,6 +3,8 @@ import { PRODUCT_PLACEHOLDER_IMAGE } from '../../../catalog_images/domain/catalo
 import { diffProductTax } from '../../domain/services/product-tax-audit'
 import { CategoryProductRepository } from '../../../category_products/domain/repositories/category_products.repository'
 import { IProduct, Product } from '../../domain/entities/products.entity'
+import { DisableProductError } from '../../../stock/application/use-cases/disable-product-inventory.usecase'
+import { CATEGORY_NOT_FOUND_MESSAGE, isCategoryUsable, stockLimitsProblem } from '../../domain/services/product-rules'
 import { DUPLICATE_BARCODE_MESSAGE, DuplicateBarcodeError } from '../../domain/errors/duplicate-barcode.error'
 import { ProductRepository } from '../../domain/repositories/products.repository'
 import { generateUniqueEAN13Barcode } from '../../domain/services/barcode.service'
@@ -16,12 +18,17 @@ import {
 /**
  * Input DTO to create a new Product.
  */
-export type CreateProductDTO = IProduct
+export type CreateProductDTO = IProduct & {
+  /** Identifica el alta: es el `pId` con que se guarda, así que su clave primaria impide crearla dos veces. */
+  createKey?: string | null
+}
 
 interface ResponseOrderStatusType {
   success: boolean
   message: string
   data: Product | null
+  /** El alta ya se había hecho con el mismo `createKey`. */
+  replayed?: boolean
 }
 
 /**
@@ -33,6 +40,13 @@ export class CreateProductTypeUseCase {
     private readonly categoryProductRepository: CategoryProductRepository
   ) {}
 
+  /** Alta ya guardada con este `createKey` (en cualquier estado), o null. */
+  private async findReplay(createKey: string | null, idStore: string | undefined): Promise<ResponseOrderStatusType | null> {
+    if (!createKey) return null
+    const existing = await this.productRepository.findByProductAndStore(createKey, idStore ?? '')
+    return existing ? { success: true, replayed: true, message: 'El producto ya estaba creado.', data: existing } : null
+  }
+
   /**
    * Executes the use case to create a new product.
    *
@@ -40,40 +54,34 @@ export class CreateProductTypeUseCase {
    * @returns The created or updated product.
    */
   async execute(
-    input: CreateProductDTO,
-    audit: { actorId?: string | null, source?: 'CREATE' | 'BULK' } = {}
+    { createKey: requestedKey, ...input }: CreateProductDTO,
+    audit: { actorId?: string | null, source?: 'CREATE' | 'BULK', canApprove?: boolean } = {}
   ): Promise<ResponseOrderStatusType | null> {
+    // Con `pId` la mutación cambia el estado de un producto existente: no es un alta.
+    const createKey = input.pId ? null : requestedKey || null
     try {
+      const replay = await this.findReplay(createKey, input.idStore)
+      if (replay) return replay
       const newProduct = new Product(input)
 
       // 1. Check whether the product already exists by ID.
-      const existingProductById = await this.productRepository.findById(
-        newProduct?.pId ?? ''
-      )
+      const existing = input.pId
+        ? await this.productRepository.findById(String(input.pId)) ?? await this.productRepository.findByProductAndStore(String(input.pId), input.idStore ?? '')
+        : null
 
-      if (existingProductById) {
-        const updated = await this.productRepository.update(
-          String(existingProductById.pId),
-          {
-            pState: Number(
-              existingProductById.pState === 1 ? 0 : 1
-            )
-          }
-        )
+      if (existing) {
+        // Con `pState` queda en ese estado; sin él, desactiva el que está activo. Repetir no lo devuelve.
+        const pState = input.pState ?? (Number(existing.pState) === 1 ? 0 : Number(existing.pState))
+        const updated = await this.productRepository.updateStatusProduct(String(existing.pId), pState, { canApprove: audit.canApprove === true })
+        return updated
+          ? { success: true, message: pState === 1 ? 'Producto restaurado.' : 'Producto desactivado.', data: updated }
+          : { success: false, message: 'El producto ya no existe.', data: null }
+      }
 
-        if (updated) {
-          return {
-            success: true,
-            message: 'Product with this ID already exists and has been updated',
-            data: updated
-          }
-        }
-
-        return {
-          success: true,
-          message: 'Product with this ID already exists, updating data',
-          data: existingProductById
-        }
+      const limits = stockLimitsProblem(newProduct.minStock, newProduct.maxStock)
+      if (limits) return { success: false, message: limits, data: null }
+      if (input.carProId && !isCategoryUsable(await this.categoryProductRepository.findById(String(input.carProId)))) {
+        return { success: false, message: CATEGORY_NOT_FOUND_MESSAGE, data: null }
       }
 
       // 2. Validate the provided barcode.
@@ -88,6 +96,9 @@ export class CreateProductTypeUseCase {
           )
 
         if (existingProductByProBarCode) {
+          // El otro envío de esta misma alta pudo guardarse entre la primera consulta y esta.
+          const simultaneous = await this.findReplay(createKey, input.idStore)
+          if (simultaneous) return simultaneous
           return {
             success: false,
             message: DUPLICATE_BARCODE_MESSAGE,
@@ -122,6 +133,7 @@ export class CreateProductTypeUseCase {
           }
       // The image is managed by the gallery (catalog_images): a new product only
       // accepts no image or the placeholder, never an arbitrary file/URL.
+      if (createKey) productToCreate.pId = createKey
       if (productToCreate.ProImage) productToCreate.ProImage = PRODUCT_PLACEHOLDER_IMAGE
 
       // 6. SKU (pCode): manual si llega (único en la tienda) o generado {CAT}-{NNNNNN}.
@@ -130,6 +142,8 @@ export class CreateProductTypeUseCase {
         Boolean(await this.productRepository.findCode(sku))
       if (manualSku) {
         if (await skuExists(manualSku)) {
+          const simultaneous = await this.findReplay(createKey, input.idStore)
+          if (simultaneous) return simultaneous
           return { success: false, message: DUPLICATE_SKU_MESSAGE, data: null }
         }
         productToCreate.pCode = manualSku
@@ -166,6 +180,10 @@ export class CreateProductTypeUseCase {
         data: created
       }
     } catch (error) {
+      // Dos envíos simultáneos de la misma alta: el segundo choca con la clave primaria y devuelve el primero.
+      const replay = await this.findReplay(createKey, input.idStore).catch(() => null)
+      if (replay) return replay
+      if (error instanceof DisableProductError) return { success: false, message: error.message, data: null }
       // A concurrent request created the same barcode after our check.
       if (error instanceof DuplicateBarcodeError) {
         return { success: false, message: error.message, data: null }

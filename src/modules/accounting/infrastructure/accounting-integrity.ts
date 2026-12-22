@@ -1,8 +1,13 @@
 import type { Sequelize } from 'sequelize'
 
+import { SALE_COST_LINE } from '@modules/inventory_valuation/infrastructure/persistence/sale-cost-line.partition'
+import { partitionRouter } from '@modules/partitioning/main/partition-catalog'
 import { saleHistoryViewsFor } from '@modules/status_order/infrastructure/persistence/sale-history.views'
 import { type DiagnosticCheck, withReadOnly } from '@modules/taxes/infrastructure/tax-diagnostics'
 import { assertSafeSchema } from '@shared/infrastructure/db/sequelize/migrations/unique-index'
+import type { SqlPort } from '@shared/infrastructure/persistence/partitioning'
+
+import { refundCostSourceId } from '../domain/purchase-posting-rules'
 
 /**
  * Integridad contable de un comercio, SOLO LECTURA (auditoría 2026-12, C-01 y B-01). Complementa los chequeos de
@@ -24,18 +29,45 @@ export interface AccountingIntegrityReport {
   wrongPeriod: string[]
   overRefunded: string[]
   kardexMismatch: string[]
+  inventoryValueMismatch: string[]
 }
 
 export const EMPTY_INTEGRITY: AccountingIntegrityReport = {
   documentsWithoutEntry: [], duplicatedEconomicEntries: [], salesWithoutCost: [], costAmountMismatch: [], revenueMismatch: [],
-  wrongThirdParty: [], wrongPeriod: [], overRefunded: [], kardexMismatch: []
+  wrongThirdParty: [], wrongPeriod: [], overRefunded: [], kardexMismatch: [], inventoryValueMismatch: []
+}
+
+const OWN_ID = 'd."id"=e."sourceId"'
+/**
+ * Documento que respalda cada tipo de asiento repetible: [tabla, condición] sobre el documento `d` y el asiento `e`.
+ * Un tipo ausente no se puede repetir con las mismas líneas (la venta va en ellas) o no tiene documento propio (ADJUSTMENT).
+ */
+const OWN_DOCUMENT: Record<string, ReadonlyArray<readonly [string, string]>> = {
+  REFUND_PAYMENT: [['sale_refunds', 'd."paymentId"=e."sourceId" AND d."status"=\'COMPLETED\'']],
+  PURCHASE_RECEIPT: [['goods_receipts', OWN_ID]],
+  SUPPLIER_INVOICE: [['supplier_invoices', OWN_ID]],
+  SUPPLIER_CREDIT_NOTE: [['supplier_credit_notes', OWN_ID]],
+  SUPPLIER_PAYMENT: [['supplier_payments', OWN_ID]],
+  ADVANCE_APPLICATION: [['supplier_payment_applications', 'd."entrySourceId"=e."sourceId"']],
+  PURCHASE_RETURN: [['purchase_returns', OWN_ID]],
+  EXPENSE_DOCUMENT: [['expenses', OWN_ID]],
+  EXPENSE_PAYMENT: [['expense_payments', OWN_ID]],
+  CASH_MOVEMENT: [['cash_movements', OWN_ID]],
+  CASH_OPENING: [['cash_sessions', OWN_ID]],
+  CASH_CLOSING_VARIANCE: [['cash_sessions', OWN_ID]],
+  // Baja (kardex), sobrante y preparación (entrada de inventario) con prefijo; apertura valorada sin él.
+  INVENTORY_VALUATION: [
+    ['stock_history', 'e."sourceId" LIKE \'writeoff:%\' AND d."id"=SUBSTR(e."sourceId", 10) AND d."delta" < 0'],
+    ['inventory_entries', 'd."id"=CASE WHEN e."sourceId" LIKE \'surplus:%\' THEN SUBSTR(e."sourceId", 9) WHEN e."sourceId" LIKE \'production:%\' THEN SUBSTR(e."sourceId", 12) ELSE e."sourceId" END'],
+    ['inventory_openings', OWN_ID]
+  ]
 }
 
 const bogotaDay = (value: unknown): string => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Bogota', year: 'numeric', month: '2-digit', day: '2-digit' })
   .format(new Date(String(value).includes('T') || String(value).endsWith('Z') ? String(value) : `${String(value).replace(' ', 'T')}Z`))
 
 /**
- * Los nueve controles de integridad (SQLite). `T` cita una tabla del comercio; `views` son las proyecciones del
+ * Los diez controles de integridad (SQLite). `T` cita una tabla del comercio; `views` son las proyecciones del
  * historial ligero de ventas (ADR-P10) con los nombres anteriores.
  */
 export async function accountingIntegrityChecks (q: IntegrityQuery, T: (name: string) => string, views: { orders: string, carts: string }, store: string): Promise<AccountingIntegrityReport> {
@@ -60,30 +92,60 @@ export async function accountingIntegrityChecks (q: IntegrityQuery, T: (name: st
     FROM ${T('journal_entries')} e JOIN ${T('journal_entry_lines')} l ON l."entryId"=e."id" WHERE e."idStore"=:store AND e."reversalOf" IS NULL ORDER BY e."id", l."lineNo"`, { store })
   const byEntry = new Map<string, string[]>()
   for (const r of signatures) byEntry.set(String(r.id), [...(byEntry.get(String(r.id)) ?? []), `${String(r.st)}|${String(r.a)}|${String(r.d)}|${String(r.c)}|${String(r.s)}|${String(r.tp)}`])
-  const seen = new Map<string, string>()
-  const duplicatedEconomicEntries: string[] = []
+  // Líneas de costo congelado de TODAS las particiones (cada venta vive en la de su trimestre).
+  const costPort = { query: q as SqlPort['query'], exec: async () => { throw new Error('Diagnóstico de solo lectura') }, table: T } as SqlPort
+  let costRows: Array<Record<string, unknown>> = []
+  for (const part of await partitionRouter.forRange(costPort, SALE_COST_LINE, null, null)) {
+    // concat y no push(...): un trimestre con cientos de miles de costos desborda la pila.
+    costRows = costRows.concat(await q(`SELECT c."saleId" AS sale, c."kind" AS kind, c."docRef" AS doc, c."unitId" AS unit, CAST(c."costMinor" AS TEXT) AS cost FROM ${String(part)} c WHERE c."saleId" IS NOT NULL`))
+  }
+  // Hechos repetibles (dos devoluciones, mermas, recepciones o pagos iguales) son asientos distintos solo si cada uno
+  // apunta a su propio documento existente. Sin documento propio, el segundo es un duplicado.
+  const groups = new Map<string, string[]>()
   for (const [id, lines] of byEntry) {
     const key = lines.slice().sort().join('#')
-    const first = seen.get(key)
-    if (first) duplicatedEconomicEntries.push(`${first}=${id}`); else seen.set(key, id)
+    groups.set(key, [...(groups.get(key) ?? []), id])
   }
+  const repeated = [...groups.values()].filter(group => group.length > 1)
+  const typeOf = new Map(signatures.map(row => [String(row.id), String(row.st)]))
+  const documented = new Set<string>()
+  for (const st of new Set(repeated.map(([first]) => typeOf.get(first) ?? ''))) {
+    if (st === 'REFUND_COST') {
+      const returned = new Set(costRows.filter(row => row.kind === 'RETURN').map(row => refundCostSourceId(String(row.doc), String(row.unit))))
+      for (const row of await q(`SELECT e."id" AS id, e."sourceId" AS source FROM ${T('journal_entries')} e WHERE e."idStore"=:store AND e."sourceType"='REFUND_COST'`, { store })) {
+        if (returned.has(String(row.source))) documented.add(String(row.id))
+      }
+    } else if (OWN_DOCUMENT[st]) {
+      const exists = OWN_DOCUMENT[st].map(([table, condition]) => `EXISTS (SELECT 1 FROM ${T(table)} d WHERE ${condition})`).join(' OR ')
+      for (const row of await q(`SELECT e."id" AS id FROM ${T('journal_entries')} e WHERE e."idStore"=:store AND e."sourceType"=:st AND (${exists})`, { store, st })) documented.add(String(row.id))
+    }
+  }
+  const duplicatedEconomicEntries = repeated.flatMap(([first, ...rest]) => rest.filter(id => !documented.has(first) || !documented.has(id)).map(id => `${first}=${id}`))
 
-  // 3/4. Costo de ventas: venta con costo registrado (sale_cost_line) sin asiento SALE_COST, o importe distinto.
-  const costLines = await q(`SELECT c."saleId" AS sale, CAST(SUM(c."costMinor") AS TEXT) AS cost FROM ${T('sale_cost_line_p_all')} c WHERE c."kind"='SALE' AND c."saleId" IS NOT NULL GROUP BY c."saleId"`)
+  // 3/4. Costo de ventas: venta con costo conocido (sale_cost_line) sin asiento SALE_COST, o importe distinto. Las líneas
+  // de costo desconocido (null) no llevan asiento: solo son hallazgo si la unidad controlaba inventario (consulta siguiente).
+  const soldCost = new Map<string, bigint>()
+  const knownUnits = new Set<string>()
+  for (const row of costRows) {
+    if (row.kind !== 'SALE' || row.cost == null) continue
+    soldCost.set(String(row.sale), (soldCost.get(String(row.sale)) ?? 0n) + BigInt(String(row.cost)))
+    knownUnits.add(`${String(row.sale)}|${String(row.unit)}`)
+  }
   const posted = new Map((await q(`SELECT l."saleId" AS sale, CAST(SUM(l."debitMinor") - SUM(l."creditMinor") AS TEXT) AS cost FROM ${T('journal_entry_lines')} l JOIN ${T('journal_entries')} e ON e."id"=l."entryId"
     WHERE e."idStore"=:store AND e."sourceType"='SALE_COST' AND l."accountId" IN ${mapped(`='COST_OF_SALES'`)} GROUP BY l."saleId"`, { store })).map(r => [String(r.sale), BigInt(String(r.cost))]))
   const salesWithoutCost: string[] = []
   const costAmountMismatch: string[] = []
-  for (const row of costLines) {
-    const sale = String(row.sale)
-    if (!posted.has(sale)) salesWithoutCost.push(sale)
-    else if (posted.get(sale) !== BigInt(String(row.cost))) costAmountMismatch.push(sale)
+  for (const [sale, cost] of soldCost) {
+    if (!posted.has(sale)) { if (cost !== 0n) salesWithoutCost.push(sale) } else if (posted.get(sale) !== cost) costAmountMismatch.push(sale)
   }
-  // Venta cobrada con productos de inventario y sin ninguna línea de costo.
-  salesWithoutCost.push(...await ids(`
-    SELECT DISTINCT o."stPId" AS id FROM ${views.orders} o JOIN ${T('sale_payments')} p ON p."saleId"=o."stPId" AND p."direction"='COLLECTION' AND p."status"='CONFIRMED'
-    WHERE o."idStore"=:store AND NOT EXISTS (SELECT 1 FROM ${T('sale_cost_line_p_all')} c WHERE c."saleId"=o."stPId")
-      AND NOT EXISTS (SELECT 1 FROM ${T('journal_entries')} e JOIN ${T('journal_entry_lines')} l ON l."entryId"=e."id" WHERE e."sourceType"='SALE_COST' AND l."saleId"=o."stPId")`))
+  // Venta cobrada que sacó unidades del inventario (salida en el kardex, propia o de la receta) sin costo conocido.
+  for (const row of await q(`
+    SELECT DISTINCT o."stPId" AS sale, h."pId" AS unit FROM ${views.orders} o JOIN ${T('sale_payments')} p ON p."saleId"=o."stPId" AND p."direction"='COLLECTION' AND p."status"='CONFIRMED'
+      JOIN ${T('stock_history')} h ON h."sourceDocType"='SALE' AND h."sourceDocId"=o."pCodeRef" AND h."delta" < 0
+    WHERE o."idStore"=:store
+      AND NOT EXISTS (SELECT 1 FROM ${T('journal_entries')} e JOIN ${T('journal_entry_lines')} l ON l."entryId"=e."id" WHERE e."sourceType"='SALE_COST' AND l."saleId"=o."stPId")`, { store })) {
+    if (!knownUnits.has(`${String(row.sale)}|${String(row.unit)}`)) salesWithoutCost.push(String(row.sale))
+  }
 
   // 5. Ingreso + impuesto acreditados en los asientos de cobro de una venta = neto de la mercancía de la venta (cabecera).
   const revenueMismatch = await ids(`
@@ -131,15 +193,39 @@ export async function accountingIntegrityChecks (q: IntegrityQuery, T: (name: st
       WHERE f."idStore"=:store GROUP BY i."shoppingCartId", c."cantProducts" HAVING SUM(i."quantity") > c."cantProducts"`)
 
   // 9. Kardex: suma de movimientos = existencias del producto; capa valorada = existencias.
-  const kardexMismatch = await ids(`
-    SELECT 'stock:' || pm."pId" AS id FROM ${T('product_models')} pm WHERE pm."idStore"=:store AND pm."manageStock"=1
-      AND pm."stock" <> (SELECT COALESCE(SUM(h."delta"),0) FROM ${T('stock_history')} h WHERE h."pId"=pm."pId")
+  // Una sola agregación del kardex (por producto recorría todo el historial). CAST: "pId" es UUID, de afinidad numérica en
+  // SQLite, y sin él el cruce con texto no usa índice.
+  let kardexMismatch = await ids(`
+    SELECT 'stock:' || pm."pId" AS id FROM ${T('product_models')} pm
+      LEFT JOIN (SELECT "pId",SUM("delta") AS qty FROM ${T('stock_history')} GROUP BY "pId") h ON h."pId"=CAST(pm."pId" AS TEXT)
+    WHERE pm."idStore"=:store AND pm."manageStock"=1 AND pm."stock" <> COALESCE(h.qty,0)
     UNION SELECT 'layer:' || pm."pId" AS id FROM ${T('product_models')} pm JOIN ${T('inventory_cost_layers')} c ON c."unitType"='PRODUCT' AND c."unitId"=pm."pId"
-    WHERE pm."idStore"=:store AND pm."manageStock"=1 AND c."qtyOnHand" <> pm."stock"`)
+    WHERE pm."idStore"=:store AND pm."manageStock"=1 AND c."qtyOnHand" <> pm."stock"
+    UNION SELECT 'layer:' || x."exPid" AS id FROM ${T('products_extras')} x JOIN ${T('inventory_cost_layers')} c ON c."unitType"='EXTRA' AND c."unitId"=x."exPid"
+    WHERE x."idStore"=:store AND x."manageStock"=1 AND c."qtyOnHand" <> x."stock"`)
+  // Procedencia: Σ lotes = existencia física. Solo unidades que ya tienen lotes (una sin movimientos aún se concilia sola).
+  if ((await q('SELECT name FROM sqlite_master WHERE type=\'table\' AND name=:name', { name: T('inventory_lots').replace(/["`]/g, '') })).length > 0) {
+    kardexMismatch = kardexMismatch.concat(await ids(`
+      SELECT 'lots:' || pm."pId" AS id FROM ${T('product_models')} pm JOIN (SELECT "unitId",SUM("qtyOnHand") AS qty FROM ${T('inventory_lots')} WHERE "unitType"='PRODUCT' GROUP BY "unitId") l ON l."unitId"=pm."pId"
+      WHERE pm."idStore"=:store AND pm."manageStock"=1 AND l.qty <> MAX(0,pm."stock")
+      UNION SELECT 'lots:' || x."exPid" AS id FROM ${T('products_extras')} x JOIN (SELECT "unitId",SUM("qtyOnHand") AS qty FROM ${T('inventory_lots')} WHERE "unitType"='EXTRA' GROUP BY "unitId") l ON l."unitId"=x."exPid"
+      WHERE x."idStore"=:store AND x."manageStock"=1 AND l.qty <> MAX(0,x."stock")
+      UNION SELECT 'lot-overcommitted:' || l."id" AS id FROM ${T('inventory_lots')} l WHERE l."qtyOnHand">0 AND l."blockedQty"+(SELECT COALESCE(SUM(a."qty"),0) FROM ${T('inventory_lot_allocations')} a
+        JOIN ${T('inventory_reservations')} r ON r."reservationId"=a."reservationId" AND r."status"='ACTIVE' WHERE a."lotId"=l."id") > l."qtyOnHand"
+      UNION SELECT 'reservation-lots:' || a."reservationId" AS id FROM ${T('inventory_lot_allocations')} a JOIN ${T('inventory_reservations')} r ON r."reservationId"=a."reservationId" AND r."status"='ACTIVE'
+        GROUP BY a."reservationId",r."quantity",r."consumedQty",r."releasedQty" HAVING SUM(a."qty") > r."quantity"-r."consumedQty"-r."releasedQty"`))
+  }
+
+  // 10. Valor: la suma de las capas es el saldo de 1435, sin tolerancia. Una unidad sin costo (null) no está ni en la
+  // capa ni en el libro; la que controlaba inventario y dejó de hacerlo conserva las dos.
+  const [valued] = await q(`SELECT CAST(COALESCE(SUM(c."valueMinor"),0) AS TEXT) AS value FROM ${T('inventory_cost_layers')} c WHERE c."idStore"=:store`, { store })
+  const layersMinor = BigInt(String(valued?.value ?? '0'))
+  const inventoryMinor = (await conceptBalance(q, T, store, 'INVENTORY')).balanceMinor
+  const inventoryValueMismatch = layersMinor === inventoryMinor ? [] : [`capas=${layersMinor};libro=${inventoryMinor}`]
 
   return {
     documentsWithoutEntry, duplicatedEconomicEntries: duplicatedEconomicEntries.sort(), salesWithoutCost: [...new Set(salesWithoutCost)].sort(),
-    costAmountMismatch: costAmountMismatch.sort(), revenueMismatch, wrongThirdParty, wrongPeriod: wrongPeriod.sort(), overRefunded, kardexMismatch
+    costAmountMismatch: costAmountMismatch.sort(), revenueMismatch, wrongThirdParty, wrongPeriod: wrongPeriod.sort(), overRefunded, kardexMismatch, inventoryValueMismatch
   }
 }
 

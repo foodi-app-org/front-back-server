@@ -19,6 +19,8 @@ export const TABLE_EVENT_TYPES = [
   'TABLE_SESSION_OPENED',
   'TABLE_SESSION_UPDATED',
   'TABLE_ORDER_ADDED',
+  /** First time a kitchen order came out of the printer: later prints of it are copies. */
+  'TABLE_ORDER_PRINTED',
   'TABLE_PAYMENT_REQUESTED',
   'TABLE_PAYMENT_REGISTERED',
   'TABLE_SESSION_CLOSED',

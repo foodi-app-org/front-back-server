@@ -64,8 +64,8 @@ sqliteOnly('Costo de ventas particionado (Parte A) — integración SQLite', () 
     await product().update({ stock: Number(row.stock) + qty }, { where: { pId: id }, transaction })
     await costing(transaction, at, store).restore(tx, { saleId, unit: { unitType: 'PRODUCT', unitId: id }, qty, docRef, actorId: actor.id, accountingDate: '2026-12-09' })
   })
-  const newProduct = async (name: string, stock: number, valueMinor: number | null, caId?: string) => {
-    const id = String((await product().create({ pName: name, pCode: name.slice(0, 3), ProPrice: 1000, pState: 1, idStore: STORE, manageStock: true, stock, ...(caId ? { caId } : {}) })).get('pId'))
+  const newProduct = async (name: string, stock: number, valueMinor: number | null, carProId?: string) => {
+    const id = String((await product().create({ pName: name, pCode: name.slice(0, 3), ProPrice: 1000, pState: 1, idStore: STORE, manageStock: true, stock, ...(carProId ? { carProId } : {}) })).get('pId'))
     if (valueMinor !== null) {
       await purchases().Mutation.openInventoryValuation(null, { idempotencyKey: `open-${id}`, lines: [{ unitType: 'PRODUCT', unitId: id, unitCost: '1' }] }, context())
       await db().query(`UPDATE ${t('inventory_cost_layers')} SET "valueMinor"=:v WHERE "unitId"=:id`, { replacements: { v: valueMinor, id } })
@@ -173,10 +173,10 @@ sqliteOnly('Costo de ventas particionado (Parte A) — integración SQLite', () 
       const feb = { fromMs: ms('2026-02-01T00:00:00.000Z'), toMs: ms('2026-03-01T00:00:00.000Z') }
       const aug = { fromMs: ms('2026-08-01T00:00:00.000Z'), toMs: ms('2026-09-01T00:00:00.000Z') }
       const febCosts = await loadUnitCosts(STORE, new Date(feb.fromMs), new Date(feb.toMs))
-      expect(febCosts.get(`PRODUCT:${rice}`)).toEqual({ costMinor: 4000n, unknownQty: 0 })
-      expect(febCosts.get(`PRODUCT:${beans}`)).toEqual({ costMinor: 0n, unknownQty: 2 })
+      expect(febCosts.get(`PRODUCT:${rice}`)).toEqual({ costMinor: 4000n, unknownQty: 0, soldQty: 4 })
+      expect(febCosts.get(`PRODUCT:${beans}`)).toEqual({ costMinor: 0n, unknownQty: 2, soldQty: 2 })
       const augCosts = await loadUnitCosts(STORE, new Date(aug.fromMs), new Date(aug.toMs))
-      expect(augCosts.get(`PRODUCT:${rice}`)).toEqual({ costMinor: -4000n, unknownQty: 0 })
+      expect(augCosts.get(`PRODUCT:${rice}`)).toEqual({ costMinor: -4000n, unknownQty: 0, soldQty: 0 })
       const store = new (require('../infrastructure/persistence/partitioned-sale-cost-store').PartitionedSaleCostStore)(STORE, null)
       expect(await store.slotTotals(aug)).toEqual([
         { slot: Math.floor(RETURN_AT / SLOT), kind: 'RETURN', qty: 1, costMinor: 1000n, unknownQty: 0 },
@@ -187,7 +187,7 @@ sqliteOnly('Costo de ventas particionado (Parte A) — integración SQLite', () 
         return acc
       }, []))
       expect(await store.categoryTotals(feb)).toEqual(expect.arrayContaining([
-        { categoryId: 'cat-arroz', kind: 'SALE', qty: 4, costMinor: 4000n, unknownQty: 0 }, { categoryId: '', kind: 'SALE', qty: 2, costMinor: 0n, unknownQty: 2 }
+        { categoryId: 'cat-arroz', kind: 'SALE', qty: 4, costMinor: 4000n, unknownQty: 0, extraQty: 0 }, { categoryId: '', kind: 'SALE', qty: 2, costMinor: 0n, unknownQty: 2, extraQty: 0 }
       ]))
       // Un periodo anterior a la venta no ve nada, aunque la partición de la venta exista.
       expect(await store.unitTotals({ fromMs: ms('2026-01-01T00:00:00.000Z'), toMs: ms('2026-02-01T00:00:00.000Z') })).toEqual([])
@@ -325,7 +325,7 @@ sqliteOnly('Costo de ventas particionado (Parte A) — integración SQLite', () 
       row({ unitId: 'u1', categoryId: 'c1', qty: 2, costMinor: 200n, recognizedAtMs: T0 + 60_000 }),
       row({ unitId: 'u1', categoryId: 'c1', qty: 1, costMinor: 100n, recognizedAtMs: T0 + 14 * 60_000 }),
       row({ unitId: 'u2', qty: 3, costMinor: null, recognizedAtMs: T0 + 16 * 60_000 }),
-      row({ unitId: 'u2', qty: 1, costMinor: 50n, recognizedAtMs: T0 + 16 * 60_000 + 1000 }),
+      row({ unitType: 'EXTRA', unitId: 'x2', qty: 1, costMinor: 50n, recognizedAtMs: T0 + 16 * 60_000 + 1000 }),
       row({ unitId: 'ing', sourceUnitId: 'dish', categoryId: 'c2', qty: 2, costMinor: 40n, recognizedAtMs: T0 + 31 * 60_000 }),
       row({ kind: 'RETURN', unitId: 'u1', categoryId: 'c1', qty: 1, costMinor: 100n, recognizedAtMs: T0 + 40 * 60_000 })
     ]
@@ -356,13 +356,14 @@ sqliteOnly('Costo de ventas particionado (Parte A) — integración SQLite', () 
       expect(sorted(await rollup().rollupCostSlots(store(), hour))).toEqual(sorted(expectedSlots as never))
       expect(sorted(await rollup().rollupCostByUnit(store(), hour))).toEqual(sorted([
         { unitType: 'PRODUCT', unitId: 'u1', kind: 'SALE', qty: 3, costMinor: 300n, unknownQty: 0 },
-        { unitType: 'PRODUCT', unitId: 'u2', kind: 'SALE', qty: 4, costMinor: 50n, unknownQty: 3 },
+        { unitType: 'PRODUCT', unitId: 'u2', kind: 'SALE', qty: 3, costMinor: 0n, unknownQty: 3 },
+        { unitType: 'EXTRA', unitId: 'x2', kind: 'SALE', qty: 1, costMinor: 50n, unknownQty: 0 },
         { unitType: 'PRODUCT', unitId: 'dish', kind: 'SALE', qty: 2, costMinor: 40n, unknownQty: 0 },
         { unitType: 'PRODUCT', unitId: 'u1', kind: 'RETURN', qty: 1, costMinor: 100n, unknownQty: 0 }
       ] as never))
       expect(sorted(await rollup().rollupCostByCategory(store(), hour))).toEqual(sorted([
-        { categoryId: 'c1', kind: 'SALE', qty: 3, costMinor: 300n, unknownQty: 0 }, { categoryId: '', kind: 'SALE', qty: 4, costMinor: 50n, unknownQty: 3 },
-        { categoryId: 'c2', kind: 'SALE', qty: 2, costMinor: 40n, unknownQty: 0 }, { categoryId: 'c1', kind: 'RETURN', qty: 1, costMinor: 100n, unknownQty: 0 }
+        { categoryId: 'c1', kind: 'SALE', qty: 3, costMinor: 300n, unknownQty: 0, extraQty: 0 }, { categoryId: '', kind: 'SALE', qty: 4, costMinor: 50n, unknownQty: 3, extraQty: 1 },
+        { categoryId: 'c2', kind: 'SALE', qty: 2, costMinor: 40n, unknownQty: 0, extraQty: 0 }, { categoryId: 'c1', kind: 'RETURN', qty: 1, costMinor: 100n, unknownQty: 0, extraQty: 0 }
       ] as never))
       // La devolución de agosto (partición del primer trimestre) cuenta en agosto y no en febrero.
       expect(await rollup().rollupCostSlots(store(), { fromMs: ms('2026-08-01T00:00:00.000Z'), toMs: ms('2026-09-01T00:00:00.000Z') })).toEqual([
@@ -374,8 +375,9 @@ sqliteOnly('Costo de ventas particionado (Parte A) — integración SQLite', () 
       const sql = port()
       expect((await sql.query<{ n: number }>(`SELECT COUNT(*) AS "n" FROM ${sql.table('sale_cost_rollup_dirty')}`))[0].n).toBe(0)
       expect((await sql.query<{ n: number }>(`SELECT COUNT(*) AS "n" FROM ${sql.table('sale_cost_rollup_slot')}`))[0].n).toBe(5)
-      expect((await sql.query<{ n: number }>(`SELECT COUNT(*) AS "n" FROM ${sql.table('sale_cost_rollup')}`))[0].n).toBe(5)
+      expect((await sql.query<{ n: number }>(`SELECT COUNT(*) AS "n" FROM ${sql.table('sale_cost_rollup')}`))[0].n).toBe(6)
       expect(sorted(await rollup().rollupCostSlots(store(), hour))).toEqual(sorted(expectedSlots as never))
+      expect(await rollup().rollupCostByCategory(store(), hour)).toContainEqual({ categoryId: '', kind: 'SALE', qty: 4, costMinor: 50n, unknownQty: 3, extraQty: 1 })
       expect(await rollup().reconcileSaleCost(store(), { fromMs: ms('2026-01-01T00:00:00.000Z'), toMs: ms('2027-01-01T00:00:00.000Z') })).toEqual([])
     })
 

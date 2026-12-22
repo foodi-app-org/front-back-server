@@ -45,7 +45,6 @@ export class RegisterAvailableProductUseCase {
       // Normalize input into an array
       const products = Array.isArray(input) ? input : [input]
 
-      const createdProducts: AvailableProduct[] = []
       if (!products.length) {
         return {
           success: true,
@@ -70,6 +69,15 @@ export class RegisterAvailableProductUseCase {
                 path: ['startDate', 'endDate']
               }]
             }
+          }
+        }
+
+        if (!Number.isInteger(prod.dayAvailable) || Number(prod.dayAvailable) < 0 || Number(prod.dayAvailable) > 6) {
+          return {
+            success: false,
+            message: 'Indica el día de la semana de cada horario.',
+            data: null,
+            errors: [{ message: 'dayAvailable must be 0-6', path: ['dayAvailable'] }]
           }
         }
 
@@ -103,20 +111,9 @@ export class RegisterAvailableProductUseCase {
             }]
           }
         }
-
-        // Create the AvailableProduct
-        const created = await this.productRepository.createAvailableProduct(prod)
-
-        if (!created) {
-          return {
-            success: false,
-            message: 'Failed to create AvailableProduct',
-            data: null
-          }
-        }
-
-        createdProducts.push(created)
       }
+      // Todos los días validados antes de escribir: un horario inválido no deja días a medias.
+      const createdProducts = await this.productRepository.registerAvailableDays(products)
 
       return {
         success: true,

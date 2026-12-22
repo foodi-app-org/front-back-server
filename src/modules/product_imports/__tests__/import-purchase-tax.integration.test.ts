@@ -28,7 +28,7 @@ const runner = () => require('../infrastructure/processing/product-import-runner
 
 /** Encabezados de la plantilla → campo del servidor (mismos nombres que la plantilla y los sinónimos del front). */
 const HEADERS: Record<string, string> = {
-  Nombre: 'name', 'Referencia (SKU)': 'sku', 'Precio de venta': 'salePrice', 'Costo unitario': 'unitCost', Cantidad: 'quantity',
+  Nombre: 'name', 'Código interno (SKU)': 'sku', 'Precio de venta': 'salePrice', Costo: 'unitCost', Cantidad: 'quantity',
   Proveedor: 'supplier', Impuesto: 'taxCode', 'IVA de compra': 'purchaseTaxCode', 'Costo incluye IVA': 'costIncludesTax'
 }
 /** Escribe un .xlsx real y lo vuelve a leer como texto (igual que el navegador: todas las celdas como texto). */
@@ -107,15 +107,15 @@ describe('D-01 — compra importada por Excel con su impuesto de compra', () => 
   afterAll(async () => { await sandbox.teardown() })
 
   const cases: Array<[string, Array<Record<string, string | number | null>>, { subtotal: string, tax: string, total: string }, Record<string, number>]> = [
-    ['10 × 10.000 antes de IVA 19 %', [line('A1', { 'Costo unitario': '10000', 'IVA de compra': 'IVA 19%' })],
+    ['10 × 10.000 antes de IVA 19 %', [line('A1', { Costo: '10000', 'IVA de compra': 'IVA 19%' })],
       { subtotal: '100000.00', tax: '19000.00', total: '119000.00' }, { 1435: 100000, 240810: 19000, 2205: -119000 }],
-    ['10 × 11.900 con IVA 19 % incluido', [line('A2', { 'Costo unitario': '11900', 'IVA de compra': 'IVA_19', 'Costo incluye IVA': 'Sí' })],
+    ['10 × 11.900 con IVA 19 % incluido', [line('A2', { Costo: '11900', 'IVA de compra': 'IVA_19', 'Costo incluye IVA': 'Sí' })],
       { subtotal: '100000.00', tax: '19000.00', total: '119000.00' }, { 1435: 100000, 240810: 19000, 2205: -119000 }],
-    ['IVA de compra 5 % con IVA de venta 19 %', [line('A3', { 'Costo unitario': '10000', 'IVA de compra': 'IVA 5%', Impuesto: 'IVA 19%' })],
+    ['IVA de compra 5 % con IVA de venta 19 %', [line('A3', { Costo: '10000', 'IVA de compra': 'IVA 5%', Impuesto: 'IVA 19%' })],
       { subtotal: '100000.00', tax: '5000.00', total: '105000.00' }, { 1435: 100000, 240810: 5000, 2205: -105000 }],
-    ['6 × 10.000 al 19 % y 4 × 10.000 al 5 %', [line('A4a', { Cantidad: 6, 'Costo unitario': '10000', 'IVA de compra': 'IVA 19%' }), line('A4b', { Cantidad: 4, 'Costo unitario': '10000', 'IVA de compra': 'IVA 5%' })],
+    ['6 × 10.000 al 19 % y 4 × 10.000 al 5 %', [line('A4a', { Cantidad: 6, Costo: '10000', 'IVA de compra': 'IVA 19%' }), line('A4b', { Cantidad: 4, Costo: '10000', 'IVA de compra': 'IVA 5%' })],
       { subtotal: '100000.00', tax: '13400.00', total: '113400.00' }, { 1435: 100000, 240810: 13400, 2205: -113400 }],
-    ['tratamiento explícito sin IVA (excluido)', [line('A5', { 'Costo unitario': '10000', 'IVA de compra': 'Excluido de IVA' })],
+    ['tratamiento explícito sin IVA (excluido)', [line('A5', { Costo: '10000', 'IVA de compra': 'Excluido de IVA' })],
       { subtotal: '100000.00', tax: '0.00', total: '100000.00' }, { 1435: 100000, 2205: -100000 }]
   ]
   it.each(cases)('%s: documento, kardex y asiento como la compra directa', async (_label, cells, totals, ledger) => {
@@ -131,9 +131,25 @@ describe('D-01 — compra importada por Excel con su impuesto de compra', () => 
     expect({ invoices: after.invoices - before.invoices, receipts: after.receipts - before.receipts, kardex: after.kardex - before.kardex }).toEqual({ invoices: 1, receipts: 1, kardex: cells.length })
   })
 
+  it.each([
+    ['descontable: solo la base', 'TAXED', { Costo: '10000' }, '100000.00', '10000.00'],
+    ['descontable con costo que incluye IVA: solo la base', 'TAXED', { Costo: '11900', 'Costo incluye IVA': 'Sí' }, '100000.00', '10000.00'],
+    ['no recuperable: base + IVA', 'EXCLUDED', { Costo: '10000' }, '119000.00', '11900.00'],
+    ['no recuperable con centavos: total exacto', 'EXCLUDED', { Costo: '3333.33', Cantidad: 3 }, '11899.99', '3966.66']
+  ])('inversión anunciada = reporte = inventario contable (%s)', async (_label, destination, cost, total, unitCost) => {
+    const before = await footprint()
+    const jobId = await draft([line(`M11-${++seq}`, { ...cost, 'IVA de compra': 'IVA 19%' })], `M-${++seq}`, { destination })
+    const draftJob = (await imports().Query.productImport(null, { id: jobId }, context)).job
+    expect(draftJob.summary.investment).toBe(total)
+    expect((await rowsOf(jobId))[0]).toMatchObject({ state: 'READY', profit: { unitCost, investment: total } })
+    expect((await process(jobId)).done).toMatchObject({ status: 'COMPLETED', failedRows: 0 })
+    expect((await imports().Query.productImport(null, { id: jobId }, context)).job.report.inventoryValue).toBe(total)
+    expect(delta(before.ledger, await balances())['1435']).toBe(Number(total))
+  })
+
   it('impuesto de compra omitido: la fila espera decisión, la confirmación se bloquea y no hay efectos', async () => {
     const before = await footprint()
-    const jobId = await draft([line('B1', { 'Costo unitario': '10000' })], `B-${++seq}`)
+    const jobId = await draft([line('B1', { Costo: '10000' })], `B-${++seq}`)
     const [row] = await rowsOf(jobId)
     expect(row.state).toBe('NEEDS_DECISION')
     expect(row.issues.map(issue => issue.code)).toContain('PURCHASE_TAX_REQUIRED')
@@ -146,31 +162,34 @@ describe('D-01 — compra importada por Excel con su impuesto de compra', () => 
 
   it('una factura con una fila sin resolver no se registra parcial ni con «solo válidas»', async () => {
     const before = await footprint()
-    const jobId = await draft([line('C1', { 'Costo unitario': '10000', 'IVA de compra': 'IVA 19%' }), line('C2', { 'Costo unitario': '10000' })], `C-${++seq}`)
+    const jobId = await draft([line('C1', { Costo: '10000', 'IVA de compra': 'IVA 19%' }), line('C2', { Costo: '10000' })], `C-${++seq}`)
     expect(await imports().Mutation.confirmProductImport(null, { jobId, onlyValid: true }, context)).toMatchObject({ success: false, code: 'PRODUCT_IMPORT_DOCUMENT_INCOMPLETE' })
     expect(await footprint()).toEqual(before)
   })
 
   it('destinación requerida sin indicar: se bloquea antes de procesar', async () => {
     const before = await footprint()
-    const jobId = await draft([line('D1', { 'Costo unitario': '10000', 'IVA de compra': 'IVA 19%' })], `D-${++seq}`, { destination: null })
-    expect((await process(jobId)).confirmed).toMatchObject({ success: false, code: 'PRODUCT_IMPORT_PURCHASE_TAX_INVALID' })
+    const jobId = await draft([line('D1', { Costo: '10000', 'IVA de compra': 'IVA 19%' })], `D-${++seq}`, { destination: null })
+    expect((await rowsOf(jobId))[0].issues.map(issue => issue.code)).toEqual(['PURCHASE_DESTINATION_REQUIRED'])
+    expect((await process(jobId)).confirmed).toMatchObject({ success: false, code: 'PRODUCT_IMPORT_HAS_PENDING' })
     expect(await footprint()).toEqual(before)
   })
 
   it('proveedor no responsable de IVA que factura IVA: se bloquea con la misma regla de la factura manual', async () => {
     const before = await footprint()
-    const jobId = await draft([{ ...line('E1', { 'Costo unitario': '10000', 'IVA de compra': 'IVA 19%' }), Proveedor: 'Proveedor No Responsable' }], `E-${++seq}`, { supplierId: notResponsible })
-    const result = (await process(jobId)).confirmed
-    expect(result).toMatchObject({ success: false, code: 'PRODUCT_IMPORT_PURCHASE_TAX_INVALID' })
-    expect(result.message).toContain('responsable')
+    const jobId = await draft([{ ...line('E1', { Costo: '10000', 'IVA de compra': 'IVA 19%' }), Proveedor: 'Proveedor No Responsable' }], `E-${++seq}`, { supplierId: notResponsible })
+    const [row] = await rowsOf(jobId)
+    expect(row).toMatchObject({ state: 'NEEDS_DECISION', issues: [expect.objectContaining({ code: 'PURCHASE_TAX_INVALID', message: expect.stringContaining('no es responsable de IVA') })] })
+    expect((await process(jobId)).confirmed).toMatchObject({ success: false, code: 'PRODUCT_IMPORT_HAS_PENDING' })
+    // «Solo válidas» tampoco registra la factura a medias.
+    expect(await imports().Mutation.confirmProductImport(null, { jobId, onlyValid: true }, context)).toMatchObject({ success: false })
     expect(await footprint()).toEqual(before)
   })
 
   it('escenario completo: 119.000 de deuda; abono 50.000 y nota por 2 u → deuda 45.200, IVA neto 15.200; sin salida de dinero al registrar', async () => {
     const docNumber = `F-${++seq}`
     const before = await footprint()
-    const { done } = await process(await draft([line('F1', { 'Costo unitario': '10000', 'IVA de compra': 'IVA 19%' })], docNumber))
+    const { done } = await process(await draft([line('F1', { Costo: '10000', 'IVA de compra': 'IVA 19%' })], docNumber))
     expect(done).toMatchObject({ status: 'COMPLETED' })
     const invoice = await invoiceOf(docNumber)
     const afterRegister = delta(before.ledger, await balances())
@@ -189,7 +208,7 @@ describe('D-01 — compra importada por Excel con su impuesto de compra', () => 
 
   it('reintento: reconfirmar y reprocesar un trabajo terminado no duplica la factura ni la deuda', async () => {
     const docNumber = `G-${++seq}`
-    const jobId = await draft([line('G1', { 'Costo unitario': '10000', 'IVA de compra': 'IVA 19%' })], docNumber)
+    const jobId = await draft([line('G1', { Costo: '10000', 'IVA de compra': 'IVA 19%' })], docNumber)
     await process(jobId)
     const before = await footprint()
     expect(await imports().Mutation.confirmProductImport(null, { jobId }, context)).toMatchObject({ success: true })

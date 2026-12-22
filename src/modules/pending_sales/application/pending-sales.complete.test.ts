@@ -23,12 +23,12 @@ const port = (reads: Array<ReturnType<typeof row>>): TransactionPort & { exec: j
 })
 
 describe('PendingSalesService.complete — compare-and-set', () => {
-  it('el UPDATE no aplicó (otra venta la cerró entre la lectura y la escritura) → CLOSED, sin consumir la reserva', async () => {
+  it('el UPDATE no aplicó (otra venta la cobró entre la lectura y la escritura) → ALREADY_CHARGED con su referencia, sin consumir la reserva', async () => {
     const tx = port([row('IN_PROGRESS', null), row('COMPLETED', 'SALE-OTHER')])
     const error = await PendingSalesService.complete(tx, { id: 'order-1', storeId: 'store-1', saleReference: 'SALE-ME', actorId: 'a' })
       .then(() => null, (e: unknown) => e)
     expect(error).toBeInstanceOf(PendingSaleError)
-    expect((error as PendingSaleError).code).toBe('CLOSED')
+    expect(error).toMatchObject({ code: 'ALREADY_CHARGED', saleReference: 'SALE-OTHER' })
     // Bloqueo de fila + UPDATE condicionado; la reserva (consumeSession) no se tocó.
     expect(tx.exec).toHaveBeenCalledTimes(2)
     expect(tx.exec.mock.calls[1][0]).toContain(`WHERE "id"=:id AND "status" IN ('PENDING','IN_PROGRESS')`)

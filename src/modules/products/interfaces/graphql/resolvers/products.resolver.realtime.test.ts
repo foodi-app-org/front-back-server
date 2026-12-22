@@ -1,6 +1,7 @@
 const updateStatus = jest.fn()
+const editProduct = jest.fn()
 jest.mock('../../../main/factories/products-services.factory', () => ({
-  ProductServicesTenantFactory: () => ({ updateStatusProduct: { execute: updateStatus } })
+  ProductServicesTenantFactory: () => ({ updateStatusProduct: { execute: updateStatus }, edit: { execute: editProduct } })
 }))
 
 import * as relay from '@modules/stock/infrastructure/outbox/inventory-outbox.relay'
@@ -109,5 +110,31 @@ describe('updateStatusProduct: restaurar publica disponibilidad', () => {
     await call(0)
     expect(enqueue).not.toHaveBeenCalled()
     expect(removal).toHaveBeenCalledWith('store-1', [{ unitType: 'PRODUCT', unitId: 'p1' }])
+  })
+})
+
+describe('editProductFoods: avisa del cambio de catálogo', () => {
+  const context = { restaurant: 'store-1', User: { id: 'u-1' } } as never
+  const call = (input: Record<string, unknown>) => (productResolvers.Mutation.editProductFoods as unknown as (...a: unknown[]) => Promise<{ success: boolean }>)({}, { input }, context)
+  let updated: jest.SpyInstance
+  beforeEach(() => {
+    updated = jest.spyOn(relay, 'publishCatalogUpdated').mockImplementation(() => undefined)
+    jest.spyOn(relay, 'publishInventoryRemoval').mockImplementation(() => undefined)
+    editProduct.mockReset()
+  })
+  afterEach(() => { jest.restoreAllMocks() })
+
+  it('edición confirmada: publica UPDATED con el producto editado (el POS reprecia sus líneas)', async () => {
+    editProduct.mockResolvedValue({ success: true, message: 'ok' })
+    const result = await call({ pId: 'p1', ProPrice: 1500.67 })
+    expect(result.success).toBe(true)
+    expect(updated).toHaveBeenCalledWith('store-1', [{ unitType: 'PRODUCT', unitId: 'p1' }])
+  })
+
+  it('edición rechazada o inválida: no publica nada', async () => {
+    editProduct.mockResolvedValue({ success: false, message: 'no' })
+    await call({ pId: 'p1', ProPrice: 1500 })
+    await call({ ProPrice: 1500 })
+    expect(updated).not.toHaveBeenCalled()
   })
 })

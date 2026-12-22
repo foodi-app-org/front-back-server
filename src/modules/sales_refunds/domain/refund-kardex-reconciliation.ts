@@ -73,10 +73,13 @@ export function reconcileRefundKardex(
     try { meta=JSON.parse(entry.meta??'null') } catch {issues.push('REFUND_KARDEX_INVALID_META');continue}
     if (!meta || meta.reason!=='SALE_REFUND' || meta.refundId!==refundId) {issues.push('REFUND_KARDEX_FOREIGN_ENTRY');continue}
     const item=String(meta.refundItemId??''),kind=String(meta.kind??'')
-    if (!['PRODUCT','EXTRA'].includes(kind) || !Number.isSafeInteger(entry.delta) || entry.delta<=0 || entry.type!=='RESTOCK') {
+    const bypassed=meta.bypassed===true && entry.delta===0
+    if (!['PRODUCT','EXTRA'].includes(kind) || !Number.isSafeInteger(entry.delta) || (entry.delta<=0 && !bypassed) || entry.type!=='RESTOCK') {
       issues.push('REFUND_KARDEX_INVALID_ENTRY');continue
     }
     const k=key(item,kind,entry.pId)
+    // Producto o complemento sin control de inventario al devolver: la fila en 0 declara que no hubo reintegro que esperar.
+    if (bypassed) {if (expected.has(k)) expected.delete(k); else issues.push('REFUND_KARDEX_UNEXPECTED_ENTRY');continue}
     actual.set(k,(actual.get(k)??0)+entry.delta)
   }
   for (const [k,quantity] of expected) if (actual.get(k)!==quantity) issues.push('REFUND_KARDEX_DELTA_MISMATCH')

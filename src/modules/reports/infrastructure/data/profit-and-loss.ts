@@ -3,12 +3,17 @@ import { randomUUID } from 'node:crypto'
 import { conceptAccounts, trialBalance } from '@modules/accounting/application/accounting-queries'
 import { ensureAccountingSchema } from '@modules/accounting/infrastructure/accounting-schema'
 import { loadUnitCosts } from '@modules/inventory_valuation/application/unit-costs'
+import { createSaleCostStore } from '@modules/inventory_valuation/infrastructure/persistence/create-sale-cost-store'
+import { uncostedUnitsBySlot } from '@modules/dashboard_commercial/domain/metrics/uncosted-units'
 import { SequelizeCashRepository } from '@modules/cash_management/infrastructure/repositories/sequelize-cash.repository'
+import { rollupSlots } from '@modules/sales/infrastructure/persistence/sale-rollup'
 import connect from '@shared/infrastructure/db/sequelize/sequelize.connect'
+import { models } from '@shared/infrastructure/db/sequelize/orm/models'
+import { sequelizeSqlPort } from '@shared/infrastructure/persistence/partitioning'
 import { DEFAULT_TIMEZONE, getPeriodRange } from '@shared/utils/period-range.utils'
 import { getTenantName } from '@shared/utils/tenant.utils'
 
-import { buildProfitAndLoss, PL_REVENUE_CONCEPTS, type PlRevenueConcept, type ProfitAndLoss } from './report-data.helpers'
+import { buildProfitAndLoss, PL_CONCEPTS, type PlConcept, type ProfitAndLoss } from './report-data.helpers'
 
 /**
  * R3.04: P&G of [from, to] (accounting dates, YYYY-MM-DD) from the journal,
@@ -21,11 +26,14 @@ export async function loadProfitAndLoss (storeId: string, from: string, to: stri
     // Concept → accounts of the tenant (vigente + anteriores, H2): the P&G classifies INCOME by
     // concept, so a remapped account keeps its meaning and the previous one keeps its history.
     const mapped = (await conceptAccounts(tx, storeId))
-      .filter((row): row is typeof row & { concept: PlRevenueConcept } => (PL_REVENUE_CONCEPTS as readonly string[]).includes(row.concept))
+      .filter((row): row is typeof row & { concept: PlConcept } => (PL_CONCEPTS as readonly string[]).includes(row.concept))
     return { balance, conceptByCode: new Map(mapped.map(row => [row.code, row.concept])) }
   })
   return buildProfitAndLoss(balance.rows, conceptByCode, { uncostedUnits: await uncostedUnits(storeId, from, to) })
 }
+
+/** `order_status_types.state` de una venta concluida. */
+const CONCLUDED_STATE = 4
 
 /**
  * Unidades vendidas netas sin costo congelado en [from, to]. Las fechas contables se fijan en hora de Bogotá
@@ -37,6 +45,16 @@ async function uncostedUnits (storeId: string, from: string, to: string): Promis
   const costs = await loadUnitCosts(storeId, new Date(range.startAt), new Date(range.endAt))
   let units = 0
   for (const total of costs.values()) units += total.unknownQty
+  if (units > 0) return units
+  // Ventas anteriores a que toda venta dejara su línea de costo: se detectan por franja (vendidas > costeadas).
+  const window = { fromMs: Date.parse(range.startAt), toMs: Date.parse(range.endAt) }
+  const concluded = await models.StatusOrderTypes.schema(getTenantName(storeId)).findAll({ attributes: ['idStatus'], where: { state: CONCLUDED_STATE }, raw: true }) as unknown as Array<{ idStatus: string }>
+  const [sold, costSlots] = await Promise.all([
+    rollupSlots(sequelizeSqlPort(storeId, null, connect()), { ...window, statusIds: concluded.map(row => row.idStatus) }),
+    createSaleCostStore(storeId, null).slotTotals(window)
+  ])
+
+  for (const missing of uncostedUnitsBySlot(sold, costSlots).values()) units += missing
   return units
 }
 

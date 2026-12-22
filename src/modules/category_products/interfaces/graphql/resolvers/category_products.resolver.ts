@@ -20,6 +20,7 @@ interface EditCategoryArgs {
   ProDescription?: string | null
   taxCode?: string | null
   eaId?: string | null
+  expected?: { pName?: string | null, ProDescription?: string | null, taxCode?: string | null, eaId?: string | null } | null
 }
 
 interface SetImageCategoryArgs {

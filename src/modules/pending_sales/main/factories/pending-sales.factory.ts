@@ -39,5 +39,5 @@ export function pendingSaleSettlement (storeId: string, scope?: 'ALL' | 'OWN'): 
 }
 
 export interface PendingSaleSettlement {
-  complete: (input: { id: string, saleReference: string, actorId: string }, tx: unknown) => Promise<{ discountSavedBy: string | null, openedAt: string }>
+  complete: (input: { id: string, saleReference: string, actorId: string, expectedVersion?: number | null }, tx: unknown) => Promise<{ discountSavedBy: string | null, openedAt: string }>
 }

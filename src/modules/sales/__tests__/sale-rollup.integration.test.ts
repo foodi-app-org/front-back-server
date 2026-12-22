@@ -144,6 +144,18 @@ describe('Totales precalculados de ventas (SQLite)', () => {
     expect(sum).toBe(2000n + 1000n + 4500n)
   })
 
+  it('por producto con productId: solo ese producto, idéntico a su fila sin filtro (en vivo y almacenado)', async () => {
+    const { rollupProducts, syncSaleRollup } = lazy().rollup
+    const row = async (productId?: string) => (await rollupProducts(port(), { ...range(), productId })).filter(r => !productId || r.productId === productId)
+    const pick = async (id: string) => (await row()).find(r => r.productId === id)
+    const live = await row('p4')
+    expect(live).toEqual([await pick('p4')])
+    await syncSaleRollup(db(), STORE)
+    const stored = await row('p4')
+    expect(stored).toEqual(live)
+    expect(await rollupProducts(port(), { ...range(), productId: 'p4' })).toEqual([{ productId: 'p4', netMinor: 1000n, units: 1 }])
+  })
+
   it('actualiza una instalación v1 (sin revisión) sin perder las franjas pendientes', async () => {
     const { installSaleRollup } = lazy().rollup
     const prefix = `srl_${`${sandbox.db.tenant}.sale_index`.replace(/[^a-zA-Z0-9]/g, '').slice(-24)}`

@@ -1,11 +1,17 @@
-import { literal, Op } from 'sequelize'
+import { literal, Op, type Transaction } from 'sequelize'
+
+import { SequelizeCashRepository } from '@modules/cash_management/infrastructure/repositories/sequelize-cash.repository'
+import { SequelizeCostLayerModel } from '@modules/inventory_valuation/infrastructure/db/sequelize/models/sequelize-cost-layer.model'
+import { InventoryLedger } from '@modules/stock/infrastructure/reservations/inventory-ledger'
+import { removeTenantPrefix } from '@shared/utils/tenant.utils'
 
 import { MigrationFolder } from '../../../../shared/infrastructure/db/sequelize/migrations/umzug.config'
 import { models } from '../../../../shared/infrastructure/db/sequelize/orm/models'
 import { GenericService } from '../../../../shared/infrastructure/persistence'
 import { ProductExtra, ProductExtraPagination } from '../../domain/entities/product-optional-extra.entity'
-import { IProductExtraRepo } from '../../domain/repositories/product-optional-extra.repository'
+import { ExtraInOpenAccountsError, IProductExtraRepo } from '../../domain/repositories/product-optional-extra.repository'
 import { type SequelizeProductExtra,StateProductExtra } from '../db/sequelize/models/sequelize-product-extra.model/sequelize-product-extra.model'
+import { openAccountsWithExtra } from '../open-accounts-with-extra'
 import { ownerProductActiveSql } from '../owner-product-active.sql'
 
 export class SequelizeProductExtraRepository implements IProductExtraRepo {
@@ -19,13 +25,13 @@ export class SequelizeProductExtraRepository implements IProductExtraRepo {
   }
 
 
-  async create(data: ProductExtra): Promise<ProductExtra | null> {
+  async create(data: ProductExtra, transaction?: unknown): Promise<ProductExtra | null> {
     try {
       const created = await models.ProductExtra.schema(this.tenant).create({
         ...data,
         idStore: String(data.idStore),
         exState: StateProductExtra.ACTIVE
-      })
+      }, { transaction: transaction as Transaction | undefined })
       return created
     } catch (e) {
       if (e instanceof Error) {
@@ -34,6 +40,25 @@ export class SequelizeProductExtraRepository implements IProductExtraRepo {
       throw new Error(String(e))
     }
   }
+  async deactivateIfEmpty(id: string, allowOpenAccounts = false): Promise<ProductExtra | null> {
+    const storeId = removeTenantPrefix(this.tenant)
+    return await new SequelizeCashRepository(storeId).transaction(async (tx, transaction) => {
+      const ledger = new InventoryLedger(tx, storeId)
+      const unit = { unitType: 'EXTRA' as const, unitId: id }
+      await ledger.lock([unit])
+      const held = (await ledger.stock([unit])).get(`EXTRA:${id}`)
+      // Con el control apagado `stock` no cuenta mercancía, pero la capa sigue valorada en 1435.
+      const layer = await SequelizeCostLayerModel.schema(this.tenant).findOne({ attributes: ['valueMinor'], where: { unitType: 'EXTRA', unitId: id }, raw: true, transaction }) as { valueMinor: unknown } | null
+      if ((held?.managed && held.onHand > 0) || BigInt(String(layer?.valueMinor ?? 0)) > BigInt(0)) return null
+      if (!allowOpenAccounts) {
+        const { tabs, orders } = await openAccountsWithExtra(tx, storeId, id)
+        if (tabs + orders > 0) throw new ExtraInOpenAccountsError(tabs, orders)
+      }
+      const row = await models.ProductExtra.schema(this.tenant).findOne({ where: { exPid: id }, transaction })
+      return row ? await row.update({ updatedAt: new Date(), exState: StateProductExtra.INACTIVE }, { transaction }) : null
+    })
+  }
+
   async getDeletedByProductId(id: string): Promise<ProductExtra[] | null> {
     try {
       return await models.ProductExtra.schema(this.tenant).findAll({
@@ -118,15 +143,16 @@ export class SequelizeProductExtraRepository implements IProductExtraRepo {
   }
 
 
-  async update(id: string, data: Partial<ProductExtra>): Promise<ProductExtra | null> {
+  async update(id: string, data: Partial<ProductExtra>, transaction?: unknown): Promise<ProductExtra | null> {
     try {
       const updated = await models.ProductExtra.schema(this.tenant).findOne({
-        where: { exPid: id }
+        where: { exPid: id },
+        transaction: transaction as Transaction | undefined
       })
       if (!updated) {
         throw new Error('Product not found')
       }
-      await updated.update(data)
+      await updated.update(data, { transaction: transaction as Transaction | undefined })
       return updated
     } catch (e) {
       if (e instanceof Error) {
@@ -136,10 +162,11 @@ export class SequelizeProductExtraRepository implements IProductExtraRepo {
     }
   }
 
-  async findById(id: string): Promise<ProductExtra | null> {
+  async findById(id: string, transaction?: unknown): Promise<ProductExtra | null> {
     try {
       const product = await models.ProductExtra.schema(this.tenant).findOne({
-        where: { exPid: id }
+        where: { exPid: id },
+        transaction: transaction as Transaction | undefined
       })
       return product
     } catch (e) {

@@ -39,7 +39,7 @@ export const PROTECTED_CONCEPTS: readonly Concept[] = [
 ]
 
 export async function updateAccountingMapping (tx: TransactionPort, store: string, actorId: string,
-  input: { concept: string, accountId: string, reason: string }): Promise<AccountView[]> {
+  input: { concept: string, accountId: string, reason: string, expectedAccountId?: string | null }): Promise<AccountView[]> {
   await ensure(tx, store)
   if (!isConcept(input.concept)) throw new AccountingError('ACCOUNTING_UNKNOWN_CONCEPT', 'Concepto contable desconocido')
   const reason = input.reason.trim()
@@ -67,6 +67,10 @@ export async function updateAccountingMapping (tx: TransactionPort, store: strin
     `SELECT "accountId" FROM ${tx.table('accounting_mappings')} WHERE "idStore"=:store AND "concept"=:concept`,
     { store, concept: input.concept }))[0]?.accountId ?? null
   if (previous === account.id) return listAccounts(tx, store)
+  // Quien cambia dice qué cuenta vio: si otra persona la cambió después, no se pisa.
+  if (input.expectedAccountId != null && input.expectedAccountId !== previous) {
+    throw new AccountingError('ACCOUNTING_MAPPING_CHANGED', 'Otra persona cambió la cuenta de este concepto después de que la abriste. Actualiza la página y revisa antes de guardar')
+  }
   // H1: una cuenta pertenece a un solo concepto, hoy y en su historia; si no, sus saldos se mezclarían
   // (p. ej. IVA por pagar tratado como cargo por clasificar) y los saldos por concepto serían ambiguos.
   const owners = await tx.query<{ concept: string }>(

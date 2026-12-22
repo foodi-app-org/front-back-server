@@ -31,6 +31,8 @@ describe('inventory reservation rules', () => {
 
   it('mensaje claro para el usuario', () => {
     expect(shortfallMessage({ available: 5, reserved: 7, name: 'Combo' })).toBe('Solo hay 5 unidades disponibles de Combo. Otras 7 están comprometidas en pedidos activos.')
+    expect(shortfallMessage({ available: 5, reserved: 7, blocked: 3, name: 'Combo' })).toBe('Solo hay 5 unidades disponibles de Combo. Otras 4 están comprometidas en pedidos activos. Hay 3 apartadas por daño o vencimiento.')
+    expect(shortfallMessage({ available: 5, reserved: 1, blocked: 1, name: 'Combo' })).toBe('Solo hay 5 unidades disponibles de Combo. Hay 1 apartada por daño o vencimiento.')
     expect(shortfallMessage({ available: 0, reserved: 0, name: 'Combo' })).toBe('Combo no tiene unidades disponibles.')
   })
 

@@ -158,16 +158,16 @@ export class InvitationAcceptanceService {
 
     // Idempotent retry: the same account that already accepted gets success
     // (e.g. the first response was lost) instead of "already used".
-    if (invitation.status === InvitationStatus.ACCEPTED && employee.status === EmployeeStatus.ACTIVE && employee.idUser) {
+    // Also resumes an acceptance cut short after the employee was claimed (token still live): see `resume`.
+    const retriable = invitation.status === InvitationStatus.ACCEPTED || ACCEPTABLE.includes(invitation.status)
+    if (retriable && employee.status === EmployeeStatus.ACTIVE && employee.idUser) {
       const owner = await this.findUser(email)
       const sameAccount = Boolean(owner && owner.id === employee.idUser && (
         owner.id === sessionUserId ||
         await this.passwordMatches(owner, password)
       ))
 
-      if (sameAccount) {
-        await this.syncIndex(employee.idUser, store.idStore, employee.eId)
-        await unindexPendingInvitation(store.idStore, employee.eId)
+      if (sameAccount && owner && await this.resume({ store, tenant, invitation, employee, user: owner, method: 'link' })) {
         return { success: true, email, idStore: store.idStore, storeName: store.storeName }
       }
     }
@@ -276,6 +276,13 @@ export class InvitationAcceptanceService {
     if (!loaded) return invalid()
 
     const { store, tenant, invitation, employee } = loaded
+    // An acceptance of this same account cut short after the claim (token still live) is completed, not rejected.
+    if (
+      employee.status === EmployeeStatus.ACTIVE && employee.idUser === account.id && ACCEPTABLE.includes(invitation.status) &&
+      await this.resume({ store, tenant, invitation, employee, user: account, method: 'session' })
+    ) {
+      return { success: true, email: account.email, idStore: store.idStore, storeName: store.storeName }
+    }
     this.assertUsable(invitation, employee)
     // Commercial eligibility of the inviting store (Rewards). The pending invitation is kept, never deleted.
     await assertFeatureAvailable(store.idStore, 'employees.invite', INVITEE_PAUSED_MESSAGE)
@@ -313,7 +320,8 @@ export class InvitationAcceptanceService {
 
     const invitation = await SequelizeEmployeeInvitationModel.schema(tenant).findOne({
       where: { eId: employee.eId, idStore: store.idStore },
-      order: [['createdAt', 'DESC']]
+      // Same tie-break as the sends (FV-07): on equal `createdAt` the greater `idInvitation` is the newest.
+      order: [['createdAt', 'DESC'], ['idInvitation', 'DESC']]
     })
     if (!invitation) return null
 
@@ -332,7 +340,10 @@ export class InvitationAcceptanceService {
     return { store, tenant, invitation, employee, role }
   }
 
-  /** Shared activation: consumes the token once and activates the employee. */
+  /**
+   * Shared activation: claims the employee (INVITED → ACTIVE) and then consumes the token once. If the token
+   * cannot be consumed (dead link or failed write) the claim is released.
+   */
   private async activate (input: {
     store: { idStore: string }
     tenant: string
@@ -353,20 +364,62 @@ export class InvitationAcceptanceService {
         .catch(() => undefined)
     }
 
-    // Consume the token first: a concurrent accept cannot reuse it.
-    const [consumed] = await SequelizeEmployeeInvitationModel.schema(tenant).update(
-      { status: InvitationStatus.ACCEPTED, acceptedAt: now },
-      { where: { idInvitation: invitation.idInvitation, status: ACCEPTABLE } }
+    // FV-06: both writes are compare-and-set, employee first, token second. Claiming the employee
+    // (INVITED → ACTIVE) is what a concurrent `revokeInvitation` competes for: whoever loses that write fails, so
+    // the store never gets "revoked" for someone who ends up active, nor the invitee "accepted" for an access that
+    // was revoked. A concurrent accept of the same token loses here too. `remove` and `setStatus` do not take part
+    // in this exclusion.
+    const employees = SequelizeEmployeeModel.schema(tenant)
+    const [activated] = await employees.update(
+      { idUser: user.id, status: EmployeeStatus.ACTIVE, acceptedAt: now },
+      { where: { eId: employee.eId, idStore: store.idStore, status: EmployeeStatus.INVITED, eState: 1 } }
     )
-    if (consumed !== 1) {
+    if (activated !== 1) {
       throw new EmployeeError('INVITATION_ALREADY_USED', 'Esta invitación ya fue utilizada. Inicia sesión.')
     }
+    // Undoes only the claim above (same user, same instant), never a later activation.
+    const releaseClaim = async (): Promise<void> => {
+      await employees.update(
+        { idUser: employee.idUser, status: EmployeeStatus.INVITED, acceptedAt: employee.acceptedAt },
+        { where: { eId: employee.eId, idStore: store.idStore, status: EmployeeStatus.ACTIVE, idUser: user.id, acceptedAt: now } }
+      )
+    }
 
-    await employee.update({ idUser: user.id, status: EmployeeStatus.ACTIVE, acceptedAt: now })
+    // Then the token, once. If it was revoked or replaced after `assertUsable` (revocation followed by a new
+    // invitation, or a resend), this link is dead: the employee goes back to INVITED for the link that is valid.
+    // A write that throws (busy database, dropped connection) releases the claim too: an active employee always
+    // has a consumed token.
+    let consumed = 0
+    try {
+      [consumed] = await SequelizeEmployeeInvitationModel.schema(tenant).update(
+        { status: InvitationStatus.ACCEPTED, acceptedAt: now },
+        { where: { idInvitation: invitation.idInvitation, status: ACCEPTABLE } }
+      )
+    } catch (error) {
+      await releaseClaim().catch(() => undefined)
+      throw error
+    }
+    if (consumed !== 1) {
+      // A retry of this same account (`resume`) may have completed the acceptance on top of this claim: it stamps
+      // the token it consumes with the claim's `acceptedAt`. Then the employee stays active and this request
+      // succeeds too; releasing here would leave an accepted token with nobody active. Tokens accepted in other
+      // cycles carry another instant and do not count.
+      const resumed = await SequelizeEmployeeInvitationModel.schema(tenant).count({
+        where: { eId: employee.eId, idStore: store.idStore, status: InvitationStatus.ACCEPTED, acceptedAt: now }
+      })
+      if (resumed === 0) {
+        await releaseClaim()
+        return invalid()
+      }
+    }
+    await employee.reload()
 
     await this.syncIndex(user.id, store.idStore, employee.eId)
 
     await unindexPendingInvitation(store.idStore, employee.eId)
+
+    // Already recorded by the retry that consumed the token.
+    if (consumed !== 1) return
 
     await this.audit?.record({
       type: 'EMPLOYEE_INVITATION_ACCEPTED',
@@ -375,6 +428,46 @@ export class InvitationAcceptanceService {
       idStore: store.idStore,
       metadata: { eId: employee.eId, employeeName: employee.name ?? user.name ?? null, employeeEmail: user.email, channel: invitation.channel, method: input.method }
     }).catch(() => undefined)
+  }
+
+  /**
+   * Idempotent retry by the account that already holds the employee (ACTIVE, `idUser` proven by the caller).
+   * If `activate` was cut short after the claim (the token write threw and the claim could not be released), the
+   * token is still live: it is consumed here with the same conditional write, and the indexes and the audit record
+   * are completed. Returns false when the token is neither accepted nor consumable (revoked or replaced).
+   */
+  private async resume (input: {
+    store: { idStore: string }
+    tenant: string
+    invitation: SequelizeEmployeeInvitationModel
+    employee: SequelizeEmployeeModel
+    user: UserRow
+    method: 'link' | 'session'
+  }): Promise<boolean> {
+    const { store, tenant, invitation, employee, user } = input
+
+    if (invitation.status !== InvitationStatus.ACCEPTED) {
+      const [consumed] = await SequelizeEmployeeInvitationModel.schema(tenant).update(
+        { status: InvitationStatus.ACCEPTED, acceptedAt: employee.acceptedAt ?? this.now() },
+        { where: { idInvitation: invitation.idInvitation, status: ACCEPTABLE } }
+      )
+      if (consumed !== 1) {
+        const settled: InvitationStatus = (await invitation.reload()).status
+        if (settled !== InvitationStatus.ACCEPTED) return false
+      } else {
+        await this.audit?.record({
+          type: 'EMPLOYEE_INVITATION_ACCEPTED',
+          userId: user.id,
+          actorId: user.id,
+          idStore: store.idStore,
+          metadata: { eId: employee.eId, employeeName: employee.name ?? user.name ?? null, employeeEmail: user.email, channel: invitation.channel, method: input.method }
+        }).catch(() => undefined)
+      }
+    }
+
+    await this.syncIndex(user.id, store.idStore, employee.eId)
+    await unindexPendingInvitation(store.idStore, employee.eId)
+    return true
   }
 
   /**

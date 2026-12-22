@@ -35,7 +35,7 @@ export class SequelizeProductOptionalExtraRepository implements IProductOptional
   async findByCode(code: string): Promise<ProductOptionalExtra | null> {
     try {
       const scheduleStore = await models.ProductOptionalExtra.schema(this.tenant).findOne({
-        attributes: ['pId', 'code', 'opExPid', 'numbersOptionalOnly', 'numbersOptionalMin', 'required', 'OptionalProName'],
+        attributes: ['pId', 'code', 'opExPid', 'numbersOptionalOnly', 'numbersOptionalMin', 'required', 'OptionalProName', 'state'],
         where: {
           [Op.or]: [
             {
@@ -122,7 +122,7 @@ export class SequelizeProductOptionalExtraRepository implements IProductOptional
     }
   }
 
-  async getAllProductOptionalByProductId(pId: string): Promise<ProductOptionalExtra[] | null> {
+  async getAllProductOptionalByProductId(pId: string, deleted = false): Promise<ProductOptionalExtra[] | null> {
     // `constraints: false`: la asociación es solo para JOINs. Sin esto Sequelize añade al objeto de columnas
     // (compartido con las migraciones DDL) una FK `exCodeOptionExtra -> public.products_optional_extras(code)`:
     // todo comercio creado después de esta consulta nacía con esa FK inválida (otro schema, `code` no único)
@@ -150,7 +150,7 @@ export class SequelizeProductOptionalExtraRepository implements IProductOptional
         .findAll({
           where: { 
             pId,
-            state: StateProductOptionalExtra.ACTIVE
+            state: deleted ? StateProductOptionalExtra.INACTIVE : StateProductOptionalExtra.ACTIVE
           },
           include: [
             {

@@ -1,10 +1,10 @@
-import { CLIENT_STATUS } from '../../domain/entities/clients.entity'
+import { CLIENT_STATUS, isDefaultClient } from '../../domain/entities/clients.entity'
 import { ClientsRepository } from '../../domain/repositories/clients.repository'
 import { ClientResult, fail, ok } from './client-result'
 
 /**
  * Eliminación lógica (clState = DELETED). Solo se permite si el cliente no tiene ventas,
- * devoluciones ni documentos asociados: ventas y finanzas nunca se borran en cascada.
+ * devoluciones ni documentos asociados, ni mesas abiertas o pedidos en espera, y no es el predeterminado: ventas y finanzas nunca se borran en cascada.
  * Con historial, el sistema ofrece desactivar en su lugar.
  */
 export class DeleteClientUseCase {
@@ -18,16 +18,24 @@ export class DeleteClientUseCase {
       return fail('NOT_FOUND', 'Cliente no encontrado')
     }
 
-    const salesCount = await this.clientsRepository.countSalesReferencing(cliId)
-    if (salesCount > 0) {
+    if (isDefaultClient(current)) {
+      return fail('DEFAULT_CLIENT', 'Es el cliente predeterminado: lo usan las ventas sin cliente y no se puede eliminar.')
+    }
+
+    const outcome = await this.clientsRepository.deleteIfUnreferenced(cliId, idStore)
+    if (outcome === 'has-history') {
       return fail(
         'HAS_HISTORY',
         'El cliente tiene ventas asociadas y no puede eliminarse. Desactívalo para conservar su historial.'
       )
     }
-
-    const changed = await this.clientsRepository.setStatus(cliId, idStore, CLIENT_STATUS.DELETED)
-    if (!changed) return fail('NOT_FOUND', 'Cliente no encontrado')
+    if (outcome === 'has-open-orders') {
+      return fail(
+        'HAS_OPEN_ORDERS',
+        'El cliente tiene mesas abiertas o pedidos en espera sin cobrar. Cóbralos o quítales el cliente antes de eliminarlo.'
+      )
+    }
+    if (outcome === 'missing') return fail('NOT_FOUND', 'Cliente no encontrado')
 
     return ok('Cliente eliminado con éxito', undefined)
   }

@@ -2,22 +2,40 @@ import { createSaleCostStore } from '../../../inventory_valuation/infrastructure
 import { SLOT_MS, type SaleCostStore } from '../../../inventory_valuation/application/sale-cost-store'
 import type { BucketAssigner, CostMetricSource, MetricRange } from '../../domain/metrics/metric-sources'
 import { emptyCost, type CostAcc } from '../../domain/metrics/metric-types'
+import { uncostedUnitsBySlot } from '../../domain/metrics/uncosted-units'
 
 /**
  * Fuente de costo: totales por franja del resumen de costo (Parte A). SALE en la franja de la venta,
  * RETURN en la de reconocimiento de la devolución; `costMinor` es solo la parte con costo conocido y
  * `unknownQty` va aparte (nunca se convierte en 0). Año por franja ≈ 74 ms a 1 M de ventas.
+ * `soldUnits`: unidades vendidas por franja del mismo rango; las que no dejaron línea de costo cuentan como desconocidas.
  */
-export function createCostMetricSource (storeId: string, store?: SaleCostStore): CostMetricSource {
+export function createCostMetricSource (
+  storeId: string, soldUnits: (range: MetricRange) => Iterable<{ slot: number, units: number }>, store?: SaleCostStore
+): CostMetricSource {
   return {
     async load (range: MetricRange, buckets: BucketAssigner): Promise<Map<string, CostAcc>> {
       const rows = await (store ?? createSaleCostStore(storeId, null)).slotTotals({ fromMs: Date.parse(range.startAt), toMs: Date.parse(range.endAt) })
       const out = new Map<string, CostAcc>()
-      for (const row of rows) {
-        const key = buckets.keyOfInstant(row.slot * SLOT_MS)
-        if (key === null) continue
+      const accOf = (slot: number): CostAcc | null => {
+        const key = buckets.keyOfInstant(slot * SLOT_MS)
+
+        if (key === null) return null
         const acc = out.get(key) ?? emptyCost()
         out.set(key, acc)
+
+        return acc
+      }
+
+      for (const [slot, units] of uncostedUnitsBySlot(soldUnits(range), rows)) {
+        const acc = accOf(slot)
+
+        if (acc) { acc.saleQty += units; acc.saleUnknownQty += units }
+      }
+      for (const row of rows) {
+        const acc = accOf(row.slot)
+
+        if (!acc) continue
         if (row.kind === 'SALE') {
           acc.saleQty += row.qty
           acc.saleUnknownQty += row.unknownQty

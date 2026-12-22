@@ -56,7 +56,7 @@ describe('clasificación y coincidencias', () => {
   })
 
   it('código de barras exacto → EXISTING con coincidencia exacta; UPDATE sin campos no cambia nada', () => {
-    const result = run({ name: 'Otro nombre', barcode: '0770100', salePrice: '99999', category: 'No existe', taxCode: 'IVA_5' })
+    const result = run({ name: 'Otro nombre', barcode: '0770100', salePrice: '99999', category: 'No existe', taxCode: 'IVA_5' }, { updateFields: [] })
     expect(result).toMatchObject({ kind: 'EXISTING', state: 'READY', action: 'UPDATE', updateFields: [], matchProductId: 'p-arroz', currentStock: 10, resultingStock: 10, categoryId: null })
     expect(result.matches).toEqual([{ productId: 'p-arroz', name: 'Arroz Diana', sku: 'ARR-000001', barcode: '0770100', reason: 'BARCODE', exact: true, stock: 10, salePrice: '11900.00' }])
     // Precio, categoría e impuesto de la fila se ignoran: la rentabilidad usa el precio del catálogo.
@@ -124,6 +124,44 @@ describe('clasificación y coincidencias', () => {
   })
 })
 
+describe('reimportar una lista: nada cambia ni se suma sin preguntar', () => {
+  const again = { barcode: '0770100', salePrice: '12500', unitCost: '6000', quantity: 10 }
+
+  it('existencias y precio distintos esperan decisión y mientras tanto no entra nada', () => {
+    const result = run(again)
+    expect(result).toMatchObject({ state: 'NEEDS_DECISION', action: 'UPDATE', stockMode: 'NONE', unitsIn: 0, resultingStock: 10, updateFields: [] })
+    expect(codes(result)).toEqual(['WARNING:EXISTING_PRICE_DECISION', 'WARNING:EXISTING_STOCK_DECISION'])
+  })
+
+  it('el total igual a lo que hay no duplica, y el precio se cambia en la misma fila', () => {
+    expect(run(again, { quantityMode: 'SET', updateFields: ['SALE_PRICE'] })).toMatchObject({ state: 'READY', stockMode: 'NONE', unitsIn: 0, resultingStock: 10, updateFields: ['SALE_PRICE'] })
+    expect(run(again, { quantityMode: 'SET', stockMode: 'OPENING', updateFields: [] })).toMatchObject({ state: 'READY', stockMode: 'NONE', unitsIn: 0 })
+    expect(run(again, { quantityMode: 'ADD', updateFields: ['SALE_PRICE'] })).toMatchObject({ state: 'READY', stockMode: 'OPENING', unitsIn: 10, resultingStock: 20, updateFields: ['SALE_PRICE'] })
+  })
+
+  it('solo pregunta lo que hace falta', () => {
+    expect(codes(run({ ...again, salePrice: '11900' }))).toEqual(['WARNING:EXISTING_STOCK_DECISION'])
+    expect(codes(run({ ...again, quantity: null }))).toEqual(['WARNING:EXISTING_PRICE_DECISION'])
+    expect(codes(run(again, { stockMode: 'NONE', updateFields: [] }))).toEqual(['WARNING:NO_CHANGES'])
+    expect(run({ salePrice: '10', unitCost: '5', quantity: 3 })).toMatchObject({ kind: 'NEW', state: 'READY', stockMode: 'OPENING' })
+    expect(codes(run(again, { stockMode: 'PURCHASE', documentKey: 'F-1' }))).not.toContain('WARNING:EXISTING_STOCK_DECISION')
+  })
+})
+
+describe('mismo nombre en el archivo', () => {
+  const warned = (rows: Array<{ barcode?: string }>) => {
+    const codesIndex = buildCodeIndex(rows.map((row, index) => ({ rowNumber: index + 2, name: index === 0 ? 'Velón' : ' VELON ', sku: null, barcode: row.barcode ?? null })))
+    return rows.map((row, index) => codes(run({ name: 'Velón', salePrice: '10', ...row }, {}, context({ codes: codesIndex }), index + 2)).includes('WARNING:DUPLICATE_NAME_IN_FILE'))
+  }
+
+  it('avisa en la segunda si alguna no tiene código; con códigos distintos son variantes', () => {
+    expect(warned([{}, {}])).toEqual([false, true])
+    expect(warned([{ barcode: '111' }, {}])).toEqual([false, true])
+    expect(warned([{}, { barcode: '111' }])).toEqual([false, true])
+    expect(warned([{ barcode: '111' }, { barcode: '222' }])).toEqual([false, false])
+  })
+})
+
 describe('campos de un producto existente', () => {
   it('solo cambia lo que está en updateFields y valida cada campo pedido', () => {
     const ok = run({ barcode: '0770100', name: 'Arroz Diana 1kg', salePrice: '12500' }, { updateFields: ['SALE_PRICE', 'NAME'] })
@@ -136,7 +174,7 @@ describe('campos de un producto existente', () => {
 
   it('los errores de formato de una celda que no se escribe no bloquean; si se pide el campo, sí', () => {
     const raw = { barcode: '0770100', name: '', salePrice: 'mil', taxCode: 'IVA 16%', unitCost: '6000', quantity: 5 }
-    expect(run(raw)).toMatchObject({ state: 'READY', stockMode: 'OPENING', resultingStock: 15 })
+    expect(run(raw, { quantityMode: 'ADD' })).toMatchObject({ state: 'READY', stockMode: 'OPENING', resultingStock: 15 })
     expect(codes(run(raw, { updateFields: ['SALE_PRICE'] }))).toContain('ERROR:MONEY_INVALID')
     expect(codes(run(raw, { updateFields: ['NAME'] }))).toContain('ERROR:NAME_REQUIRED')
     expect(codes(run({ ...raw, unitCost: 'x' }))).toContain('ERROR:MONEY_INVALID')
@@ -217,7 +255,7 @@ describe('existencias', () => {
   })
 
   it('ADD suma; SET mayor entra por la diferencia; SET menor exige ADJUST', () => {
-    expect(run({ barcode: '0770100', unitCost: '6000', quantity: 5 })).toMatchObject({ quantityMode: 'ADD', stockMode: 'OPENING', unitsIn: 5, currentStock: 10, resultingStock: 15 })
+    expect(run({ barcode: '0770100', unitCost: '6000', quantity: 5 }, { quantityMode: 'ADD' })).toMatchObject({ quantityMode: 'ADD', stockMode: 'OPENING', unitsIn: 5, currentStock: 10, resultingStock: 15 })
     expect(run({ barcode: '0770100', unitCost: '6000', quantity: 14 }, { quantityMode: 'SET' })).toMatchObject({ stockMode: 'OPENING', unitsIn: 4, resultingStock: 14 })
     expect(run({ barcode: '0770100', unitCost: '6000', quantity: 10 }, { quantityMode: 'SET' })).toMatchObject({ stockMode: 'NONE', unitsIn: 0, resultingStock: 10 })
     // SET menor: el servidor fija ADJUST y espera el motivo.
@@ -321,7 +359,7 @@ describe('rentabilidad', () => {
   })
 
   it('la fila existente usa su capa valorada y avisa la pérdida', () => {
-    const result = run({ barcode: '0770100', unitCost: '12000', quantity: 10 })
+    const result = run({ barcode: '0770100', unitCost: '12000', quantity: 10 }, { quantityMode: 'ADD' })
     expect(result.profit).toMatchObject({ status: 'LOSS', valuedUnitCost: '9000.00', investment: '120000.00', potentialSale: '119000.00', potentialProfit: '-20000.00' })
     expect(codes(result)).toEqual(['WARNING:COST_ABOVE_PRICE'])
     expect(result.state).toBe('READY')

@@ -135,10 +135,11 @@ type Query {
 
 type Mutation {
   createThirdParty(input: ThirdPartyInput!, profile: ThirdPartyTaxFlagsInput): ThirdPartyPayload!
-  updateThirdParty(id: ID!, input: ThirdPartyInput!): ThirdPartyPayload!
-  "Archiva (nunca borra): sus documentos siguen referenciándolo."
-  archiveThirdParty(id: ID!): ThirdPartyPayload!
+  "expectedUpdatedAt: updatedAt que vio quien edita; si otra persona lo cambió después se rechaza (THIRD_PARTY_CHANGED)."
+  updateThirdParty(id: ID!, input: ThirdPartyInput!, expectedUpdatedAt: String): ThirdPartyPayload!
+  "Archiva (nunca borra): sus documentos siguen referenciándolo. Con asuntos abiertos responde THIRD_PARTY_HAS_PENDING hasta confirmar con confirmPending."
+  archiveThirdParty(id: ID!, confirmPending: Boolean): ThirdPartyPayload!
   restoreThirdParty(id: ID!): ThirdPartyPayload!
-  "Programa una versión nueva del perfil tributario; cierra la vigente en esa fecha."
-  scheduleThirdPartyTaxProfile(thirdPartyId: ID!, input: ThirdPartyTaxProfileInput!): ThirdPartyProfilesPayload!
+  "Programa una versión nueva del perfil tributario; cierra la vigente en esa fecha. Con correctsVersionId corrige la última versión si ninguna factura vigente la usó."
+  scheduleThirdPartyTaxProfile(thirdPartyId: ID!, input: ThirdPartyTaxProfileInput!, correctsVersionId: ID): ThirdPartyProfilesPayload!
 }

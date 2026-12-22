@@ -9,6 +9,7 @@ import { advanceApplicationEntry, supplierPaymentEntry } from '@modules/accounti
 import type { TransactionPort } from '@modules/cash_management/domain/repositories/cash.repository'
 import { CashError } from '@modules/cash_management/domain/services/cash-money'
 import { lockSession, postMovement } from '@modules/cash_management/application/use-cases/cash-operations'
+import { returnDocumentCash } from '@modules/cash_management/application/use-cases/return-document-cash'
 import { SequelizeCashRepository } from '@modules/cash_management/infrastructure/repositories/sequelize-cash.repository'
 import { bogotaDate } from '@modules/third_parties/domain/third-party'
 import { SequelizeThirdPartyModel } from '@modules/third_parties/infrastructure/db/sequelize/models/sequelize-third-party.model'
@@ -48,7 +49,10 @@ export interface SupplierPaymentView {
   status: 'POSTED' | 'VOIDED'
   createdBy: string
   voidReason: string | null
-  applications: Array<{ id: string, invoiceId: string, invoiceNumber: number | null, amount: string, status: string }>
+  /** Caja de donde salió el efectivo (nulo por banco). */
+  sessionId: string | null
+  /** `advanceBatch`: anticipo aplicado después del pago; las de un mismo lote comparten asiento y se anulan juntas. */
+  applications: Array<{ id: string, invoiceId: string, invoiceNumber: number | null, amount: string, status: string, advanceBatch: string | null }>
 }
 
 export interface PayableRow {
@@ -185,7 +189,9 @@ export class SequelizeSupplierPaymentRepository {
         return await this.view(existing, transaction)
       }
       try {
-        const supplier = await this.orders.requireSupplier(input.thirdPartyId, transaction)
+        const supplier = await this.orders.requireDebtSupplier(input.thirdPartyId, transaction)
+        // Archivado: se le paga lo que se le debe, pero no recibe anticipos nuevos.
+        if (!supplier.active && appliedMinor < amountMinor) purchaseFail('PURCHASE_SUPPLIER_INACTIVE', 'El proveedor está archivado: aplica todo el valor a sus facturas pendientes o restáuralo para registrar un anticipo')
         const id = randomUUID()
         let cashMovementId: string | null = null
         if (input.method === 'CASH') {
@@ -259,9 +265,10 @@ export class SequelizeSupplierPaymentRepository {
 
   /**
    * Anulación de un pago mal registrado: deshace sus aplicaciones (devuelve el saldo a las facturas), reversa sus
-   * asientos y, si fue en efectivo, reingresa el dinero a la misma caja (abierta y del mismo operador).
+   * asientos y, si fue en efectivo, reingresa el dinero a la caja de donde salió o, si ya se cerró, a la caja abierta de
+   * quien anula (`returnSessionId`).
    */
-  async void (paymentId: string, reason: string, actorId: string): Promise<SupplierPaymentView> {
+  async void (paymentId: string, reason: string, actorId: string, returnSessionId?: string | null): Promise<{ payment: SupplierPaymentView, cashReturned: boolean | null }> {
     const text = (reason ?? '').trim()
     if (!text || text.length > 300) purchaseFail('PURCHASE_REASON_REQUIRED', 'Indica el motivo (máximo 300 caracteres)')
     return await this.unit.transaction(async (port, transaction) => {
@@ -269,19 +276,15 @@ export class SequelizeSupplierPaymentRepository {
         const payment = await this.locked(paymentId, transaction)
         if (payment.status !== 'POSTED') purchaseFail('PURCHASE_PAYMENT_VOIDED', 'El pago ya está anulado')
         const now = new Date()
+        let cashReturned: boolean | null = null
         if (payment.method === 'CASH') {
-          const session = await lockSession(port, this.storeId, String(payment.sessionId))
-          if (session.openedBy !== actorId) purchaseFail('SESSION_OPERATOR_MISMATCH', 'Solo quien abrió la caja puede reingresar el efectivo')
-          await postMovement(port, session, { id: actorId, storeId: this.storeId }, {
-            type: 'REVERSAL', direction: 'IN', amountMinor: String(big(payment.amountMinor)), reason: `Anulación de pago a proveedor: ${text}`.slice(0, 1000),
-            originalMovementId: String(payment.cashMovementId), idempotencyKey: `supplier-payment-void:${paymentId}`.slice(0, 100)
-          }, requestHashOf({ voidPayment: paymentId }))
+          cashReturned = await returnDocumentCash(port, { id: actorId, storeId: this.storeId }, {
+            movementId: String(payment.cashMovementId), amountMinor: String(big(payment.amountMinor)), originalSessionId: String(payment.sessionId), returnSessionId,
+            reason: `Anulación de pago a proveedor: ${text}`, reference: `Pago a proveedor #${String(payment.number)}`, idempotencyKey: `supplier-payment-void:${paymentId}`
+          }, requestHashOf({ voidPayment: paymentId })) !== null
         }
         const active = await this.applications.findAll({ attributes: ['id', 'invoiceId', 'amountMinor', 'entrySourceType', 'entrySourceId'], where: { paymentId, status: 'ACTIVE' }, raw: true, transaction }) as unknown as Row[]
-        for (const application of [...active].sort((a, b) => String(a.invoiceId).localeCompare(String(b.invoiceId)))) {
-          const invoice = await this.invoices.findOne({ attributes: ['paidMinor'], where: { id: String(application.invoiceId) }, lock: transaction.LOCK.UPDATE, raw: true, transaction }) as unknown as Row
-          await this.invoices.update({ paidMinor: String(big(invoice.paidMinor) - big(application.amountMinor)) }, { where: { id: String(application.invoiceId) }, transaction })
-        }
+        await this.restoreInvoices(active, transaction)
         await this.applications.update({ status: 'REVERSED' }, { where: { paymentId, status: 'ACTIVE' }, transaction })
         const entries = new Map(active.map(row => [`${String(row.entrySourceType)}:${String(row.entrySourceId)}`, row]))
         entries.set(`SUPPLIER_PAYMENT:${paymentId}`, { entrySourceType: 'SUPPLIER_PAYMENT', entrySourceId: paymentId })
@@ -293,8 +296,40 @@ export class SequelizeSupplierPaymentRepository {
           })
         }
         await this.payments.update({ status: 'VOIDED', appliedMinor: '0', voidedBy: actorId, voidedAt: now, voidReason: text }, { where: { id: paymentId }, transaction })
-        return await this.view(await this.locked(paymentId, transaction), transaction)
+        return { payment: await this.view(await this.locked(paymentId, transaction), transaction), cashReturned }
       } catch (error) { return translate(error) }
+    })
+  }
+
+  /** Devuelve a cada factura (orden por id) lo que le abonaron esas aplicaciones. */
+  private async restoreInvoices (applications: readonly Row[], transaction: Transaction): Promise<void> {
+    for (const application of [...applications].sort((a, b) => String(a.invoiceId).localeCompare(String(b.invoiceId)))) {
+      const invoice = await this.invoices.findOne({ attributes: ['paidMinor'], where: { id: String(application.invoiceId) }, lock: transaction.LOCK.UPDATE, raw: true, transaction }) as unknown as Row
+      await this.invoices.update({ paidMinor: String(big(invoice.paidMinor) - big(application.amountMinor)) }, { where: { id: String(application.invoiceId) }, transaction })
+    }
+  }
+
+  /**
+   * Deshace solo la aplicación de un anticipo (el lote que se aplicó junto: comparte asiento) con el mismo asiento
+   * inverso que ya genera la anulación del pago. El dinero no se mueve: vuelve a quedar como anticipo del proveedor.
+   */
+  async voidAdvanceApplication (paymentId: string, advanceBatch: string, reason: string, actorId: string): Promise<SupplierPaymentView> {
+    const text = (reason ?? '').trim()
+    if (!text || text.length > 300) purchaseFail('PURCHASE_REASON_REQUIRED', 'Indica el motivo (máximo 300 caracteres)')
+    return await this.unit.transaction(async (port, transaction) => {
+      const payment = await this.locked(paymentId, transaction)
+      if (payment.status !== 'POSTED') purchaseFail('PURCHASE_PAYMENT_VOIDED', 'El pago ya está anulado')
+      const where = { paymentId, entrySourceType: 'ADVANCE_APPLICATION', entrySourceId: advanceBatch, status: 'ACTIVE' }
+      const active = await this.applications.findAll({ attributes: ['id', 'invoiceId', 'amountMinor'], where, raw: true, transaction }) as unknown as Row[]
+      if (active.length === 0) purchaseFail('PURCHASE_ADVANCE_APPLICATION_NOT_FOUND', 'Esa aplicación de anticipo no existe o ya se deshizo')
+      await this.restoreInvoices(active, transaction)
+      await this.applications.update({ status: 'REVERSED' }, { where, transaction })
+      await reverseEntry(port, this.storeId, {
+        originalSourceType: 'ADVANCE_APPLICATION', originalSourceId: advanceBatch, sourceId: `payment-void:${advanceBatch}`.slice(0, 120), accountingDate: bogotaDate(),
+        description: `Anticipo del pago a proveedor #${String(payment.number)} vuelve a quedar disponible: ${text}`.slice(0, 300), createdBy: actorId
+      })
+      await this.payments.update({ appliedMinor: String(big(payment.appliedMinor) - sumMinor(active.map(row => big(row.amountMinor)))) }, { where: { id: paymentId }, transaction })
+      return await this.view(await this.locked(paymentId, transaction), transaction)
     })
   }
 
@@ -487,7 +522,7 @@ export class SequelizeSupplierPaymentRepository {
   private async views (rows: Row[], transaction: Transaction): Promise<SupplierPaymentView[]> {
     if (rows.length === 0) return []
     const ids = rows.map(row => String(row.id))
-    const applications = await this.applications.findAll({ attributes: ['id', 'paymentId', 'invoiceId', 'amountMinor', 'status'], where: { paymentId: ids }, order: [['createdAt', 'ASC']], raw: true, transaction }) as unknown as Row[]
+    const applications = await this.applications.findAll({ attributes: ['id', 'paymentId', 'invoiceId', 'amountMinor', 'status', 'entrySourceType', 'entrySourceId'], where: { paymentId: ids }, order: [['createdAt', 'ASC']], raw: true, transaction }) as unknown as Row[]
     const invoiceIds = [...new Set(applications.map(item => String(item.invoiceId)))]
     const numbers = invoiceIds.length
       ? new Map((await this.invoices.findAll({ attributes: ['id', 'number'], where: { id: invoiceIds }, raw: true, transaction }) as unknown as Row[]).map(item => [String(item.id), Number(item.number)]))
@@ -508,8 +543,8 @@ export class SequelizeSupplierPaymentRepository {
     return {
       id: String(row.id), number: Number(row.number), thirdPartyId: String(row.thirdPartyId), supplierName, method: row.method as 'CASH' | 'BANK',
       amount: formatMinor(amount), applied: formatMinor(applied), unapplied: formatMinor(row.status === 'POSTED' ? amount - applied : 0n), accountingDate: String(row.accountingDate),
-      reference: (row.reference as string | null) ?? null, status: row.status as 'POSTED' | 'VOIDED', createdBy: String(row.createdBy), voidReason: (row.voidReason as string | null) ?? null,
-      applications: applications.map(item => ({ id: String(item.id), invoiceId: String(item.invoiceId), invoiceNumber: numbers.get(String(item.invoiceId)) ?? null, amount: formatMinor(big(item.amountMinor)), status: String(item.status) }))
+      reference: (row.reference as string | null) ?? null, status: row.status as 'POSTED' | 'VOIDED', createdBy: String(row.createdBy), voidReason: (row.voidReason as string | null) ?? null, sessionId: (row.sessionId as string | null) ?? null,
+      applications: applications.map(item => ({ id: String(item.id), invoiceId: String(item.invoiceId), invoiceNumber: numbers.get(String(item.invoiceId)) ?? null, amount: formatMinor(big(item.amountMinor)), status: String(item.status), advanceBatch: item.entrySourceType === 'ADVANCE_APPLICATION' ? String(item.entrySourceId) : null }))
     }
   }
 

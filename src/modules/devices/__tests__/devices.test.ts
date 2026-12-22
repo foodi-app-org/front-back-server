@@ -39,7 +39,8 @@ describe('parseExtendedUserAgent: solo datos del cliente', () => {
 
 const repo = (existing: Device | null): jest.Mocked<DeviceRepository> => ({
   create: jest.fn(async (d: Device) => d),
-  getAll: jest.fn(async (_limit: number) => [] as Device[]),
+  getAll: jest.fn(async (_limit: number, _userId?: string) => [] as Device[]),
+  accountsOf: jest.fn(async (ids: string[]) => new Map(ids.map(id => [id, { name: `Nombre ${id}`, email: `${id}@x.co` }]))),
   findByDeviceId: jest.fn(async (_deviceId: string) => null),
   findByDeviceAndUser: jest.fn(async (_deviceId: string, _userId: string | null) => existing),
   markSeen: jest.fn(async (_dId: string, _patch: DeviceSeenPatch): Promise<void> => undefined)
@@ -88,38 +89,63 @@ describe('CreateDeviceUseCase: sin duplicados', () => {
   })
 })
 
+const owner = { userId: 'u1', isOwner: true }
+
 it('GetAllDevicesUseCase: lista acotada', async () => {
   const r = repo(null)
-  await new GetAllDevicesUseCase(r).execute()
-  expect(r.getAll).toHaveBeenCalledWith(DEVICES_FETCH_LIMIT)
+  await new GetAllDevicesUseCase(r).execute(owner)
+  expect(r.getAll).toHaveBeenCalledWith(DEVICES_FETCH_LIMIT, undefined)
   expect(DEVICES_FETCH_LIMIT).toBe(200)
 })
 
-it('GetAllDevicesUseCase: con huellas compartidas devuelve 50 distintas, no menos', async () => {
-  const r = repo(null)
-  // 60 huellas, cada una usada por 2 usuarios: 120 filas en orden de uso reciente.
-  const rows = Array.from({ length: 60 }, (_, i) => [
-    new Device({ ...input, deviceId: `fp-${i}`, dState: 0, userId: 'u1' } as any),
-    new Device({ ...input, deviceId: `fp-${i}`, dState: 0, userId: 'u2' } as any)
-  ]).flat()
-  r.getAll.mockImplementationOnce(async (limit: number) => rows.slice(0, limit))
-  const list = await new GetAllDevicesUseCase(r).execute()
-  expect(list).toHaveLength(DEVICES_LIST_LIMIT)
-  expect(new Set(list?.map(d => d.deviceId)).size).toBe(50)
-  expect(list?.[0].deviceId).toBe('fp-0')
-  expect(list?.[49].deviceId).toBe('fp-49')
-})
-
-it('GetAllDevicesUseCase: un solo registro por huella (el más reciente primero)', async () => {
+it('GetAllDevicesUseCase: el dueño ve cada navegador por cuenta, con quién inició sesión', async () => {
   const r = repo(null)
   const rows = [
     new Device({ ...input, dState: 0, userId: 'u2' } as any),
     new Device({ ...input, dState: 0, userId: 'u1' } as any),
+    new Device({ ...input, dState: 0, userId: 'u1' } as any),
     new Device({ ...input, deviceId: 'fp-2', dState: 0, userId: 'u1' } as any)
   ]
   r.getAll.mockResolvedValueOnce(rows)
-  const list = await new GetAllDevicesUseCase(r).execute()
-  expect(list).toHaveLength(2)
-  expect(list?.[0]).toBe(rows[0])
-  expect(list?.[1].deviceId).toBe('fp-2')
+  const list = await new GetAllDevicesUseCase(r).execute(owner)
+  expect(list?.map(d => [d.deviceId, d.userId, d.userName, d.userEmail])).toEqual([
+    ['fp-1', 'u2', 'Nombre u2', 'u2@x.co'],
+    ['fp-1', 'u1', 'Nombre u1', 'u1@x.co'],
+    ['fp-2', 'u1', 'Nombre u1', 'u1@x.co']
+  ])
+  expect(r.accountsOf).toHaveBeenCalledWith(['u2', 'u1'])
+})
+
+it('GetAllDevicesUseCase: como máximo 50', async () => {
+  const r = repo(null)
+  const rows = Array.from({ length: 120 }, (_, i) => new Device({ ...input, deviceId: `fp-${i}`, dState: 0 } as any))
+  r.getAll.mockImplementationOnce(async (limit: number) => rows.slice(0, limit))
+  const list = await new GetAllDevicesUseCase(r).execute(owner)
+  expect(list).toHaveLength(DEVICES_LIST_LIMIT)
+  expect(list?.[49].deviceId).toBe('fp-49')
+})
+
+it('GetAllDevicesUseCase: un empleado solo consulta sus propios dispositivos', async () => {
+  const r = repo(null)
+  await new GetAllDevicesUseCase(r).execute({ userId: 'emp-1', isOwner: false })
+  expect(r.getAll).toHaveBeenCalledWith(DEVICES_FETCH_LIMIT, 'emp-1')
+})
+
+it('GetAllDevicesUseCase: un empleado con huella ve solo este navegador; el dueño ignora la huella', async () => {
+  const rows = [
+    new Device({ ...input, dState: 0, userId: 'emp-1' } as any),
+    new Device({ ...input, deviceId: 'fp-2', dState: 0, userId: 'emp-1' } as any)
+  ]
+  const r = repo(null)
+  r.getAll.mockResolvedValue(rows)
+  const mine = await new GetAllDevicesUseCase(r).execute({ userId: 'emp-1', isOwner: false, deviceId: 'fp-2' })
+  expect(mine?.map(d => d.deviceId)).toEqual(['fp-2'])
+  const all = await new GetAllDevicesUseCase(r).execute({ userId: 'u1', isOwner: true, deviceId: 'fp-2' })
+  expect(all).toHaveLength(2)
+})
+
+it('GetAllDevicesUseCase: sin cuenta ni propiedad no lista nada', async () => {
+  const r = repo(null)
+  expect(await new GetAllDevicesUseCase(r).execute({ userId: null, isOwner: false })).toEqual([])
+  expect(r.getAll).not.toHaveBeenCalled()
 })

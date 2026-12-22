@@ -89,6 +89,19 @@ export function splitCostDelta (deltaMinor: bigint, qty: number, qtyOnHand: numb
   return { inStockMinor, soldMinor: deltaMinor - inStockMinor }
 }
 
+/**
+ * Devolución física al proveedor: las unidades salen al costo de compra acreditado. Si vacían la existencia sale todo
+ * el valor de la capa (no quedan unidades que lo respalden). Si quedan unidades y ese costo consumiría todo su valor,
+ * salen al promedio, para que las que quedan conserven el suyo. La diferencia va al costo de ventas, como la parte sin
+ * existencia de `splitCostDelta` [VALIDAR CONTADOR].
+ */
+export function splitReturnCost (costMinor: bigint, qty: number, qtyOnHand: number, layerValueMinor: bigint): { inStockMinor: bigint, soldMinor: bigint } {
+  let inStockMinor = costMinor
+  if (qty === qtyOnHand) inStockMinor = layerValueMinor
+  else if (qty < qtyOnHand && costMinor >= layerValueMinor) inStockMinor = signedDivHalfUp(layerValueMinor * BigInt(qty), BigInt(qtyOnHand))
+  return { inStockMinor, soldMinor: costMinor - inStockMinor }
+}
+
 /** Vencimiento = emisión + plazo del proveedor (días calendario). */
 export function dueDateOf (issueDate: string, termDays: number): string {
   const date = new Date(`${issueDate}T00:00:00Z`)

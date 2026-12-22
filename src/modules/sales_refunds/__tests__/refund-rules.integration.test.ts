@@ -1,4 +1,5 @@
 /** @jest-environment node */
+import { stockNoticesOf } from '../../cash_management/__tests__/support/stock-notices'
 import { createTenantSandbox } from '../../cash_management/__tests__/support/tenant-sandbox'
 
 /**
@@ -66,6 +67,33 @@ describe('Reglas de devolución y cancelación — integración SQLite', () => {
     expect(result).toMatchObject({ success: true })
   }
   const lineOf = async (ref: string) => (await lazy().refunds.preview(ref)).lines[0]
+
+  const notifiedBy = async (run: () => Promise<unknown>) => (await stockNoticesOf(STORE, run)).notices.map(({ unitId, onHand }) => ({ unitId, onHand }))
+
+  describe('aviso de existencias en tiempo real', () => {
+    const refund = async (reference: string, disposition: string, idempotencyKey: string) => {
+      const line = await lineOf(reference)
+      return await lazy().refunds.request({ saleReference: reference, scope: 'SELECTED', cashSessionId: sessionId,
+        items: [{ shoppingCartId: line.shoppingCartId, quantity: 1, disposition }], reason: 'Aviso', idempotencyKey })
+    }
+
+    it('la devolución que reintegra avisa al confirmarse; la que no reintegra, no', async () => {
+      await sell('R-RT', 3)
+      const before = await stock()
+      expect(await notifiedBy(() => refund('R-RT', 'RESTOCK', 'rt-a'))).toEqual([{ unitId: productId, onHand: before + 1 }])
+      expect(await notifiedBy(() => refund('R-RT', 'DAMAGED', 'rt-b'))).toEqual([])
+      // Repetir la misma llave no reintegra otra vez ni vuelve a avisar.
+      expect(await notifiedBy(() => refund('R-RT', 'RESTOCK', 'rt-a'))).toEqual([])
+      expect(await stock()).toBe(before + 1)
+    })
+
+    it('cancelar la venta completa también avisa', async () => {
+      await sell('R-RTC', 2)
+      const before = await stock()
+      expect(await notifiedBy(() => lazy().cancellations.request({ saleReference: 'R-RTC', disposition: 'RESTOCK', cashSessionId: sessionId, reason: 'Aviso', idempotencyKey: 'rt-c' })))
+        .toEqual([{ unitId: productId, onHand: before + 2 }])
+    })
+  })
 
   describe('disposición por línea y kardex', () => {
     it('RESTOCK devuelve el dinero, reintegra stock y deja una fila RESTOCK en el kardex', async () => {

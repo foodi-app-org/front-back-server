@@ -41,7 +41,9 @@ export class SequelizeProductSubOptionalExtraRepository
       return await models.ProductSubOptionalExtra
         .schema(this.tenant)
         .findOne({
-          where: { exCode }
+          where: { exCode },
+          // Sin `raw`, los campos de clase del modelo tapan los valores y la opción no se podía eliminar por su código.
+          raw: true
         })
     } catch (e) {
       if (e instanceof Error) {

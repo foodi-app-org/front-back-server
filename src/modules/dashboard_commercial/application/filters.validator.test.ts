@@ -73,4 +73,14 @@ describe('D8: zona del comercio en el dashboard', () => {
     expect(normalizeDashboardFilter({}).granularity).toBeUndefined()
     expect(() => normalizeDashboardFilter({ granularity: 'minute' })).toThrow(DashboardFilterError)
   })
+
+  it('pedidos recientes: statusStates sin duplicados y en rango; cursor acotado', () => {
+    expect(normalizeDashboardFilter({ statusStates: [5, 2, 2] }).statusStates).toEqual([2, 5])
+    expect(normalizeDashboardFilter({ statusStates: [] }).statusStates).toBeUndefined()
+    expect(normalizeDashboardFilter({}).statusStates).toBeUndefined()
+    expect(() => normalizeDashboardFilter({ statusStates: [6] })).toThrow(DashboardFilterError)
+    expect(() => normalizeDashboardFilter({ statusStates: [1.5] })).toThrow(DashboardFilterError)
+    expect(normalizeDashboardFilter({ after: ' abc ' }).after).toBe('abc')
+    expect(() => normalizeDashboardFilter({ after: 'x'.repeat(201) })).toThrow(DashboardFilterError)
+  })
 })

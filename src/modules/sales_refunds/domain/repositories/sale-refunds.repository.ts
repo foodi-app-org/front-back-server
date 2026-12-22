@@ -57,6 +57,11 @@ export interface RefundWork {
   lockSale(reference: string): Promise<void>
   getRefund(refundId: string): Promise<StoredRefund | null>
   findByKey(idempotencyKey: string): Promise<StoredRefund | null>
+  /**
+   * FV-01: ¿la clave pertenece a una cancelación que un supervisor descartó sin reembolso? Se consulta con la venta
+   * ya bloqueada (`lockSale`), el mismo candado del descarte: una solicitud en curso no paga sobre una operación descartada.
+   */
+  refundKeyDiscarded?(idempotencyKey: string): Promise<boolean>
   listSaleRefunds(saleId: string): Promise<StoredRefund[]>
   /** R-01: devoluciones externas pendientes del comercio, la más antigua primero (solo lectura). */
   listPendingRefunds(limit: number): Promise<PendingRefundSummary[]>

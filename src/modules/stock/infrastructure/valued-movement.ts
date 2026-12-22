@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import type { Transaction } from 'sequelize'
 
 import type { TransactionPort } from '@modules/cash_management/domain/repositories/cash.repository'
@@ -8,6 +9,7 @@ import { getTenantName } from '@shared/utils/tenant.utils'
 
 import type { StockSourceDocument } from '../domain/types'
 import SequelizeStockHistory from './db/sequelize/models/sequelize-stock-history.model'
+import { InventoryLots, type LotHint } from './lots/inventory-lots'
 import { InventoryLedger } from './reservations/inventory-ledger'
 import { sequelizeStockHistoryProbe, stockHistorySourceRow, tableHasColumns } from './stock-history-source'
 
@@ -30,6 +32,8 @@ export interface ValuedMovementInput {
   /** Costo unitario informativo y variación de valor de la fila (columnas de costo del kardex). */
   unitCostMinor: bigint | null
   valueDeltaMinor: bigint | null
+  /** Procedencia: proveedor, lote y vencimiento de una entrada; lote del que sale una devolución o un reverso. */
+  lot?: LotHint
 }
 
 /**
@@ -50,7 +54,9 @@ export async function applyValuedMovement (port: TransactionPort, transaction: T
   if (!Number.isInteger(input.delta) || input.delta === 0) throw new InventoryMovementError('INVENTORY_QTY_INVALID', 'Cantidad inválida')
   if (input.delta < 0) {
     const available = (await ledger.availability([input.unit])).get(key)
-    const free = available ? available.available : row.onHand
+    // Lo apartado por daño se devuelve al proveedor desde su propio lote: no compite con su bloqueo.
+    const own = await new InventoryLots(storeId, transaction).blockedOf(input.unit, input.lot)
+    const free = Math.min(row.onHand, (available ? available.available : row.onHand) + own)
     if (-input.delta > free) {
       throw new InventoryMovementError('INVENTORY_UNAVAILABLE', `Solo hay ${free} unidades disponibles de «${row.name}»`, { requested: -input.delta, available: free })
     }
@@ -64,7 +70,9 @@ export async function applyValuedMovement (port: TransactionPort, transaction: T
   }
   const probe = sequelizeStockHistoryProbe(connect(), schema, transaction)
   const withCost = await tableHasColumns(probe, 'stock_history', ['unitCostMinor', 'valueDeltaMinor'])
+  const movementId = randomUUID()
   await SequelizeStockHistory.schema(schema).create({
+    id: movementId,
     pId: input.unit.unitId,
     delta: input.delta,
     type: input.type,
@@ -77,6 +85,9 @@ export async function applyValuedMovement (port: TransactionPort, transaction: T
     createdAt: new Date(),
     updatedAt: new Date()
   }, { transaction })
+  await new InventoryLots(storeId, transaction).apply({
+    unit: input.unit, delta: input.delta, movementId, source: input.source, meta: input.meta, unitCostMinor: input.unitCostMinor, hint: input.lot
+  })
   await ledger.enqueue([input.unit])
   return { before: row.onHand, after }
 }

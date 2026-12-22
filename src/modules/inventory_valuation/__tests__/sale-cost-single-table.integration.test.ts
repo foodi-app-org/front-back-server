@@ -72,8 +72,22 @@ describe('Costo de ventas — adaptador de tabla única', () => {
       { slot: Math.floor(SALE_AT / SLOT), kind: 'SALE', qty: 9, costMinor: 6000n, unknownQty: 3 },
       { slot: Math.floor(RETURN_AT / SLOT), kind: 'RETURN', qty: 7, costMinor: 6000n, unknownQty: 1 }
     ])
-    expect(await store(null).categoryTotals(range)).toEqual(expect.arrayContaining([{ categoryId: '', kind: 'SALE', qty: 9, costMinor: 6000n, unknownQty: 3 }]))
+    expect(await store(null).categoryTotals(range)).toEqual(expect.arrayContaining([{ categoryId: '', kind: 'SALE', qty: 9, costMinor: 6000n, unknownQty: 3, extraQty: 0 }]))
     // Un periodo sin movimientos no devuelve nada.
     expect(await store(null).unitTotals({ fromMs: SALE_AT - 86_400_000 * 30, toMs: SALE_AT - 86_400_000 })).toEqual([])
+  })
+
+  it('la línea cuenta en la franja de su venta aunque el costo se haya calculado en la anterior', async () => {
+    const issuedAt = Date.parse('2026-06-10T15:14:59.900Z')
+    const soldAt = Date.parse('2026-06-10T15:15:00.100Z')
+    const slot = (at: number) => ({ fromMs: Math.floor(at / SLOT) * SLOT, toMs: (Math.floor(at / SLOT) + 1) * SLOT })
+    await cash().transaction(async (tx: unknown, transaction: unknown) => {
+      await product().update({ stock: 1 }, { where: { pId: unknown }, transaction })
+      await costing(transaction, issuedAt).issue({ unitType: 'PRODUCT', unitId: unknown }, 1, 'SINGLE-SLOT')
+      await db().query(`INSERT INTO ${t('sale_index')} ("saleId","saleNo","pCodeRef","partitionKey","createdAtMs","idStatus","pSState","updatedAtMs") VALUES ('slot-sale',9001,'SINGLE-SLOT','2026Q2',:soldAt,'st','1',:soldAt)`, { replacements: { soldAt }, transaction: transaction as never })
+      await costing(transaction, issuedAt).post(tx, { saleRef: 'SINGLE-SLOT', saleId: 'slot-sale', actorId: actor.id, accountingDate: '2026-06-10' })
+    })
+    expect(await store(null).slotTotals(slot(soldAt))).toEqual([{ slot: Math.floor(soldAt / SLOT), kind: 'SALE', qty: 1, costMinor: 0n, unknownQty: 1 }])
+    expect(await store(null).slotTotals(slot(issuedAt))).toEqual([])
   })
 })

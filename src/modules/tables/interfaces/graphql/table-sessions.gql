@@ -119,6 +119,8 @@ input TableSessionItemInput {
   extras: [TableSessionExtraInput!]
   optionals: JSON
   comment: String
+  """Origen elegido (LOT:, SUPPLIER: o GROUP:). Ausente = orden de entrada."""
+  stockOrigin: String
 }
 
 input OpenTableSessionInput {

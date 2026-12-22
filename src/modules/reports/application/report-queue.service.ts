@@ -147,12 +147,25 @@ export class ReportQueueService {
    * requests). Returns the final job state.
    *
    * @param tenant - Tenant schema name.
-   * @param job - The job to process (status PROCESSING).
+   * @param job - The pending job to claim if a slot is available.
    */
   async processNow(tenant: string, job: ReportJob): Promise<ReportJob> {
-    const repo = new SequelizeReportJobRepository(tenant)
-    const processor = new ReportJobProcessor(repo, this.requireNotifier())
-    return processor.process(job)
+    // Before start() (boot window) leave the job PENDING for the worker: never claim without a
+    // notifier, or the job would be stranded in PROCESSING.
+    const notifier = this.notifier
+
+    if (!notifier || this.running >= this.concurrency) return job
+
+    this.running++
+    try {
+      const repo = new SequelizeReportJobRepository(tenant)
+      const claimed = await repo.claimNextPending(job.id)
+      if (!claimed) return (await repo.findById(job.id)) ?? job
+      const processor = new ReportJobProcessor(repo, notifier)
+      return await processor.process(claimed)
+    } finally {
+      this.running--
+    }
   }
 
   /**
@@ -165,15 +178,22 @@ export class ReportQueueService {
     void this.cleanupExpired()
     for (const tenant of this.tenants) {
       if (this.running >= this.concurrency) return
+      // Reserve before any async work: overlapping polls and immediate jobs share the same cap.
+      this.running++
       try {
         const repo = new SequelizeReportJobRepository(tenant)
         const job = await repo.claimNextPending()
-        if (!job) continue
-        this.running++
-        void this.runClaimed(tenant, repo, job).finally(() => {
+        if (!job) {
+          this.running--
+          continue
+        }
+        void this.runClaimed(tenant, repo, job).catch(error => {
+          console.error('Error procesando solicitud de reporte:', error)
+        }).finally(() => {
           this.running--
         })
       } catch {
+        this.running--
         // Skip tenants that are not ready; next tick will retry.
       }
     }

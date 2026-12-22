@@ -99,6 +99,7 @@ export interface PurchaseOrderView {
   closedAt: string | null
   closeReason: string | null
   createdAt: string
+  updatedAt: string
   lines: PurchaseOrderLineView[]
 }
 
@@ -202,6 +203,13 @@ export class SequelizePurchaseOrderRepository {
     return { id: String(party.id), name: String(party.name), paymentTermDays: Number(party.paymentTermDays ?? 0) }
   }
 
+  /** Proveedor de una deuda ya registrada: existe en el comercio, aunque esté archivado o sin el rol. */
+  async requireDebtSupplier (thirdPartyId: string, transaction: Transaction): Promise<{ id: string, name: string, active: boolean }> {
+    const party = await this.parties.findOne({ attributes: ['id', 'name', 'status', 'isSupplier'], where: { id: thirdPartyId, idStore: this.storeId }, raw: true, transaction }) as unknown as Row | null
+    if (!party) return purchaseFail('PURCHASE_SUPPLIER_NOT_FOUND', 'El proveedor no existe')
+    return { id: String(party.id), name: String(party.name), active: party.status === 'ACTIVE' && bool(party.isSupplier) }
+  }
+
   /** Nombres de las unidades de inventario; lanza si alguna no existe en el comercio. */
   async unitNames (units: ReadonlyArray<{ unitType: InventoryUnitType, unitId: string }>, transaction: Transaction, strict = true, activeOnly = false): Promise<Map<string, string>> {
     const names = new Map<string, string>()
@@ -280,6 +288,7 @@ export class SequelizePurchaseOrderRepository {
       closedAt: isoOrNull(order.closedAt),
       closeReason: (order.closeReason as string | null) ?? null,
       createdAt: new Date(order.createdAt as string).toISOString(),
+      updatedAt: new Date(order.updatedAt as string).toISOString(),
       lines: lineRows.map(row => ({
         id: String(row.id),
         lineNo: Number(row.lineNo),
@@ -350,11 +359,20 @@ export class SequelizePurchaseOrderRepository {
     })
   }
 
+  /** Quien edita, aprueba o cierra dice qué versión vio (`updatedAt`); si otra persona la cambió después, no se pisa ni se aprueba a ciegas. */
+  private static assertUnchanged (order: Row, expectedUpdatedAt: string | null | undefined): void {
+    if (expectedUpdatedAt == null) return
+    if (new Date(order.updatedAt as string).getTime() !== new Date(expectedUpdatedAt).getTime()) {
+      purchaseFail('PURCHASE_ORDER_CHANGED', 'Otra persona cambió esta orden después de que la abriste. Vuelve a abrirla y revisa los productos y precios antes de continuar')
+    }
+  }
+
   /** Reemplaza encabezado y líneas de una OC en borrador. */
-  async update (id: string, input: PurchaseOrderInput): Promise<PurchaseOrderView> {
+  async update (id: string, input: PurchaseOrderInput, expectedUpdatedAt?: string | null): Promise<PurchaseOrderView> {
     return await this.unit.transaction(async (_tx, transaction) => {
       const order = await this.lockedOrder(id, transaction)
       assertTransition('edit', order.status as PurchaseOrderStatus)
+      SequelizePurchaseOrderRepository.assertUnchanged(order, expectedUpdatedAt)
       await this.requireSupplier(input.thirdPartyId, transaction)
       const header = SequelizePurchaseOrderRepository.header(input)
       const totals = await this.writeLines(id, input, new Date(`${String(order.issueDate)}T12:00:00-05:00`), transaction)
@@ -366,10 +384,11 @@ export class SequelizePurchaseOrderRepository {
     })
   }
 
-  async approve (id: string, actorId: string): Promise<PurchaseOrderView> {
+  async approve (id: string, actorId: string, expectedUpdatedAt?: string | null): Promise<PurchaseOrderView> {
     return await this.unit.transaction(async (_tx, transaction) => {
       const order = await this.lockedOrder(id, transaction)
       assertTransition('approve', order.status as PurchaseOrderStatus)
+      SequelizePurchaseOrderRepository.assertUnchanged(order, expectedUpdatedAt)
       await this.requireSupplier(String(order.thirdPartyId), transaction)
       const now = new Date()
       await this.orders.update({ status: 'APPROVED', approvedBy: actorId, approvedAt: now, updatedAt: now }, { where: { id }, transaction })
@@ -378,12 +397,13 @@ export class SequelizePurchaseOrderRepository {
   }
 
   /** Cancela (borrador o aprobada sin recibir) o cierra (recibida total o parcialmente) con motivo. */
-  async finish (id: string, action: 'cancel' | 'close', reason: string, actorId: string): Promise<PurchaseOrderView> {
+  async finish (id: string, action: 'cancel' | 'close', reason: string, actorId: string, expectedUpdatedAt?: string | null): Promise<PurchaseOrderView> {
     const text = (reason ?? '').trim()
     if (!text || text.length > 300) purchaseFail('PURCHASE_REASON_REQUIRED', 'Indica el motivo (máximo 300 caracteres)')
     return await this.unit.transaction(async (_tx, transaction) => {
       const order = await this.lockedOrder(id, transaction)
       assertTransition(action, order.status as PurchaseOrderStatus)
+      SequelizePurchaseOrderRepository.assertUnchanged(order, expectedUpdatedAt)
       const now = new Date()
       await this.orders.update({ status: action === 'cancel' ? 'CANCELLED' : 'CLOSED', closedBy: actorId, closedAt: now, closeReason: text, updatedAt: now }, { where: { id }, transaction })
       return await this.view(await this.lockedOrder(id, transaction), transaction)
@@ -456,7 +476,7 @@ export class SequelizePurchaseOrderRepository {
 
   /* ---------------- Producto-proveedor ---------------- */
 
-  async upsertSupplierProduct (input: { thirdPartyId: string, unitType: InventoryUnitType, unitId: string, supplierSku?: string | null, purchaseUnit?: string | null, conversionFactor?: number | null, preferred?: boolean | null, createOnly?: boolean | null }): Promise<SupplierProductView> {
+  async upsertSupplierProduct (input: { thirdPartyId: string, unitType: InventoryUnitType, unitId: string, supplierSku?: string | null, purchaseUnit?: string | null, conversionFactor?: number | null, preferred?: boolean | null, createOnly?: boolean | null, expectedUpdatedAt?: string | null }): Promise<SupplierProductView> {
     const factor = input.conversionFactor ?? 1
     // R5.06: el inventario es entero; un factor no entero redondearía unidades en silencio.
     if (!Number.isInteger(factor) || factor < 1 || factor > 10_000) purchaseFail('PURCHASE_CONVERSION_INVALID', 'El factor de conversión debe ser un entero entre 1 y 10.000')
@@ -475,8 +495,12 @@ export class SequelizePurchaseOrderRepository {
         updatedAt: now
       }
       const unit = { idStore: this.storeId, unitType: input.unitType, unitId: input.unitId }
-      const existing = await this.supplierProducts.findOne({ attributes: ['id'], where: { ...unit, thirdPartyId: input.thirdPartyId }, raw: true, transaction }) as unknown as Row | null
+      const existing = await this.supplierProducts.findOne({ attributes: ['id', 'updatedAt'], where: { ...unit, thirdPartyId: input.thirdPartyId }, raw: true, transaction }) as unknown as Row | null
       if (existing && input.createOnly) purchaseFail('SUPPLIER_PRODUCT_ALREADY_LINKED', 'El producto ya está vinculado al proveedor')
+      // Quien edita dice qué versión vio: si otra persona la cambió o quitó el vínculo, no se pisa ni se recrea.
+      if (input.expectedUpdatedAt != null && (!existing || new Date(existing.updatedAt as string).getTime() !== new Date(input.expectedUpdatedAt).getTime())) {
+        purchaseFail('SUPPLIER_PRODUCT_CHANGED', 'Este producto del proveedor cambió después de que lo abriste (condiciones o última compra). Vuelve a abrirlo y revísalo antes de guardar')
+      }
       // Solo un vínculo nuevo exige unidad activa: las condiciones de uno existente se pueden
       // corregir (p. ej. quitar el preferido) aunque el producto quede inactivo después.
       if (!existing) await this.unitNames([input], transaction, true, true)

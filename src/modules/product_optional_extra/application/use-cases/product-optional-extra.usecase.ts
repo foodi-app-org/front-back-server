@@ -1,4 +1,4 @@
-import { ProductOptionalExtra, resolveSelectionRules } from '../../domain/entities/product-optional-extra.entity'
+import { ProductOptionalExtra, resolveSelectionRules, StateProductOptionalExtra } from '../../domain/entities/product-optional-extra.entity'
 import { IProductOptionalExtraRepo } from '../../domain/repositories/product-optional-extra.repository'
 
 export type UpdateProductOptionalInput = Partial<ProductOptionalExtra>
@@ -30,6 +30,13 @@ export class UpdateProductOptionalUseCase {
       const existing = input.code
         ? await this.repo.findByCode(String(input.code))
         : null
+      // El código lo pone el equipo: si es de otro producto, guardarlo cambiaría el grupo ajeno.
+      if (existing && String(existing.pId) !== String(input.pId ?? '')) {
+        return { success: false, message: 'No fue posible guardar el grupo. Recarga la página e intenta de nuevo.', data: null }
+      }
+      if (existing && Number(existing.state) === StateProductOptionalExtra.INACTIVE) {
+        return { success: false, message: `El grupo «${existing.OptionalProName}» está eliminado. Restáuralo desde Complementos eliminados para editarlo.`, data: null }
+      }
 
       // Regla de selección: lo que no llegue en el input se toma del registro
       // existente, para que una edición parcial no pise mínimo/máximo.
@@ -64,7 +71,7 @@ export class UpdateProductOptionalUseCase {
 
         return {
           success: true,
-          message: 'La categoría de productos se ha creado correctamente',
+          message: 'Grupo creado.',
           data: created
         }
       }
@@ -84,7 +91,7 @@ export class UpdateProductOptionalUseCase {
 
       return {
         success: true,
-        message: 'La categoría de productos se ha actualizado correctamente',
+        message: 'Grupo actualizado.',
         data: updated
       }
     } catch (err) {

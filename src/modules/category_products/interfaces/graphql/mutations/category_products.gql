@@ -1,9 +1,16 @@
 # Mutations
+input ExpectedCategoryInput {
+    pName: String
+    ProDescription: String
+    taxCode: String
+    eaId: ID
+}
+
 type Mutation {
     "Registra un catProductso"
      updatedProducts(input: InputCatProducts): ResponseCategoryProduct
-     "taxCode/eaId (R5.01/R5.02): omitidos = sin cambio; null o '' = heredar. Cambiarlos exige configurar la tienda."
-     editOneCategoryProduct(pName: String!, ProDescription: String, carProId: ID!, taxCode: String, eaId: ID): Response
+     "taxCode/eaId (R5.01/R5.02): omitidos = sin cambio; null o '' = heredar. Cambiarlos exige configurar la tienda. expected: lo que mostraba la pantalla; si otra persona ya lo cambió no se guarda."
+     editOneCategoryProduct(pName: String!, ProDescription: String, carProId: ID!, taxCode: String, eaId: ID, expected: ExpectedCategoryInput): Response
     "Sube (o reemplaza) la imagen ya recortada de una categoría"
      setImageCategoryProduct(input: SetImageCategoryProductInput!): ResponseCategoryProductImage!
     "Quita la imagen de una categoría"

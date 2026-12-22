@@ -95,17 +95,8 @@ export class ReportRequestService {
 
     const weight = estimateWeight(validated)
     if (weight <= IMMEDIATE_WEIGHT_THRESHOLD) {
-      // Fast path: mark processing and run inline so the UI can download right
-      // away for small exports. Heavier requests fall through to the worker.
-      const claimed = await this.repo.update(job.id, {
-        status: 'PROCESSING',
-        startedAt: new Date(),
-        progress: 1,
-        stage: 'Iniciando'
-      })
-      if (claimed) {
-        return this.queue.processNow(this.tenant, claimed)
-      }
+      // Fast path shares the worker's capacity and atomic pending claim.
+      return this.queue.processNow(this.tenant, job)
     }
 
     // Queued path: the background worker will claim and process it.
@@ -161,10 +152,15 @@ export class ReportRequestService {
       return { success: false, message: 'El archivo no está disponible.' }
     }
     if (job.expiresAt && new Date(job.expiresAt) < new Date()) {
-      await this.repo.update(jobId, { status: 'EXPIRED', fileName: null })
+      const expired = await this.repo.update(jobId, { status: 'EXPIRED', fileName: null }, 'COMPLETED')
+
+      // expireOverdue only sweeps COMPLETED jobs: delete the file here or it is orphaned.
+      if (expired) await this.storage.remove(job.fileName)
+
       return { success: false, message: 'El archivo ha expirado.' }
     }
     if (!this.storage.exists(job.fileName)) {
+      await this.repo.update(jobId, { status: 'EXPIRED', fileName: null }, 'COMPLETED')
       return { success: false, message: 'El archivo ya no existe en el servidor.' }
     }
     return { success: true, fileName: job.fileName, mimeType: job.mimeType ?? 'application/octet-stream' }
@@ -181,15 +177,16 @@ export class ReportRequestService {
     if (!job || !this.ownsJob(job)) {
       return { success: false, message: 'Solicitud no encontrada.' }
     }
-    if (job.status === 'COMPLETED' || job.status === 'EXPIRED') {
+    if (job.status === 'COMPLETED' || job.status === 'EXPIRED' || job.status === 'FAILED') {
       return { success: false, message: 'No se puede cancelar un reporte ya finalizado.' }
     }
     if (job.status === 'CANCELLED') {
       return { success: true, message: 'La solicitud ya estaba cancelada.', job }
     }
-    const updated = await this.repo.update(jobId, { status: 'CANCELLED', stage: 'Cancelado', finishedAt: new Date() })
-    if (updated) await this.notifier.publish('report:cancelled', updated)
-    return { success: true, message: 'Solicitud cancelada.', job: updated ?? job }
+    const updated = await this.repo.update(jobId, { status: 'CANCELLED', stage: 'Cancelado', finishedAt: new Date() }, job.status)
+    if (!updated) return { success: false, message: 'La solicitud cambió de estado. Actualiza el historial.' }
+    await this.notifier.publish('report:cancelled', updated)
+    return { success: true, message: 'Solicitud cancelada.', job: updated }
   }
 
   /**

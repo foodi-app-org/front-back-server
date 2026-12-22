@@ -18,10 +18,13 @@ import { printTableTicket } from '../../../infrastructure/print/table-ticket.pri
 import { sessionProductLoader, type SessionProductRow } from '../../../infrastructure/queries/session-products'
 import { canHandleTables, listTableAssignees } from '../../../infrastructure/queries/table-assignees'
 
-const print = async (context: GraphQLContext, build: (storeId: string) => Promise<Parameters<typeof printTableTicket>[1]>, done: string) => {
+const print = async (context: GraphQLContext, build: (storeId: string) => Promise<Parameters<typeof printTableTicket>[1]>, done: string,
+  onPrinted?: (storeId: string) => Promise<void>) => {
   try {
     const { storeId } = actorOf(context)
     const printed = await printTableTicket(storeId, await build(storeId))
+    // The paper is already out: failing to record it must not report a failed print.
+    if (printed) await onPrinted?.(storeId).catch(error => LogDanger(`table ticket not recorded: ${error instanceof Error ? error.message : String(error)}`))
 
     return printed
       ? { success: true, message: done, data: null }
@@ -201,7 +204,8 @@ export const tableSessionsResolvers = {
     printTableBill: (_: unknown, args: { sessionId: string }, context: GraphQLContext) =>
       print(context, storeId => TableSessionsFactory(storeId).ticket(args.sessionId, 'PRE_BILL', null, actorOf(context)), 'Precuenta enviada a la impresora'),
     printTableOrder: (_: unknown, args: { sessionId: string; orderNumber: number }, context: GraphQLContext) =>
-      print(context, storeId => TableSessionsFactory(storeId).ticket(args.sessionId, 'KITCHEN_ORDER', args.orderNumber, actorOf(context)), `Comanda #${args.orderNumber} enviada a la impresora`),
+      print(context, storeId => TableSessionsFactory(storeId).ticket(args.sessionId, 'KITCHEN_ORDER', args.orderNumber, actorOf(context)), `Comanda #${args.orderNumber} enviada a la impresora`,
+        storeId => TableSessionsFactory(storeId).markOrderPrinted(args.sessionId, args.orderNumber, actorOf(context))),
     repriceTableSession: (_: unknown, { input }: Input<Parameters<ReturnType<typeof TableSessionsFactory>['reprice']>[0]>, context: GraphQLContext) =>
       mutate(context, 'Precios de la cuenta actualizados.', ctx => service(ctx).reprice(input, actorOf(ctx))),
     cancelTableSession: (_: unknown, { input }: Input<Parameters<ReturnType<typeof TableSessionsFactory>['cancel']>[0]>, context: GraphQLContext) =>

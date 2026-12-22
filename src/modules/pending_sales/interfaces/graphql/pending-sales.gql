@@ -57,6 +57,6 @@ extend type Mutation {
   claimPendingSale(id: ID!): PendingSaleResult!
   "Cancela (CANCELLED) o libera (PENDING) una orden."
   setPendingSaleStatus(id: ID!, status: String!): PendingSaleResult!
-  setPendingSaleReference(id: ID!, reference: String): PendingSaleResult!
+  setPendingSaleReference(id: ID!, reference: String, expectedVersion: Int): PendingSaleResult!
   deletePendingSale(id: ID!): PendingSaleResult!
 }

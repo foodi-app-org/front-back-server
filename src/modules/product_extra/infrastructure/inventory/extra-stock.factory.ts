@@ -10,9 +10,9 @@ import { ExtraStockRepository } from './extra-stock.repository'
 
 export type ExtraStockServices = {
   decrement: (exPid: string, quantity: number, idStore: string, trx?: Transaction, opts?: Partial<StockServiceOptions>) => Promise<any>
-  restock: (exPid: string, quantity: number, trx?: Transaction) => Promise<any>
+  restock: (exPid: string, quantity: number, trx?: Transaction, opts?: Partial<StockServiceOptions>) => Promise<any>
   adjust: (exPid: string, newStock: number, trx?: Transaction) => Promise<any>
-  registerInitialStock: (exPid: string, quantity: number, trx?: Transaction) => Promise<void>
+  registerInitialStock: (exPid: string, quantity: number, trx?: Transaction, actorId?: string | null) => Promise<void>
   getStock: (exPid: string) => Promise<number | null>
 }
 
@@ -60,10 +60,10 @@ export const ExtraStockServicesTenantFactory = (tenant: string, pubsub?: PubSub)
      * a single RESTOCK row to the kardex (no re-summing of the physical stock),
      * avoiding double counting.
      */
-    registerInitialStock: async (exPid: string, quantity: number, trx?: Transaction) => {
+    registerInitialStock: async (exPid: string, quantity: number, trx?: Transaction, actorId?: string | null) => {
       if (!exPid || quantity <= 0) return
       await repository.createStockHistory(
-        { pId: exPid, delta: quantity, type: 'RESTOCK', meta: { reason: 'initial-stock' } },
+        { pId: exPid, delta: quantity, type: 'RESTOCK', meta: { reason: 'initial-stock', ...(actorId ? { actorId } : {}) } },
         trx
       )
     },

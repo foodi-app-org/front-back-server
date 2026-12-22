@@ -40,6 +40,7 @@ import { printResolvers } from '@modules/pos_print_core/interfaces/graphql/resol
 import { printManagerResolvers } from '@modules/pos_print_manager/interfaces/graphql/resolvers/print-manager.resolver'
 import { storeSetupResolvers } from '@modules/store_setup/interfaces/graphql/store-setup.resolver'
 import { licenseResolvers } from '@modules/licensing/interfaces/graphql/license.resolver'
+import { devicePairingResolvers } from '@modules/device_pairing/interfaces/graphql/device-pairing.resolver'
 import { paymentMethodResolvers } from '@modules/payment_method/interfaces/graphql/resolvers/payment-method.resolver'
 import { geolocationsResolvers } from '@modules/geolocations/interfaces/graphql/resolvers/geolocations.resolver'
 import { merchantLegalResolvers } from '@modules/merchant_legal/interfaces/graphql/resolvers/merchant-legal.resolver'
@@ -139,6 +140,7 @@ export default {
         ...printManagerResolvers.Query,
         ...storeSetupResolvers.Query,
         ...licenseResolvers.Query,
+        ...devicePairingResolvers.Query,
         previewReceiptTicket,
         ...productSubOptionalExtraResolvers.Query,
         ...productExtraResolvers.Query,
@@ -229,6 +231,7 @@ export default {
         ...whatsappSessionsResolvers.Mutation,
         ...storeSetupResolvers.Mutation,
         ...licenseResolvers.Mutation,
+        ...devicePairingResolvers.Mutation,
 
     },
     Subscription: {

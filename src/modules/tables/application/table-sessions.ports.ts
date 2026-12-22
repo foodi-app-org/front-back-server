@@ -44,6 +44,8 @@ export interface SessionTx {
   /** Row lock on the table (serializes open/transfer with deactivation). */
   lockTable(tableId: string): Promise<void>
   listTables(): Promise<FloorTableRow[]>
+  /** Row lock on a client; false when it does not exist or was deleted. */
+  lockClient(clientId: string): Promise<boolean>
   lockSession(sessionId: string): Promise<TableSession | null>
   findSession(sessionId: string): Promise<TableSession | null>
   findActiveByTable(tableId: string): Promise<TableSession | null>
@@ -60,7 +62,7 @@ export interface SessionTx {
   /** Inventory (same transaction): lock the lines' units — BEFORE the tab, like the sale does. */
   lockUnits(lines: ReadonlyArray<{ pId: string; quantity: number; extras: ReadonlyArray<{ exPid: string; quantity: number }> }>): Promise<void>
   /** Inventory (same transaction): commit units of new order lines; throws when not available. */
-  reserveItems(input: { sessionId: string; tableId: string; actorId: string; items: ReadonlyArray<{ itemId: string; pId: string; quantity: number; extras: ReadonlyArray<{ exPid: string; quantity: number }> }> }): Promise<void>
+  reserveItems(input: { sessionId: string; tableId: string; actorId: string; items: ReadonlyArray<{ itemId: string; pId: string; quantity: number; stockOrigin?: string | null; extras: ReadonlyArray<{ exPid: string; quantity: number }> }> }): Promise<void>
   releaseItems(itemIds: readonly string[]): Promise<void>
   releaseSession(sessionId: string): Promise<void>
   moveSession(sessionId: string, tableId: string): Promise<void>

@@ -20,6 +20,9 @@ import { desktopHandoff } from '../../../infrastructure/services/desktop-handoff
 import { identityBroker, IdentityBrokerUnavailableError } from '../../../infrastructure/services/identity-broker.service'
 import { LicensingError } from '../../../../licensing/domain/license'
 import { LicensingServices } from '../../../../licensing/main/licensing.factory'
+import { DevicePairingError } from '../../../../device_pairing/domain/device-pairing'
+import { announceEmployeeEntry, devicePairing } from '../../../../device_pairing/main/device-pairing.factory'
+import { deviceOriginOf } from '../../../../device_pairing/interfaces/http/device-origin'
 import { InvitationAcceptanceService } from '../../../../employees/application/invitation-acceptance.service'
 import { BcryptEncrypterService } from '../../../infrastructure/services/encrypter.service'
 import { SequelizeUserSecurityRepository } from '../../../infrastructure/repositories/sequelize-user-security.repository'
@@ -332,6 +335,19 @@ export class AuthController {
       store = await StoreServicesPublic.findById.execute(stores[0].idStore)
     }
 
+    // Stores that require paired devices: a network device must be paired before any session is issued.
+    let pairedDeviceId: string | null = null
+    if (store?.idStore) {
+      try {
+        pairedDeviceId = await devicePairing().admit(String(store.idStore), deviceOriginOf(req))
+      } catch (error) {
+        if (!(error instanceof DevicePairingError)) throw error
+        await AuthCollaborators.audit.record({ type: 'DEVICE_ACCESS_DENIED', userId, idStore: String(store.idStore), ip: req.ip ?? null })
+        res.status(403).json({ success: false, code: error.code, error: error.message })
+        return
+      }
+    }
+
     const token = AuthCollaborators.tokenService.generate({ sub: userId, email, name, av })
 
     const issued = await issueRefreshTokenForLogin({
@@ -351,7 +367,26 @@ export class AuthController {
       await AuthServices.revokeToken.execute(issued.refreshToken).catch(() => undefined)
       throw error
     }
+    // Revoking the device ends this session; the device list shows who is on it. Linked to every
+    // store this browser is paired with, not only the one signed into (the user may switch).
+    // Supplementary: a failure must not undo the login.
+    await devicePairing().linkSession(pairedDeviceId, { familyId: issued.familyId })
+      .then(async () => { await devicePairing().linkBrowserSession(deviceOriginOf(req), issued.familyId) })
+      .catch(error => { console.error('[device-pairing] link session:', error instanceof Error ? error.message : error) })
     setRefreshCookie(res, issued.refreshToken, issued.refreshExpiresInSeconds)
+    // Real time: the store signed into hears it if this account is its employee (not awaited).
+    // Remembered so the first operation there is not taken for a store switch.
+    if (store?.idStore) {
+      const landing = String(store.idStore)
+      devicePairing().rememberStore(deviceOriginOf(req), userId, landing)
+      void announceEmployeeEntry({
+        idStore: landing,
+        isOwner: stores.find(item => item.idStore === landing)?.isOwner ?? true,
+        user: { id: userId, name: name || null, email: email || null },
+        origin: deviceOriginOf(req),
+        via: 'SIGN_IN'
+      })
+    }
 
     res.status(200).json({
       success: true,
@@ -510,7 +545,8 @@ export class AuthController {
       }
       const errorCode = (error as { extensions?: { code?: string } })?.extensions?.code
       const status = errorCode === 'INVITATION_EXPIRED' ? 410 : errorCode ? 400 : 500
-      res.status(status).json({ success: false, error: error instanceof Error ? error.message : 'No fue posible iniciar la autenticación.' })
+      // The code lets the client tell a dead invitation link from a transient failure.
+      res.status(status).json({ success: false, ...(errorCode ? { code: errorCode } : {}), error: error instanceof Error ? error.message : 'No fue posible iniciar la autenticación.' })
     }
   }
 
@@ -536,12 +572,12 @@ export class AuthController {
       let expectedEmail = pending.expectedEmail
       if (pending.purpose === 'INVITATION') {
         if (!pending.invitationToken) {
-          res.status(403).json({ success: false, error: 'La invitación ya no está disponible.' })
+          res.status(403).json({ success: false, code: 'INVITATION_INVALID', error: 'La invitación ya no está disponible.' })
           return
         }
         const latest = await invitationAcceptance.googleIdentityContext(pending.invitationToken)
         if (latest.storeId !== pending.storeId || latest.invitationRef !== pending.invitationRef) {
-          res.status(403).json({ success: false, error: 'La invitación ya no está disponible.' })
+          res.status(403).json({ success: false, code: 'INVITATION_INVALID', error: 'La invitación ya no está disponible.' })
           return
         }
         expectedEmail = latest.expectedEmail
@@ -636,6 +672,11 @@ export class AuthController {
       }
       if (error instanceof BrokerConfigurationError) {
         res.status(503).json({ success: false, code: 'IDENTITY_BROKER_MISCONFIGURED', error: error.message })
+        return
+      }
+      const invitationCode = (error as { extensions?: { code?: unknown } })?.extensions?.code
+      if (typeof invitationCode === 'string' && invitationCode.startsWith('INVITATION_')) {
+        res.status(invitationCode === 'INVITATION_EXPIRED' ? 410 : 403).json({ success: false, code: invitationCode, error: (error as Error).message })
         return
       }
       res.status(500).json({ success: false, code: 'IDENTITY_COMPLETION_FAILED', error: 'No fue posible completar la autenticación por un error del servicio.' })
@@ -829,6 +870,9 @@ export class AuthController {
       )
 
       setRefreshCookie(res, result.refreshToken, result.refreshExpiresInSeconds)
+      // A session used from a paired browser belongs to that device (who is on it, revocation).
+      await devicePairing().linkBrowserSession(deviceOriginOf(req), result.familyId)
+        .catch((error: unknown) => { console.error('[device-pairing] link on refresh:', error instanceof Error ? error.message : error) })
 
       res.status(200).json({
         success: true,

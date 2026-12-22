@@ -33,7 +33,10 @@ export interface TotalSalesResult {
  */
 export interface StockMovementSummary {
   date: string
+  /** Entradas sin devoluciones. */
   total_in: number
+  /** Unidades que volvieron por devoluciones o ventas revertidas. */
+  total_refund: number
   total_out: number
   total_adjustment: number
 }

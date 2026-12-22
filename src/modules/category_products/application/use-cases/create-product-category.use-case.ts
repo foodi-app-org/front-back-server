@@ -1,7 +1,6 @@
-import { UniqueConstraintError } from 'sequelize'
 import { Logger } from '../../../../shared/domain/logger'
 import { ProductCategory, ProductCategoryProps } from '../../domain/entities/category_products.entity'
-import { CategoryProductRepository } from '../../domain/repositories/category_products.repository'
+import { CategoryProductRepository, DuplicateCategoryError } from '../../domain/repositories/category_products.repository'
 
 export interface CreateProductCategoryResponse {
   success: boolean
@@ -37,7 +36,7 @@ export class CreateProductCategoryUseCase {
     }
 
     try {
-      // Helpful error message; a unique DB index is still required against races.
+      // Mensaje temprano; la carrera la resuelve el repositorio al crear.
       const duplicate = await this.categoryProductRepository.getByName(pName)
       if (duplicate) return { success: false, message: 'Ya existe una categoría con este nombre.' }
 
@@ -53,7 +52,7 @@ export class CreateProductCategoryUseCase {
       return { success: true, message: 'Categoría creada exitosamente.', category: created }
     } catch (error) {
       this.logger.error(`${this.name}: Error creating category: ${String(error)}`)
-      if (error instanceof UniqueConstraintError) {
+      if (error instanceof DuplicateCategoryError) {
         return { success: false, message: 'Ya existe una categoría con este nombre.' }
       }
       return { success: false, message: 'No fue posible crear la categoría.' }

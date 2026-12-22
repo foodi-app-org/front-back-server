@@ -21,8 +21,11 @@ export class SequelizeProductSold extends SequelizeProductModel {
   declare pCodeRef: string
 }
 
+// `supplyType` es del catálogo: la línea vendida no lo guarda.
+const { supplyType: _supplyType, ...inheritedColumns } = columnsProduct
+
 export const columnsProductSold = {
-  ...columnsProduct,
+  ...inheritedColumns,
   optionalProductId: {
     type: STRING(36),
     primaryKey: false,

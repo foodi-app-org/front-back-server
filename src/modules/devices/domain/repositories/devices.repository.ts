@@ -3,11 +3,19 @@ import { Device } from '../entities/devices.entity'
 /** Fields refreshed each time a known device signs in again. */
 export type DeviceSeenPatch = Pick<Device, 'deviceName' | 'type' | 'shortName' | 'platform' | 'version' | 'family' | 'os' | 'model' | 'ip' | 'isBot'>
 
+export interface DeviceAccount {
+  name: string | null
+  email: string | null
+}
+
 export interface DeviceRepository {
   create(device: Device): Promise<Device | null>
 
-  /** Most recently used devices first, at most `limit`. */
-  getAll(limit: number): Promise<Device[] | null>
+  /** Most recently used devices first, at most `limit`; only those of `userId` when given. */
+  getAll(limit: number, userId?: string): Promise<Device[] | null>
+
+  /** Display name and email of the accounts that signed in on the devices. */
+  accountsOf(userIds: string[]): Promise<Map<string, DeviceAccount>>
 
   findByDeviceId(deviceId: string): Promise<Device | null>
 

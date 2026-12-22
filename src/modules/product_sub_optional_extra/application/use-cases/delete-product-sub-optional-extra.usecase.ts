@@ -4,7 +4,7 @@ import { IProductSubOptionalExtraRepo } from '../../domain/repositories/product-
 
 interface DeleteProductOptionalInput {
     code: string
-    state: StateProductSubOptionalExtra
+    state?: StateProductSubOptionalExtra
     isCustomSubOpExPid?: boolean
 }
 
@@ -26,6 +26,10 @@ export class DeleteExtFoodSubsOptionalUseCase {
 
     async execute(input: DeleteProductOptionalInput): Promise<UseCaseResponse> {
         try {
+            // Un estado ausente no puede restaurar algo eliminado.
+            if (input.state !== StateProductSubOptionalExtra.ACTIVE && input.state !== StateProductSubOptionalExtra.INACTIVE) {
+                return { success: false, message: 'Indica si quieres eliminar o restaurar la opción.', data: null }
+            }
             const code = String(input.code)
 
             // Igual que en la edición: exCode primero, luego clave primaria (el flag no es fiable).

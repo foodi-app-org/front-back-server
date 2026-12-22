@@ -89,7 +89,7 @@ export class SequelizeCancellationOperationRepository implements CancellationOpe
       assertCancellation(record.kind==='PAID_REFUND' && record.refundId===null && RECOVERABLE_PHASES.includes(record.phase),
         'CANCELLATION_NOT_RECOVERABLE','La cancelación no está atascada')
       // Same row lock the refund engine takes before writing money: no refund can appear mid-check.
-      await tx.exec(`UPDATE ${tx.table('sale_index')} SET "updatedAtMs"="updatedAtMs" WHERE "idStore"=:store AND "saleId"=:sale`, {store:this.storeId,sale:record.saleId})
+      await tx.exec(`UPDATE ${tx.table('sale_index')} SET "updatedAtMs"="updatedAtMs" WHERE "saleId"=:sale`, {store:this.storeId,sale:record.saleId})
       const refunds=await tx.query<{id:string}>(`SELECT "id" FROM ${tx.table('sale_refunds')}
         WHERE "idStore"=:store AND "idempotencyKey"=:key LIMIT 1`,{store:this.storeId,key:record.refundKey})
       if(refunds.length)return false
@@ -98,6 +98,20 @@ export class SequelizeCancellationOperationRepository implements CancellationOpe
         {when:now(),store:this.storeId,op,phase:record.phase})
       await this.event(tx,op,'WITHDRAWN',actor,reason)
       return true
+    })
+  }
+  async closeManualReview(op:string, actor:string, reason:string):Promise<void> {
+    await this.cash.transaction(async tx=>{
+      const row=await this.locked(tx,op)
+      assertCancellation(row.kind==='MANUAL_REVIEW' && row.phase==='NEEDS_REVIEW' && row.refundId===null,
+        'CANCELLATION_NOT_RECOVERABLE','La revisión ya está cerrada')
+      // Compared in code: requestedAt is TEXT in SQLite and TIMESTAMP in Postgres.
+      const refunds=await tx.query<{status:string;requestedAt:string|Date}>(`SELECT "status","requestedAt" FROM ${tx.table('sale_refunds')}
+        WHERE "idStore"=:store AND "saleId"=:sale AND "status"<>'CANCELLED'`,{store:this.storeId,sale:row.saleId})
+      const opened=new Date(row.requestedAt).getTime()
+      assertCancellation(!refunds.some(r=>r.status==='PENDING_EXTERNAL' || new Date(r.requestedAt).getTime()>=opened),
+        'CANCELLATION_REVIEW_HAS_EFFECTS','La venta tiene una devolución en curso o hecha después de abrir la revisión: no puede cerrarse como si nada hubiera cambiado')
+      await this.move(tx,row,'WITHDRAWN',actor,reason)
     })
   }
   private async event(tx:TransactionPort, id:string, phase:CancellationOperationPhase, actorId:string, reason:string) {
@@ -110,7 +124,7 @@ export class SequelizeCancellationOperationRepository implements CancellationOpe
   }
   private async newRecord(tx:TransactionPort, input:NewCancellationOperation):Promise<CancellationOperation> {
     // The order row is the common pessimistic lock protecting concurrent requests for the same sale.
-    await tx.exec(`UPDATE ${tx.table('sale_index')} SET "updatedAtMs"="updatedAtMs" WHERE "idStore"=:store AND "saleId"=:sale`, {store:this.storeId,sale:input.saleId})
+    await tx.exec(`UPDATE ${tx.table('sale_index')} SET "updatedAtMs"="updatedAtMs" WHERE "saleId"=:sale`, {store:this.storeId,sale:input.saleId})
     const existing=await tx.query<CancellationOperation>(`SELECT * FROM ${tx.table('sale_cancellation_operations')}
       WHERE "idStore"=:store AND "idempotencyKey"=:key LIMIT 2`,{store:this.storeId,key:input.idempotencyKey})
     if (existing.length) {
@@ -155,7 +169,7 @@ export class SequelizeCancellationOperationRepository implements CancellationOpe
     const rows=await tx.query<CancellationOperation>(`SELECT * FROM ${tx.table('sale_cancellation_operations')}
       WHERE "idStore"=:store AND "id"=:op LIMIT 2`,{store:this.storeId,op})
     assertCancellation(rows.length===1,'CANCELLATION_NOT_FOUND','Operación no encontrada')
-    await tx.exec(`UPDATE ${tx.table('sale_index')} SET "updatedAtMs"="updatedAtMs" WHERE "idStore"=:store AND "saleId"=:sale`, {store:this.storeId,sale:rows[0].saleId})
+    await tx.exec(`UPDATE ${tx.table('sale_index')} SET "updatedAtMs"="updatedAtMs" WHERE "saleId"=:sale`, {store:this.storeId,sale:rows[0].saleId})
     // Relectura tras el bloqueo: en Postgres (READ COMMITTED) el primer SELECT pudo ver una fase ya superada.
     return safeRows(await tx.query<CancellationOperation>(`SELECT * FROM ${tx.table('sale_cancellation_operations')}
       WHERE "idStore"=:store AND "id"=:op LIMIT 2`,{store:this.storeId,op}))[0]
@@ -259,6 +273,8 @@ export class SequelizeCancellationOperationRepository implements CancellationOpe
   }
   async rejectUnpaidOrder(input:NewCancellationOperation):Promise<CancellationOperation> {
     return this.cash.transaction(async tx=>{
+      // Same row lock as newRecord, taken BEFORE reading state and payments: nothing decides on a stale read.
+      await tx.exec(`UPDATE ${tx.table('sale_index')} SET "updatedAtMs"="updatedAtMs" WHERE "saleId"=:sale`, {store:this.storeId,sale:input.saleId})
       const sales=await tx.query<{idStatus:string;name:string;state:number|string;shoppingCartRefCode:string|null}>(`
         SELECT o."idStatus",o."shoppingCartRefCode",s."name",s."state"
         FROM ${(await saleViewsOf(tx)).orders} o JOIN ${tx.table('order_status_types')} s ON s."idStatus"=o."idStatus"
@@ -278,7 +294,7 @@ export class SequelizeCancellationOperationRepository implements CancellationOpe
         WHERE "idStore"=:store AND "shoppingCartRefCode"=:ref LIMIT 1`,
         {store:this.storeId,ref:sales[0].shoppingCartRefCode}):[]
       assertCancellation(carts.length===0,'CANCELLATION_UNPAID_INVENTORY_UNVERIFIED',
-        'Pedido con líneas: se debe integrar liberación de reservas antes de cambiar su estado')
+        'Este pedido tiene productos y no se puede comprobar si ya descontó inventario: no se rechazó ni cambió nada. Pide una revisión manual.')
       const target=await tx.query<{idStatus:string}>(`SELECT "idStatus" FROM ${tx.table('order_status_types')}
         WHERE "name"='RECHAZADA' LIMIT 2`)
       assertCancellation(target.length===1,'CANCELLATION_REJECTED_STATE_MISSING',

@@ -18,14 +18,30 @@ import {
 } from '../../domain/entities/products.entity'
 import {
   ProductRepository,
-  ProductListFilters
+  ProductListFilters,
+  type ProductWriteGuard
 } from '../../domain/repositories/products.repository'
 import { normalizeBarcode } from '../../domain/services/barcode.service'
 import { parseSkuSequence } from '../../domain/services/sku.service'
 import { planProductSearch } from '../../domain/services/product-search.service'
 import { buildProductSearchWhere } from '../db/sequelize/product-search.where'
+import {
+  applyReservations,
+  reservedMatching,
+  toInventorySummary,
+  type InventoryStatusFilter,
+  type InventorySummary
+} from '../../domain/services/inventory-summary.service'
+import type { StockSnapshot } from '../../domain/services/stock-status.service'
+import { loadLowStockThreshold } from '../low-stock-threshold.reader'
+import { inventorySummaryAggregates, physicalStatusSql } from './product-inventory-summary.sql'
+import { SequelizeCashRepository } from '../../../cash_management/infrastructure/repositories/sequelize-cash.repository'
+import { DisableProductError, lockDisableImpact } from '../../../stock/application/use-cases/disable-product-inventory.usecase'
+import { conflictingFields, ProductChangedError, ProductStateChangedError } from '../../domain/services/product-edit-conflict'
+import { InventoryLots } from '../../../stock/infrastructure/lots/inventory-lots'
+import { loadActiveReservations } from '../../../stock/infrastructure/reservations/availability.loader'
 import { StateProductAvailable } from '../db/sequelize/models/sequelize-available-product.model'
-import { type SaleHistoryViews, type SalePartitionTables, saleHistoryViewsFor, salePartitionKeys, salePartitionTables, unionPerPartition } from '../../../status_order/infrastructure/persistence/sale-history.views'
+import { type SaleHistoryViews, type SalePartitionTables, saleHistoryViewsFor, salePartitionKeys, salePartitionSubset, salePartitionTables, unionPerPartition } from '../../../status_order/infrastructure/persistence/sale-history.views'
 import { hasRollup as hasSaleRollup, rollupProductUnits, SALE_ROLLUP } from '../../../sales/infrastructure/persistence/sale-rollup'
 import { ORDER_STATUS_TYPE_MODEL } from '../../../status_order_types/infrastructure/db/sequelize/models/sequelize-status_orders_types.model'
 import { EXTRA_PRODUCT_MODEL } from '../../../product_extra/infrastructure/db/sequelize/models/sequelize-product-extra.model/sequelize-product-extra.model'
@@ -35,6 +51,12 @@ import {
   type ProductListMetrics,
   type ProductListMetricsSelection
 } from '../../domain/repositories/products.repository'
+
+/** Umbral de stock bajo y reservas activas por producto (pId → unidades). */
+interface InventoryContext {
+  lowStockThreshold: number
+  reserved: Map<string, number>
+}
 
 /** Pedido concluido (order_status_types.state), misma regla que reportes y dashboard. */
 const ORDER_STATE_CONCLUDED = 4
@@ -80,12 +102,12 @@ export const listMetricsSoldSql = (tenant: string, parts: readonly SalePartition
  * `listMetricsSoldSql`: it starts from the refunds, so it does not grow with the sale history.
  * Replacements: `concluded`, `ids`.
  */
-export const listMetricsRefundedSql = (tenant: string, parts: readonly SalePartitionTables[]): string => {
+export const listMetricsRefundedSql = (tenant: string, parts: ReadonlyArray<Pick<SalePartitionTables, 'key' | 'index' | 'line'>>): string => {
   const t = (table: string) => tenantTable(tenant, table)
   return `
         SELECT "pId", SUM("units") AS "units"
         FROM (
-          ${unionPerPartition(parts, p => `
+          ${unionPerPartition(parts as readonly SalePartitionTables[], p => `
           SELECT l."productId" AS "pId", -ri."quantity" AS "units"
           FROM ${t('sale_refunds')} r
           INNER JOIN ${t('sale_refund_items')} ri ON ri."refundId" = r."id"
@@ -129,6 +151,7 @@ import { QueryProductFoodsAllArgs } from 'generated/graphql'
 import { isDuplicateBarcodeError } from './duplicate-barcode.detector'
 
 const rethrowProductWriteError = (e: unknown): never => {
+  if (e instanceof ProductChangedError || e instanceof DisableProductError) throw e
   if (isDuplicateBarcodeError(e)) throw new DuplicateBarcodeError()
   if (e instanceof Error) throw new Error(e.message)
   throw new Error(String(e))
@@ -159,7 +182,9 @@ export class SequelizeProductRepository implements ProductRepository {
         // R7.01 (INV-12): el saldo inicial entra al kardex en la misma transacción (stock = Σ delta).
         const initialStock = Number(created.get('stock') ?? 0)
         if (created.get('manageStock') && initialStock !== 0) {
+          const movementId = uuidv4()
           await models.StockHistory.schema(this.tenant).create({
+            id: movementId,
             pId: String(created.get('pId')),
             delta: initialStock,
             type: 'RESTOCK',
@@ -167,6 +192,11 @@ export class SequelizeProductRepository implements ProductRepository {
             createdAt: new Date(),
             updatedAt: new Date()
           }, { transaction, returning: false })
+          if (transaction) {
+            await new InventoryLots(removeTenantPrefix(this.tenant), transaction).apply({
+              unit: { unitType: 'PRODUCT', unitId: String(created.get('pId')) }, delta: initialStock, movementId, source: null, meta: { initial: true }
+            })
+          }
         }
         return { result: created, pId: created?.pId ?? null }
       }, true)
@@ -190,18 +220,21 @@ export class SequelizeProductRepository implements ProductRepository {
     if (!sequelize) throw new Error('Sequelize instance is not available for Product')
     return sequelize.transaction(async transaction => {
       const { result, pId } = await write(transaction)
-      if (pId && taxAudit?.changes.length) {
-        const createdAt = new Date()
-        await sequelize.getQueryInterface().bulkInsert(
-          { tableName: PRODUCT_TAX_CHANGES_TABLE, schema: this.tenant },
-          taxAudit.changes.map(change => ({
-            id: uuidv4(), pId, ...change, actorId: taxAudit.actorId, source: taxAudit.source, createdAt
-          })),
-          { transaction }
-        )
-      }
+      await this.writeTaxAudit(taxAudit, pId, transaction)
       return result
     })
+  }
+
+  private async writeTaxAudit(taxAudit: ProductTaxAudit | undefined, pId: string | null, transaction: Transaction): Promise<void> {
+    if (!pId || !taxAudit?.changes.length) return
+    const createdAt = new Date()
+    await models.Product.sequelize!.getQueryInterface().bulkInsert(
+      { tableName: PRODUCT_TAX_CHANGES_TABLE, schema: this.tenant },
+      taxAudit.changes.map(change => ({
+        id: uuidv4(), pId, ...change, actorId: taxAudit.actorId, source: taxAudit.source, createdAt
+      })),
+      { transaction }
+    )
   }
 
   /** R2.07: historial fiscal del producto, del más reciente al más antiguo. */
@@ -294,35 +327,24 @@ export class SequelizeProductRepository implements ProductRepository {
  */
   async updateStatusProduct(
     pId: string,
-    pState: number
+    pState: number,
+    actor: { canApprove: boolean, expectedState?: number } = { canApprove: false }
   ): Promise<Product | null> {
-    try {
-      const productModel = models.Product.schema(this.tenant)
-
+    const storeId = removeTenantPrefix(this.tenant)
+    return await new SequelizeCashRepository(storeId).transaction(async (port, transaction) => {
       // Buscar sin filtrar por pState.
-      const product = await productModel.findOne({
-        where: {
-          pId
-        }
-      })
-
-      if (!product) {
-        return null
-      }
+      const product = await models.Product.schema(this.tenant).findOne({ where: { pId }, transaction, lock: transaction.LOCK.UPDATE })
+      if (!product) return null
+      const current = Number(product.get('pState'))
+      if (current === pState) return product.get({ plain: true }) as Product
+      if (actor.expectedState !== undefined && actor.expectedState !== current) throw new ProductStateChangedError(current)
+      if (pState !== StateProduct.ACTIVE) await lockDisableImpact(port, storeId, pId, actor, { allowArchived: true })
 
       // Actualizar exclusivamente el estado.
-      await product.update({
-        pState: pState as StateProduct
-      })
+      await product.update({ pState: pState as StateProduct }, { transaction })
 
       return product.get({ plain: true }) as Product
-    } catch (e) {
-      if (e instanceof Error) {
-        throw new Error(e.message)
-      }
-
-      throw new Error(String(e))
-    }
+    })
   }
 
   /**
@@ -375,6 +397,122 @@ export class SequelizeProductRepository implements ProductRepository {
     return { where, orderFields }
   }
 
+  /**
+   * WHERE del listado (estado por defecto, búsqueda híbrida, categorías, fiscal, precio y estado de
+   * inventario). Compartido por `getAll` y `getInventorySummary`: los indicadores cuentan exactamente
+   * el mismo conjunto que pagina el listado.
+   */
+  private async listWhere(
+    idStore: string,
+    search: string | undefined,
+    filters: ProductListFilters | undefined,
+    inventory: InventoryContext | null
+  ): Promise<{ where: Record<string | symbol, unknown>, orderFields: Array<{ field: string; direction: 'ASC' | 'DESC' }>, fallbackSearch?: string }> {
+    const { where: builtWhere, orderFields } = this.buildFilterClauses(filters)
+    // Explicit state with the default order: compare through `+"pState"` so the planner walks the
+    // (createdAt, pId, pState) index (filter + offset inside the index) instead of reading the state
+    // index and sorting the whole catalog (1 M, pState = 1, deep page: 33 s). With a custom order the
+    // (pState, pName) index may serve the order itself, so the plain column is kept.
+    const { pState: explicitState, ...filterWhere } = builtWhere
+    const stateClause = explicitState === undefined
+      ? null
+      : orderFields.length === 0
+        ? sqlWhere(literal('+"pState"'), Op.eq, explicitState as number)
+        : { pState: explicitState }
+    // Hybrid search (name via FTS5/pg_trgm or LIKE + exact codes), built here instead of the generic
+    // substring search so each kind of term uses its own index. See product-search.where.ts.
+    const plan = planProductSearch(search)
+    const sequelize = models.Product.sequelize
+    const searchWhere = plan && sequelize ? await buildProductSearchWhere(sequelize, getTenantName(idStore), plan) : null
+    const statusFilter = filters?.stockStatus
+    const andClauses: unknown[] = [
+      // Default: only active/positive-state products, unless a filter overrides pState. The unary `+`
+      // keeps the planner off the (pState, pName) index for this range: through it a text search reads
+      // the whole index plus each row (1 M bench: p95 88 ms vs 17 ms scanning the table).
+      stateClause ?? sqlWhere(literal('+"pState"'), Op.gt, 0),
+      ...(searchWhere ? [searchWhere] : [])
+    ]
+
+    if (statusFilter && inventory) andClauses.push(await this.inventoryStatusWhere(statusFilter, inventory))
+
+    return {
+      where: { [Op.and]: andClauses, ...filterWhere },
+      orderFields,
+      // Fallback when the ORM has no connection to plan with: the generic substring search.
+      ...(plan && !searchWhere ? { fallbackSearch: plan.term } : {})
+    }
+  }
+
+  /** Umbral de la tienda y reservas activas de productos: solo cuando un filtro/indicador los usa. */
+  private async inventoryContext(idStore: string): Promise<InventoryContext> {
+    const [lowStockThreshold, reservations] = await Promise.all([
+      loadLowStockThreshold(idStore),
+      loadActiveReservations(idStore)
+    ])
+    const reserved = new Map<string, number>()
+
+    for (const [key, quantity] of reservations) {
+      if (key.startsWith('PRODUCT:') && quantity > 0) reserved.set(key.slice('PRODUCT:'.length), quantity)
+    }
+
+    return { lowStockThreshold, reserved }
+  }
+
+  /** Filas (de las reservadas) para reclasificarlas por lo vendible; acotado por las reservas activas. */
+  private async reservedRows(ids: string[], where?: Record<string | symbol, unknown>): Promise<Array<StockSnapshot & { pId: string }>> {
+    if (ids.length === 0) return []
+
+    return await models.Product.schema(this.tenant).findAll({
+      attributes: ['pId', 'stock', 'manageStock', 'minStock', 'maxStock'],
+      where: { [Op.and]: [{ pId: { [Op.in]: ids } }, ...(where ? [where] : [])] },
+      raw: true
+    }) as unknown as Array<StockSnapshot & { pId: string }>
+  }
+
+  /**
+   * Estado de inventario en SQL: las filas sin reservas activas por su estado físico; las reservadas
+   * (pocas: cuentas abiertas) por su estado vendible, calculado con la regla del dominio.
+   */
+  private async inventoryStatusWhere(filter: InventoryStatusFilter, inventory: InventoryContext): Promise<unknown> {
+    const physical = literal(physicalStatusSql(filter, inventory.lowStockThreshold))
+    const reservedIds = [...inventory.reserved.keys()]
+
+    if (filter === 'MANAGED' || filter === 'UNMANAGED' || reservedIds.length === 0) return physical
+    const matching = reservedMatching(filter, await this.reservedRows(reservedIds), inventory.reserved, inventory.lowStockThreshold)
+
+    return {
+      [Op.or]: [
+        { [Op.and]: [{ pId: { [Op.notIn]: reservedIds } }, physical] },
+        ...(matching.length ? [{ pId: { [Op.in]: matching } }] : [])
+      ]
+    }
+  }
+
+  /**
+   * Indicadores del catálogo sobre el mismo conjunto que el listado (búsqueda, categorías, fiscal),
+   * sin el filtro de estado de inventario: un recorrido con agregación condicional + corrección de
+   * las filas con reservas activas. Ver docs/bench/product-inventory-summary.md.
+   */
+  async getInventorySummary(idStore: string, search?: string, filters?: ProductListFilters): Promise<InventorySummary> {
+    const inventory = await this.inventoryContext(idStore)
+    const { stockStatus: _ignored, orderBy: _order, ...scope } = filters ?? {}
+    const { where, fallbackSearch } = await this.listWhere(idStore, search, scope, null)
+    const scopedWhere = fallbackSearch
+      ? { ...where, [Op.or]: [{ pName: { [Op.like]: `%${fallbackSearch}%` } }] }
+      : where
+    const [row] = await models.Product.schema(this.tenant).findAll({
+      attributes: inventorySummaryAggregates(inventory.lowStockThreshold).map(([alias, expression]) => [literal(expression), alias]),
+      where: scopedWhere,
+      raw: true
+    }) as unknown as Array<Record<string, unknown>>
+    const physical = toInventorySummary(row)
+    const reservedIds = [...inventory.reserved.keys()]
+
+    if (reservedIds.length === 0) return physical
+
+    return applyReservations(physical, await this.reservedRows(reservedIds, scopedWhere), inventory.reserved, inventory.lowStockThreshold)
+  }
+
   async getAll(
     idStore: string,
     pagination: { page: number; max: number } | undefined,
@@ -382,43 +520,20 @@ export class SequelizeProductRepository implements ProductRepository {
     filters?: ProductListFilters
   ): Promise<ProductPagination> {
     try {
-      const { where: builtWhere, orderFields } = this.buildFilterClauses(filters)
-      // Explicit state with the default order: compare through `+"pState"` so the planner walks the
-      // (createdAt, pId, pState) index (filter + offset inside the index) instead of reading the state
-      // index and sorting the whole catalog (1 M, pState = 1, deep page: 33 s). With a custom order the
-      // (pState, pName) index may serve the order itself, so the plain column is kept.
-      const { pState: explicitState, ...filterWhere } = builtWhere
-      const stateClause = explicitState === undefined
-        ? null
-        : orderFields.length === 0
-          ? sqlWhere(literal('+"pState"'), Op.eq, explicitState as number)
-          : { pState: explicitState }
-      // Hybrid search (name via FTS5/pg_trgm or LIKE + exact codes), built here instead of the generic
-      // substring search so each kind of term uses its own index. See product-search.where.ts.
-      const plan = planProductSearch(search)
-      const sequelize = models.Product.sequelize
-      const searchWhere = plan && sequelize ? await buildProductSearchWhere(sequelize, getTenantName(idStore), plan) : null
-      const andClauses = [
-        // Default: only active/positive-state products, unless a filter overrides pState. The unary `+`
-        // keeps the planner off the (pState, pName) index for this range: through it a text search reads
-        // the whole index plus each row (1 M bench: p95 88 ms vs 17 ms scanning the table).
-        stateClause ?? sqlWhere(literal('+"pState"'), Op.gt, 0),
-        ...(searchWhere ? [searchWhere] : [])
-      ]
-
+      const inventory = filters?.stockStatus ? await this.inventoryContext(idStore) : null
+      const { where, orderFields, fallbackSearch } = await this.listWhere(idStore, search ?? undefined, filters, inventory)
       const result = await this.genericService.getAll({
         searchFields: ['pName', 'pId'],
         pagination: pagination ?? { page: 1, max: 100 },
         idStore,
         ...(orderFields.length > 0 ? { orderFields } : {}),
         where: {
-          ...(andClauses.length > 0 ? { [Op.and]: andClauses } : {}),
-          // Fallback when the ORM has no connection to plan with: the generic substring search.
-          ...(plan && !searchWhere ? { search: plan.term } : {}),
-          ...filterWhere
+          ...where,
+          ...(fallbackSearch ? { search: fallbackSearch } : {})
         }
       })
       // ensure shape expected by GraphQL (same fallback logic que antes)
+
       if (!result || typeof result !== 'object') {
         const fallbackMeta = {
           totalRecords: 0,
@@ -585,8 +700,28 @@ export class SequelizeProductRepository implements ProductRepository {
     }
   }
 
-  async update(id: string, data: Partial<Product>, taxAudit?: ProductTaxAudit): Promise<Product | null> {
+  /** Escritura con comprobaciones: producto bloqueado, revisado y guardado en una sola transacción. */
+  private async guardedUpdate(id: string, data: Partial<Product>, taxAudit: ProductTaxAudit | undefined, guard: ProductWriteGuard): Promise<Product | null> {
+    const storeId = removeTenantPrefix(this.tenant)
+    return await new SequelizeCashRepository(storeId).transaction(async (port, transaction) => {
+      if (guard.disable) await lockDisableImpact(port, storeId, id, guard.disable)
+      const fields = Object.keys(data).filter(field => field in models.Product.getAttributes())
+      const row = await models.Product.schema(this.tenant).findOne({ attributes: ['pId', ...fields], where: { pId: id }, transaction, lock: transaction.LOCK.UPDATE })
+      if (!row) return null
+      const current = row.get({ plain: true }) as Product
+      if (guard.expected) {
+        const conflicts = conflictingFields(guard.expected, current as unknown as Record<string, unknown>, data as Record<string, unknown>)
+        if (conflicts.length) throw new ProductChangedError(conflicts, current)
+      }
+      await row.update(data, { transaction })
+      await this.writeTaxAudit(taxAudit, id, transaction)
+      return row.get({ plain: true }) as Product
+    })
+  }
+
+  async update(id: string, data: Partial<Product>, taxAudit?: ProductTaxAudit, guard?: ProductWriteGuard): Promise<Product | null> {
     try {
+      if (guard) return await this.guardedUpdate(id, data, taxAudit, guard)
       return await this.withTaxAudit(taxAudit, async transaction => {
         const [affectedCount, updatedRows] = await models.Product.schema(this.tenant).update(data, {
           where: { pId: id },
@@ -622,18 +757,25 @@ export class SequelizeProductRepository implements ProductRepository {
     }
   }
 
-  async createAvailableProduct(data: Partial<Product>): Promise<AvailableProduct | null> {
-    try {
-      const created = await models.AvailableProduct.schema(this.tenant).create({
-        ...data
-      })
-      return created
-    } catch (e) {
-      if (e instanceof Error) {
-        throw new Error(e.message)
+  async registerAvailableDays(items: Partial<AvailableProduct>[]): Promise<AvailableProduct[]> {
+    const model = models.AvailableProduct.schema(this.tenant)
+    return await new SequelizeCashRepository(removeTenantPrefix(this.tenant)).transaction(async (_port, transaction) => {
+      const saved: AvailableProduct[] = []
+      // El producto bloqueado ordena dos envíos simultáneos del mismo horario.
+      for (const pId of [...new Set(items.map(item => String(item.pId)))].sort()) {
+        await models.Product.schema(this.tenant).findOne({ attributes: ['pId'], where: { pId }, transaction, lock: transaction.LOCK.UPDATE })
       }
-      throw new Error(String(e))
-    }
+      for (const item of items) {
+        const existing = await model.findOne({
+          where: { pId: item.pId, idStore: item.idStore, dayAvailable: item.dayAvailable, state: StateProductAvailable.ACTIVE }, transaction
+        })
+        const row = existing
+          ? await existing.update({ startDate: item.startDate, endDate: item.endDate }, { transaction })
+          : await model.create({ ...item }, { transaction })
+        saved.push(row)
+      }
+      return saved
+    })
   }
 
   /**
@@ -904,9 +1046,14 @@ export class SequelizeProductRepository implements ProductRepository {
     const statusIds = (await port.query<{ idStatus: string }>(
       `SELECT "idStatus" FROM ${port.table(ORDER_STATUS_TYPE_MODEL)} WHERE "state" = :concluded`, replacements)).map(row => String(row.idStatus))
     const units = await rollupProductUnits(port, { productIds: ids, statusIds })
-    for (const row of await port.query<{ pId: string, units: number | string | null }>(listMetricsRefundedSql(this.tenant, await this.salePartitions()), replacements)) {
+    // Solo la tabla de líneas de cada partición: 1 consulta al registro por partición en vez de 7
+    // (1 M ventas, 8 trimestres: 69 → 14 sentencias por página). Bench: scripts/bench/product-sold-units.ts.
+    const lineParts = await salePartitionSubset(port, await salePartitionKeys(port, { all: true }), ['line'])
+
+    for (const row of await port.query<{ pId: string, units: number | string | null }>(listMetricsRefundedSql(this.tenant, lineParts), replacements)) {
       units.set(row.pId, (units.get(row.pId) ?? 0) + Number(row.units ?? 0))
     }
+
     return [...units].map(([pId, total]) => ({ pId, units: total }))
   }
 

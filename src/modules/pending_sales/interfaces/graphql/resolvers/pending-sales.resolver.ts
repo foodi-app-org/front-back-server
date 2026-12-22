@@ -99,8 +99,8 @@ export const pendingSalesResolvers = {
       mutate(context, status === 'CANCELLED' ? 'Orden cancelada' : 'Orden devuelta a la espera',
         { type: status === 'CANCELLED' ? 'CANCELLED' : 'RELEASED', id },
         (service, actorId) => service.setStatus(id, status as 'CANCELLED' | 'PENDING', actorId)),
-    setPendingSaleReference: (_: unknown, { id, reference }: { id: string, reference?: string | null }, context: GraphQLContext) =>
-      mutate(context, 'Referencia actualizada', { type: 'REFERENCE', id }, (service, actorId) => service.setReference(id, reference ?? null, actorId)),
+    setPendingSaleReference: (_: unknown, { id, reference, expectedVersion }: { id: string, reference?: string | null, expectedVersion?: number | null }, context: GraphQLContext) =>
+      mutate(context, 'Referencia actualizada', { type: 'REFERENCE', id }, (service, actorId) => service.setReference(id, reference ?? null, actorId, expectedVersion)),
     deletePendingSale: (_: unknown, { id }: { id: string }, context: GraphQLContext) =>
       mutate(context, 'Orden eliminada', { type: 'DELETED', id }, async (service, actorId) => { await service.remove(id, actorId); return null })
   }

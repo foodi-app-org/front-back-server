@@ -454,3 +454,33 @@ describe('Auditoría', () => {
     expect(dump).not.toMatch(/"(token|code|password|claim)"/)
   })
 })
+
+describe('Dispositivo vinculado', () => {
+  const accessCodes = () => require('@modules/employees/infrastructure/db/sequelize/models/sequelize-employee-access.model').SequelizeEmployeeAccessCodeModel.schema('public')
+
+  it('un dispositivo no vinculado que canjea el QR es rechazado sin gastar intentos ni consumir el código', async () => {
+    const qr = await generate(employees.pass.eId)
+    const token = tokenOf(qr.url)
+    const linkTemporarySession = jest.fn(async () => undefined)
+    const unpaired = {
+      admit: jest.fn(async () => { throw new m.uc.DevicePairingRequired('DEVICE_NOT_PAIRED') }),
+      needsPairing: async () => true,
+      linkTemporarySession
+    }
+
+    await expectCode(m.redeem.execute(token, { method: 'PASSWORD', password: 'clave-segura-1' }, { sessionUserId: null, device: unpaired }), 'DEVICE_NOT_PAIRED')
+    expect(unpaired.admit).toHaveBeenCalledWith(STORE_A)
+    expect(linkTemporarySession).not.toHaveBeenCalled()
+    expect((await status(qr.codeId)).status).toBe('GENERATED')
+    const row = await accessCodes().findOne({ attributes: ['challengeAttempts', 'redeemedAt'], where: { id: qr.codeId } })
+
+    expect(row).toMatchObject({ challengeAttempts: 0, redeemedAt: null })
+
+    // The code is still usable from a device that is admitted.
+    const paired = { admit: async () => 'device-1', needsPairing: async () => true, linkTemporarySession }
+
+    await m.redeem.execute(token, { method: 'PASSWORD', password: 'clave-segura-1' }, { sessionUserId: null, device: paired })
+    expect(linkTemporarySession).toHaveBeenCalledWith('device-1', expect.any(String))
+    expect((await status(qr.codeId)).status).toBe('REDEEMED')
+  })
+})

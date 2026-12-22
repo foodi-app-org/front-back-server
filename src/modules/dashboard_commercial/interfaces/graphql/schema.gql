@@ -25,6 +25,10 @@ input DashboardFilterInput {
   sortDirection: String
   "auto | hour | day | week | month. Solo tendencia; se ignora si excede el rango admitido."
   granularity: String
+  "Pedidos recientes: estados persistidos (order_status_types.state 0–5). Ausente = solo concluidos."
+  statusStates: [Int!]
+  "Pedidos recientes: cursor opaco (nextCursor de la página anterior). Tiene prioridad sobre page."
+  after: String
 }
 
 type DashboardKpiMetric {
@@ -200,6 +204,117 @@ type DashboardProfitabilityRow {
   profitSharePct: Float
   unknownCostUnits: Int!
   belowCost: Boolean!
+  "Veredicto del motor único de rentabilidad: PROFITABLE | LOW_MARGIN | BREAK_EVEN | LOSS | UNKNOWN."
+  verdict: String!
+}
+
+"Precio vigente contra costo unitario vigente. Montos en unidades de moneda."
+type ProductProfitabilityUnit {
+  "Precio de venta (con impuesto si el producto lo incluye)."
+  price: Float
+  "Base sin impuesto calculada con el mismo motor del cobro."
+  base: Float
+  tax: Float
+  cost: Float
+  "AVERAGE (promedio ponderado) | SALES_HISTORY (costo congelado de lo vendido) | SUPPLIER_LAST (último costo del proveedor) | NONE"
+  costSource: String!
+  profit: Float
+  marginPct: Float
+  markupPct: Float
+  verdict: String!
+}
+
+"Resultado realizado del producto en el periodo: mismos números que la tabla de rentabilidad."
+type ProductProfitabilityHistory {
+  units: Int!
+  revenueExTax: Float
+  cost: Float
+  profit: Float
+  marginPct: Float
+  markupPct: Float
+  verdict: String!
+}
+
+"Margen con el último costo del proveedor cuando es mayor que el costo vigente."
+type ProductProfitabilityReplacement {
+  cost: Float!
+  profit: Float
+  marginPct: Float
+  verdict: String!
+}
+
+type ProductProfitabilityReason {
+  code: String!
+  "CRITICAL | WARNING | INFO"
+  severity: String!
+  amount: Float
+  percent: Float
+  units: Int
+}
+
+type ProductProfitabilityRecommendation {
+  code: String!
+  "Precio de venta sugerido (con impuesto si el producto lo incluye)."
+  price: Float
+  "Costo unitario máximo sugerido."
+  cost: Float
+}
+
+type ProductProfitabilityPeriod {
+  startAt: String!
+  endAt: String!
+}
+
+"Diagnóstico de rentabilidad de un producto (motor único compartido con la tabla de rentabilidad)."
+type ProductProfitability {
+  productId: String!
+  productName: String
+  verdict: String!
+  "true si el producto no es rentable (pérdida, punto de equilibrio o margen bajo el objetivo) o el costo de reposición lo deja así."
+  alert: Boolean!
+  targetMarginPct: Float
+  taxLabel: String
+  priceIncludesTax: Boolean
+  unit: ProductProfitabilityUnit!
+  history: ProductProfitabilityHistory
+  replacement: ProductProfitabilityReplacement
+  supplierName: String
+  period: ProductProfitabilityPeriod!
+  reasons: [ProductProfitabilityReason!]!
+  recommendations: [ProductProfitabilityRecommendation!]!
+}
+
+"Un mes de la tendencia de rentabilidad de un producto; null = el motor no pudo calcularlo (sin ventas o datos incompletos)."
+type ProductProfitabilityTrendPoint {
+  "AAAA-MM en la zona del comercio."
+  month: String!
+  startAt: String!
+  endAt: String!
+  units: Int!
+  revenueExTax: Float
+  cost: Float
+  profit: Float
+  marginPct: Float
+  verdict: String!
+  "El mes tuvo ventas con impuesto: el ingreso sin impuestos por producto no se puede separar (queda null)."
+  taxedPeriod: Boolean!
+}
+
+type UnprofitableProduct {
+  id: ID!
+  name: String
+  verdict: String!
+  marginPct: Float
+  profit: Float
+}
+
+type UnprofitableProducts {
+  total: Int!
+  "Productos con ventas cuyo veredicto no se puede calcular (impuesto sin base por producto o costo incompleto)."
+  unknown: Int!
+  "El periodo tuvo ventas con impuesto: el ingreso por producto queda null y su veredicto, desconocido."
+  taxedPeriod: Boolean!
+  items: [UnprofitableProduct!]!
 }
 
 type DashboardProfitability {
@@ -249,9 +364,14 @@ type DashboardRecentOrder {
 
 type DashboardRecentOrdersPage {
   rows: [DashboardRecentOrder!]!
-  total: Int!
+  "Ventas que cumplen el filtro; null con búsqueda libre (contarlas recorrería el periodo)."
+  total: Int
   page: Int!
   pageSize: Int!
+  "Hay al menos una fila más después de esta página (LIMIT pageSize + 1)."
+  hasMore: Boolean!
+  "Cursor de la página siguiente; null en la última."
+  nextCursor: String
 }
 
 type ProductSalesMonth {
@@ -272,6 +392,41 @@ type ProductSalesByMonth {
   months: [ProductSalesMonth!]!
 }
 
+"Resultado analítico de una procedencia, con el costo de entrada de sus lotes. No es la utilidad contable."
+type ProductOriginProfitabilityRow {
+  key: ID!
+  "PRODUCTION | PURCHASE | OPENING | COUNT | RETURN | LEGACY."
+  origin: String!
+  group: String!
+  supplierId: ID
+  supplierName: String
+  units: Int!
+  unknownCostUnits: Int!
+  "Algún lote comprado aún no tiene su factura completa."
+  provisional: Boolean!
+  revenueExTax: Float
+  cost: Float
+  profit: Float
+  marginPct: Float
+}
+
+"Ventas del periodo netas de lo devuelto hasta hoy y sin complementos. Puede diferir de getProductProfitability, que resta cada devolución en su fecha e incluye los complementos."
+type ProductOriginProfitability {
+  ready: Boolean!
+  rows: [ProductOriginProfitabilityRow!]!
+  "Ventas sin lote conocido (anteriores a los lotes, o que también gastaron el producto como insumo de un plato): su ingreso no se atribuye a ningún origen."
+  untracedSales: Int!
+  untracedRevenue: Float!
+  "Ingreso sin impuestos ni complementos de las ventas del periodo, neto de descuentos y de lo devuelto hasta hoy."
+  revenueExTax: Float!
+  "Costo promedio congelado en esas ventas, neto de lo reintegrado hasta hoy y sin complementos."
+  accountingCost: Float
+  accountingProfit: Float
+  "Costo de entrada de los lotes vendidos; null si falta alguno."
+  analyticCost: Float
+  analyticProfit: Float
+}
+
 type Query {
   getProductSalesByMonth(productId: ID!, year: Int, timezone: String): ProductSalesByMonth!
   getDashboardSummary(filter: DashboardFilterInput): DashboardSummary!
@@ -280,6 +435,14 @@ type Query {
   getDashboardMetricCatalog: [DashboardMetricDefinition!]!
   "dimension PRODUCT | CATEGORY; order PROFIT_DESC (por defecto) | PROFIT_ASC | MARGIN_ASC | MARGIN_DESC; limit 1–200 (50)."
   getDashboardProfitability(filter: DashboardFilterInput, dimension: String!, order: String, limit: Int, offset: Int): DashboardProfitability!
+  "Diagnóstico de rentabilidad de un producto; periodo por defecto: últimos 90 días. null si el producto no existe."
+  getProductProfitability(productId: ID!, filter: DashboardFilterInput): ProductProfitability
+  "Rentabilidad analítica de un producto por procedencia de sus lotes, con el costo de entrada de cada lote."
+  getProductOriginProfitability(productId: ID!, filter: DashboardFilterInput): ProductOriginProfitability!
+  "Rentabilidad mensual de un producto (meses civiles del comercio, por defecto 6, máximo 12; el último es el mes en curso). Mismo motor que el diagnóstico."
+  getProductProfitabilityTrend(productId: ID!, months: Int): [ProductProfitabilityTrendPoint!]!
+  "Productos no rentables (pérdida, punto de equilibrio o margen bajo el objetivo) de mayor a menor pérdida; periodo por defecto: últimos 30 días."
+  getUnprofitableProducts(filter: DashboardFilterInput, limit: Int): UnprofitableProducts!
   getDashboardSalesByCategory(filter: DashboardFilterInput): DashboardSalesByCategory!
   getDashboardTopProducts(filter: DashboardFilterInput): [DashboardTopProduct!]!
   getDashboardRecentOrders(filter: DashboardFilterInput): DashboardRecentOrdersPage!

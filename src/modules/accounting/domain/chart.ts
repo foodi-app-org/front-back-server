@@ -74,7 +74,9 @@ export const PURCHASE_CONCEPTS = [
   'EXPENSE_MAINTENANCE',
   'EXPENSE_MARKETING',
   'EXPENSE_SUPPLIES',
-  'EXPENSE_TRANSPORT'
+  'EXPENSE_TRANSPORT',
+  // Costo de lo que prepara el negocio (sin proveedor): pasa de gasto a inventario hasta que se vende.
+  'PRODUCTION_TRANSFER'
 ] as const
 
 /** Every posting rule addresses one of these concepts, never an account code. */
@@ -148,6 +150,8 @@ export const DEFAULT_ACCOUNTS: readonly DefaultAccount[] = [
   { key: 'EXPENSE_SUPPLIES', code: '519525', name: 'Elementos de aseo y cafetería', type: 'EXPENSE' },
   { key: 'EXPENSE_TRANSPORT', code: '5155', name: 'Gastos de viaje y transporte', type: 'EXPENSE' },
   { key: 'INVENTORY_LOSSES', code: '519530', name: 'Pérdidas de inventario (mermas y vencidos)', type: 'EXPENSE' },
+  // [VALIDAR CONTADOR]: contrapartida (crédito) del costo de los productos preparados que entran al inventario.
+  { key: 'PRODUCTION_TRANSFER', code: '519540', name: 'Costo trasladado a productos preparados', type: 'EXPENSE' },
   { key: 'CARD_FEES', code: '5305', name: 'Comisiones financieras', type: 'EXPENSE' },
   { key: 'CASH_OVER_SHORT', code: '5315', name: 'Faltantes de caja', type: 'EXPENSE' },
   // Impuestos que el comercio asume sin trasladarlos al cliente; aún sin regla de contabilización.
@@ -198,7 +202,8 @@ export const DEFAULT_MAPPINGS: Readonly<Record<Concept, string>> = {
   EXPENSE_MAINTENANCE: 'EXPENSE_MAINTENANCE',
   EXPENSE_MARKETING: 'EXPENSE_MARKETING',
   EXPENSE_SUPPLIES: 'EXPENSE_SUPPLIES',
-  EXPENSE_TRANSPORT: 'EXPENSE_TRANSPORT'
+  EXPENSE_TRANSPORT: 'EXPENSE_TRANSPORT',
+  PRODUCTION_TRANSFER: 'PRODUCTION_TRANSFER'
 }
 
 /** Assets, costs and expenses grow on the debit side; the rest on the credit side. */

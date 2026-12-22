@@ -26,8 +26,12 @@ type TotalSalesResult {
 }
 
 type StockMovementSummary {
+  "Día (AAAA-MM-DD) en la zona del comercio."
   date: String
+  "Entradas de mercancía, sin devoluciones de clientes."
   total_in: Int
+  "Unidades que volvieron por devoluciones o ventas revertidas."
+  total_refund: Int
   total_out: Int
   total_adjustment: Int
 }
@@ -60,6 +64,8 @@ input InputRestockProduct {
   pId: ID
   "Target absolute stock. Only increases are applied (RESTOCK of the delta); it never lowers existing stock."
   stock: Int
+  "Existencia que vio quien registra. Si ya no es esa, se rechaza con INVENTORY_STOCK_CHANGED y `data.stock` trae la actual."
+  expectedStock: Int
 }
 
 type ManageStockProduct {
@@ -72,6 +78,8 @@ type ManageStockProduct {
 type ResponseManageStock {
   success: Boolean
   message: String
+  "INVENTORY_COST_REQUIRED: the units would enter without cost into a product that has one."
+  code: String
   data: ManageStockProduct
 }
 
@@ -88,6 +96,24 @@ type ManagedUnit {
   minStock: Int
   "UNMANAGED | OUT_OF_STOCK | LOW_STOCK | AVAILABLE | OVERSTOCK (misma regla que productos)."
   stockStatus: String
+  "Imagen propia (ProImage o extraImage)."
+  image: String
+  "Última actualización del registro (ISO)."
+  updatedAt: String
+  "Complementos: pId del producto dueño. Productos: null."
+  ownerId: ID
+  "Complementos: nombre del producto dueño (cargado por lote)."
+  ownerName: String
+  "Productos: la fila completa como ProductFood (cargada por lote para la página). Complementos: null."
+  product: ProductFood
+  "No disponible para la venta: comprometido en mesas y pedidos en espera, más `blockedStock`."
+  reservedStock: Int
+  "Parte de `reservedStock` apartada por daño o vencimiento; ninguna cuenta la espera."
+  blockedStock: Int
+  "max(0, stock − reservado)."
+  availableStock: Int
+  "max(0, reservado − stock)."
+  shortageStock: Int
 }
 
 "Metadata de paginación (mismo contrato que productFoodsAll.pagination)."

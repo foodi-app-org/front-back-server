@@ -31,6 +31,8 @@ export type SaleLineInput = {
   idUser?: string | null
   comments?: string | null
   refCodePid?: string | null
+  /** Lote elegido para las unidades del producto; ausente = orden de entrada. */
+  stockOrigin?: string | null
   dataExtra?: Array<{ exPid?: unknown; quantity?: unknown; [k: string]: unknown }> | null
   dataOptional?: Array<Record<string, unknown>> | null
   [k: string]: unknown
@@ -47,6 +49,8 @@ export type RegisterSaleCommand = FinancialSaleRequest & {
   expectedTableSessionVersion?: number | null
   /** POS waitlist order charged by this sale (best effort, same transaction). */
   pendingSaleId?: string | null
+  /** Version of the waitlist order the cashier has on screen; a concurrent change aborts the sale. */
+  expectedPendingSaleVersion?: number | null
   shoppingCartRefCode: string
   pCodeRef: string
   discount?: unknown
@@ -168,6 +172,8 @@ export interface RegisterSaleDeps {
   lookups: {
     concludedStatusId(): Promise<string | undefined>
     defaultClientId(): Promise<string | undefined>
+    /** Locks the client of the sale and tells whether it was deleted (an unknown id is not: legacy sales). */
+    clientDeleted?(clientId: string, tx: Tx): Promise<boolean>
   }
   catalog: {
     /** Takes a write lock on each product, in the given order, as the transaction's first statements. */
@@ -206,8 +212,10 @@ export interface RegisterSaleDeps {
   }
   stock: {
     /** `source`: documento de origen para el kardex (2.4): la referencia de la venta. */
-    decrementProduct(pId: string, quantity: number, tx: Tx, source?: { type: string; id: string }): Promise<void>
+    decrementProduct(pId: string, quantity: number, tx: Tx, source?: { type: string; id: string; stockOrigin?: string | null }): Promise<void>
     decrementExtra(exPid: string, quantity: number, tx: Tx, source?: { type: string; id: string }): Promise<void>
+    /** Lo que pedirá cada línea de la venta, antes de descontar la primera: ninguna toma el lote que otra eligió. */
+    announceDemands?(demands: ReadonlyArray<{ pId: string; quantity: number; stockOrigin: string | null }>, tx: Tx): void
   }
   cart: {
     createLine(line: Record<string, unknown>, tx: Tx): Promise<ServiceResult<{ pId?: string; shoppingCartId?: string | number }>>
@@ -233,7 +241,7 @@ export interface RegisterSaleDeps {
    * `discountSavedBy` (D-12 R2): quién guardó la cortesía/descuento en el pendiente; null si no tenía.
    * `openedAt`: creación de la orden (gracia de la licencia).
    */
-  pendingSales?: { complete: (input: { id: string, saleReference: string, actorId: string }, tx: Tx) => Promise<{ discountSavedBy: string | null, openedAt?: string } | void> }
+  pendingSales?: { complete: (input: { id: string, saleReference: string, actorId: string, expectedVersion?: number | null }, tx: Tx) => Promise<{ discountSavedBy: string | null, openedAt?: string } | void> }
   delivery: {
     validateQuote(raw: unknown): DeliveryQuoteInput
     quote(input: DeliveryQuoteInput, tx: Tx): Promise<DeliveryTerms>

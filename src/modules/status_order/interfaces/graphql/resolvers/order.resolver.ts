@@ -16,7 +16,6 @@ import { StatusOrderServicesTenantFactory } from '../../../infrastructure/servic
 import type { RegisterSaleCommand } from '../../../application/register-sale/register-sale.ports'
 import { RegisterSaleFactory } from '../../../main/factories/register-sale.factory'
 import type { RegisterSalesStoreInput } from '../inputs'
-import type { PubSub } from 'graphql-subscriptions'
 import { StatusOrderTypesServicesTenantFactory } from '@modules/status_order_types/main/factories/status_order_types.factory'
 import { ClientServicesTenantFactory } from '@modules/clients/main/factories/roles-services.factory'
 import { ShoppingCartServicesTenantFactory } from '@modules/shopping/main/factories/shopping.factories'
@@ -836,18 +835,21 @@ export const orderResolvers = {
 
     createOrder: async (
       _parent: unknown,
-      args: { idStore: string; pdpId: string; totalProductsPrice: number; unidProducts: number },
-      { pubsub }: { pubsub: PubSub }
+      _args: { idStore: string; pdpId: string; totalProductsPrice: number; unidProducts: number },
+      context: GraphQLContext
     ) => {
+      // The session tenant is the only source of the store id: a client-supplied store would notify another tenant.
+      const storeId = new ContextValidator(context).validateUserSession()
+      if (!storeId) throw new GraphQLError('Usuario o comercio no autorizado.', { extensions: { code: 'FORBIDDEN' } })
       // Mantiene el comportamiento de esta operación legado: solo evento.
       const newOrder = {
         id: Math.random().toString(36).substring(2, 15),
-        idStore: args.idStore,
+        idStore: String(storeId),
         pCodeRef: Math.random().toString(36).substring(2, 15)
       }
       // No hay escritura en esta operación; conserva la entrega best-effort.
       try {
-        await pubsub.publish(SocketEvents.NEW_STORE_ORDER, { newStoreOrder: newOrder })
+        await context.pubsub.publish(SocketEvents.NEW_STORE_ORDER, { newStoreOrder: newOrder })
       } catch (error) {
         LogWarning(`NEW_STORE_ORDER publish failed: ${errorMessage(error)}`)
       }

@@ -12,9 +12,13 @@ import {
 import { GraphQLContext } from '../../../../../shared/types/context'
 import { getTenantName } from '../../../../../shared/utils/tenant.utils'
 import { SequelizeStockRepository } from '../../../infrastructure/repositories/sequelize.controller.repository'
+import { hydrateManagedUnits, type ManagedUnitsSelection } from '../../../infrastructure/repositories/managed-units-hydration'
+import { availabilityOf, blockedOf } from '../../../infrastructure/reservations/availability.loader'
+import { collectFieldNodes } from '@shared/infrastructure/graphql/selection-set'
 import { StockService } from '../../../service'
 import { PubSubEventAdapter } from '../../../adapters/PubSubEventAdapter'
 import { InventoryLedger } from '../../../infrastructure/reservations/inventory-ledger'
+import { COST_REQUIRED_CODE, COST_REQUIRED_MESSAGE, wouldLoseCost } from '../../../infrastructure/uncosted-entry.guard'
 import { SequelizeCashRepository } from '@modules/cash_management/infrastructure/repositories/sequelize-cash.repository'
 import { models } from '@shared/infrastructure/db/sequelize/orm/models'
 import { Transaction } from 'sequelize'
@@ -22,8 +26,34 @@ import { Transaction } from 'sequelize'
 /**
  * GraphQL resolvers for the stock module.
  */
+/** Partes de `getManagedUnitsInStock.data` que pidió el cliente (solo esas se hidratan). */
+const managedUnitsSelection = (info?: GraphQLResolveInfo): ManagedUnitsSelection => {
+  const none = { product: false, tags: false, ownerName: false, metrics: { sold: false, extras: false, availability: false } }
+  if (!info?.fieldNodes) return none
+  const dataSets = info.fieldNodes.flatMap(node => collectFieldNodes(node.selectionSet, info, 'data'))
+  const productSets = dataSets.flatMap(set => collectFieldNodes(set, info, 'product'))
+  const inProduct = (field: string) => productSets.some(set => collectFieldNodes(set, info, field).length > 0)
+  return {
+    product: productSets.length > 0,
+    tags: inProduct('getOneTags'),
+    ownerName: dataSets.some(set => collectFieldNodes(set, info, 'ownerName').length > 0),
+    metrics: { sold: inProduct('totalSold'), extras: inProduct('extrasCount'), availability: inProduct('getAllAvailableProduct') }
+  }
+}
+
+type ManagedUnitParent = { id?: string; kind?: string; stock?: number | null; product?: unknown; ownerName?: string | null }
+/** Reservas en mesas de la unidad: una sola consulta por request (availabilityOf). */
+const unitAvailability = (parent: ManagedUnitParent, context: GraphQLContext) =>
+  availabilityOf(context, parent.kind === 'EXTRA' ? 'EXTRA' : 'PRODUCT', parent.id, { stock: parent.stock, manageStock: true })
+
 export const stockResolvers = {
   ManagedUnit: {
+    product: (parent: ManagedUnitParent) => parent.product ?? null,
+    ownerName: (parent: ManagedUnitParent) => parent.ownerName ?? null,
+    reservedStock: async (parent: ManagedUnitParent, _args: unknown, context: GraphQLContext) => (await unitAvailability(parent, context)).reserved,
+    blockedStock: async (parent: ManagedUnitParent, _args: unknown, context: GraphQLContext) => blockedOf(context, parent.kind === 'EXTRA' ? 'EXTRA' : 'PRODUCT', parent.id),
+    availableStock: async (parent: ManagedUnitParent, _args: unknown, context: GraphQLContext) => (await unitAvailability(parent, context)).available,
+    shortageStock: async (parent: ManagedUnitParent, _args: unknown, context: GraphQLContext) => (await unitAvailability(parent, context)).shortage,
     /** Misma regla que ProductFood.stockStatus (mínimo propio o umbral de la tienda). */
     stockStatus: async (parent: { stock?: number | null, minStock?: number | null }, _args: unknown, context: GraphQLContext) =>
       resolveStockStatus({ manageStock: true, stock: parent.stock, minStock: parent.minStock }, await loadLowStockThreshold(context.restaurant ?? ''))
@@ -99,14 +129,22 @@ export const stockResolvers = {
     getManagedUnitsInStock: async (
       _root: GraphQLResolveInfo,
       args: { page?: number | null; pageSize?: number | null; search?: string | null },
-      context: GraphQLContext
+      context: GraphQLContext,
+      info?: GraphQLResolveInfo
     ) => {
-      const repository = new SequelizeStockRepository(getTenantName(context?.restaurant ?? ''))
-      return await repository.findManagedUnitsInStock({
+      const tenant = getTenantName(context?.restaurant ?? '')
+      const repository = new SequelizeStockRepository(tenant)
+      const result = await repository.findManagedUnitsInStock({
         page: Number(args?.page ?? 1),
         pageSize: Number(args?.pageSize ?? 50),
         search: args?.search ?? null
       })
+      const selection = managedUnitsSelection(info)
+
+      if (!selection.product && !selection.ownerName) return result
+
+      // Solo la página ya paginada en la base: consultas por lote acotadas a sus ids.
+      return { ...result, data: await hydrateManagedUnits(tenant, context?.restaurant ?? '', result.data, selection) }
     },
 
     /**
@@ -164,13 +202,17 @@ export const stockResolvers = {
       context: GraphQLContext
     ) => {
       const pId = args?.input?.pId
-      const manageStock = Boolean(args?.input?.manageStock)
+      const manageStock = args?.input?.manageStock
       if (!pId) {
         return { success: false, message: 'pId is required', data: null }
       }
+      // Sin el dato no se adivina: tomarlo como «apagar» vaciaría la existencia.
+      if (typeof manageStock !== 'boolean') {
+        return { success: false, message: 'Indica si quieres activar o apagar el control de inventario.', data: null }
+      }
       try {
         const repository = new SequelizeStockRepository(getTenantName(context?.restaurant ?? ''))
-        const data = await repository.updateProductManageStock(pId, manageStock)
+        const data = await repository.updateProductManageStock(pId, manageStock, context?.User?.id ?? null)
         if (!data) {
           return { success: false, message: 'Producto no encontrado', data: null }
         }
@@ -203,7 +245,7 @@ export const stockResolvers = {
      */
     restockProduct: async (
       _root: GraphQLResolveInfo,
-      args: { input?: { pId?: string; stock?: number } | null },
+      args: { input?: { pId?: string; stock?: number; expectedStock?: number | null } | null },
       context: GraphQLContext
     ) => {
       const pId = args?.input?.pId
@@ -211,7 +253,7 @@ export const stockResolvers = {
       if (!pId) {
         return { success: false, message: 'pId is required', data: null }
       }
-      if (!Number.isFinite(target) || target < 0) {
+      if (!Number.isSafeInteger(target) || target < 0) {
         return { success: false, message: 'stock objetivo inválido', data: null }
       }
       try {
@@ -234,6 +276,16 @@ export const stockResolvers = {
           }
 
           const current = Number(row.stock ?? 0)
+          // El objetivo es absoluto: si se vendió desde que se leyó, entrarían unidades de más.
+          const expected = args?.input?.expectedStock
+          if (expected !== null && expected !== undefined && Number(expected) !== current) {
+            return {
+              success: false,
+              code: 'INVENTORY_STOCK_CHANGED',
+              message: `La existencia cambió: ahora hay ${current}. Revisa la cantidad y confirma de nuevo.`,
+              data: { pId, manageStock: true, stock: current, previousStock: Number(row.previousStock ?? 0) }
+            }
+          }
           const delta = target - current
           if (delta < 0) {
             // Lowering stock is not allowed from this flow: report it as an error
@@ -254,9 +306,19 @@ export const stockResolvers = {
             }
           }
 
+          // Un producto con costo conocido no recibe unidades sin costo: perdería su promedio y su ganancia.
+          if (await wouldLoseCost(transaction, storeId, { unitType: 'PRODUCT', unitId: pId }, current)) {
+            return {
+              success: false,
+              code: COST_REQUIRED_CODE,
+              message: COST_REQUIRED_MESSAGE,
+              data: { pId, manageStock: true, stock: current, previousStock: Number(row.previousStock ?? 0) }
+            }
+          }
+
           const stockService = new StockService({ repository, publisher })
           // restock adds exactly `delta` and writes a single RESTOCK row.
-          const result = await stockService.restock(pId, delta, transaction)
+          const result = await stockService.restock(pId, delta, transaction, { actorId: context?.User?.id ?? null })
           return { restocked: true as const, result, current, delta }
         })
         if (outcome.restocked !== true) return outcome

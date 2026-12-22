@@ -7,10 +7,11 @@ import { postEntry, reverseEntry } from '@modules/accounting/application/ledger'
 import { inventoryOpeningEntry, purchaseReceiptEntry } from '@modules/accounting/domain/purchase-posting-rules'
 import type { TransactionPort } from '@modules/cash_management/domain/repositories/cash.repository'
 import { SequelizeCashRepository } from '@modules/cash_management/infrastructure/repositories/sequelize-cash.repository'
-import { InventoryValuation, type UnitRef } from '@modules/inventory_valuation/application/inventory-valuation'
+import { InventoryValuation, physicalStock, type UnitRef } from '@modules/inventory_valuation/application/inventory-valuation'
 import { averageCost, unitCost, ValuationError } from '@modules/inventory_valuation/domain/valuation'
 import { SequelizeCostLayerModel } from '@modules/inventory_valuation/infrastructure/db/sequelize/models/sequelize-cost-layer.model'
 import { SequelizeStockHistory } from '@modules/stock/infrastructure/db/sequelize/models/sequelize-stock-history.model'
+import { InventoryLots } from '@modules/stock/infrastructure/lots/inventory-lots'
 import { InventoryLedger } from '@modules/stock/infrastructure/reservations/inventory-ledger'
 import { sequelizeStockHistoryProbe, stockHistoryHasSource } from '@modules/stock/infrastructure/stock-history-source'
 import { applyValuedMovement, InventoryMovementError } from '@modules/stock/infrastructure/valued-movement'
@@ -256,12 +257,13 @@ export class SequelizeGoodsReceiptRepository {
     const valuation = new InventoryValuation(this.storeId, transaction)
     for (const line of [...lines].sort((a, b) => byUnit(a.unit, b.unit))) {
       const lineId = randomUUID()
-      const layer = await valuation.lock(line.unit, stock.get(unitKey(line.unit))?.onHand ?? 0)
+      const layer = await valuation.lock(line.unit, physicalStock(stock.get(unitKey(line.unit))))
       const after = await valuation.receive(layer, line.qty, line.costMinor, true)
       await applyValuedMovement(port, transaction, this.storeId, {
         unit: line.unit, delta: line.qty, type: 'RESTOCK',
         meta: { reason: 'PURCHASE_RECEIPT', receiptId: id, receiptLineId: lineId, receiptNumber: number },
-        source: { type: 'GOODS_RECEIPT', id }, unitCostMinor: line.unitCostMinor, valueDeltaMinor: line.costMinor
+        source: { type: 'GOODS_RECEIPT', id }, unitCostMinor: line.unitCostMinor, valueDeltaMinor: line.costMinor,
+        lot: { receiptLineId: lineId, thirdPartyId: input.thirdPartyId, lotCode: line.lotCode, expiresAt: line.expiresAt }
       })
       await this.receiptLines.create({
         id: lineId, idStore: this.storeId, receiptId: id, lineNo: line.lineNo, purchaseOrderLineId: line.orderLine ? String(line.orderLine.id) : null,
@@ -321,14 +323,15 @@ export class SequelizeGoodsReceiptRepository {
         const valuation = new InventoryValuation(this.storeId, transaction)
         for (const line of [...lines].sort((a, b) => byUnit(a as unknown as UnitRef, b as unknown as UnitRef))) {
           const unit = { unitType: line.unitType as InventoryUnitType, unitId: String(line.unitId) }
-          const layer = await valuation.lock(unit, stock.get(unitKey(unit))?.onHand ?? 0)
+          const layer = await valuation.lock(unit, physicalStock(stock.get(unitKey(unit))))
           if (layer.version !== Number(line.layerVersion)) {
             purchaseFail('PURCHASE_RECEIPT_REVERSAL_BLOCKED', 'Ya hubo movimientos valorados de esos productos después de la recepción: registra una devolución al proveedor')
           }
           await valuation.remove(layer, Number(line.qty), big(line.costMinor))
           await applyValuedMovement(port, transaction, this.storeId, {
             unit, delta: -Number(line.qty), type: 'ADJUST', meta: { reason: 'PURCHASE_RECEIPT_REVERSAL', receiptId: id, receiptLineId: String(line.id) },
-            source: { type: 'GOODS_RECEIPT_REVERSAL', id }, unitCostMinor: big(line.unitCostMinor), valueDeltaMinor: -big(line.costMinor)
+            source: { type: 'GOODS_RECEIPT_REVERSAL', id }, unitCostMinor: big(line.unitCostMinor), valueDeltaMinor: -big(line.costMinor),
+            lot: { receiptLineId: String(line.id) }
           })
           if (line.purchaseOrderLineId) {
             const poLine = await this.poLines.findOne({ attributes: ['qtyReceived'], where: { id: String(line.purchaseOrderLineId) }, raw: true, transaction }) as unknown as Row
@@ -371,13 +374,16 @@ export class SequelizeGoodsReceiptRepository {
         let value = 0n
         let count = 0
         for (const line of [...input.lines].sort((a, b) => byUnit(a, b))) {
-          const onHand = stock.get(unitKey(line))?.onHand ?? 0
+          const row = stock.get(unitKey(line))
+          if (row && !row.managed) purchaseFail('INVENTORY_UNIT_NOT_MANAGED', `Activa el control de inventario de «${row.name}» para registrar su costo`)
+          const onHand = row?.onHand ?? 0
           if (onHand <= 0) continue
           let cost: bigint
           try { cost = minor(String(line.unitCost ?? '').trim(), 'unitCost') } catch { return purchaseFail('PURCHASE_LINE_PRICE_INVALID', 'Costo inválido (máximo dos decimales)') }
           if (cost < 0n) purchaseFail('PURCHASE_LINE_PRICE_INVALID', 'El costo no puede ser negativo')
           const layer = await valuation.lock(line, onHand)
           await valuation.open(layer, onHand, cost * BigInt(onHand))
+          await new InventoryLots(this.storeId, transaction).declareCost(line, cost)
           value += cost * BigInt(onHand)
           count += onHand
         }
@@ -401,10 +407,14 @@ export class SequelizeGoodsReceiptRepository {
       const byKey = new Map(rows.map(row => [`${String(row.unitType)}:${String(row.unitId)}`, row]))
       return units.map(unit => {
         const row = byKey.get(unitKey(unit))
-        const onHand = stock.get(unitKey(unit))?.onHand ?? 0
-        const state = row
-          ? { qtyOnHand: Number(row.qtyOnHand), valueMinor: row.valueMinor == null ? null : big(row.valueMinor) }
-          : { qtyOnHand: Math.max(0, onHand), valueMinor: onHand > 0 ? null : 0n }
+        const physical = physicalStock(stock.get(unitKey(unit)))
+        const layer = row ? { qtyOnHand: Number(row.qtyOnHand), valueMinor: row.valueMinor == null ? null : big(row.valueMinor) } : null
+        // Capa vacía con existencias (control reactivado): esas unidades no tienen costo y la compra exige su apertura.
+        const uncovered = layer === null || (layer.qtyOnHand === 0 && (physical ?? 0) > 0)
+        // Sin control de inventario no hay unidades que valorar: pedir su costo no llevaría a nada; la compra responde con su motivo.
+        const state = physical === null && (layer === null || layer.valueMinor === null)
+          ? { qtyOnHand: 0, valueMinor: 0n }
+          : uncovered ? { qtyOnHand: Math.max(0, physical ?? 0), valueMinor: (physical ?? 0) > 0 ? null : 0n } : layer
         const average = averageCost(state)
         return {
           unitType: unit.unitType as InventoryUnitType, unitId: unit.unitId, qtyOnHand: state.qtyOnHand,

@@ -23,12 +23,29 @@ const parseMeta = (meta: unknown): Record<string, unknown> => {
     return {}
   }
 }
-
+/** Motivos del ajuste que deja el interruptor de control de inventario; los lotes los usan para reponer lo que el apagado vació. */
+export const STOCK_SWITCH_ON = 'manage-stock-enabled'
+export const STOCK_SWITCH_OFF = 'manage-stock-disabled'
 const ADJUST_REASONS: Record<string, string> = {
-  'manage-stock-enabled': 'Control de inventario activado',
-  'manage-stock-disabled': 'Control de inventario desactivado',
+  [STOCK_SWITCH_ON]: 'Control de inventario activado',
+  [STOCK_SWITCH_OFF]: 'Control de inventario desactivado',
   'anomalous-reservations-released': 'Reservas anómalas liberadas',
-  'opening-balance': 'Saldo de apertura'
+  'opening-balance': 'Saldo de apertura',
+  PURCHASE_RETURN: 'Devolución al proveedor',
+  PURCHASE_RECEIPT_REVERSAL: 'Recepción anulada',
+  PURCHASE_PRICE_REBATE: 'Rebaja del proveedor'
+}
+/** Motivo legible: el que escribió la persona, el del código conocido o ninguno; nunca un código interno. */
+const adjustReason = (reason: string | null, note: unknown): string | null => {
+  if (typeof note === 'string' && note.trim()) return note.trim()
+  if (!reason) return null
+  return ADJUST_REASONS[reason] ?? (/^[A-Z0-9]+(_[A-Z0-9]+)+$/.test(reason) ? null : reason)
+}
+
+const ENTRY_ORIGINS: Record<string, string> = {
+  COUNT: 'Sobrante de conteo',
+  OPENING: 'Inventario inicial',
+  PRODUCTION: 'Preparación propia'
 }
 
 /**
@@ -39,6 +56,7 @@ const ADJUST_REASONS: Record<string, string> = {
 export const describeStockMovement = (row: { id: unknown; type: unknown; delta: unknown; meta: unknown; createdAt: unknown }): StockMovementView | null => {
   const meta = parseMeta(row.meta)
   const delta = Number(row.delta) || 0
+
   // Bypassed rows (product without stock control) carry no movement.
   if (meta.bypassed === true && delta === 0) return null
   const type = String(row.type ?? '')
@@ -47,9 +65,12 @@ export const describeStockMovement = (row: { id: unknown; type: unknown; delta: 
   const reason = typeof meta.reason === 'string' ? meta.reason : null
 
   if (type === 'RESTOCK' && reason === 'SALE_REFUND') return { ...base, kind: 'REFUND', label: 'Devolución', reason: null }
+  if (type === 'RESTOCK' && typeof meta.origin === 'string' && meta.origin in ENTRY_ORIGINS) {
+    return { ...base, kind: 'ENTRY', label: ENTRY_ORIGINS[meta.origin], reason: typeof meta.note === 'string' ? meta.note : null }
+  }
   if (type === 'RESTOCK') return { ...base, kind: 'ENTRY', label: 'Entrada de inventario', reason: meta.initial === true ? 'Stock inicial' : null }
   if (type === 'DECREMENT' || type === 'RESERVE') return { ...base, kind: 'SALE', label: 'Venta', reason: null }
-  if (type === 'ADJUST') return { ...base, kind: 'ADJUST', label: 'Ajuste', reason: reason ? (ADJUST_REASONS[reason] ?? reason) : null }
+  if (type === 'ADJUST') return { ...base, kind: 'ADJUST', label: 'Ajuste', reason: adjustReason(reason, meta.note) }
 
   return { ...base, kind: 'OTHER', label: type || 'Movimiento', reason }
 }
@@ -71,6 +92,7 @@ export interface StockMovementsMonth {
 const monthIn = (value: string, year: number, timezone: string): number | null => {
   const iso = value.includes('T') ? value : value.replace(' ', 'T').replace(/ ?([+-]\d\d):?(\d\d)$/, '$1:$2')
   const date = new Date(iso)
+
   if (Number.isNaN(date.getTime())) return null
   const parts = new Intl.DateTimeFormat('en-US', { timeZone: timezone, year: 'numeric', month: 'numeric' }).formatToParts(date)
   const y = Number(parts.find(part => part.type === 'year')?.value)
@@ -89,10 +111,13 @@ const monthIn = (value: string, year: number, timezone: string): number | null =
  */
 export const aggregateMovementsByMonth = (movements: readonly StockMovementView[], year: number, timezone: string): StockMovementsMonth[] => {
   const months: StockMovementsMonth[] = Array.from({ length: 12 }, (_, index) => ({ month: index + 1, entries: 0, sales: 0, refunds: 0, adjustments: 0, net: 0 }))
+
   for (const movement of movements) {
     const month = monthIn(movement.createdAt, year, timezone)
+
     if (month === null) continue
     const bucket = months[month - 1]
+
     bucket.net += movement.delta
     if (movement.kind === 'ENTRY') bucket.entries += Math.abs(movement.delta)
     else if (movement.kind === 'SALE') bucket.sales += Math.abs(movement.delta)

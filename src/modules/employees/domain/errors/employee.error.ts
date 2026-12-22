@@ -24,6 +24,7 @@ export type EmployeeErrorCode =
   | 'IDENTITY_MISMATCH'
   | 'CHALLENGE_UNAVAILABLE'
   | 'RATE_LIMITED'
+  | 'DEVICE_NOT_PAIRED'
 
 export class EmployeeError extends GraphQLError {
   constructor (code: EmployeeErrorCode, message: string) {

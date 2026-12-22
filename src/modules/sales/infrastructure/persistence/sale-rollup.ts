@@ -86,6 +86,15 @@ interface Window { fromMs: number, toMs: number }
 
 const big = (value: unknown): bigint => BigInt(String(value ?? 0).split('.')[0])
 const minorOf = (column: string): string => minorSql(column)
+/**
+ * Join order (CROSS JOIN = INNER JOIN whose left side SQLite keeps as the outer loop): the window's sales
+ * from the index, then each sale by primary key, its lines by `saleNo`, their extras by `lineNo`. Fixed on
+ * purpose: with planner statistics taken while the partition was tiny, SQLite nested full scans and the
+ * category rollup of 2 000 sales took 618 s (0.39 s with this order), blocking every sale on the shared
+ * connection (stage-6 load test). It limits the damage, it does not remove it (a "1 row" estimate still
+ * makes SQLite scan instead of seek): fresh statistics are the fix (`analyzeStaleTables` restricted to `rollupSourceTable`,
+ * sale-maintenance-worker, run before each sync). Results are identical; only the join order is pinned.
+ */
 function minorSql (column: string): string { return `CAST(ROUND(100 * COALESCE(o."${column}", 0)) AS INTEGER)` }
 const slotOf = (column: string): string => `CAST(${column} / ${SALE_SLOT_MS} AS INTEGER)`
 const triggerPrefix = (table: string): string => `srl_${table.replace(/[^a-zA-Z0-9]/g, '').slice(-24)}`
@@ -141,10 +150,14 @@ async function liveSlots (port: ReadPort, windows: readonly Window[], statusIds?
         ${MEASURE_NAMES.map(name => `SUM(${MEASURES[name]}) AS "${name}"`).join(',\n        ')},
         SUM((SELECT COALESCE(SUM(l."quantity"), 0) FROM ${p.line} l WHERE l."saleNo" = o."saleNo")) AS "units"
       FROM ${p.index} i
-      INNER JOIN ${p.sale} o ON o."saleNo" = i."saleNo"
-      WHERE i."partitionKey" = '${p.key}' ${statusSql(statusIds)} AND (${windowsSql(windows)})
+      CROSS JOIN ${p.sale} o ON o."saleNo" = i."saleNo"
+      WHERE ${statusIds ? '' : '+'}i."partitionKey" = '${p.key}' ${statusSql(statusIds)} AND (${windowsSql(windows)})
       GROUP BY 1, 2`,
   `SELECT 0 AS "slot", '' AS "idStatus", 0 AS "sales", ${MEASURE_NAMES.map(name => `0 AS "${name}"`).join(', ')}, 0 AS "units" WHERE 1 = 0`)
+  // Without a status filter the only index for `partitionKey = …` is ("partitionKey", "saleNo"): SQLite
+  // took it and walked the whole quarter for a few edge or dirty slots (1 M sales: 540 ms per count of the
+  // recent-orders widget). Unary `+` keeps the condition but not that index, so each window is a
+  // ("createdAtMs") range (<10 ms). With statusIds the status indexes already lead with the range.
   const rows = await port.query<Record<string, unknown>>(sql, statusIds ? { statusIds: [...statusIds] } : {})
 
   return mergeSlots(rows.map(toSlot))
@@ -196,19 +209,19 @@ async function liveCategories (port: ReadPort, windows: readonly Window[], statu
               ELSE CAST(ROUND(100 * (o."netTotal" - COALESCE(o."taxAddedTotal", 0))) AS INTEGER) END AS "netCents",
             ${minorOf('discountAmount')} AS "discountCents"
           FROM ${p.index} i
-          INNER JOIN ${p.sale} o ON o."saleNo" = i."saleNo"
+          CROSS JOIN ${p.sale} o ON o."saleNo" = i."saleNo"
           WHERE i."partitionKey" = '${p.key}' ${statusSql(statusIds)} AND (${windowsSql(windows)})
         ),
         c AS (
           SELECT l."saleNo" AS "saleNo", l."categoryId" AS "categoryId",
             CAST(ROUND(100 * COALESCE(l."unitPrice", 0) * COALESCE(l."quantity", 1)) AS INTEGER) AS "gross",
             COALESCE(l."quantity", 1) AS "units"
-          FROM s INNER JOIN ${p.line} l ON l."saleNo" = s."saleNo"
+          FROM s CROSS JOIN ${p.line} l ON l."saleNo" = s."saleNo"
           UNION ALL
           SELECT l."saleNo", l."categoryId",
             CAST(ROUND(100 * COALESCE(e."unitPrice", 0) * COALESCE(e."quantity", 1)) AS INTEGER), 0
-          FROM s INNER JOIN ${p.line} l ON l."saleNo" = s."saleNo"
-          INNER JOIN ${p.extra} e ON e."lineNo" = l."lineNo"
+          FROM s CROSS JOIN ${p.line} l ON l."saleNo" = s."saleNo"
+          CROSS JOIN ${p.extra} e ON e."lineNo" = l."lineNo"
         )
         SELECT '${p.key}' AS "partitionKey", s."saleNo", s."slot", s."idStatus", s."netCents", s."discountCents",
           COALESCE(c."categoryId", '') AS "categoryId", SUM(c."gross") AS "gross", SUM(c."units") AS "units"
@@ -274,21 +287,21 @@ async function liveProducts (port: ReadPort, windows: readonly Window[], statusI
             (SELECT COALESCE(SUM(CASE WHEN COALESCE(c."free", false) THEN 0 ELSE COALESCE(c."unitPrice", 0) * COALESCE(c."quantity", 1) END), 0)
                FROM ${p.line} c WHERE c."saleNo" = o."saleNo")
             + (SELECT COALESCE(SUM(CASE WHEN COALESCE(f."free", false) THEN 0 ELSE COALESCE(e."unitPrice", 0) * COALESCE(e."quantity", 1) END), 0)
-               FROM ${p.extra} e INNER JOIN ${p.line} f ON f."lineNo" = e."lineNo" WHERE f."saleNo" = o."saleNo") AS "orderGross"
+               FROM ${p.line} f CROSS JOIN ${p.extra} e ON e."lineNo" = f."lineNo" WHERE f."saleNo" = o."saleNo") AS "orderGross"
           FROM ${p.index} i
-          INNER JOIN ${p.sale} o ON o."saleNo" = i."saleNo"
+          CROSS JOIN ${p.sale} o ON o."saleNo" = i."saleNo"
           WHERE i."partitionKey" = '${p.key}' ${statusSql(statusIds)} AND (${windowsSql(windows)})
             ${productId ? `AND i."saleNo" IN (SELECT x."saleNo" FROM ${p.line} x WHERE x."productId" = :productId)` : ''}
         ),
         r AS (
           SELECT s."saleNo", l."productId" AS "productId", COALESCE(l."quantity", 1) AS "units",
             CASE WHEN COALESCE(l."free", false) THEN 0 ELSE COALESCE(l."unitPrice", 0) * COALESCE(l."quantity", 1) END AS "revenue"
-          FROM s INNER JOIN ${p.line} l ON l."saleNo" = s."saleNo" ${only}
+          FROM s CROSS JOIN ${p.line} l ON l."saleNo" = s."saleNo" ${only}
           UNION ALL
           SELECT s."saleNo", l."productId", 0,
             CASE WHEN COALESCE(l."free", false) THEN 0 ELSE COALESCE(e."unitPrice", 0) * COALESCE(e."quantity", 1) END
-          FROM s INNER JOIN ${p.line} l ON l."saleNo" = s."saleNo" ${only}
-          INNER JOIN ${p.extra} e ON e."lineNo" = l."lineNo"
+          FROM s CROSS JOIN ${p.line} l ON l."saleNo" = s."saleNo" ${only}
+          CROSS JOIN ${p.extra} e ON e."lineNo" = l."lineNo"
         )
         SELECT s."slot" AS "slot", s."idStatus" AS "idStatus", r."productId" AS "productId", SUM(r."units") AS "units",
           SUM(CAST(ROUND(100 * r."revenue") AS INTEGER)) AS "grossMinor",
@@ -389,8 +402,8 @@ export async function rollupCategories (port: ReadPort, range: Window & { status
   return [...totals.values()]
 }
 
-/** Product totals (line share of the merchandise net, units) of the sales created in [fromMs, toMs), all products. Exact. */
-export async function rollupProducts (port: ReadPort, range: Window & { statusIds: readonly string[] }): Promise<Array<{ productId: string, netMinor: bigint, units: number }>> {
+/** Product totals (line share of the merchandise net, units) of the sales created in [fromMs, toMs), all products or only `productId`. Exact. */
+export async function rollupProducts (port: ReadPort, range: Window & { statusIds: readonly string[], productId?: string }): Promise<Array<{ productId: string, netMinor: bigint, units: number }>> {
   if (!range.statusIds.length) return []
   const { stored, live } = await plan(port, range, SALE_ROLLUP.product)
   const totals = new Map<string, { productId: string, netMinor: bigint, units: number }>()
@@ -398,13 +411,14 @@ export async function rollupProducts (port: ReadPort, range: Window & { statusId
     const acc = totals.get(productId)
     if (acc) { acc.netMinor += netMinor; acc.units += units } else totals.set(productId, { productId, netMinor, units })
   }
-  for (const row of await liveProducts(port, live, range.statusIds)) add(row.productId, row.netMinor, row.units)
+  for (const row of await liveProducts(port, live, range.statusIds, range.productId)) add(row.productId, row.netMinor, row.units)
   if (stored) {
+    const only = range.productId ? 'AND "productId" = :productId' : ''
     const rows = await port.query<{ productId: string, netMinor: number | string, units: number | string }>(
       `SELECT "productId", SUM("netMinor") AS "netMinor", SUM("units") AS "units" FROM ${port.table(SALE_ROLLUP.product)}
-        WHERE "slot" >= :from AND "slot" < :to AND "idStatus" IN (:statusIds) ${exclude(stored.dirty)}
+        WHERE "slot" >= :from AND "slot" < :to AND "idStatus" IN (:statusIds) ${only} ${exclude(stored.dirty)}
         GROUP BY "productId"`,
-      { from: stored.from, to: stored.to, statusIds: [...range.statusIds] })
+      { from: stored.from, to: stored.to, statusIds: [...range.statusIds], ...(range.productId ? { productId: range.productId } : {}) })
     for (const row of rows) add(String(row.productId), big(row.netMinor), Number(row.units ?? 0))
   }
 

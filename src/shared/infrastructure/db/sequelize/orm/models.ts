@@ -44,10 +44,17 @@ import { SequelizeEmployeeInvitationModel, SequelizeEmployeeModel } from '@modul
 import { SequelizeSecurityEventModel, SequelizeTemporarySessionModel } from '@modules/auth/infrastructure/db/sequelize/models/sequelize-session-audit.models'
 import { SequelizeEmployeeAccessCodeModel } from '@modules/employees/infrastructure/db/sequelize/models/sequelize-employee-access.model'
 import { SequelizeLicenseStateModel } from '@modules/licensing/infrastructure/db/sequelize/license-state.model'
+import {
+  SequelizeDevicePairingCodeModel,
+  SequelizeDevicePairingSettingsModel,
+  SequelizePairedDeviceModel,
+  SequelizePairedDeviceSessionModel
+} from '@modules/device_pairing/infrastructure/db/sequelize/device-pairing.models'
 import { SequelizePasswordResetModel, SequelizeUserIdentityModel, SequelizeUserSecurityModel } from '@modules/auth/infrastructure/db/sequelize/models/sequelize-auth-security.models'
 import { SequelizeStoreMembershipModel } from '@modules/employees/infrastructure/db/sequelize/models/sequelize-store-membership.model'
 import  SequelizeSessionPaymentPolicyModel, { MODEL_SESSION_PAYMENT_POLICY_NAME } from '@modules/cash_management/infrastructure/db/sequelize/models/cash_session_payment_policy'
 
+import { SequelizeInventoryEntryModel } from '@modules/stock/infrastructure/db/sequelize/models/sequelize-inventory-entry.model'
 import { SequelizeRecipeLineModel, SequelizeRecipeModel } from '@modules/recipes/infrastructure/recipe.models'
 import { SequelizeCostLayerModel } from '@modules/inventory_valuation/infrastructure/db/sequelize/models/sequelize-cost-layer.model'
 import { SequelizeGoodsReceiptLineModel, SequelizeGoodsReceiptModel, SequelizeInventoryOpeningModel } from '@modules/purchases/infrastructure/db/sequelize/models/sequelize-goods-receipt.models'
@@ -124,6 +131,11 @@ export const models = {
   SecurityEvent: SequelizeSecurityEventModel,
   EmployeeAccessCode: SequelizeEmployeeAccessCodeModel,
   LicenseState: SequelizeLicenseStateModel,
+  // Vinculación de dispositivos (public)
+  DevicePairingCode: SequelizeDevicePairingCodeModel,
+  PairedDevice: SequelizePairedDeviceModel,
+  PairedDeviceSession: SequelizePairedDeviceSessionModel,
+  DevicePairingSettings: SequelizeDevicePairingSettingsModel,
   // Terceros (proveedores)
   ThirdParty: SequelizeThirdPartyModel,
   ThirdPartyTaxProfile: SequelizeThirdPartyTaxProfileModel,
@@ -136,6 +148,7 @@ export const models = {
   GoodsReceiptLine: SequelizeGoodsReceiptLineModel,
   InventoryOpening: SequelizeInventoryOpeningModel,
   InventoryCostLayer: SequelizeCostLayerModel,
+  InventoryEntry: SequelizeInventoryEntryModel,
   ProductRecipe: SequelizeRecipeModel,
   ProductRecipeLine: SequelizeRecipeLineModel,
   SupplierInvoice: SequelizeSupplierInvoiceModel,

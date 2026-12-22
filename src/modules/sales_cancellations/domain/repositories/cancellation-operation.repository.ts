@@ -15,6 +15,11 @@ export interface CancellationOperationRepository {
   transitionIf(operationId: string, from: readonly CancellationOperationPhase[], to: CancellationOperationPhase,
     actorId: string, reason: string): Promise<boolean>
   /**
+   * Under the same sale lock: closes a manual review (NEEDS_REVIEW → WITHDRAWN) and frees the sale. Rejected when
+   * the sale has a refund requested or paid since the review was opened: that money/stock is not "no effect".
+   */
+  closeManualReview(operationId: string, actorId: string, reason: string): Promise<void>
+  /**
    * Under the sale lock shared with the refund engine: marks a recoverable operation WITHDRAWN only if
    * no refund exists for its internal key. Returns false when a refund exists (it must be linked instead).
    */

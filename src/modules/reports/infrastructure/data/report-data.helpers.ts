@@ -11,6 +11,7 @@ import { DateTime } from 'luxon'
 import { ownerProductActiveSql } from '@modules/product_extra/infrastructure/owner-product-active.sql'
 
 import { getBucketKey } from '@shared/utils/period-range.utils'
+import { ORIGINAL_MINOR_SQL } from '../../../sales/infrastructure/persistence/sale-amounts.sql'
 
 /** Aggregated base-product sales line (revenue excludes extras). */
 export interface SalesProductAggregate {
@@ -44,9 +45,9 @@ export interface SalesByProductRow {
  * no-double-counting rule is unit-testable.
  *
  * Invariants:
- * - Base product revenue (`sc.priceProduct * cantProducts`) NEVER includes
- *   extras, so extra lines are purely additive and never duplicate income
- *   already counted on the parent product row.
+ * - Each line's net amount is split between the product and its extras in SQL
+ *   (see `netPart`), so extra rows are purely additive and the rows add up to
+ *   the net sales of the period.
  * - Extras are emitted as independent rows (`type = 'Complemento'`) with their
  *   `parent` product name for traceability.
  * - The combined set is ranked by units desc; `limit` (topProducts) is applied
@@ -79,7 +80,9 @@ export const combineSalesByProductRows = (
     }))
   ]
 
-  allRows.sort((a, b) => b.units - a.units)
+  // Stable order for ties so a shared ranking and a top-N slice always agree.
+  allRows.sort((a, b) => b.units - a.units || b.total - a.total ||
+    a.product.localeCompare(b.product, 'es') || a.parent.localeCompare(b.parent, 'es') || a.type.localeCompare(b.type))
   return limit ? allRows.slice(0, limit) : allRows
 }
 
@@ -121,6 +124,86 @@ const refundsOfPeriod = (t: string, m: ReportSqlModels, p: SalePartitionTables):
         FROM "${t}.sale_refunds" r
         INNER JOIN ${p.index} o ON o."saleId" = r."saleId" AND o."partitionKey" = '${p.key}'
         INNER JOIN "${t}.${m.ORDER_STATUS_TYPE_MODEL}" ty ON o."idStatus" = ty."idStatus"`
+/** Integer centavos of a decimal column (or product of columns), rounded once. */
+const minorOf = (value: string): string => `CAST(ROUND(100 * COALESCE(${value}, 0)) AS BIGINT)`
+/**
+ * Part of `total` accumulated by the first `upTo` of `weight`, rounded half away from zero; the last one takes the
+ * whole `total`. The difference between consecutive accumulated parts splits `total` exactly, residue included.
+ */
+const netPart = (total: string, upTo: string, weight: string): string =>
+  `CASE WHEN ${upTo} >= ${weight} THEN ${total} ELSE CAST(ROUND(1.0 * ${total} * (${upTo}) / (${weight})) AS BIGINT) END`
+/** Gross centavos of line `l` and of its extras, the weights of the split. A courtesy (`free`) weighs nothing, like in the sale total. */
+const lineGross = (p: SalePartitionTables): string => `
+            CASE WHEN l."free" = 1 THEN 0 ELSE ${minorOf('l."unitPrice" * l."quantity"')} END AS "own",
+            CASE WHEN l."free" = 1 THEN 0 ELSE
+              (SELECT COALESCE(SUM(${minorOf('x."unitPrice" * x."quantity"')}), 0) FROM ${p.extra} x WHERE x."lineNo" = l."lineNo") END AS "extras"`
+
+/** What a line is worth: `NET` as charged (tax included, = net sales); `MERCHANDISE` without tax (= ledger 4135/4175). */
+type LineValue = 'NET' | 'MERCHANDISE'
+
+/**
+ * Sold lines of the period in partition `p` with their net in centavos (`total`), as the body of a CTE list ending in `n`.
+ * The fiscal snapshot of the line already covers product + extras after discounts. Lines without it (store that does not
+ * handle taxes, sales before the snapshot) share what is left of the sale net in proportion to their gross.
+ */
+const soldLines = (t: string, m: ReportSqlModels, p: SalePartitionTables, value: LineValue): string => `
+        WITH s AS (
+          SELECT i."saleNo" AS "saleNo", ${ORIGINAL_MINOR_SQL} AS "netMinor"
+          ${salesOfPeriod(t, m, p, `INNER JOIN ${p.sale} o ON o."saleNo" = i."saleNo"`)}
+        ),
+        g AS (
+          SELECT s."saleNo" AS "saleNo", s."netMinor" AS "netMinor", l."lineNo" AS "lineNo", l."productId" AS "productId", l."name" AS "name", l."quantity" AS "quantity",
+            CASE WHEN l."taxBase" IS NULL THEN NULL ELSE ${minorOf('l."taxBase"')} + ${minorOf('l."taxAmount"')} END AS "charged",
+            ${minorOf('l."taxBase"')} AS "base",${lineGross(p)}
+          FROM s INNER JOIN ${p.line} l ON l."saleNo" = s."saleNo"
+        ),
+        w AS (
+          SELECT g."lineNo", g."productId", g."name", g."quantity", g."charged", g."base", g."own", g."extras",
+            g."netMinor" - SUM(COALESCE(g."charged", 0)) OVER (PARTITION BY g."saleNo") AS "rest",
+            SUM(CASE WHEN g."charged" IS NULL THEN g."own" + g."extras" ELSE 0 END) OVER (PARTITION BY g."saleNo") AS "open",
+            SUM(CASE WHEN g."charged" IS NULL THEN g."own" + g."extras" ELSE 0 END) OVER (PARTITION BY g."saleNo" ORDER BY g."lineNo") AS "upTo"
+          FROM g
+        ),
+        n AS (
+          SELECT w."lineNo" AS "part", w."lineNo", w."productId", w."name", w."quantity" AS "units", 1 AS "sign", w."quantity" AS "soldUnits", w."own", w."extras",
+            CASE WHEN w."charged" IS NOT NULL THEN ${value === 'NET' ? 'w."charged"' : 'w."base"'}
+              ELSE ${netPart('w."rest"', 'w."upTo"', 'w."open"')} - ${netPart('w."rest"', 'w."upTo" - w."own" - w."extras"', 'w."open"')} END AS "total"
+          FROM w
+        )`
+/** Lines refunded in the period, negative, with the same shape as `soldLines` (one `part` per refunded item). */
+const refundedLines = (t: string, m: ReportSqlModels, p: SalePartitionTables, value: LineValue): string => `
+        WITH n AS (
+          SELECT ri."id" AS "part", l."lineNo" AS "lineNo", l."productId" AS "productId", l."name" AS "name", ri."quantity" AS "units", -1 AS "sign", l."quantity" AS "soldUnits",${lineGross(p)},
+            -${value === 'NET' ? 'ri."amountMinor"' : 'COALESCE(ri."taxBaseMinor", ri."amountMinor")'} AS "total"
+          ${refundsOfPeriod(t, m, p)}
+          INNER JOIN "${t}.sale_refund_items" ri ON ri."refundId" = r."id"
+          INNER JOIN ${p.line} l ON l."lineId" = ri."shoppingCartId"
+          WHERE r."status" = 'COMPLETED' AND ty."state" = :concluded
+            AND r."confirmedAt" >= :refundStart AND r."confirmedAt" < :refundEnd
+        )`
+/** Product rows of the lines `n`: units and the product's part of the net. */
+const PRODUCT_PARTS = `
+        SELECT n."productId" AS "unitId", COALESCE(n."name", 'Producto') AS "product", '' AS "parent", n."sign" * n."units" AS "units",
+          ${netPart('n."total"', 'n."own"', 'n."own" + n."extras"')} AS "total"
+        FROM n`
+/** Extra rows of the lines `n`: units (a refund returns them in proportion to its line) and their part of the net, after the product's. */
+const extraParts = (p: SalePartitionTables): string => `
+        SELECT q."extraId" AS "unitId", COALESCE(q."extraName", 'Complemento') AS "product", COALESCE(q."name", '') AS "parent",
+          CASE WHEN q."sign" = 1 THEN q."extraUnits" ELSE -(1.0 * q."extraUnits" * q."units" / q."soldUnits") END AS "units",
+          ${netPart('q."total"', 'q."own" + q."upTo"', 'q."own" + q."extras"')}
+            - ${netPart('q."total"', 'q."own" + q."upTo" - q."gross"', 'q."own" + q."extras"')} AS "total"
+        FROM (
+          SELECT e."extraId" AS "extraId", e."name" AS "extraName", e."quantity" AS "extraUnits", n."name", n."units", n."sign", n."soldUnits", n."own", n."extras", n."total",
+            CASE WHEN n."extras" = 0 THEN 0 ELSE ${minorOf('e."unitPrice" * e."quantity"')} END AS "gross",
+            SUM(CASE WHEN n."extras" = 0 THEN 0 ELSE ${minorOf('e."unitPrice" * e."quantity"')} END) OVER (PARTITION BY n."part" ORDER BY e."extraNo") AS "upTo"
+          FROM n INNER JOIN ${p.extra} e ON e."lineNo" = n."lineNo"
+        ) q`
+const PART_COLUMNS = 'unitId,product,parent,units,total'
+/** Net product or extra parts of the period: sold lines (by partition of the sale) plus refunded ones, in centavos. */
+const netParts = (t: string, m: ReportSqlModels, value: LineValue, parts: (p: SalePartitionTables) => string): string => `
+        ${unionPerPartition(m.parts, p => `${soldLines(t, m, p, value)}${parts(p)}`, none(PART_COLUMNS))}
+        UNION ALL
+        ${unionPerPartition(m.refundParts, p => `${refundedLines(t, m, p, value)}${parts(p)}`, none(PART_COLUMNS))}`
 
 const none = (columns: string): string => `SELECT ${columns.split(',').map(c => `NULL AS "${c}"`).join(', ')} WHERE 1 = 0`
 
@@ -186,98 +269,40 @@ export const reportSql = {
       ORDER BY "stock" ASC;
       `,
   /**
-   * HISTORICAL sales by base product (no current-state filter), net of the lines
-   * refunded in the period (refunds confirmed in [:refundStart, :refundEnd), at
-   * the same list-price basis as the sale).
+   * HISTORICAL sales by base product (no current-state filter): net amount charged (discounts applied, tax
+   * included), minus the lines refunded in the period (confirmed in [:refundStart, :refundEnd)). Together with
+   * `salesByProductExtras` the rows add up exactly to the net sales of the period.
    */
   salesByProductBase: (t: string, m: ReportSqlModels): string => `
-      SELECT "product", SUM("units") AS "units", SUM("total") AS "total"
-      FROM (
-        ${unionPerPartition(m.parts, p => `
-        SELECT COALESCE(l."name", 'Producto') AS "product", l."quantity" AS "units", l."unitPrice" * l."quantity" AS "total"
-        ${salesOfPeriod(t, m, p, `INNER JOIN ${p.line} l ON l."saleNo" = i."saleNo"`)}`, none('product,units,total'))}
-        UNION ALL
-        ${unionPerPartition(m.refundParts, p => `
-        SELECT COALESCE(l."name", 'Producto') AS "product", -ri."quantity" AS "units", -(l."unitPrice" * ri."quantity") AS "total"
-        ${refundsOfPeriod(t, m, p)}
-        INNER JOIN "${t}.sale_refund_items" ri ON ri."refundId" = r."id"
-        INNER JOIN ${p.line} l ON l."lineId" = ri."shoppingCartId"
-        WHERE r."status" = 'COMPLETED' AND ty."state" = :concluded
-          AND r."confirmedAt" >= :refundStart AND r."confirmedAt" < :refundEnd`, none('product,units,total'))}
+      SELECT "product", SUM("units") AS "units", SUM("total") / 100.0 AS "total"
+      FROM (${netParts(t, m, 'NET', () => PRODUCT_PARTS)}
       ) lines
       GROUP BY "product"
       ORDER BY "units" DESC;
       `,
-  /** F12: ingreso neto por producto del catálogo (mismas reglas que salesByProductBase, agrupado por id). */
   /**
-   * Ingreso neto por producto para el margen: base sin impuesto y después de descuentos (snapshot fiscal de la línea
-   * y del ítem devuelto), igual que el libro (4135/4175). Ventas anteriores al snapshot fiscal caen al precio × cantidad.
+   * F12: ingreso neto por producto del catálogo para el margen: base sin impuesto y después de descuentos, igual que el
+   * libro (4135/4175). Con `marginRevenueExtras` suma exactamente la mercancía del libro.
    */
   marginRevenueBase: (t: string, m: ReportSqlModels): string => `
-      SELECT "unitId", MAX("product") AS "product", SUM("units") AS "units", SUM("total") AS "total"
-      FROM (
-        ${unionPerPartition(m.parts, p => `
-        SELECT l."productId" AS "unitId", COALESCE(l."name", 'Producto') AS "product", l."quantity" AS "units",
-          COALESCE(l."taxBase", l."unitPrice" * l."quantity") AS "total"
-        ${salesOfPeriod(t, m, p, `INNER JOIN ${p.line} l ON l."saleNo" = i."saleNo"`)}`, none('unitId,product,units,total'))}
-        UNION ALL
-        ${unionPerPartition(m.refundParts, p => `
-        SELECT l."productId" AS "unitId", COALESCE(l."name", 'Producto') AS "product", -ri."quantity" AS "units",
-          -COALESCE(ri."taxBaseMinor" / 100.0, l."unitPrice" * ri."quantity") AS "total"
-        ${refundsOfPeriod(t, m, p)}
-        INNER JOIN "${t}.sale_refund_items" ri ON ri."refundId" = r."id"
-        INNER JOIN ${p.line} l ON l."lineId" = ri."shoppingCartId"
-        WHERE r."status" = 'COMPLETED' AND ty."state" = :concluded
-          AND r."confirmedAt" >= :refundStart AND r."confirmedAt" < :refundEnd`, none('unitId,product,units,total'))}
+      SELECT "unitId", MAX("product") AS "product", SUM("units") AS "units", SUM(CASE WHEN "units" > 0 THEN "units" ELSE 0 END) AS "soldUnits",
+        SUM("total") / 100.0 AS "total"
+      FROM (${netParts(t, m, 'MERCHANDISE', () => PRODUCT_PARTS)}
       ) lines
       GROUP BY "unitId";
       `,
-  /** F12: ingreso neto por complemento del catálogo (mismas reglas que salesByProductExtras, agrupado por id). */
+  /** F12: ingreso neto por complemento del catálogo (mismo reparto que `marginRevenueBase`). */
   marginRevenueExtras: (t: string, m: ReportSqlModels): string => `
-      SELECT "unitId", MAX("product") AS "product", SUM("units") AS "units", SUM("total") AS "total"
-      FROM (
-        ${unionPerPartition(m.parts, p => `
-        SELECT e."extraId" AS "unitId", COALESCE(e."name", 'Complemento') AS "product", e."quantity" AS "units", e."unitPrice" * e."quantity" AS "total"
-        ${salesOfPeriod(t, m, p, `INNER JOIN ${p.line} l ON l."saleNo" = i."saleNo"
-        INNER JOIN ${p.extra} e ON e."lineNo" = l."lineNo"`)}`, none('unitId,product,units,total'))}
-        UNION ALL
-        ${unionPerPartition(m.refundParts, p => `
-        SELECT e."extraId" AS "unitId", COALESCE(e."name", 'Complemento') AS "product",
-          -(1.0 * e."quantity" * ri."quantity" / l."quantity") AS "units",
-          -(e."unitPrice" * e."quantity" * ri."quantity" / (1.0 * l."quantity")) AS "total"
-        ${refundsOfPeriod(t, m, p)}
-        INNER JOIN "${t}.sale_refund_items" ri ON ri."refundId" = r."id"
-        INNER JOIN ${p.line} l ON l."lineId" = ri."shoppingCartId"
-        INNER JOIN ${p.extra} e ON e."lineNo" = l."lineNo"
-        WHERE r."status" = 'COMPLETED' AND ty."state" = :concluded AND l."quantity" > 0
-          AND r."confirmedAt" >= :refundStart AND r."confirmedAt" < :refundEnd`, none('unitId,product,units,total'))}
+      SELECT "unitId", MAX("product") AS "product", SUM("units") AS "units", SUM(CASE WHEN "units" > 0 THEN "units" ELSE 0 END) AS "soldUnits",
+        SUM("total") / 100.0 AS "total"
+      FROM (${netParts(t, m, 'MERCHANDISE', extraParts)}
       ) lines
       GROUP BY "unitId";
       `,
-  /**
-   * HISTORICAL sales by sold extra (independent lines, no current-state filter),
-   * net of the extras returned with their line in the period: proportional to
-   * the refunded units of the parent line (same rule as the refund engine).
-   */
+  /** HISTORICAL sales by sold extra (independent rows, no current-state filter), same split as `salesByProductBase`. */
   salesByProductExtras: (t: string, m: ReportSqlModels): string => `
-      SELECT "product", "parent", SUM("units") AS "units", SUM("total") AS "total"
-      FROM (
-        ${unionPerPartition(m.parts, p => `
-        SELECT COALESCE(e."name", 'Complemento') AS "product", COALESCE(l."name", '') AS "parent",
-          e."quantity" AS "units", e."unitPrice" * e."quantity" AS "total"
-        ${salesOfPeriod(t, m, p, `INNER JOIN ${p.line} l ON l."saleNo" = i."saleNo"
-        INNER JOIN ${p.extra} e ON e."lineNo" = l."lineNo"`)}`, none('product,parent,units,total'))}
-        UNION ALL
-        ${unionPerPartition(m.refundParts, p => `
-        SELECT COALESCE(e."name", 'Complemento') AS "product", COALESCE(l."name", '') AS "parent",
-          -(1.0 * e."quantity" * ri."quantity" / l."quantity") AS "units",
-          -(e."unitPrice" * e."quantity" * ri."quantity" / (1.0 * l."quantity")) AS "total"
-        ${refundsOfPeriod(t, m, p)}
-        INNER JOIN "${t}.sale_refund_items" ri ON ri."refundId" = r."id"
-        INNER JOIN ${p.line} l ON l."lineId" = ri."shoppingCartId"
-        INNER JOIN ${p.extra} e ON e."lineNo" = l."lineNo"
-        WHERE r."status" = 'COMPLETED' AND ty."state" = :concluded AND l."quantity" > 0
-          AND r."confirmedAt" >= :refundStart AND r."confirmedAt" < :refundEnd`, none('product,parent,units,total'))}
+      SELECT "product", "parent", SUM("units") AS "units", SUM("total") / 100.0 AS "total"
+      FROM (${netParts(t, m, 'NET', extraParts)}
       ) lines
       GROUP BY "product", "parent"
       ORDER BY "units" DESC;
@@ -302,6 +327,19 @@ export const reportSql = {
       WHERE r."status" = 'COMPLETED' AND ty."state" = :concluded
         AND r."confirmedAt" >= :refundStart AND r."confirmedAt" < :refundEnd
         ${payClause.replace('o."payId"', 'COALESCE(rp."payId", s."payId")')}`, none('code,date,refundMinor,paymentMethod,channel'))};
+      `,
+  /**
+   * Paid sales cancelled in [:refundStart, :refundEnd): their status stays concluded, so they are found through the
+   * cancellation's refund, on its confirmation date. One row per refund ("refundId" is unique in the operations).
+   */
+  salesCancelledPaid: (t: string, m: ReportSqlModels): string => `
+      ${unionPerPartition(m.refundParts, p => `
+      SELECT s."pCodeRef" AS "code", r."confirmedAt" AS "date", COALESCE(s."totalProductsPrice", 0) AS "total"
+      ${refundsOfPeriod(t, m, p)}
+      INNER JOIN "${t}.sale_cancellation_operations" co ON co."refundId" = r."id" AND co."kind" = 'PAID_REFUND'
+      INNER JOIN ${p.sale} s ON s."saleNo" = o."saleNo"
+      WHERE r."status" = 'COMPLETED' AND ty."state" = :concluded
+        AND r."confirmedAt" >= :refundStart AND r."confirmedAt" < :refundEnd`, none('code,date,total'))};
       `,
   /**
    * R3.06 + R3.08: revenue events of the period (sales by createdAt, refunds by
@@ -513,6 +551,8 @@ export interface ProfitAndLoss {
   grossProfitMinor: bigint
   /** EXPENSE accounts (group 5), 5395 rounding included. */
   expensesMinor: bigint
+  /** Costo de lo preparado que se restó de los gastos al entrar al inventario (ya incluido en `expensesMinor`). */
+  productionTransferMinor: bigint
   operatingProfitMinor: bigint
   /** INCOME accounts not mapped to an operating revenue concept (e.g. 4295). */
   otherIncomeMinor: bigint
@@ -561,6 +601,9 @@ const basisPoints = (a: bigint, b: bigint): bigint => {
 /** Accounting concepts that place an INCOME account above the operating profit. */
 export const PL_REVENUE_CONCEPTS = ['SALES_REVENUE', 'DELIVERY_REVENUE', 'SALES_RETURNS'] as const
 export type PlRevenueConcept = typeof PL_REVENUE_CONCEPTS[number]
+/** Contrapartida de lo preparado: es un crédito de gastos, no un ahorro; el P&G la muestra en su propia línea. */
+export const PL_CONCEPTS = [...PL_REVENUE_CONCEPTS, 'PRODUCTION_TRANSFER'] as const
+export type PlConcept = typeof PL_CONCEPTS[number]
 
 /**
  * P&G from the journal grouped by account type (R3.04): only INCOME, COST and
@@ -578,7 +621,7 @@ export type PlRevenueConcept = typeof PL_REVENUE_CONCEPTS[number]
  */
 export const buildProfitAndLoss = (
   rows: readonly LedgerAccountTotals[],
-  conceptByCode: ReadonlyMap<string, PlRevenueConcept>,
+  conceptByCode: ReadonlyMap<string, PlConcept>,
   options: { uncostedUnits?: number } = {}
 ): ProfitAndLoss => {
   let operatingRevenue = 0n
@@ -587,6 +630,7 @@ export const buildProfitAndLoss = (
   let cost = 0n
   let costRecorded = false
   let expenses = 0n
+  let productionTransfer = 0n
   for (const row of rows) {
     const debit = decimalToMinor(row.debit)
     const credit = decimalToMinor(row.credit)
@@ -600,6 +644,7 @@ export const buildProfitAndLoss = (
       costRecorded = costRecorded || debit !== 0n || credit !== 0n
     } else if (row.type === 'EXPENSE') {
       expenses += debit - credit
+      if (conceptByCode.get(row.code) === 'PRODUCTION_TRANSFER') productionTransfer += credit - debit
     }
   }
   const netRevenue = operatingRevenue - salesReturns
@@ -620,6 +665,7 @@ export const buildProfitAndLoss = (
     costRecorded,
     grossProfitMinor: grossProfit,
     expensesMinor: expenses,
+    productionTransferMinor: productionTransfer,
     operatingProfitMinor: operatingProfit,
     otherIncomeMinor: otherIncome,
     netProfitMinor: operatingProfit + otherIncome,
@@ -628,6 +674,10 @@ export const buildProfitAndLoss = (
     incompleteReasons
   }
 }
+
+export const PL_PRODUCTION_TRANSFER_LABEL = 'Costo trasladado a productos preparados'
+/** Qué significa la línea y cuándo infla el resultado. */
+export const PL_PRODUCTION_TRANSFER_NOTE = 'Al preparar productos, su costo pasa de los gastos al inventario. Si no registraste como gasto los insumos y la preparación, el resultado aparece más alto de lo real. [VALIDAR CONTADOR]'
 
 /** Report rows of the P&G (financial.profit), in pesos; deductions shown negative. */
 export const profitAndLossRows = (pl: ProfitAndLoss): Array<{ line: string, amount: number }> => {
@@ -639,26 +689,31 @@ export const profitAndLossRows = (pl: ProfitAndLoss): Array<{ line: string, amou
     { line: 'Ingresos operacionales netos', amount: minorToNumber(pl.netRevenueMinor) },
     { line: missingCost ? 'Costo de ventas (6) — sin costo registrado' : 'Costo de ventas (6)', amount: minorToNumber(-pl.costOfSalesMinor) },
     { line: label.gross, amount: minorToNumber(pl.grossProfitMinor) },
-    { line: 'Gastos (5, incluye redondeo 5395)', amount: minorToNumber(-pl.expensesMinor) },
+    { line: 'Gastos (5, incluye redondeo 5395)', amount: minorToNumber(-(pl.expensesMinor + pl.productionTransferMinor)) },
+    ...(pl.productionTransferMinor === 0n ? [] : [{ line: PL_PRODUCTION_TRANSFER_LABEL, amount: minorToNumber(pl.productionTransferMinor) }]),
     { line: label.operating, amount: minorToNumber(pl.operatingProfitMinor) },
     { line: 'Otros ingresos', amount: minorToNumber(pl.otherIncomeMinor) },
     { line: label.net, amount: minorToNumber(pl.netProfitMinor) }
   ]
 }
 
-type UnitCostTotals = { costMinor: bigint, unknownQty: number }
+type UnitCostTotals = { costMinor: bigint, unknownQty: number, soldQty: number }
 
-/** Fila del margen por producto (F12): ingreso en pesos; costo en minor. */
+/**
+ * Fila del margen por producto (F12): ingreso en pesos; costo en minor. `soldUnits`: vendidas del periodo sin restar
+ * devoluciones; si superan las que tienen línea de costo (ventas anteriores a que toda venta la dejara), falta costo.
+ */
 export const productMarginRows = (
-  revenue: ReadonlyArray<{ type: 'Producto' | 'Complemento', unitId: string, product: string, units: number, total: number }>,
+  revenue: ReadonlyArray<{ type: 'Producto' | 'Complemento', unitId: string, product: string, units: number, soldUnits: number, total: number }>,
   costs: ReadonlyMap<string, UnitCostTotals>
 ): Array<{ type: string, product: string, units: number, revenue: number, cost: number | null, margin: number | null, marginPct: string, costStatus: string }> =>
   revenue.map(row => {
     const unitCost = costs.get(`${row.type === 'Producto' ? 'PRODUCT' : 'EXTRA'}:${row.unitId}`)
-    const known = unitCost && unitCost.unknownQty === 0 ? unitCost : null
+    const incomplete = unitCost !== undefined && (unitCost.unknownQty > 0 || unitCost.soldQty < row.soldUnits)
+    const known = unitCost && !incomplete ? unitCost : null
     const cost = known ? minorToNumber(known.costMinor) : null
     const margin = cost === null ? null : Math.round((row.total - cost) * 100) / 100
-    const costStatus = !unitCost ? 'Sin control de costo' : unitCost.unknownQty > 0 ? 'Pendiente: costo incompleto' : 'Costeado'
+    const costStatus = !unitCost ? 'Sin control de costo' : incomplete ? 'Pendiente: costo incompleto' : 'Costeado'
     return {
       type: row.type, product: row.product, units: row.units, revenue: row.total, cost, margin,
       marginPct: margin === null || row.total === 0 ? '—' : `${(Math.round(margin / row.total * 10000) / 100).toFixed(2)} %`,
