@@ -50,7 +50,7 @@ describe('Pagos a proveedor y cuentas por pagar — integración SQLite', () => 
     expect(await purchases().Mutation.paySupplier(null, { idempotencyKey: 'sp-pay-0001', input: { thirdPartyId: supplierId, method: 'BANK', amount: '100', applications: [{ invoiceId: invoiceA, amount: '200' }] } }, context()))
       .toMatchObject({ success: false, code: 'PURCHASE_PAYMENT_OVERAPPLIED' })
     const paid = await purchases().Mutation.paySupplier(null, { idempotencyKey: 'sp-pay-0002', input: {
-      thirdPartyId: supplierId, method: 'BANK', amount: '12000', reference: 'TRF 123', applications: [{ invoiceId: invoiceA, amount: '10000' }]
+      thirdPartyId: supplierId, method: 'BANK', amount: '12000', reference: 'TRF 123', applications: [{ invoiceId: invoiceA, amount: '10000' }], advance: { amount: '2000', reason: 'Anticipo acordado' }
     } }, context())
     expect(paid).toMatchObject({ success: true, payment: { applied: '10000.00', unapplied: '2000.00' } })
     expect(await payables()).toMatchObject({ openInvoices: '10000.00', advances: '2000.00', ledgerPayable: '10000.00', ledgerAdvances: '2000.00', reconciled: true })
@@ -80,7 +80,7 @@ describe('Pagos a proveedor y cuentas por pagar — integración SQLite', () => 
   })
 
   it('reintentar una aplicación no duplica abono y una clave con otro valor se rechaza', async () => {
-    const paid = await purchases().Mutation.paySupplier(null, { idempotencyKey: 'sp-advance-idempotency', input: { thirdPartyId: supplierId, method: 'BANK', amount: '10' } }, context())
+    const paid = await purchases().Mutation.paySupplier(null, { idempotencyKey: 'sp-advance-idempotency', input: { thirdPartyId: supplierId, method: 'BANK', amount: '10', advance: { amount: '10', reason: 'Anticipo acordado' } } }, context())
     expect(paid.success).toBe(true)
     const args = { paymentId: paid.payment.id, idempotencyKey: 'advance-application-001', applications: [{ invoiceId: invoiceB, amount: '1.25' }] }
     const first = await purchases().Mutation.applySupplierAdvance(null, args, context())

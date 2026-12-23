@@ -37,6 +37,15 @@ type EmployeeInvitation {
   createdAt: DateTime
 }
 
+"Envíos de invitación a una persona dentro de la última hora."
+type EmployeeInvitationQuota {
+  limit: Int!
+  used: Int!
+  remaining: Int!
+  "Cuándo se libera el siguiente envío; null mientras queden envíos."
+  nextAvailableAt: DateTime
+}
+
 type EmployeeMember {
   eId: ID!
   name: String
@@ -49,6 +58,7 @@ type EmployeeMember {
   acceptedAt: DateTime
   createdAt: DateTime
   lastInvitation: EmployeeInvitation
+  invitationQuota: EmployeeInvitationQuota
   "Bloqueos activos por reintentos (contraseña o códigos de recuperación). Google nunca se bloquea por esto."
   accessLocks: [EmployeeAccessLock!]!
 }

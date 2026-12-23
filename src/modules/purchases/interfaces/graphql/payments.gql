@@ -8,7 +8,7 @@ type SupplierPaymentApplication {
   advanceBatch: ID
 }
 
-"Pago a proveedor (banco o efectivo de caja). Lo no aplicado queda como anticipo (1330) del proveedor."
+"Pago a proveedor (banco o efectivo de caja). Lo no aplicado es un anticipo (1330) que quien paga reconoció de forma expresa."
 type SupplierPayment {
   id: ID!
   number: Int!
@@ -33,23 +33,94 @@ input PaymentApplicationInput {
   amount: String!
 }
 
+"Reconoce que lo que sobra es un anticipo del proveedor: valor exacto y motivo."
+input SupplierAdvanceInput {
+  amount: String!
+  reason: String!
+}
+
 input SupplierPaymentInput {
   thirdPartyId: ID!
-  "CASH | BANK"
+  "CASH | BANK | MIXED (cashAmount sale de la caja y el resto por banco, en una sola operación)."
   method: String!
   amount: String!
+  "Solo MIXED."
+  cashAmount: String
+  "Solo MIXED: soporte de la transferencia."
+  bankReference: String
+  "Obligatorio si el valor supera lo aplicado a facturas."
+  advance: SupplierAdvanceInput
   sessionId: ID
   reference: String
   applications: [PaymentApplicationInput!]
 }
 
 type SupplierPaymentPayload {
+  "Todas las partes del pago registrado (dos si fue mixto)."
+  payments: [SupplierPayment!]
   "Al anular: false si la caja ya había revertido ese efectivo y no volvió a entrar; true si entró ahora; nulo en los demás casos."
   cashReturned: Boolean
   success: Boolean!
   message: String
   code: String
   payment: SupplierPayment
+}
+
+"Forma de pagar un valor en efectivo. kind: EXACT | MIXED | TRANSFER | ROUND_DOWN | ROUND_UP | ADJUSTMENT."
+type SupplierSettlementOption {
+  kind: String!
+  available: Boolean!
+  "Por qué no se puede elegir."
+  blockedReason: String
+  cash: String!
+  bank: String!
+  applied: String!
+  pending: String!
+  advance: String!
+}
+
+type SupplierSettlementQuote {
+  amount: String!
+  "Saldo de las facturas abiertas del proveedor."
+  debt: String!
+  "Múltiplo mínimo de la caja."
+  cashUnit: String!
+  representable: Boolean!
+  "Parte del valor que no se puede entregar en efectivo."
+  difference: String!
+  options: [SupplierSettlementOption!]!
+}
+
+type SupplierSettlementQuotePayload {
+  success: Boolean!
+  message: String
+  code: String
+  quote: SupplierSettlementQuote
+}
+
+"Cómo se liquidó un pago al registrarlo; no cambia con anticipos aplicados después ni con la anulación."
+type SupplierPaymentSettlement {
+  "EXACT | PARTIAL | MIXED | ADVANCE"
+  resolution: String!
+  "Saldo de las facturas abonadas antes del pago."
+  debt: String!
+  cash: String!
+  bank: String!
+  applied: String!
+  pending: String!
+  advance: String!
+  advanceReason: String
+  createdBy: String!
+  createdAt: String!
+  payments: [SupplierPayment!]!
+}
+
+type SupplierPaymentSettlementPayload {
+  success: Boolean!
+  message: String
+  code: String
+  "Nulo en pagos anteriores a este registro."
+  settlement: SupplierPaymentSettlement
 }
 
 type SupplierPaymentsPayload {
@@ -111,6 +182,9 @@ type SupplierPayablesPayload {
 }
 
 extend type Query {
+  "Opciones para pagar en efectivo desde una caja; solo informa, el pago se valida de nuevo al confirmar."
+  supplierSettlementQuote(thirdPartyId: ID!, sessionId: ID!, amount: String!): SupplierSettlementQuotePayload!
+  supplierPaymentSettlement(paymentId: ID!): SupplierPaymentSettlementPayload!
   supplierPayments(thirdPartyId: ID, limit: Int, offset: Int): SupplierPaymentsPayload!
   "bucket: CURRENT | OVERDUE | D1_30 | D31_60 | D61_90 | OVER_90 | ADVANCES | UNRECONCILED. search: nombre, nombre comercial o documento."
   supplierPayables(asOf: String, search: String, bucket: String, thirdPartyId: ID, limit: Int, offset: Int): SupplierPayablesPayload!
@@ -119,6 +193,6 @@ extend type Query {
 extend type Mutation {
   paySupplier(idempotencyKey: String!, input: SupplierPaymentInput!): SupplierPaymentPayload!
   applySupplierAdvance(paymentId: ID!, idempotencyKey: String, applications: [PaymentApplicationInput!]!): SupplierPaymentPayload!
-  "returnSessionId: caja abierta de quien anula, donde entra el efectivo cuando la caja del pago ya se cerró. advanceBatch: deshace solo ese anticipo aplicado; el pago sigue vigente."
+  "Las partes de un pago mixto se anulan juntas. returnSessionId: caja abierta de quien anula, donde entra el efectivo cuando la caja del pago ya se cerró. advanceBatch: deshace solo ese anticipo aplicado; el pago sigue vigente."
   voidSupplierPayment(id: ID!, reason: String!, returnSessionId: ID, advanceBatch: ID): SupplierPaymentPayload!
 }

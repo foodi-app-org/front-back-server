@@ -72,4 +72,41 @@ describe('FindProductByBarcodeUseCase', () => {
 
     expect(mockRepo.findByProBarCode).toHaveBeenCalledWith(code)
   })
+
+  describe('equivalencia GS1 UPC-A / EAN-13', () => {
+    const stored = { pId: 'p-1', pName: 'Importado', ProBarCode: '012345678905' }
+
+    it('encuentra un producto guardado como UPC-A cuando llega como EAN-13 con cero inicial', async () => {
+      mockRepo.findByProBarCode.mockImplementation(async (code: string) => (code === '012345678905' ? stored as never : null))
+      const result = await useCase.execute('0012345678905')
+
+      expect(result.status).toBe(FindByBarcodeStatus.FOUND)
+      expect(mockRepo.findByProBarCode.mock.calls.map(call => call[0])).toEqual(['0012345678905', '012345678905'])
+      expect(result.barcode).toBe('0012345678905')
+    })
+
+    it('encuentra un producto guardado como EAN-13 con cero inicial cuando llega como UPC-A', async () => {
+      mockRepo.findByProBarCode.mockImplementation(async (code: string) => (code === '0012345678905' ? stored as never : null))
+      const result = await useCase.execute('012345678905')
+
+      expect(result.status).toBe(FindByBarcodeStatus.FOUND)
+    })
+
+    it('la coincidencia exacta gana y no consulta la equivalente', async () => {
+      mockRepo.findByProBarCode.mockResolvedValue(stored as never)
+      await useCase.execute('012345678905')
+      expect(mockRepo.findByProBarCode).toHaveBeenCalledTimes(1)
+    })
+
+    it('no aplica a códigos internos, EAN-13 sin cero inicial, checksum inválido ni alfanuméricos', async () => {
+      mockRepo.findByProBarCode.mockResolvedValue(null)
+      for (const code of ['7707382603685', '000123', '012345678900', 'PRD-0001', '00123457']) {
+        mockRepo.findByProBarCode.mockClear()
+        const result = await useCase.execute(code)
+
+        expect(result.status).toBe(FindByBarcodeStatus.NOT_FOUND)
+        expect(mockRepo.findByProBarCode).toHaveBeenCalledTimes(1)
+      }
+    })
+  })
 })

@@ -7,6 +7,17 @@ const sequelize = connect()
 /** Pago a proveedor (F9): banco o efectivo de caja; lo no aplicado queda como anticipo (1330) del tercero. */
 export class SequelizeSupplierPaymentModel extends Model {}
 
+/**
+ * Rastro de la liquidación (nulo en pagos anteriores a 2026-12-22). `settlementId` une las partes de un pago mixto;
+ * `debtMinor` es el saldo de las facturas abonadas antes del pago (el mismo valor en cada parte: no se suma).
+ */
+export const settlementColumns = {
+  settlementId: { type: DataTypes.STRING(36), allowNull: true },
+  resolution: { type: DataTypes.STRING(10), allowNull: true },
+  debtMinor: { type: DataTypes.BIGINT, allowNull: true },
+  advanceReason: { type: DataTypes.STRING(300), allowNull: true }
+}
+
 export const supplierPaymentColumns = {
   id: { type: DataTypes.STRING(36), primaryKey: true, allowNull: false },
   idStore: { type: DataTypes.STRING(36), allowNull: false },
@@ -26,7 +37,8 @@ export const supplierPaymentColumns = {
   createdAt: { type: DataTypes.DATE, allowNull: false },
   voidedBy: { type: DataTypes.STRING(100), allowNull: true },
   voidedAt: { type: DataTypes.DATE, allowNull: true },
-  voidReason: { type: DataTypes.STRING(300), allowNull: true }
+  voidReason: { type: DataTypes.STRING(300), allowNull: true },
+  ...settlementColumns
 }
 
 SequelizeSupplierPaymentModel.init(supplierPaymentColumns, {

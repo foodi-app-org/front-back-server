@@ -17,10 +17,26 @@ export interface DevicesViewer {
   deviceId?: string | null
 }
 
+/** Tells whether an address belongs to the computer that runs the server (loopback or one of its own). */
+export type IsServerAddress = (ip: string | null | undefined) => boolean
+
 export class GetAllDevicesUseCase {
   constructor(
-    private readonly deviceRepository: DeviceRepository
+    private readonly deviceRepository: DeviceRepository,
+    private readonly isServerAddress: IsServerAddress = () => false
   ) {}
+
+  /**
+   * Identity of a listed entry. A browser keeps its device id per origin, so the same browser on the
+   * server's own computer has one id per address it was opened with (localhost, 127.0.0.1, the LAN
+   * address): those entries are the same program on the same computer and count once per account.
+   * Any other device is told apart by its id (two phones of the same model stay two entries).
+   */
+  private keyOf(device: Device): string {
+    const account = device.userId ?? ''
+    if (this.isServerAddress(device.ip)) return `server\u0000${device.deviceName}\u0000${account}`
+    return `${device.deviceId}\u0000${account}`
+  }
 
   /**
    * Most recently used first, one entry per browser fingerprint and account: the same browser used
@@ -31,14 +47,20 @@ export class GetAllDevicesUseCase {
     if (!viewer.isOwner && !viewer.userId) return []
     const rows = await this.deviceRepository.getAll(DEVICES_FETCH_LIMIT, viewer.isOwner ? undefined : viewer.userId ?? undefined)
     if (!rows) return rows
-    const seen = new Set<string>()
     const scoped = !viewer.isOwner && viewer.deviceId ? rows.filter(device => device.deviceId === viewer.deviceId) : rows
-    const list = scoped.filter(device => {
-      const key = `${device.deviceId}\u0000${device.userId ?? ''}`
-      if (seen.has(key)) return false
-      seen.add(key)
-      return true
-    }).slice(0, DEVICES_LIST_LIMIT)
+    // Most recent entry of each identity; the asking browser's own entry wins inside its group, so
+    // the screen can still mark it as "this device".
+    const byKey = new Map<string, Device>()
+    for (const device of scoped) {
+      const key = this.keyOf(device)
+      const kept = byKey.get(key)
+      if (!kept) { byKey.set(key, device); continue }
+      // Rows come most recent first: the group's last access is the first one seen.
+      if (viewer.deviceId && device.deviceId === viewer.deviceId && kept.deviceId !== viewer.deviceId) {
+        byKey.set(key, Object.assign(device, { updatedAt: kept.updatedAt }))
+      }
+    }
+    const list = scoped.filter(device => byKey.get(this.keyOf(device)) === device).slice(0, DEVICES_LIST_LIMIT)
     const accounts = await this.deviceRepository.accountsOf([...new Set(list.map(d => d.userId).filter((id): id is string => Boolean(id)))])
 
     return list.map(device => Object.assign(device, {

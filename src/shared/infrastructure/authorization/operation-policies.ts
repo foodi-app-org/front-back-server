@@ -171,7 +171,9 @@ export const QUERY_POLICIES: Record<string, OperationPolicy> = {
   ...fill(['productImportTemplate', 'productImport', 'productImportRows', 'productImports', 'productImportFailedRows', 'productImportReportFile'], can(...IMPORT_READ)),
   // Política de socket de la suscripción de progreso de una importación.
   productImportProgress: can(...IMPORT_READ),
-  ...fill(['supplierInvoices', 'supplierInvoice', 'supplierInvoiceSummary', 'pendingReceiptLines', 'supplierPayments', 'supplierPayables', 'supplierCreditNotes'], can(['purchases', 'read'], ['finance', 'read'])),
+  // Prepara un pago desde la caja: mismo permiso que pagar.
+  supplierSettlementQuote: can(['finance', 'create']),
+  ...fill(['supplierInvoices', 'supplierInvoice', 'supplierInvoiceSummary', 'pendingReceiptLines', 'supplierPayments', 'supplierPaymentSettlement', 'supplierPayables', 'supplierCreditNotes'], can(['purchases', 'read'], ['finance', 'read'])),
   // Vista previa tributaria del registro de facturas: mismo permiso que registrar.
   supplierInvoiceTaxPreview: can(['purchases', 'approve']),
   // expenses (plan de proveedores, fase 1)

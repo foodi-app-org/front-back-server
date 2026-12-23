@@ -130,7 +130,7 @@ describe('Identidad del documento del proveedor — integración SQLite', () => 
   it('archivar o quitar el proveedor con deuda: el valor solo lo ve quien puede leer compras o finanzas', async () => {
     const supplier = await newSupplier('1007')
     await invoice(supplier, await receive(supplier, 1), 'F', '7')
-    await buy('paySupplier', { idempotencyKey: key(), input: { thirdPartyId: supplier, method: 'BANK', amount: '321' } })
+    await buy('paySupplier', { idempotencyKey: key(), input: { thirdPartyId: supplier, method: 'BANK', amount: '321', advance: { amount: '321', reason: 'Anticipo acordado' } } })
     const run = async (permissions?: Record<string, string[]>, isOwner = false): Promise<string[]> => {
       const archived = await parties().Mutation.archiveThirdParty(null, { id: supplier }, context(permissions, isOwner))
       const edited = await parties().Mutation.updateThirdParty(null, { id: supplier, input: { ...input('1007'), isSupplier: false, isCustomer: true } }, context(permissions, isOwner))
@@ -150,7 +150,7 @@ describe('Identidad del documento del proveedor — integración SQLite', () => 
   it('pago a proveedor: la respuesta dice si el efectivo entró ahora o si la caja ya lo había devuelto', async () => {
     const supplier = await newSupplier('1008')
     const session = await openBox('K6')
-    const pay = async (method: string) => (await buy('paySupplier', { idempotencyKey: key(), input: { thirdPartyId: supplier, method, amount: '5000', ...(method === 'CASH' ? { sessionId: session } : {}) } })).payment.id as string
+    const pay = async (method: string) => (await buy('paySupplier', { idempotencyKey: key(), input: { thirdPartyId: supplier, method, amount: '5000', advance: { amount: '5000', reason: 'Anticipo acordado' }, ...(method === 'CASH' ? { sessionId: session } : {}) } })).payment.id as string
     const voidIt = (id: string) => buy('voidSupplierPayment', { id, reason: 'Error' })
     expect(await voidIt(await pay('BANK'))).toMatchObject({ success: true, cashReturned: null })
     expect(await voidIt(await pay('CASH'))).toMatchObject({ success: true, cashReturned: true })

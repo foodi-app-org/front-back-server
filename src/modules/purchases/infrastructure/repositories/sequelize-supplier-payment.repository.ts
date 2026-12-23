@@ -6,9 +6,11 @@ const signedMinor = (value: bigint): string => value < 0n ? `-${formatMinor(-val
 
 import { postEntry, reverseEntry } from '@modules/accounting/application/ledger'
 import { advanceApplicationEntry, supplierPaymentEntry } from '@modules/accounting/domain/purchase-posting-rules'
+import type { CashSession } from '@modules/cash_management/domain/entities/cash.entity'
 import type { TransactionPort } from '@modules/cash_management/domain/repositories/cash.repository'
 import { CashError } from '@modules/cash_management/domain/services/cash-money'
-import { lockSession, postMovement } from '@modules/cash_management/application/use-cases/cash-operations'
+import { find, lockSession, postMovement } from '@modules/cash_management/application/use-cases/cash-operations'
+import { policyOf } from '@modules/cash_management/domain/services/cash-state'
 import { returnDocumentCash } from '@modules/cash_management/application/use-cases/return-document-cash'
 import { SequelizeCashRepository } from '@modules/cash_management/infrastructure/repositories/sequelize-cash.repository'
 import { bogotaDate } from '@modules/third_parties/domain/third-party'
@@ -17,6 +19,7 @@ import connect from '@shared/infrastructure/db/sequelize/sequelize.connect'
 import { getTenantName } from '@shared/utils/tenant.utils'
 
 import { PurchaseError, purchaseFail, sumMinor } from '../../domain/purchase-order'
+import { assertMixedLegs, assertSurplusResolved, type InvoiceShare, quoteSettlement, resolutionOf, shareAcrossLegs, splitAgainstDebt } from '../../domain/supplier-settlement'
 import { SequelizeSupplierInvoiceModel } from '../db/sequelize/models/sequelize-supplier-invoice.models'
 import { SequelizePaymentApplicationModel, SequelizeSupplierPaymentModel } from '../db/sequelize/models/sequelize-supplier-payment.models'
 import { openExpenseBalances } from '@modules/expenses/infrastructure/repositories/sequelize-expense.repository'
@@ -27,12 +30,42 @@ type Row = Record<string, unknown>
 export interface ApplicationInput { invoiceId: string, amount: string }
 export interface SupplierPaymentInput {
   thirdPartyId: string
-  method: 'CASH' | 'BANK'
+  /** MIXED: `cashAmount` sale de la caja y el resto por banco, en una sola operación. */
+  method: 'CASH' | 'BANK' | 'MIXED'
   amount: string
-  /** CASH: sesión de caja abierta por el mismo operador. */
+  cashAmount?: string | null
+  /** CASH y MIXED: sesión de caja abierta por el mismo operador. */
   sessionId?: string | null
   reference?: string | null
+  /** MIXED: soporte de la transferencia (`reference` es el del efectivo). */
+  bankReference?: string | null
   applications?: ApplicationInput[] | null
+  /** Obligatorio si sobra dinero sin factura: quien paga reconoce el anticipo por su valor exacto y con motivo. */
+  advance?: { amount: string, reason: string } | null
+}
+
+export interface SettlementQuoteView {
+  amount: string
+  debt: string
+  cashUnit: string
+  representable: boolean
+  difference: string
+  options: Array<{ kind: string, available: boolean, blockedReason: string | null, cash: string, bank: string, applied: string, pending: string, advance: string }>
+}
+
+/** Cómo se liquidó un pago: deuda previa, entregado, aplicado, pendiente, anticipo y sus partes. */
+export interface SettlementView {
+  resolution: string
+  debt: string
+  cash: string
+  bank: string
+  applied: string
+  pending: string
+  advance: string
+  advanceReason: string | null
+  createdBy: string
+  createdAt: string
+  payments: SupplierPaymentView[]
 }
 
 export interface SupplierPaymentView {
@@ -113,6 +146,8 @@ const fold = (value: string): string => value.normalize('NFD').replace(/[\u0300-
 const bucketOf = (late: number): number => (late <= 0 ? 0 : late <= 30 ? 1 : late <= 60 ? 2 : late <= 90 ? 3 : 4)
 
 const PAYMENT_ATTRIBUTES = ['id', 'number', 'thirdPartyId', 'method', 'sessionId', 'cashMovementId', 'amountMinor', 'appliedMinor', 'accountingDate', 'reference', 'status', 'createdBy', 'voidReason', 'requestHash']
+/** Se leen solo donde hacen falta: el historial funciona igual en un comercio aún sin migrar. */
+const SETTLEMENT_ATTRIBUTES = [...PAYMENT_ATTRIBUTES, 'settlementId', 'resolution', 'debtMinor', 'advanceReason', 'createdAt']
 const big = (value: unknown): bigint => BigInt(String(value ?? '0'))
 const dayDiff = (from: string, to: string): number => Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000)
 
@@ -153,8 +188,9 @@ export class SequelizeSupplierPaymentRepository {
     return list
   }
 
-  /** Bloquea las facturas (orden por id), valida proveedor y saldo, y las abona. */
-  private async applyToInvoices (thirdPartyId: string, items: Array<{ invoiceId: string, amountMinor: bigint }>, transaction: Transaction): Promise<void> {
+  /** Bloquea las facturas (orden por id), valida proveedor y saldo, y las abona. Devuelve el saldo que tenían en conjunto. */
+  private async applyToInvoices (thirdPartyId: string, items: readonly InvoiceShare[], transaction: Transaction): Promise<bigint> {
+    let debtMinor = 0n
     for (const item of [...items].sort((a, b) => a.invoiceId.localeCompare(b.invoiceId))) {
       const invoice = await this.invoices.findOne({
         attributes: ['id', 'number', 'thirdPartyId', 'status', 'totalMinor', 'paidMinor', 'creditedMinor'], where: { id: item.invoiceId, idStore: this.storeId }, lock: transaction.LOCK.UPDATE, raw: true, transaction
@@ -165,64 +201,146 @@ export class SequelizeSupplierPaymentRepository {
       const balance = big(invoice!.totalMinor) - big(invoice!.paidMinor) - big(invoice!.creditedMinor)
       if (item.amountMinor > balance) purchaseFail('PURCHASE_PAYMENT_EXCEEDS_BALANCE', `La factura #${String(invoice!.number)} solo debe ${formatMinor(balance)}`)
       await this.invoices.update({ paidMinor: String(big(invoice!.paidMinor) + item.amountMinor) }, { where: { id: item.invoiceId }, transaction })
+      debtMinor += balance
     }
+    return debtMinor
   }
 
-  async pay (input: SupplierPaymentInput & { idempotencyKey: string }, actorId: string): Promise<SupplierPaymentView> {
+  private parseAmount (value: unknown, label: string): bigint {
+    try { return minor(String(value ?? '').trim(), 'amount') } catch { return purchaseFail('PURCHASE_PAYMENT_AMOUNT_INVALID', `${label} inválido (máximo dos decimales)`) }
+  }
+
+  /**
+   * Registra un pago. Una transacción cubre caja, facturas, asientos y rastro: o queda todo o no queda nada. El pago
+   * mixto son dos pagos unidos por `settlementId` (uno por medio, cada uno con su soporte y su asiento).
+   * Devuelve todas las partes; la primera lleva la clave de idempotencia del cliente.
+   */
+  async pay (input: SupplierPaymentInput & { idempotencyKey: string }, actorId: string): Promise<SupplierPaymentView[]> {
     const key = (input.idempotencyKey ?? '').trim()
     if (key.length < 8 || key.length > 100) purchaseFail('PURCHASE_IDEMPOTENCY_KEY_INVALID', 'Falta la clave de idempotencia (8 a 100 caracteres)')
-    if (!['CASH', 'BANK'].includes(input.method)) purchaseFail('PURCHASE_PAYMENT_METHOD_INVALID', 'Medio de pago inválido')
-    let amountMinor: bigint
-    try { amountMinor = minor(String(input.amount ?? '').trim(), 'amount') } catch { return purchaseFail('PURCHASE_PAYMENT_AMOUNT_INVALID', 'Valor inválido (máximo dos decimales)') }
+    if (!['CASH', 'BANK', 'MIXED'].includes(input.method)) purchaseFail('PURCHASE_PAYMENT_METHOD_INVALID', 'Medio de pago inválido')
+    const mixed = input.method === 'MIXED'
+    const amountMinor = this.parseAmount(input.amount, 'Valor')
     if (amountMinor <= 0n) purchaseFail('PURCHASE_PAYMENT_AMOUNT_INVALID', 'El valor debe ser positivo')
     const items = this.parseApplications(input.applications)
     const appliedMinor = sumMinor(items.map(item => item.amountMinor))
-    if (appliedMinor > amountMinor) purchaseFail('PURCHASE_PAYMENT_OVERAPPLIED', 'Lo aplicado supera el valor del pago')
-    const reference = (input.reference ?? '').trim().slice(0, 200) || null
-    if (input.method === 'CASH' && !input.sessionId) purchaseFail('PURCHASE_PAYMENT_SESSION_REQUIRED', 'Selecciona la caja abierta de donde sale el efectivo')
+    if (input.method !== 'BANK' && !input.sessionId) purchaseFail('PURCHASE_PAYMENT_SESSION_REQUIRED', 'Selecciona la caja abierta de donde sale el efectivo')
+    const advanceReason = (input.advance?.reason ?? '').trim()
+    if (input.advance && (!advanceReason || advanceReason.length > 300)) purchaseFail('PURCHASE_REASON_REQUIRED', 'Indica por qué queda un anticipo (máximo 300 caracteres)')
+    assertSurplusResolved(amountMinor, appliedMinor, input.advance ? { amountMinor: this.parseAmount(input.advance.amount, 'Anticipo'), reason: advanceReason } : null)
+    const cashMinor = mixed ? this.parseAmount(input.cashAmount, 'Efectivo') : input.method === 'CASH' ? amountMinor : 0n
+    if (mixed) assertMixedLegs(amountMinor, cashMinor, items)
+    else if (input.cashAmount) purchaseFail('PURCHASE_MIXED_SPLIT_INVALID', 'El valor en efectivo por separado solo aplica al pago mixto')
+    const clean = (value: string | null | undefined): string | null => (value ?? '').trim().slice(0, 200) || null
     const { idempotencyKey: _key, ...content } = input
     const hash = requestHashOf(content)
     return await this.unit.transaction(async (port, transaction) => {
       const existing = await this.payments.findOne({ attributes: PAYMENT_ATTRIBUTES, where: { idempotencyKey: key }, raw: true, transaction }) as unknown as Row | null
       if (existing) {
         if (existing.requestHash !== hash) purchaseFail('PURCHASE_IDEMPOTENCY_CONFLICT', 'La clave ya se usó con otro contenido')
-        return await this.view(existing, transaction)
+        return await this.views(mixed ? await this.legsOf(String(existing.id), transaction) : [existing], transaction)
       }
       try {
         const supplier = await this.orders.requireDebtSupplier(input.thirdPartyId, transaction)
         // Archivado: se le paga lo que se le debe, pero no recibe anticipos nuevos.
         if (!supplier.active && appliedMinor < amountMinor) purchaseFail('PURCHASE_SUPPLIER_INACTIVE', 'El proveedor está archivado: aplica todo el valor a sus facturas pendientes o restáuralo para registrar un anticipo')
-        const id = randomUUID()
-        let cashMovementId: string | null = null
-        if (input.method === 'CASH') {
+        const shares = mixed ? shareAcrossLegs(items, cashMinor) : { cash: items, bank: items }
+        const legs: Array<{ method: 'CASH' | 'BANK', amountMinor: bigint, items: InvoiceShare[], key: string, reference: string | null }> = [
+          ...(cashMinor > 0n ? [{ method: 'CASH' as const, amountMinor: cashMinor, items: shares.cash, key, reference: clean(input.reference) }] : []),
+          ...(cashMinor < amountMinor ? [{ method: 'BANK' as const, amountMinor: amountMinor - cashMinor, items: shares.bank, key: mixed ? `mix:${requestHashOf(key)}` : key, reference: clean(mixed ? input.bankReference : input.reference) }] : [])
+        ]
+        const movements = new Map<string, string>()
+        for (const leg of legs.filter(item => item.method === 'CASH')) {
           // Mismo commit que la caja: el movimiento valida sesión abierta, operador y efectivo representable.
           const session = await lockSession(port, this.storeId, String(input.sessionId))
           if (session.openedBy !== actorId) purchaseFail('SESSION_OPERATOR_MISMATCH', 'La caja pertenece a otro operador')
           const movement = await postMovement(port, session, { id: actorId, storeId: this.storeId }, {
-            type: 'SUPPLIER_PAYMENT', direction: 'OUT', amountMinor: String(amountMinor), idempotencyKey: `supplier-payment:${key}`.slice(0, 100),
-            reason: `Pago a proveedor ${supplier.name}`.slice(0, 1000), reference: reference ?? `Pago a proveedor ${supplier.name}`.slice(0, 200), accountingConcept: 'SUPPLIER_ADVANCES'
+            type: 'SUPPLIER_PAYMENT', direction: 'OUT', amountMinor: String(leg.amountMinor), idempotencyKey: `supplier-payment:${key}`.slice(0, 100),
+            reason: `Pago a proveedor ${supplier.name}`.slice(0, 1000), reference: leg.reference ?? `Pago a proveedor ${supplier.name}`.slice(0, 200), accountingConcept: 'SUPPLIER_ADVANCES'
           }, hash)
-          cashMovementId = movement.id
+          movements.set(leg.key, movement.id)
         }
-        await this.applyToInvoices(input.thirdPartyId, items, transaction)
-        const number = await this.orders.nextNumber('SUPPLIER_PAYMENT', transaction)
+        const debtMinor = await this.applyToInvoices(input.thirdPartyId, items, transaction)
+        const resolution = resolutionOf(splitAgainstDebt(amountMinor, debtMinor), mixed)
+        const settlementId = mixed ? randomUUID() : null
         const now = new Date()
         const accountingDate = bogotaDate(now)
-        await this.payments.create({
-          id, idStore: this.storeId, number, thirdPartyId: input.thirdPartyId, method: input.method, sessionId: input.sessionId ?? null, cashMovementId,
-          amountMinor: String(amountMinor), appliedMinor: String(appliedMinor), accountingDate, reference, status: 'POSTED', idempotencyKey: key, requestHash: hash, createdBy: actorId, createdAt: now
-        }, { transaction })
-        for (const item of items) {
-          await this.applications.create({
-            id: randomUUID(), idStore: this.storeId, paymentId: id, invoiceId: item.invoiceId, amountMinor: String(item.amountMinor),
-            entrySourceType: 'SUPPLIER_PAYMENT', entrySourceId: id, status: 'ACTIVE', createdBy: actorId, createdAt: now
+        const rows: Row[] = []
+        for (const leg of legs) {
+          const id = randomUUID()
+          const number = await this.orders.nextNumber('SUPPLIER_PAYMENT', transaction)
+          const legApplied = sumMinor(leg.items.map(item => item.amountMinor))
+          await this.payments.create({
+            id, idStore: this.storeId, number, thirdPartyId: input.thirdPartyId, method: leg.method, sessionId: leg.method === 'CASH' ? input.sessionId : null, cashMovementId: movements.get(leg.key) ?? null,
+            amountMinor: String(leg.amountMinor), appliedMinor: String(legApplied), accountingDate, reference: leg.reference, status: 'POSTED', idempotencyKey: leg.key, requestHash: hash, createdBy: actorId, createdAt: now,
+            settlementId, resolution, debtMinor: String(debtMinor), advanceReason: advanceReason || null
           }, { transaction })
+          for (const item of leg.items) {
+            await this.applications.create({
+              id: randomUUID(), idStore: this.storeId, paymentId: id, invoiceId: item.invoiceId, amountMinor: String(item.amountMinor),
+              entrySourceType: 'SUPPLIER_PAYMENT', entrySourceId: id, status: 'ACTIVE', createdBy: actorId, createdAt: now
+            }, { transaction })
+          }
+          await postEntry(port, this.storeId, supplierPaymentEntry({
+            paymentId: id, number, accountingDate, createdBy: actorId, thirdPartyId: input.thirdPartyId, supplierName: supplier.name, method: leg.method, amountMinor: leg.amountMinor, appliedMinor: legApplied
+          }))
+          rows.push(await this.locked(id, transaction))
         }
-        await postEntry(port, this.storeId, supplierPaymentEntry({
-          paymentId: id, number, accountingDate, createdBy: actorId, thirdPartyId: input.thirdPartyId, supplierName: supplier.name, method: input.method, amountMinor, appliedMinor
-        }))
-        return await this.view(await this.locked(id, transaction), transaction)
+        return await this.views(rows, transaction)
       } catch (error) { return translate(error) }
+    })
+  }
+
+  /** Partes de la operación de un pago (él solo si no fue mixto), efectivo primero. */
+  private async legsOf (paymentId: string, transaction: Transaction): Promise<Row[]> {
+    const payment = await this.payments.findOne({ attributes: SETTLEMENT_ATTRIBUTES, where: { id: paymentId, idStore: this.storeId }, raw: true, transaction }) as unknown as Row | null
+    if (!payment) return purchaseFail('PURCHASE_PAYMENT_NOT_FOUND', 'El pago no existe')
+    if (!payment.settlementId) return [payment]
+    return await this.payments.findAll({ attributes: SETTLEMENT_ATTRIBUTES, where: { settlementId: String(payment.settlementId), idStore: this.storeId }, order: [['number', 'ASC']], raw: true, transaction }) as unknown as Row[]
+  }
+
+  /** Saldo de las facturas abiertas del proveedor. */
+  private async openDebt (thirdPartyId: string, transaction: Transaction): Promise<bigint> {
+    const rows = await this.invoices.findAll({ attributes: ['totalMinor', 'paidMinor', 'creditedMinor'], where: { idStore: this.storeId, thirdPartyId, status: 'POSTED' }, raw: true, transaction }) as unknown as Row[]
+    return sumMinor(rows.map(row => big(row.totalMinor) - big(row.paidMinor) - big(row.creditedMinor)).filter(value => value > 0n))
+  }
+
+  /** Opciones para pagar un valor en efectivo desde una caja. Solo informa: `pay` vuelve a validar todo al confirmar. */
+  async settlementQuote (input: { thirdPartyId: string, sessionId: string, amount: string }, actorId: string): Promise<SettlementQuoteView> {
+    const amountMinor = this.parseAmount(input.amount, 'Valor')
+    return await this.unit.read(async (port, transaction) => {
+      const supplier = await this.orders.requireDebtSupplier(input.thirdPartyId, transaction)
+      const session = await find<CashSession>(port, 'cash_sessions', this.storeId, 'id', input.sessionId)
+      if (!session || session.status !== 'OPEN') return purchaseFail('PURCHASE_PAYMENT_SESSION_REQUIRED', 'Selecciona la caja abierta de donde sale el efectivo')
+      if (session.openedBy !== actorId) purchaseFail('SESSION_OPERATOR_MISMATCH', 'La caja pertenece a otro operador')
+      const debtMinor = await this.openDebt(input.thirdPartyId, transaction)
+      const unitMinor = big(policyOf(session).rounding.unitMinor)
+      const quote = quoteSettlement({ debtMinor, amountMinor, unitMinor, cashAvailableMinor: big(session.expectedBalanceMinor), supplierActive: supplier.active })
+      return {
+        amount: formatMinor(amountMinor), debt: formatMinor(debtMinor), cashUnit: formatMinor(unitMinor), representable: quote.representable, difference: formatMinor(quote.differenceMinor),
+        options: quote.options.map(option => ({
+          kind: option.kind, available: option.available, blockedReason: option.blockedReason, cash: formatMinor(option.cashMinor), bank: formatMinor(option.bankMinor),
+          applied: formatMinor(option.appliedMinor), pending: formatMinor(option.pendingMinor), advance: formatMinor(option.advanceMinor)
+        }))
+      }
+    })
+  }
+
+  /** Rastro de la liquidación de un pago; null en pagos anteriores a este registro. */
+  async settlement (paymentId: string): Promise<SettlementView | null> {
+    return await this.unit.read(async (_port, transaction) => {
+      const rows = await this.legsOf(paymentId, transaction)
+      const head = rows[0]
+      if (!head.resolution) return null
+      // Lo aplicado al registrar el pago: ni anticipos aplicados después ni anulaciones cambian esta foto.
+      const applied = await this.applications.findAll({ attributes: ['amountMinor'], where: { paymentId: rows.map(row => String(row.id)), entrySourceType: 'SUPPLIER_PAYMENT' }, raw: true, transaction }) as unknown as Row[]
+      const of = (method: string): bigint => sumMinor(rows.filter(row => row.method === method).map(row => big(row.amountMinor)))
+      const appliedMinor = sumMinor(applied.map(row => big(row.amountMinor)))
+      return {
+        resolution: String(head.resolution), debt: formatMinor(big(head.debtMinor)), cash: formatMinor(of('CASH')), bank: formatMinor(of('BANK')),
+        applied: formatMinor(appliedMinor), pending: formatMinor(big(head.debtMinor) - appliedMinor), advance: formatMinor(of('CASH') + of('BANK') - appliedMinor),
+        advanceReason: (head.advanceReason as string | null) ?? null, createdBy: String(head.createdBy), createdAt: new Date(String(head.createdAt)).toISOString(), payments: await this.views(rows, transaction)
+      }
     })
   }
 
@@ -266,39 +384,48 @@ export class SequelizeSupplierPaymentRepository {
   /**
    * Anulación de un pago mal registrado: deshace sus aplicaciones (devuelve el saldo a las facturas), reversa sus
    * asientos y, si fue en efectivo, reingresa el dinero a la caja de donde salió o, si ya se cerró, a la caja abierta de
-   * quien anula (`returnSessionId`).
+   * quien anula (`returnSessionId`). Las partes de un pago mixto se anulan juntas: o se deshacen todas o ninguna.
    */
   async void (paymentId: string, reason: string, actorId: string, returnSessionId?: string | null): Promise<{ payment: SupplierPaymentView, cashReturned: boolean | null }> {
     const text = (reason ?? '').trim()
     if (!text || text.length > 300) purchaseFail('PURCHASE_REASON_REQUIRED', 'Indica el motivo (máximo 300 caracteres)')
     return await this.unit.transaction(async (port, transaction) => {
       try {
-        const payment = await this.locked(paymentId, transaction)
-        if (payment.status !== 'POSTED') purchaseFail('PURCHASE_PAYMENT_VOIDED', 'El pago ya está anulado')
-        const now = new Date()
         let cashReturned: boolean | null = null
-        if (payment.method === 'CASH') {
-          cashReturned = await returnDocumentCash(port, { id: actorId, storeId: this.storeId }, {
-            movementId: String(payment.cashMovementId), amountMinor: String(big(payment.amountMinor)), originalSessionId: String(payment.sessionId), returnSessionId,
-            reason: `Anulación de pago a proveedor: ${text}`, reference: `Pago a proveedor #${String(payment.number)}`, idempotencyKey: `supplier-payment-void:${paymentId}`
-          }, requestHashOf({ voidPayment: paymentId })) !== null
+        for (const leg of await this.legsOf(paymentId, transaction)) {
+          const returned = await this.voidLeg(String(leg.id), text, actorId, returnSessionId, port, transaction)
+          cashReturned = returned ?? cashReturned
         }
-        const active = await this.applications.findAll({ attributes: ['id', 'invoiceId', 'amountMinor', 'entrySourceType', 'entrySourceId'], where: { paymentId, status: 'ACTIVE' }, raw: true, transaction }) as unknown as Row[]
-        await this.restoreInvoices(active, transaction)
-        await this.applications.update({ status: 'REVERSED' }, { where: { paymentId, status: 'ACTIVE' }, transaction })
-        const entries = new Map(active.map(row => [`${String(row.entrySourceType)}:${String(row.entrySourceId)}`, row]))
-        entries.set(`SUPPLIER_PAYMENT:${paymentId}`, { entrySourceType: 'SUPPLIER_PAYMENT', entrySourceId: paymentId })
-        for (const row of entries.values()) {
-          await reverseEntry(port, this.storeId, {
-            originalSourceType: row.entrySourceType as 'SUPPLIER_PAYMENT' | 'ADVANCE_APPLICATION', originalSourceId: String(row.entrySourceId),
-            sourceId: `payment-void:${String(row.entrySourceId)}`.slice(0, 120), accountingDate: bogotaDate(now),
-            description: `Anulación de pago a proveedor #${String(payment.number)}: ${text}`.slice(0, 300), createdBy: actorId
-          })
-        }
-        await this.payments.update({ status: 'VOIDED', appliedMinor: '0', voidedBy: actorId, voidedAt: now, voidReason: text }, { where: { id: paymentId }, transaction })
         return { payment: await this.view(await this.locked(paymentId, transaction), transaction), cashReturned }
       } catch (error) { return translate(error) }
     })
+  }
+
+  private async voidLeg (paymentId: string, text: string, actorId: string, returnSessionId: string | null | undefined, port: TransactionPort, transaction: Transaction): Promise<boolean | null> {
+    const payment = await this.locked(paymentId, transaction)
+    if (payment.status !== 'POSTED') purchaseFail('PURCHASE_PAYMENT_VOIDED', 'El pago ya está anulado')
+    const now = new Date()
+    let cashReturned: boolean | null = null
+    if (payment.method === 'CASH') {
+      cashReturned = await returnDocumentCash(port, { id: actorId, storeId: this.storeId }, {
+        movementId: String(payment.cashMovementId), amountMinor: String(big(payment.amountMinor)), originalSessionId: String(payment.sessionId), returnSessionId,
+        reason: `Anulación de pago a proveedor: ${text}`, reference: `Pago a proveedor #${String(payment.number)}`, idempotencyKey: `supplier-payment-void:${paymentId}`
+      }, requestHashOf({ voidPayment: paymentId })) !== null
+    }
+    const active = await this.applications.findAll({ attributes: ['id', 'invoiceId', 'amountMinor', 'entrySourceType', 'entrySourceId'], where: { paymentId, status: 'ACTIVE' }, raw: true, transaction }) as unknown as Row[]
+    await this.restoreInvoices(active, transaction)
+    await this.applications.update({ status: 'REVERSED' }, { where: { paymentId, status: 'ACTIVE' }, transaction })
+    const entries = new Map(active.map(row => [`${String(row.entrySourceType)}:${String(row.entrySourceId)}`, row]))
+    entries.set(`SUPPLIER_PAYMENT:${paymentId}`, { entrySourceType: 'SUPPLIER_PAYMENT', entrySourceId: paymentId })
+    for (const row of entries.values()) {
+      await reverseEntry(port, this.storeId, {
+        originalSourceType: row.entrySourceType as 'SUPPLIER_PAYMENT' | 'ADVANCE_APPLICATION', originalSourceId: String(row.entrySourceId),
+        sourceId: `payment-void:${String(row.entrySourceId)}`.slice(0, 120), accountingDate: bogotaDate(now),
+        description: `Anulación de pago a proveedor #${String(payment.number)}: ${text}`.slice(0, 300), createdBy: actorId
+      })
+    }
+    await this.payments.update({ status: 'VOIDED', appliedMinor: '0', voidedBy: actorId, voidedAt: now, voidReason: text }, { where: { id: paymentId }, transaction })
+    return cashReturned
   }
 
   /** Devuelve a cada factura (orden por id) lo que le abonaron esas aplicaciones. */

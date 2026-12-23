@@ -272,7 +272,10 @@ const server = new ApolloServer({
       ...config.cors.origins,
       // Dynamic origins handed over by the desktop shell (Next.js port is OS-assigned).
       ...runtimeAllowedOrigins(),
-      lanIp ? `http://${lanIp}:${process.env.ADMIN_APP_PORT ?? '3000'}` : ''
+      lanIp ? `http://${lanIp}:${process.env.ADMIN_APP_PORT ?? '3000'}` : '',
+      // Development HTTPS front (`npm run dev:https` in the admin app): a secure context is
+      // what lets LAN phones use the camera. Same host as above, TLS port.
+      lanIp ? `https://${lanIp}:${process.env.DEV_HTTPS_PORT ?? '3443'}` : ''
     ].filter(Boolean)
   )
 

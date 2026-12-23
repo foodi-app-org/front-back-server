@@ -6,8 +6,9 @@ import {documentOfMovement,DOCUMENT_REVERSAL_HINT} from '../../domain/services/m
 import {returnDocumentCash} from './return-document-cash'
 import {assertCloseIntegrity} from '../../domain/services/close-integrity'
 import {randomUUID,createHash} from 'node:crypto'
-import {deliveryTermsFromMinor,assertDeliveryFinancialTerms,computeSaleSettlement,minor,type DeliveryMinorSnapshot} from 'exact-cart-totals'
+import {cashRounding,deliveryTermsFromMinor,assertDeliveryFinancialTerms,computeSaleSettlement,minor,type DeliveryMinorSnapshot} from 'exact-cart-totals'
 import type {SalePayment} from '../../../payments/domain/entities/sale-payment.entity'
+import {formatPesos} from '../../../payments/domain/services/sale-cash-rounding'
 import {verifyPayments} from '../../../payments/domain/services/payment-verification'
 import {loadRefundOriginalPayments} from './load-refund-original-payments'
 import type {CashRepository,TransactionPort,Row} from '../../domain/repositories/cash.repository'
@@ -39,7 +40,8 @@ const MANUAL={MANUAL_IN:'IN',MANUAL_OUT:'OUT',EXPENSE:'OUT',SUPPLIER_PAYMENT:'OU
 export type ManualType=keyof typeof MANUAL
 export async function postMovement(tx:TransactionPort,s:CashSession,actor:Actor,input:{type:string;direction:'IN'|'OUT';amountMinor:string;idempotencyKey:string;reason:string;reference?:string|null;paymentId?:string|null;saleDeliveryId?:string|null;originalMovementId?:string|null;accountingConcept?:string|null},hash:string,closing=false){
   const old=await find<CashMovement>(tx,'cash_movements',actor.storeId,'idempotencyKey',input.idempotencyKey);if(old){eqRequest(old,hash);return normalize(old)}
-  requireRule(nonnegative(input.amountMinor)%BigInt(policyOf(s).rounding.unitMinor)===ZERO,'CASH_NOT_REPRESENTABLE','El movimiento no es representable en efectivo');if(!closing)assertOpen(s);else requireRule(s.status==='CLOSING'||s.status==='PENDING_APPROVAL','INVALID_STATE','Cierre no iniciado')
+  const cashUnit=BigInt(policyOf(s).rounding.unitMinor),nearest=cashRounding(nonnegative(input.amountMinor),cashUnit)
+  requireRule(nearest.representable,'CASH_NOT_REPRESENTABLE',`En efectivo solo se pueden mover múltiplos de ${formatPesos(cashUnit)}. Los valores más cercanos son ${nearest.lowerMinor>ZERO?`${formatPesos(nearest.lowerMinor)} y `:''}${formatPesos(nearest.upperMinor)}.`);if(!closing)assertOpen(s);else requireRule(s.status==='CLOSING'||s.status==='PENDING_APPROVAL','INVALID_STATE','Cierre no iniciado')
   const newBalance=nextBalance(s,input.direction,input.amountMinor,closing),sequence=s.movementSequence+1;requireRule(sequence<=2147483647,'SEQUENCE_LIMIT','Límite de movimientos alcanzado')
   // H4: solo los pagos a proveedor llevan clasificación; el resto no escribe la columna (null).
   const {accountingConcept,...data}=input

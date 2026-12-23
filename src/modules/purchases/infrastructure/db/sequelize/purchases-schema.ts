@@ -75,6 +75,7 @@ export async function createPurchaseOrderTables (qi: QueryInterface, schemaName:
     await qi.addIndex(payments, ['idempotencyKey'], { unique: true, name: `${ix}_sp_idem`, transaction })
     await qi.addIndex(payments, ['thirdPartyId', 'status'], { name: `${ix}_sp_party`, transaction })
     await qi.addIndex(payments, ['idStore', 'accountingDate'], { name: `${ix}_sp_acct`, transaction })
+    await qi.addIndex(payments, ['settlementId'], { name: `${ix}_sp_settle`, transaction })
     const applications = tableOf(schemaName, 'supplier_payment_applications')
     await qi.createTable(applications, paymentApplicationColumns, { transaction })
     await qi.addIndex(applications, ['paymentId'], { name: `${ix}_spa_payment`, transaction })

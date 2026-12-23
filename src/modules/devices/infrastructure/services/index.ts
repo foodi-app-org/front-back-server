@@ -5,6 +5,7 @@ import { CreateDeviceUseCase } from '../../application/use-cases/create-devices-
 import { FindDeviceByDeviceIdUseCase } from '../../application/use-cases/find-by-deviceId-devices-store.usecase'
 import { GetAllDevicesUseCase } from '../../application/use-cases/get-all-devices-store.usecase'
 import { SequelizeDeviceStoreRepository } from '../repositories/sequelize-device-store.controller.repository'
+import { isServerAddress } from './server-address'
 
 const deviceStoreRepository = new SequelizeDeviceStoreRepository(MigrationFolder.Public)
 
@@ -21,7 +22,7 @@ export const DeviceServicesFactory = (tenant: string) => {
 
     return {
         create: new CreateDeviceUseCase(deviceRepository),
-        getAll: new GetAllDevicesUseCase(deviceRepository),
+        getAll: new GetAllDevicesUseCase(deviceRepository, isServerAddress),
         findByDeviceId: new FindDeviceByDeviceIdUseCase(deviceRepository)
     }
 }

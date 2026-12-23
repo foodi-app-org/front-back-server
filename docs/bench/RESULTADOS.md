@@ -262,3 +262,19 @@ Conclusiones y acciones:
 
    Crear el índice sobre 38,6 M filas: 66 s (una vez, en la migración). Con esto el kardex no necesita todavía su grupo de particiones: se reevalúa con ADR-P11 si los movimientos por día de un trimestre superan 1 s en el equipo de referencia.
 3. Escritura: medir de nuevo sobre el historial ligero (ADR-P10: 16,7 KB/venta frente a 47 KB), que es el esquema que usa la aplicación; el resultado de esta tabla no aplica directamente.
+
+## Pedidos recientes (getDashboardRecentOrders), 2026-12-20, Mac M4, disco interno, en caliente
+
+`scripts/bench/recent-orders.js` (repositorio real; `--before` = HEAD). 4 trimestres de 2026, estados mixtos, 1–4 líneas, rollup reconstruido. 30 corridas, p50/p95 en ms.
+
+| Escenario (1 M ventas) | Antes | Después |
+|---|---|---|
+| Mes · página 1 | 404 / 440 (29 SQL) | 3,9 / 6,2 (18 SQL) |
+| Año · página 1 | 33 / 35 (41 SQL) | 32 / 47 (9 SQL) |
+| Año · página 50 (offset → cursor) | 34 / 44 | 32 / 34 |
+| Código exacto | 5.834 / 9.083 | 0,5 / 0,8 |
+| Búsqueda parcial (año) | 5.225 / 9.769 | 1.769 / 3.237 |
+| Sin coincidencias (año) | 3.574 / 5.368 | 2.105 / 3.602 |
+| Sin coincidencias (mes) | 261 / 352 | 177 / 210 |
+
+Recorrido por cursor Q3→Q4: 16.303 ventas, 0 duplicados, mismo orden que `sale_index` ordenado. Índice candidato (no aplicado) `("idStatus","partitionKey","createdAtMs","saleNo","pCodeRef")` reemplazando `status_period`: sin coincidencias por año 2,3 s → 0,13 s; 103 MB frente a 93 MB por 1 M ventas.

@@ -2,6 +2,7 @@ import { Product } from '../../domain/entities/products.entity'
 import { ProductRepository } from '../../domain/repositories/products.repository'
 import {
   detectBarcodeFormat,
+  gs1EquivalentBarcode,
   normalizeBarcode
 } from '../../domain/services/barcode.service'
 
@@ -47,7 +48,16 @@ export class FindProductByBarcodeUseCase {
     }
 
     // 2. Consulta tenant-scoped de producto ACTIVO.
-    const product = await this.productRepository.findByProBarCode(barcode)
+    // La coincidencia exacta siempre gana. Solo si no existe se consulta la forma
+    // equivalente GS1 (UPC-A <-> EAN-13 con cero inicial): es el mismo artículo y
+    // cada lector entrega una u otra. Ambas consultas son por igualdad indexada.
+    let product = await this.productRepository.findByProBarCode(barcode)
+
+    if (!product) {
+      const equivalent = gs1EquivalentBarcode(barcode)
+
+      if (equivalent) product = await this.productRepository.findByProBarCode(equivalent)
+    }
 
     if (!product) {
       return {

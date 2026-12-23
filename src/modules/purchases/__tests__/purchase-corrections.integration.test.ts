@@ -157,7 +157,7 @@ describe('Correcciones de compras — integración SQLite', () => {
   it('anticipo aplicado a la factura equivocada: se deshace solo esa aplicación y el pago sigue vigente', async () => {
     const supplier = await newSupplier('1501')
     const [a, b, c] = [await invoiceOf(supplier.id, 'D1', 10), await invoiceOf(supplier.id, 'D2', 10), await invoiceOf(supplier.id, 'D3', 10)]
-    const { payment } = await call('paySupplier', { idempotencyKey: key(), input: { thirdPartyId: supplier.id, method: 'BANK', amount: '9000', applications: [{ invoiceId: a.id, amount: '1000' }] } })
+    const { payment } = await call('paySupplier', { idempotencyKey: key(), input: { thirdPartyId: supplier.id, method: 'BANK', amount: '9000', applications: [{ invoiceId: a.id, amount: '1000' }], advance: { amount: '8000', reason: 'Anticipo acordado' } } })
     const before = await balances()
     const wrong = await call('applySupplierAdvance', { paymentId: payment.id, applications: [{ invoiceId: b.id, amount: '3000' }, { invoiceId: c.id, amount: '500' }] })
     const right = await call('applySupplierAdvance', { paymentId: payment.id, applications: [{ invoiceId: b.id, amount: '200' }] })
@@ -366,16 +366,16 @@ describe('Correcciones de compras — integración SQLite', () => {
       expect(await party('archiveThirdParty', { id: supplier.id, confirmPending: true })).toMatchObject({ success: true, thirdParty: { status: 'ARCHIVED' } })
       expect(await party('archiveThirdParty', { id: supplier.id })).toMatchObject({ success: true, thirdParty: { status: 'ARCHIVED' } })
 
-      const pay = (amount: string) => call('paySupplier', { idempotencyKey: key(), input: { thirdPartyId: supplier.id, method: 'BANK', amount, applications: [{ invoiceId: invoice.id, amount: '10000' }] } })
+      const pay = (amount: string, advance?: { amount: string, reason: string }) => call('paySupplier', { idempotencyKey: key(), input: { thirdPartyId: supplier.id, method: 'BANK', amount, applications: [{ invoiceId: invoice.id, amount: '10000' }], advance } })
       const count = await entries()
-      expect(await pay('10000.01')).toMatchObject({ success: false, code: 'PURCHASE_SUPPLIER_INACTIVE' })
+      expect(await pay('10000.01', { amount: '0.01', reason: 'Anticipo' })).toMatchObject({ success: false, code: 'PURCHASE_SUPPLIER_INACTIVE' })
       expect(await entries()).toBe(count)
       expect(await pay('10000')).toMatchObject({ success: true, payment: { applied: '10000.00', unapplied: '0.00' } })
       expect(await invoiceBalance(invoice.id)).toBe('0.00')
     })
 
     it.each([
-      ['anticipo', async (id: string) => await call('paySupplier', { idempotencyKey: key(), input: { thirdPartyId: id, method: 'BANK', amount: '700' } }), '700.00 de anticipos'],
+      ['anticipo', async (id: string) => await call('paySupplier', { idempotencyKey: key(), input: { thirdPartyId: id, method: 'BANK', amount: '700', advance: { amount: '700', reason: 'Anticipo acordado' } } }), '700.00 de anticipos'],
       ['orden abierta', async (id: string) => await call('createPurchaseOrder', { idempotencyKey: key(), input: { thirdPartyId: id, lines: [{ unitType: 'PRODUCT', unitId: await newProduct(`O-${id}`), qty: 1, unitPrice: '1' }] } }), '1 orden(es)'],
       ['recepción sin factura', async (id: string) => await receive(id, await newProduct(`R-${id}`), 1), '1 recepción(es)']
     ])('archivar avisa de un pendiente: %s', async (name, prepare, message) => {
@@ -456,7 +456,7 @@ describe('Correcciones de compras — integración SQLite', () => {
       const pay = (input: Record<string, unknown>) => call('paySupplier', { idempotencyKey: key(), input: { thirdPartyId: supplier.id, method: 'BANK', amount: '10', ...input } })
       for (const amount of ['0', '-5', '1.234', '']) expect(await pay({ amount })).toMatchObject({ success: false, code: 'PURCHASE_PAYMENT_AMOUNT_INVALID' })
       expect(await pay({ method: 'CASH' })).toMatchObject({ success: false, code: 'PURCHASE_PAYMENT_SESSION_REQUIRED' })
-      expect(await pay({ thirdPartyId: 'no-existe' })).toMatchObject({ success: false, code: 'PURCHASE_SUPPLIER_NOT_FOUND' })
+      expect(await pay({ thirdPartyId: 'no-existe', advance: { amount: '10', reason: 'Anticipo acordado' } })).toMatchObject({ success: false, code: 'PURCHASE_SUPPLIER_NOT_FOUND' })
       expect((await purchases().Query.supplierPayments(null, { thirdPartyId: supplier.id }, context())).total).toBe(0)
       expect(await entries()).toBe(count)
     })
@@ -545,7 +545,7 @@ describe('Correcciones de compras — integración SQLite', () => {
         expect([edited.lines.length, edited.total, edited.notes, edited.number]).toEqual([1, '2000.00', 'Igual', order.number])
         expect(await party('updateThirdParty', { id: supplier.id, input: { ...supplierInput('7007'), name: 'Renombrado' } })).toMatchObject({ success: true, thirdParty: { id: supplier.id, name: 'Renombrado' } })
       }
-      const { payment } = await call('paySupplier', { idempotencyKey: key(), input: { thirdPartyId: supplier.id, method: 'BANK', amount: '10' } })
+      const { payment } = await call('paySupplier', { idempotencyKey: key(), input: { thirdPartyId: supplier.id, method: 'BANK', amount: '10', advance: { amount: '10', reason: 'Anticipo acordado' } } })
       const count = await entries()
       expect(await call('voidSupplierPayment', { id: payment.id, reason: '  ' })).toMatchObject({ success: false, code: 'PURCHASE_REASON_REQUIRED' })
       expect(await entries()).toBe(count)

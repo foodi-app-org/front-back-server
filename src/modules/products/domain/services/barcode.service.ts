@@ -165,6 +165,27 @@ export const detectBarcodeFormat = (value: string): BarcodeFormat | null => {
 }
 
 /**
+ * Forma equivalente GS1 de un código, o `null` si no tiene.
+ *
+ * Regla explícita de GS1: un UPC-A (12 dígitos) y el EAN-13 formado por un cero
+ * seguido de esos 12 dígitos identifican EL MISMO artículo (mismo GTIN). Los
+ * lectores no coinciden en cuál de las dos formas entregan, así que un producto
+ * registrado con una puede llegar escaneado con la otra.
+ *
+ * Solo aplica a códigos con dígito de control válido; nunca a códigos internos,
+ * EAN-8, UPC-E ni alfanuméricos. No agrega ni quita ceros en ningún otro caso.
+ *
+ * @param value - Código ya normalizado.
+ * @returns El código equivalente o `null`.
+ */
+export const gs1EquivalentBarcode = (value: string): string | null => {
+  if (isValidUPCA(value)) return `0${value}`
+  if (value.length === 13 && value[0] === '0' && isValidEAN13(value)) return value.slice(1)
+
+  return null
+}
+
+/**
  * Indica si un código (ya normalizado o no) es válido en ALGÚN formato
  * soportado. Es la validación de formato que el backend aplica ANTES de
  * consultar la base de datos, para evitar consultas inútiles con basura.

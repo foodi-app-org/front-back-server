@@ -10,7 +10,7 @@ import type { GraphQLContext } from '@shared/types/context'
 import { type InventoryUnitType, PurchaseError, type PurchaseOrderInput } from '../../../domain/purchase-order'
 import { type GoodsReceiptView, type ReceiptInput, type ReceiptListFilter, type ReceiptMovementView, type ReceiptSummaryView, SequelizeGoodsReceiptRepository, type ValuationView } from '../../../infrastructure/repositories/sequelize-goods-receipt.repository'
 import { type CreditNoteInput, type CreditNoteView, SequelizeSupplierCreditNoteRepository } from '../../../infrastructure/repositories/sequelize-supplier-credit-note.repository'
-import { type ApplicationInput, type PayableRow, type PayablesQuery, type PayablesSummary, SequelizeSupplierPaymentRepository, type SupplierPaymentInput, type SupplierPaymentView } from '../../../infrastructure/repositories/sequelize-supplier-payment.repository'
+import { type ApplicationInput, type PayableRow, type PayablesQuery, type PayablesSummary, SequelizeSupplierPaymentRepository, type SettlementQuoteView, type SettlementView, type SupplierPaymentInput, type SupplierPaymentView } from '../../../infrastructure/repositories/sequelize-supplier-payment.repository'
 import { SequelizeSupplierInvoiceRepository, type SupplierInvoiceInput, type SupplierInvoiceListFilter, type SupplierInvoiceSummary, type SupplierInvoiceView } from '../../../infrastructure/repositories/sequelize-supplier-invoice.repository'
 import { type PurchaseOrderListFilter, type PurchaseOrderSummary, type PurchaseOrderView, SequelizePurchaseOrderRepository, type SupplierProductCandidate, type SupplierProductView } from '../../../infrastructure/repositories/sequelize-purchase-order.repository'
 
@@ -119,6 +119,14 @@ export const purchasesResolvers = {
       const { storeId } = sessionActor(context)
       return await purchaseGuard({ items: [] as PayableRow[], total: 0, summary: null as PayablesSummary | null }, async () => await payments(storeId).payablesPage(args))
     },
+    supplierSettlementQuote: async (_: unknown, args: { thirdPartyId: string, sessionId: string, amount: string }, context: GraphQLContext) => {
+      const actor = sessionActor(context)
+      return await purchaseGuard({ quote: null as SettlementQuoteView | null }, async () => ({ quote: await payments(actor.storeId).settlementQuote(args, actor.id) }))
+    },
+    supplierPaymentSettlement: async (_: unknown, args: { paymentId: string }, context: GraphQLContext) => {
+      const { storeId } = sessionActor(context)
+      return await purchaseGuard({ settlement: null as SettlementView | null }, async () => ({ settlement: await payments(storeId).settlement(args.paymentId) }))
+    },
     supplierCreditNotes: async (_: unknown, args: { invoiceId: string }, context: GraphQLContext) => {
       const { storeId } = sessionActor(context)
       return await purchaseGuard({ items: [] as CreditNoteView[] }, async () => ({ items: await credits(storeId).listCreditNotes(args.invoiceId) }))
@@ -164,7 +172,10 @@ export const purchasesResolvers = {
     },
     paySupplier: async (_: unknown, args: { idempotencyKey: string, input: SupplierPaymentInput }, context: GraphQLContext) => {
       const actor = sessionActor(context)
-      return await purchaseGuard(noPayment, async () => ({ payment: await payments(actor.storeId).pay({ ...args.input, idempotencyKey: args.idempotencyKey }, actor.id) }))
+      return await purchaseGuard(noPayment, async () => {
+        const paid = await payments(actor.storeId).pay({ ...args.input, idempotencyKey: args.idempotencyKey }, actor.id)
+        return { payment: paid[0], payments: paid }
+      })
     },
     applySupplierAdvance: async (_: unknown, args: { paymentId: string, applications: ApplicationInput[], idempotencyKey?: string }, context: GraphQLContext) => {
       const actor = sessionActor(context)

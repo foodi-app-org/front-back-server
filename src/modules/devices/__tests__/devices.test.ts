@@ -3,6 +3,7 @@ import { CreateDeviceUseCase } from '../application/use-cases/create-devices-sto
 import { DEVICES_FETCH_LIMIT, DEVICES_LIST_LIMIT, GetAllDevicesUseCase } from '../application/use-cases/get-all-devices-store.usecase'
 import { Device } from '../domain/entities/devices.entity'
 import { DeviceAlreadyExistsError } from '../domain/errors/device-already-exists.error'
+import { isServerAddress } from '../infrastructure/services/server-address'
 import { DeviceRepository, DeviceSeenPatch } from '../domain/repositories/devices.repository'
 
 const UA = {
@@ -148,4 +149,57 @@ it('GetAllDevicesUseCase: sin cuenta ni propiedad no lista nada', async () => {
   const r = repo(null)
   expect(await new GetAllDevicesUseCase(r).execute({ userId: null, isOwner: false })).toEqual([])
   expect(r.getAll).not.toHaveBeenCalled()
+})
+
+describe('GetAllDevicesUseCase: el mismo navegador en el equipo del servidor', () => {
+  const local = (ip: string | null | undefined): boolean => ip === '::1' || ip === '127.0.0.1' || ip === '192.168.10.10'
+  const row = (deviceId: string, ip: string, extra: Record<string, unknown> = {}): Device =>
+    new Device({ ...input, dState: 0, userId: 'u1', deviceName: 'Chrome en macOS', deviceId, ip, ...extra } as any)
+
+  it('abierto por localhost, 127.0.0.1 y la IP de red cuenta una vez por cuenta (la entrada más reciente)', async () => {
+    const r = repo(null)
+    r.getAll.mockResolvedValueOnce([
+      row('fp-lan', '192.168.10.10'),
+      row('fp-lan', '192.168.10.10', { userId: 'u2' }),
+      row('fp-localhost', '::1'),
+      row('fp-loopback', '127.0.0.1'),
+      row('fp-desktop', '::1', { deviceName: 'Electron en macOS' })
+    ])
+    const list = await new GetAllDevicesUseCase(r, local).execute(owner)
+    expect(list?.map(d => [d.deviceId, d.userId])).toEqual([['fp-lan', 'u1'], ['fp-lan', 'u2'], ['fp-desktop', 'u1']])
+  })
+
+  it('dentro del grupo gana la entrada del navegador que consulta («Este dispositivo»)', async () => {
+    const r = repo(null)
+    const recent = new Date('2026-12-23T05:00:00Z')
+    r.getAll.mockResolvedValueOnce([
+      row('fp-lan', '192.168.10.10', { updatedAt: recent }),
+      row('fp-localhost', '::1', { updatedAt: new Date('2026-12-23T03:00:00Z') })
+    ])
+    const list = await new GetAllDevicesUseCase(r, local).execute({ ...owner, deviceId: 'fp-localhost' })
+    expect(list?.map(d => d.deviceId)).toEqual(['fp-localhost'])
+    // El último acceso es el del grupo, no el de la entrada antigua de este origen.
+    expect(list?.[0].updatedAt).toEqual(recent)
+  })
+
+  it('otros equipos no se agrupan: dos teléfonos iguales siguen siendo dos', async () => {
+    const r = repo(null)
+    r.getAll.mockResolvedValueOnce([
+      row('fp-a', '192.168.10.11', { deviceName: 'Chrome en Android' }),
+      row('fp-b', '192.168.10.12', { deviceName: 'Chrome en Android' })
+    ])
+    const list = await new GetAllDevicesUseCase(r, local).execute(owner)
+    expect(list?.map(d => d.deviceId)).toEqual(['fp-a', 'fp-b'])
+  })
+})
+
+describe('isServerAddress', () => {
+  it('reconoce loopback (también mapeado a IPv4) y descarta lo vacío o ajeno', () => {
+    expect(isServerAddress('::1')).toBe(true)
+    expect(isServerAddress('127.0.0.1')).toBe(true)
+    expect(isServerAddress('::ffff:127.0.0.1')).toBe(true)
+    expect(isServerAddress('203.0.113.77')).toBe(false)
+    expect(isServerAddress(null)).toBe(false)
+    expect(isServerAddress('')).toBe(false)
+  })
 })

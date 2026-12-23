@@ -82,6 +82,36 @@ const limitFromEnv = (value: string | undefined, fallback: number): number => {
   return Number.isFinite(parsed) && parsed >= 1 && parsed <= 10_000 ? Math.floor(parsed) : fallback
 }
 
+const INVITATION_WINDOW_MS = 3600_000
+
+export interface InvitationQuota {
+  /** Sends allowed per person inside the window. */
+  limit: number
+  used: number
+  remaining: number
+  /** When the next send becomes possible; null while there are sends left. */
+  nextAvailableAt: Date | null
+}
+
+/**
+ * Per-person quota from the creation dates of the invitations inside the
+ * window. A slot frees up one window after the send that filled it.
+ */
+export const invitationQuota = (sentInWindow: Date[], limit: number): InvitationQuota => {
+  const used = sentInWindow.length
+  const remaining = Math.max(0, limit - used)
+  if (remaining > 0) return { limit, used, remaining, nextAvailableAt: null }
+  const newestFirst = sentInWindow.map(date => date.getTime()).sort((a, b) => b - a)
+  return { limit, used, remaining, nextAvailableAt: new Date(newestFirst[limit - 1] + INVITATION_WINDOW_MS) }
+}
+
+/** "42 minutos", "1 minuto", "menos de 1 minuto". */
+const waitLabel = (ms: number): string => {
+  if (ms < 60_000) return 'menos de 1 minuto'
+  const minutes = Math.ceil(ms / 60_000)
+  return minutes === 1 ? '1 minuto' : `${minutes} minutos`
+}
+
 export const invitationLimits = (env: NodeJS.ProcessEnv = process.env): InvitationLimits => ({
   storePerHour: limitFromEnv(env.INVITE_LIMIT_STORE_PER_HOUR, 30),
   whatsappPerHour: limitFromEnv(env.INVITE_LIMIT_WHATSAPP_PER_HOUR, 15),
@@ -345,8 +375,16 @@ export class EmployeesService {
       ? await this.invitations.findAll({ where: { eId: eIds }, order: [['createdAt', 'DESC']] })
       : []
     const lastInvitation = new Map<string, SequelizeEmployeeInvitationModel>()
+    const personLimit = (this.deps.limits ?? invitationLimits()).personPerHour
+    const windowStart = this.now().getTime() - INVITATION_WINDOW_MS
+    const sentInWindow = new Map<string, Date[]>()
     for (const invitation of invitations) {
       if (!lastInvitation.has(invitation.eId)) lastInvitation.set(invitation.eId, invitation)
+      // Same filter as assertWithinLimits, so the table never promises a send the mutation rejects.
+      if (invitation.idStore !== this.access.idStore) continue
+      const createdAt = new Date(invitation.createdAt)
+      if (createdAt.getTime() < windowStart) continue
+      sentInWindow.set(invitation.eId, [...(sentInWindow.get(invitation.eId) ?? []), createdAt])
     }
 
     const store = await models.Store.schema('public').findOne({
@@ -375,6 +413,7 @@ export class EmployeesService {
           acceptedAt: row.acceptedAt,
           createdAt: row.createdAt,
           lastInvitation: invitation ? this.invitationView(invitation) : null,
+          invitationQuota: invitationQuota(sentInWindow.get(row.eId) ?? [], personLimit),
           accessLocks: locks[index]
         }
       }),
@@ -629,12 +668,20 @@ export class EmployeesService {
    */
   private async assertWithinLimits (eId: string | null, channel: InvitationChannel): Promise<void> {
     const limits = this.deps.limits ?? invitationLimits()
-    const since = new Date(this.now().getTime() - 3600_000)
+    const now = this.now().getTime()
+    const since = new Date(now - INVITATION_WINDOW_MS)
     const recent = { idStore: this.access.idStore, createdAt: { [Op.gte]: since } }
 
-    const forPerson = eId ? await this.invitations.count({ where: { ...recent, eId } }) : 0
-    if (forPerson >= limits.personPerHour) {
-      throw new EmployeeError('RATE_LIMITED', `Ya enviaste ${forPerson} invitaciones a esta persona en la última hora. Espera un rato antes de reenviarla.`)
+    const forPerson = eId
+      ? await this.invitations.findAll({ attributes: ['createdAt'], where: { ...recent, eId } })
+      : []
+    const quota = invitationQuota(forPerson.map(invitation => new Date(invitation.createdAt)), limits.personPerHour)
+    if (quota.nextAvailableAt) {
+      const wait = waitLabel(quota.nextAvailableAt.getTime() - now)
+      throw new EmployeeError(
+        'RATE_LIMITED',
+        `Ya enviaste ${quota.used} de ${quota.limit} invitaciones permitidas a esta persona en la última hora y no quedan envíos. Podrás reenviarla en ${wait}.`
+      )
     }
 
     if (channel === InvitationChannel.WHATSAPP) {
