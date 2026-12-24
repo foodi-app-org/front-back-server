@@ -4,7 +4,7 @@ import {recordSaleCollection} from '../../../accounting/application/record-opera
 import type {Actor} from '../../../cash_management/application/use-cases/cash-operations'
 import {eqRequest,find,fingerprint,insert,lockSession,normalize,now,postMovement} from '../../../cash_management/application/use-cases/cash-operations'
 import {assertOpen,policyOf} from '../../../cash_management/domain/services/cash-state'
-import {asMinor,cashPayment,decimalMinor,id,nonnegative,requireRule,ZERO,text} from '../../../cash_management/domain/services/cash-money'
+import {asMinor,cashPayment,CASH_ROUNDING_DIRECTIONS,decimalMinor,id,nonnegative,requireRule,ZERO,text,type CashRoundingDirection} from '../../../cash_management/domain/services/cash-money'
 import type {CashSession} from '../../../cash_management/domain/entities/cash.entity'
 import type {TransactionPort} from '../../../cash_management/domain/repositories/cash.repository'
 import {PAYMENT_KINDS,type SalePayment,type SalePaymentInput,type PaymentKind} from '../../domain/entities/sale-payment.entity'
@@ -46,11 +46,23 @@ export async function recordSplitPayments(tx:TransactionPort,prepared:readonly P
  await recordSaleCollection(tx,prepared[0].actor.storeId,payments,settlement)
  return payments
 }
+/**
+ * Sentido del redondeo consentido en el pago. `cashRounding` manda; `cashRoundDown` es el contrato
+ * anterior (equivale a DOWN). Un valor desconocido o dos consentimientos contradictorios se rechazan.
+ */
+export function roundingConsent(input:Pick<SalePaymentInput,'cashRounding'|'cashRoundDown'>):CashRoundingDirection|null{
+ const explicit=input.cashRounding??null
+ requireRule(explicit===null||CASH_ROUNDING_DIRECTIONS.includes(explicit as CashRoundingDirection),'INVALID_CASH_ROUNDING','Sentido de redondeo de efectivo inválido')
+ requireRule(explicit!=='UP'||input.cashRoundDown!==true,'INVALID_CASH_ROUNDING','El redondeo de efectivo indica dos sentidos a la vez')
+ if(explicit!==null)return explicit as CashRoundingDirection
+ return input.cashRoundDown===true?'DOWN':null
+}
 async function insertPayment(tx:TransactionPort,prepared:PreparedPayment,saleId:string,amount:bigint,headerChange:unknown){
  const {session,input,method,actor,hash}=prepared;const cash=method.financialKind==='CASH',sessionPolicy=policyOf(session).rounding;
- // Redondeo solo con consentimiento explícito del cajero en ESTA venta y siempre hacia abajo.
- // La regla aplicada queda en policySnapshot para auditoría.
- const policy=cash&&input.cashRoundDown===true&&!cashRounding(amount,nonnegative(sessionPolicy.unitMinor)).representable?{...sessionPolicy,rule:'DOWN' as const}:sessionPolicy;let amounts:{amountAppliedMinor:string;settlementAmountMinor:string;cashTenderedMinor:string|null;cashChangeMinor:string|null;roundingDeltaMinor:string};
+ // Redondeo solo con consentimiento explícito del cajero en ESTA venta, en el sentido que eligió:
+ // DOWN (a favor del cliente) o UP (a favor del comercio). La regla aplicada queda en policySnapshot para auditoría.
+ const direction=roundingConsent(input);
+ const policy=cash&&direction!==null&&!cashRounding(amount,nonnegative(sessionPolicy.unitMinor)).representable?{...sessionPolicy,rule:direction}:sessionPolicy;let amounts:{amountAppliedMinor:string;settlementAmountMinor:string;cashTenderedMinor:string|null;cashChangeMinor:string|null;roundingDeltaMinor:string};
  if(cash){const tender=amount===ZERO?decimalMinor(input.cashTendered??'0'):decimalMinor(input.cashTendered);amounts=cashPayment(amount,tender,policy);requireRule(amount!==ZERO||tender===ZERO,'INVALID_ZERO_PAYMENT','No recibas efectivo en una venta sin costo');requireRule(decimalMinor(input.expectedChange??'0')===nonnegative(amounts.cashChangeMinor)&&decimalMinor(headerChange??0)===nonnegative(amounts.cashChangeMinor),'CHANGE_MISMATCH','El vuelto no coincide');requireRule(nonnegative(amounts.cashChangeMinor)<=nonnegative(session.expectedBalanceMinor),'CHANGE_UNAVAILABLE','La caja no dispone del saldo esperado necesario para entregar el vuelto')}
  else{requireRule(input.cashTendered==null&&input.expectedChange==null&&decimalMinor(headerChange??0)===ZERO,'NON_CASH_CHANGE','Un pago no efectivo no tiene vuelto');amounts={amountAppliedMinor:asMinor(amount),settlementAmountMinor:asMinor(amount),cashTenderedMinor:null,cashChangeMinor:null,roundingDeltaMinor:'0'}}
  const at=now();const p:SalePayment={...amounts,id:randomUUID(),idStore:actor.storeId,saleId:id(saleId),sessionId:session.id,payId:method.payId,paymentKind:method.financialKind,methodNameSnapshot:text(method.name),direction:'COLLECTION',status:'CONFIRMED',confirmationSource:amount===ZERO?'ZERO_DUE':'MANUAL_OPERATOR',originalPaymentId:null,externalReference:prepared.reference??null,idempotencyKey:input.idempotencyKey,requestHash:hash,actorId:actor.id,confirmedAt:at,createdAt:at,policySnapshot:JSON.stringify(policy)};await insert(tx,'sale_payments',p)

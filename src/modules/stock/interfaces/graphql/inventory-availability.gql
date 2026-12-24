@@ -19,6 +19,8 @@ extend type ProductFood {
   availableStock: Int
   """max(0, reservedStock − stock): committed beyond what physically exists."""
   shortageStock: Int
+  """Units in open tabs and waitlist orders. Without stock control nothing is reserved: counted from the order lines."""
+  openOrderUnits: Int
 }
 
 extend type ExtProductFood {

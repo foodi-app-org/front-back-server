@@ -135,6 +135,15 @@ describe('saleCollectionEntry', () => {
     expect(side(draft, 'SALES_REVENUE')).toBe(-10002000n)
   })
 
+  it('el redondeo de efectivo hacia arriba queda a favor del comercio (crédito en 5395) y la venta no cambia', () => {
+    const draft = saleCollectionEntry(payment({ amountAppliedMinor: '10002000', settlementAmountMinor: '10005000', roundingDeltaMinor: '3000' }),
+      settlement({ merchandiseNet: '100020.00', checkoutTotal: '100020.00' }))
+    expect(side(draft, 'COLLECTION_CASH')).toBe(10005000n)
+    expect(side(draft, 'CASH_ROUNDING')).toBe(-3000n)
+    expect(side(draft, 'SALES_REVENUE')).toBe(-10002000n)
+    expect(draft.lines.every(line => line.debitMinor >= 0n && line.creditMinor >= 0n)).toBe(true)
+  })
+
   it('rechaza un desglose que no coincide con el pago', () => {
     expect(() => saleCollectionEntry(payment(), settlement({ checkoutTotal: '99999.00' })))
       .toThrow(expect.objectContaining({ code: 'ACCOUNTING_SETTLEMENT_MISMATCH' }))

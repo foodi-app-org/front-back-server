@@ -63,10 +63,10 @@ export function validateCancelablePayment(snapshot: SaleCancellationSnapshot): {
   // propio o de terceros) y se informan como cargos excluidos. Nunca en silencio: `request` exige que el
   // operador confirme exactamente ese importe (assertRetainedChargesAcknowledged).
   // Sí bloquea una diferencia financiera: lo aplicado no se explica por mercancía + propina + domicilio, o lo
-  // recibido difiere de lo aplicado sin un redondeo de efectivo a la baja (cuenta 5395) que lo explique.
+  // recibido difiere de lo aplicado sin un redondeo de efectivo (cuenta 5395, a la baja o al alza) que lo explique.
   // Cobro en efectivo redondeado: la devolución entrega el efectivo cobrado por la mercancía y revierte el
   // redondeo en 5395 (roundedCashRefund).
-  const cashRounded = paid[0].kind === 'CASH' && settled < amount
+  const cashRounded = paid[0].kind === 'CASH' && settled !== amount
   assertCancellation(amount === net + tip + delivery && (settled === amount || cashRounded),
     'CANCELLATION_CHARGES_REQUIRE_MANUAL_RECONCILIATION',
     'El cobro no cuadra con mercancía, propina y domicilio. Debe conciliarse antes de una cancelación total')
@@ -134,9 +134,9 @@ export function chargeBlockers(charges: SaleCancellationCharges): CancellationBl
   if (charges.unexplainedMinor !== null && charges.unexplainedMinor !== '0') {
     blockers.push({ code: 'CANCELLATION_UNEXPLAINED_CHARGE', amountMinor: charges.unexplainedMinor })
   }
-  // Solo un redondeo de efectivo a la baja explica que lo recibido difiera de lo aplicado.
+  // Solo un redondeo de efectivo (a la baja o al alza) explica que lo recibido difiera de lo aplicado.
   const rounding = charges.roundingMinor === null ? null : BigInt(charges.roundingMinor)
-  if (rounding !== null && rounding !== 0n && !(charges.paymentKind === 'CASH' && rounding < 0n)) {
+  if (rounding !== null && rounding !== 0n && charges.paymentKind !== 'CASH') {
     blockers.push({ code: 'CANCELLATION_SETTLEMENT_MISMATCH', amountMinor: charges.roundingMinor })
   }
   return blockers

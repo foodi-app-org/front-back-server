@@ -10,7 +10,7 @@ export interface SaleCashRoundingView {
   saleTotalMinor: string
   /** Efectivo que entró a la caja, en unidades menores. */
   collectedMinor: string
-  /** collected − total: 0 o negativo (lo absorbe el comercio, cuenta 5395). */
+  /** collected − total: negativo si lo absorbió el comercio (a favor del cliente), positivo si el cliente pagó de más (a favor del comercio). Cuenta 5395. */
   roundingMinor: string
   /** Explicación lista para mostrar, o null si no hubo redondeo. */
   message: string | null
@@ -58,7 +58,7 @@ export function saleCashRounding (payments: readonly RoundingPayment[]): SaleCas
     collectedMinor: collected.toString(),
     roundingMinor: rounding.toString(),
     message: applied
-      ? `Hubo redondeo de efectivo: la venta es de ${formatPesos(total)} y se cobraron ${formatPesos(collected)} en efectivo. La diferencia (${formatPesos(rounding < 0n ? -rounding : rounding)}) se registró como redondeo de efectivo (cuenta 5395).`
+      ? `Hubo redondeo de efectivo ${rounding < 0n ? 'a favor del cliente' : 'a favor del comercio'}: la venta es de ${formatPesos(total)} y se cobraron ${formatPesos(collected)} en efectivo. La diferencia (${formatPesos(rounding < 0n ? -rounding : rounding)}) se registró como redondeo de efectivo (cuenta 5395).`
       : null
   }
 }

@@ -33,6 +33,8 @@ export type SecurityEventType =
   | 'DEVICE_REVOKED'
   | 'DEVICE_PAIRING_REQUIREMENT_CHANGED'
   | 'DEVICE_ACCESS_DENIED'
+  | 'MEDIA_SOURCE_CONNECTED'
+  | 'MEDIA_SOURCE_DISCONNECTED'
 
 export interface SecurityEventInput {
   type: SecurityEventType

@@ -10,7 +10,14 @@ describe('saleCashRounding', () => {
     const view = saleCashRounding([cash('1002000', '1000000', '-2000')])
     expect(view).toEqual({
       applied: true, saleTotalMinor: '1002000', collectedMinor: '1000000', roundingMinor: '-2000',
-      message: 'Hubo redondeo de efectivo: la venta es de $ 10.020 y se cobraron $ 10.000 en efectivo. La diferencia ($ 20) se registró como redondeo de efectivo (cuenta 5395).'
+      message: 'Hubo redondeo de efectivo a favor del cliente: la venta es de $ 10.020 y se cobraron $ 10.000 en efectivo. La diferencia ($ 20) se registró como redondeo de efectivo (cuenta 5395).'
+    })
+  })
+
+  it('redondeo hacia arriba: delta positivo, a favor del comercio', () => {
+    expect(saleCashRounding([cash('1002000', '1005000', '3000')])).toEqual({
+      applied: true, saleTotalMinor: '1002000', collectedMinor: '1005000', roundingMinor: '3000',
+      message: 'Hubo redondeo de efectivo a favor del comercio: la venta es de $ 10.020 y se cobraron $ 10.050 en efectivo. La diferencia ($ 30) se registró como redondeo de efectivo (cuenta 5395).'
     })
   })
 

@@ -86,11 +86,11 @@ function validateSale(snapshot: RefundSaleSnapshot): void {
   ensure(snapshot.payment.settlementAmountMinor >= 0n && snapshot.payment.settlementAmountMinor <= HASH_MAX,
     'REFUND_PAYMENT_MISMATCH', 'La liquidación original es inválida')
 }
-/** Cobro en efectivo redondeado hacia abajo con consentimiento (settlement < applied). */
+/** Cobro en efectivo redondeado con consentimiento: hacia abajo (settlement < applied) o hacia arriba (settlement > applied). */
 function cashRounded(snapshot: RefundSaleSnapshot): boolean {
-  return snapshot.payment.paymentKind === 'CASH' && snapshot.payment.settlementAmountMinor < snapshot.payment.amountAppliedMinor
+  return snapshot.payment.paymentKind === 'CASH' && snapshot.payment.settlementAmountMinor !== snapshot.payment.amountAppliedMinor
 }
-/** Efectivo cobrado atribuible a la mercancía: neto menos lo que absorbió el redondeo. */
+/** Efectivo cobrado atribuible a la mercancía: neto menos lo que absorbió el redondeo, o más lo que el cliente pagó de más. */
 function physicalNet(snapshot: RefundSaleSnapshot): bigint {
   const value = snapshot.netMinor - (snapshot.payment.amountAppliedMinor - snapshot.payment.settlementAmountMinor)
   return value > 0n ? value : 0n

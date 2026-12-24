@@ -36,9 +36,37 @@ describe('roundedCashRefund', () => {
     expect(last % 5000n).toBe(0n)
   })
 
+  describe('cobro redondeado hacia arriba (a favor del comercio)', () => {
+    const up = { netMinor: 1002000n, physicalNetMinor: 1005000n, unitMinor: 5000n }
+
+    it('la devolución total entrega todo lo cobrado, incluido el excedente', () => {
+      expect(roundedCashRefund({ ...up, refundedBeforeMinor: 0n, amountMinor: up.netMinor })).toBe(1005000n)
+    })
+
+    it('el excedente solo vuelve al devolver toda la mercancía y la suma nunca supera lo cobrado', () => {
+      const steps = [501000n, 500000n, 1000n]
+      let before = 0n
+      let delivered = 0n
+      for (const [index, amount] of steps.entries()) {
+        const physical = roundedCashRefund({ ...up, refundedBeforeMinor: before, amountMinor: amount })
+        expect(physical).toBeGreaterThanOrEqual(0n)
+        expect(physical % up.unitMinor).toBe(0n)
+        delivered += physical
+        before += amount
+        if (index < steps.length - 1) expect(delivered).toBeLessThanOrEqual(before)
+      }
+      expect(delivered).toBe(up.physicalNetMinor)
+    })
+
+    it('con propina impar el cierre se limita a denominaciones del turno', () => {
+      const odd = { netMinor: 1002000n, physicalNetMinor: 1004000n, unitMinor: 5000n }
+      expect(roundedCashRefund({ ...odd, refundedBeforeMinor: 0n, amountMinor: odd.netMinor })).toBe(1000000n)
+    })
+  })
+
   it('rechaza importes fuera de rango', () => {
     expect(() => roundedCashRefund({ ...base, refundedBeforeMinor: 1000000n, amountMinor: 10000n })).toThrow('Importe de devolución inválido')
-    expect(() => roundedCashRefund({ ...base, physicalNetMinor: 2000000n, refundedBeforeMinor: 0n, amountMinor: 1n })).toThrow()
+    expect(() => roundedCashRefund({ ...base, physicalNetMinor: -1n, refundedBeforeMinor: 0n, amountMinor: 1n })).toThrow()
     expect(() => roundedCashRefund({ ...base, unitMinor: 0n, refundedBeforeMinor: 0n, amountMinor: 1n })).toThrow()
   })
 })

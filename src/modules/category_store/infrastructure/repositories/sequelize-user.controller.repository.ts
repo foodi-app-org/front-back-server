@@ -36,8 +36,8 @@ export class SequelizeCategoryStoreRepository implements CategoryStoreRepository
 
     return new CategoryStore(
       created.catStore,
-      created.cName,
       created.csDescription,
+      created.cName,
       created.cState ?? CategoryStoreStatus.ACTIVE,
       created.cPathImage,
       created.createdAt,
@@ -56,8 +56,8 @@ export class SequelizeCategoryStoreRepository implements CategoryStoreRepository
 
     return new CategoryStore(
       result.catStore,
-      result.cName,
       result.csDescription,
+      result.cName,
       result.cState ?? CategoryStoreStatus.ACTIVE,
       result.cPathImage,
       result.createdAt,
@@ -74,8 +74,8 @@ export class SequelizeCategoryStoreRepository implements CategoryStoreRepository
 
     return records.map(store => new CategoryStore(
       store.catStore,
-      store.cName,
       store.csDescription,
+      store.cName,
       store.cState ?? 1,
       store.cPathImage,
       store.createdAt,

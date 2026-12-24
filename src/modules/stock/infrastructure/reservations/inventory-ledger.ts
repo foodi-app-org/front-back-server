@@ -3,12 +3,13 @@ import type { Transaction } from 'sequelize'
 
 import type { TransactionPort } from '@modules/cash_management/domain/repositories/cash.repository'
 
-import { reservationLines } from '@modules/pending_sales/domain/pending-sale'
+import { pendingOrderProducts, reservationLines } from '@modules/pending_sales/domain/pending-sale'
 
 import { InsufficientStockError } from '../../domain/errors/errors'
 import { type OriginDemand, originRank } from '../../domain/inventory-lots'
 import type { InventoryLots } from '../lots/inventory-lots'
 import { INVENTORY_OUTBOX_EVENT, recordConsumedLot, recordConsumedUnits } from './reservation-sql'
+import { tenantTableExists } from './open-order-units'
 import {
   aggregateRequirements, availability, type Availability, compareUnits, firstShortfall, type InventoryUnitRef, shortfallMessage, unitKey
 } from '../../domain/inventory-reservation'
@@ -211,6 +212,7 @@ export class InventoryLedger {
     const params: Record<string, unknown> = { store: this.storeId, at: new Date().toISOString() }
     const list = itemIds.map((id, index) => { params[`s${index}`] = id; return `:s${index}` }).join(',')
     await this.close(`"sourceId" IN (${list})`, params, 'RELEASED')
+    await this.enqueueItems(`"itemId" IN (${list})`, params)
   }
 
   /**
@@ -220,11 +222,14 @@ export class InventoryLedger {
   async releaseForReplace (sessionId: string, ordered: ReadonlyArray<OriginDemand & { pId: string }>): Promise<void> {
     await this.lots()?.remember('"idStore"=:store AND "status"=\'ACTIVE\' AND "sessionId"=:session', { store: this.storeId, session: sessionId }, ordered, true)
     await this.releaseSession(sessionId)
+    // El carrito guardado puede ser ya el nuevo: lo que el pedido tenía antes viene en `ordered`.
+    await this.enqueue(Array.from(new Set(ordered.map(line => line.pId)), unitId => ({ unitType: 'PRODUCT' as const, unitId })))
   }
 
   /** Releases every active reservation of a cancelled tab. */
   async releaseSession (sessionId: string): Promise<void> {
     await this.close('"sessionId"=:session', { store: this.storeId, session: sessionId, at: new Date().toISOString() }, 'RELEASED')
+    await this.enqueueSession(sessionId)
   }
 
   /**
@@ -255,6 +260,7 @@ export class InventoryLedger {
   async consumeSession (sessionId: string, ordered: ReadonlyArray<OriginDemand & { pId: string }> = []): Promise<void> {
     if (ordered.some(line => line.stockOrigin !== null)) await this.lots()?.remember('"idStore"=:store AND "status"=\'ACTIVE\' AND "sessionId"=:session', { store: this.storeId, session: sessionId }, ordered, false)
     await this.close('"sessionId"=:session', { store: this.storeId, session: sessionId, at: new Date().toISOString() }, 'CONSUMED')
+    await this.enqueueSession(sessionId)
   }
 
   /**
@@ -415,13 +421,25 @@ export class InventoryLedger {
    * expone el dialecto: `table()` devuelve `"schema"."tabla"` en Postgres y `"schema.tabla"` en SQLite.
    */
   private async tableExists (name: string): Promise<boolean> {
-    const quoted = this.table(name)
-    const pg = /^"([^"]+)"\."([^"]+)"$/.exec(quoted)
-    const rows = pg
-      ? await this.tx.query<Row>('SELECT 1 AS "ok" FROM information_schema.tables WHERE table_schema=:schema AND table_name=:name', { schema: pg[1], name: pg[2] })
-      : await this.tx.query<Row>('SELECT 1 AS "ok" FROM sqlite_master WHERE type=\'table\' AND name=:name', { name: quoted.replace(/^"|"$/g, '') })
+    return await tenantTableExists(this.tx, name)
+  }
 
-    return rows.length > 0
+  /**
+   * Un producto sin control de inventario no tiene reserva que cerrar, pero el catálogo muestra cuántas unidades
+   * suyas hay en pedidos: avisa de los productos de esas líneas de mesa (el relay publica el dato ya confirmado).
+   */
+  private async enqueueItems (filter: string, params: Record<string, unknown>): Promise<void> {
+    if (!await this.tableExists('table_session_items')) return // Tenant without table sessions.
+    const rows = await this.tx.query<Row>(`SELECT DISTINCT "pId" FROM ${this.table('table_session_items')} WHERE "idStore"=:store AND ${filter}`, { store: this.storeId, ...params })
+    await this.enqueue(rows.map(row => ({ unitType: 'PRODUCT' as const, unitId: String(row.pId) })))
+  }
+
+  /** Lo mismo para una cuenta entera: sus líneas de mesa y, si el id es de un pedido en espera, su carrito. */
+  private async enqueueSession (sessionId: string): Promise<void> {
+    await this.enqueueItems('"sessionId"=:session', { session: sessionId })
+    if (!await this.tableExists('pending_sales')) return // Tenant sin lista de espera.
+    const [order] = await this.tx.query<Row>(`SELECT "snapshot" FROM ${this.table('pending_sales')} WHERE "idStore"=:store AND "id"=:session`, { store: this.storeId, session: sessionId })
+    if (order) await this.enqueue(Array.from(pendingOrderProducts(order.snapshot).keys(), unitId => ({ unitType: 'PRODUCT' as const, unitId })))
   }
 
   /** Outbox: availability of these units changed (published after commit by the relay). */

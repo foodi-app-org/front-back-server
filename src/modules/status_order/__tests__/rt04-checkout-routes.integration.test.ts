@@ -205,6 +205,22 @@ describe('RT-04 rutas de cobro con payload del hook (perfil dev)', () => {
     expect([String(p.amountAppliedMinor), String(p.settlementAmountMinor), String(p.roundingDeltaMinor)]).toEqual(['189900', '185000', '-4900'])
   })
 
+  it('redondeo UP con consentimiento del cajero: cobra el múltiplo superior y la venta no cambia', async () => {
+    // $1.899 → $1.900 (a favor del comercio): recibido 2.000, vuelto 100 medido contra lo redondeado.
+    const ok = await hookSale('T-ROUNDUP', { lines: [['combo899', 1], ['combo1000', 1]], kind: 'CASH', net: 1899, payable: 1900, received: 2000, change: 100 })
+    log('UP con consentimiento', ok)
+    expect(ok.success).toBe(true)
+    expect((ok.vars as { paymentInput: Record<string, unknown> }).paymentInput).toMatchObject({ cashRounding: 'UP' })
+    const p = (await payment('T-ROUNDUP'))[0]
+    expect([String(p.amountAppliedMinor), String(p.settlementAmountMinor), String(p.roundingDeltaMinor), String(p.cashChangeMinor)]).toEqual(['189900', '190000', '100', '10000'])
+    expect(JSON.parse(String(p.policySnapshot)).rule).toBe('UP')
+    // Un sentido desconocido se rechaza sin registrar la venta.
+    const bad = await hookSale('T-ROUNDBAD', { lines: [['combo899', 1], ['combo1000', 1]], kind: 'CASH', net: 1899, payable: 1900, received: 2000, change: 100,
+      extra: { paymentInput: { methodId: pay.CASH, amountApplied: '1899.00', cashTendered: '2000.00', expectedChange: '100.00', idempotencyKey: 'payment:T-ROUNDBAD', confirmed: true, cashRounding: 'NEAREST' } } })
+    expect(bad.code).toBe('INVALID_CASH_ROUNDING')
+    expect((await payment('T-ROUNDBAD')).length).toBe(0)
+  })
+
   it('Redondeo de efectivo: tabla de montos', async () => {
     const rows: string[] = []
     const cases: Array<[string, number]> = [['p1', 1], ['p30', 30], ['p49', 49], ['p73', 73], ['p1049', 1049], ['p1051', 1051], ['p19999', 19999], ['p500_5', 500.5]]

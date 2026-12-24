@@ -1,7 +1,7 @@
 /** @jest-environment node */
 import type os from 'node:os'
 
-import { getLocalIpv4 } from './network.utils'
+import { getLocalIpv4, trustedLanOrigin } from './network.utils'
 
 const ipv4 = (address: string, internal = false): os.NetworkInterfaceInfo => ({
   address, family: 'IPv4', internal, netmask: '255.255.255.0', mac: '00:00:00:00:00:00', cidr: null
@@ -44,5 +44,20 @@ describe('lanHostname / isDevLanOrigin', () => {
     expect(isDevLanOrigin('http://evil.com')).toBe(false)
     expect(isDevLanOrigin('http://192-168-40-7.nip.io.evil.com')).toBe(false)
     expect(isDevLanOrigin('https://192.168.40.7')).toBe(false)
+  })
+})
+
+describe('trustedLanOrigin', () => {
+  it('acepta el origen http y el https del gateway de red local', () => {
+    expect(trustedLanOrigin('http://192.168.10.10:62352')).toBe('http://192.168.10.10:62352')
+    expect(trustedLanOrigin('https://192.168.10.10:62353')).toBe('https://192.168.10.10:62353')
+  })
+
+  it('rechaza lo que no es exactamente un origen web', () => {
+    for (const value of [
+      null, undefined, '', 'no-es-url', 'ftp://192.168.10.10:21', 'javascript:alert(1)',
+      'https://192.168.10.10:62353/', 'https://192.168.10.10:62353/ruta', 'https://user:pass@192.168.10.10:62353',
+      'HTTPS://192.168.10.10:62353', 'https://192.168.10.10:62353?x=1'
+    ]) expect(trustedLanOrigin(value)).toBeNull()
   })
 })

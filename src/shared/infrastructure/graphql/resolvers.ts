@@ -3,6 +3,7 @@ import { dateTimeScalar } from './scalars/date-time.scalar'
 import { moneyScalar } from './scalars/money.scalar'
 import { uploadScalar } from './scalars/upload.scalar'
 import { authResolvers } from '../../../modules/auth/interfaces/graphql/resolvers/auth.resolver'
+import { mediaSourcesResolvers } from '../../../modules/media_sources/interfaces/graphql/media-sources.resolver'
 import { catalogImagesResolvers } from '../../../modules/catalog_images/interfaces/graphql/catalog-images.resolver'
 import { categoryProductResolvers } from '../../../modules/category_products/interfaces/graphql/resolvers/category_products.resolver'
 import { categoryStoreResolvers } from '../../../modules/category_store/interfaces/graphql/resolvers/category_store.resolver'
@@ -115,6 +116,7 @@ export default {
         ...categoryStoreResolvers.Query,
         ...categoryProductResolvers.Query,
         ...catalogImagesResolvers.Query,
+        ...mediaSourcesResolvers.Query,
         ...scheduleStoreResolvers.Query,
         ...statusOrderTypesResolvers.Query,
         ...shoppingResolvers.Query,
@@ -183,6 +185,7 @@ export default {
         ...categoryStoreResolvers.Mutation,
         ...categoryProductResolvers.Mutation,
         ...catalogImagesResolvers.Mutation,
+        ...mediaSourcesResolvers.Mutation,
         ...scheduleStoreResolvers.Mutation,
         ...statusOrderTypesResolvers.Mutation,
         ...shoppingResolvers.Mutation,

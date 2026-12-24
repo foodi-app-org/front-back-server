@@ -13,6 +13,7 @@ export interface UpdateStoreInfoInput {
   dId?: string | null
   ctId?: string | null
   deliveryTimeMinutes?: number | null
+  catStore?: string | null
 }
 
 export interface UpdateStoreInfoResult {
@@ -30,6 +31,14 @@ export interface LocationLookupPort {
   country(cId: string): Promise<LocationRow>
 }
 
+/** Reads one category of the store catalog by id. */
+export interface CategoryLookupPort {
+  execute(catStore: string): Promise<{ cState: number } | null>
+}
+
+/** `cState` of a category that can be chosen. */
+const ACTIVE_CATEGORY = 1
+
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/
 const PHONE = /^\+?[\d\s()-]{7,20}$/
 const URL_LIKE = /^(https?:\/\/)?[\w-]+(\.[\w-]+)+([/?#][^\s]*)?$/i
@@ -38,7 +47,7 @@ const text = (value: unknown): string => String(value ?? '').trim()
 
 /**
  * Updates the public information of the store (name, contact, address,
- * location and delivery time).
+ * location, category and delivery time).
  *
  * - Only the fields present in the input are written.
  * - Every field is validated; nothing is written when one is invalid.
@@ -51,7 +60,8 @@ export class UpdateStoreInfoUseCase {
   constructor (
     private readonly storeRepository: StoreRepository,
     private readonly publicStoreRepository: StoreRepository,
-    private readonly locations: LocationLookupPort
+    private readonly locations: LocationLookupPort,
+    private readonly categories: CategoryLookupPort
   ) {}
 
   async execute (storeId: string, input: UpdateStoreInfoInput): Promise<UpdateStoreInfoResult> {
@@ -93,6 +103,13 @@ export class UpdateStoreInfoUseCase {
       const minutes = Number(input.deliveryTimeMinutes)
       if (!Number.isInteger(minutes) || minutes < 1 || minutes > 60) errors.push({ path: ['deliveryTimeMinutes'], message: 'El tiempo de entrega debe estar entre 1 y 60 minutos.' })
       else data.deliveryTimeMinutes = minutes
+    }
+
+    if (has('catStore')) {
+      const catStore = text(input.catStore)
+      const category = catStore ? await this.categories.execute(catStore) : null
+      if (Number(category?.cState) !== ACTIVE_CATEGORY) errors.push({ path: ['catStore'], message: 'Selecciona una categoría válida.' })
+      else data.catStore = catStore
     }
 
     if (has('cId') || has('dId') || has('ctId')) {

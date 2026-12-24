@@ -7,7 +7,8 @@
  * todos los órdenes y tamaños. Lo que cada devolución lee como «ya devuelto» es el acumulado confirmado.
  *
  * Cotas: dos líneas (A: 3 unidades, bruto 101; B: 2 unidades, bruto 50), descuento global 0|1|51|151 centavos,
- * IVA 19 % incluido en A e impuesto fijo por unidad en B, 5 complementos en A, unidad de efectivo 50.
+ * IVA 19 % incluido en A e impuesto fijo por unidad en B, 5 complementos en A, unidad de efectivo 50,
+ * cobro redondeado hacia abajo (a favor del cliente) o hacia arriba (a favor del comercio).
  * Fuera del modelo: devoluciones externas pendientes (PENDING_EXTERNAL), propina/domicilio, varias formas de pago.
  */
 import { allocateMerchandise, extraDelta, refundDelta, refundTaxDelta, roundedCashRefund } from '../../../src/modules/sales_refunds/domain/refund-math'
@@ -21,6 +22,8 @@ const CASH_UNIT = 50n
 
 /** Descuento global de la venta; el modelo explora los cuatro. */
 let discount: 0 | 1 | 51 | 151
+/** Sentido del redondeo con que se cobró la venta; el modelo explora ambos. */
+let direction: 'DOWN' | 'UP'
 let refundedA = 0
 let refundedB = 0
 let paid = 0n
@@ -49,7 +52,10 @@ const taxA = (): bigint => lineNets().a * 19n / 119n
 /** Impuesto fijo de 1 centavo por unidad en B, acotado al neto de la línea (el snapshot nunca supera el neto). */
 const taxB = (): bigint => { const b = lineNets().b; return b < 2n ? b : 2n }
 /** Efectivo cobrado por la mercancía, en denominaciones del turno. */
-const physical = (): bigint => net() - (net() % CASH_UNIT)
+const physical = (): bigint => {
+  const rest = net() % CASH_UNIT
+  return direction === 'UP' && rest !== 0n ? net() - rest + CASH_UNIT : net() - rest
+}
 
 export function refund (line: 'a' | 'b', qty: 1 | 2 | 3) {
   const nets = lineNets()

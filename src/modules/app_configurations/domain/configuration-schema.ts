@@ -48,6 +48,9 @@ export const CONFIGURATION_SCHEMAS: Record<string, { scope: ConfigurationScope, 
       whatsappSaleNotice: bool,
       maxDiscountPercent: num(0, 100),
       suggestedTipPercent: num(0, 30),
+      // Sentido que la caja propone al redondear efectivo no representable: DOWN a favor del cliente
+      // (ausente = DOWN), UP a favor del comercio. El cajero puede cambiarlo en cada venta.
+      cashRoundingDirection: oneOf('DOWN', 'UP'),
       autoAcceptOrders: bool,
       defaultPrepTimeMinutes: int(1, 240),
       orderCancelWindowMinutes: int(0, 60),

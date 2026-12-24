@@ -24,7 +24,7 @@ import { InventoryLotReader } from '../../../infrastructure/lots/inventory-lot.r
 import { aggregateMovementsByMonth, describeStockMovement, type StockMovementView } from '../../../domain/stock-movement'
 import { publishInventoryRemoval, scheduleInventoryFlush } from '../../../infrastructure/outbox/inventory-outbox.relay'
 import { InventoryMovementError } from '../../../infrastructure/valued-movement'
-import { availabilityOf, blockedOf } from '../../../infrastructure/reservations/availability.loader'
+import { availabilityOf, blockedOf, openOrderUnitsOf } from '../../../infrastructure/reservations/availability.loader'
 import { STOCK_RECONCILIATION_REPLACEMENTS, stockReconciliationQuery, toStockReconciliationRow, type StockReconciliationRow } from '../../../infrastructure/repositories/stock-reconciliation-sql'
 import { kardexMonthsOf, kardexMovementsBetween, recentKardexMovements } from '../../../infrastructure/repositories/stock-history.queries'
 import { hasKardexRollup } from '../../../infrastructure/persistence/kardex-rollup'
@@ -64,7 +64,12 @@ export const inventoryAvailabilityResolvers = {
     reservedStock: async (parent: ProductParent, _: unknown, context: GraphQLContext) => (await product(parent, context)).reserved,
     blockedStock: async (parent: ProductParent, _: unknown, context: GraphQLContext) => blockedOf(context, 'PRODUCT', (parent?.dataValues ?? parent)?.pId),
     availableStock: async (parent: ProductParent, _: unknown, context: GraphQLContext) => (await product(parent, context)).available,
-    shortageStock: async (parent: ProductParent, _: unknown, context: GraphQLContext) => (await product(parent, context)).shortage
+    shortageStock: async (parent: ProductParent, _: unknown, context: GraphQLContext) => (await product(parent, context)).shortage,
+    openOrderUnits: async (parent: ProductParent, _: unknown, context: GraphQLContext) => {
+      const source = parent?.dataValues ?? parent
+
+      return openOrderUnitsOf(context, source?.pId, source ?? {})
+    }
   },
   ExtProductFood: {
     reservedStock: async (parent: ExtraParent, _: unknown, context: GraphQLContext) => (await extra(parent, context)).reserved,

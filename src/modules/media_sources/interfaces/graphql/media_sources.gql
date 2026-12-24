@@ -1,0 +1,97 @@
+"Galería externa del comercio de la que se pueden importar fotografías propias"
+enum MediaProvider {
+  INSTAGRAM
+}
+
+enum MediaConnectionState {
+  DISCONNECTED
+  CONNECTED
+  "Venció la autorización (60 días sin uso)"
+  EXPIRED
+  "El proveedor o el usuario retiró el acceso"
+  REVOKED
+}
+
+enum MediaKind {
+  PHOTO
+  CAROUSEL
+  VIDEO
+}
+
+type MediaSourceConnection {
+  provider: MediaProvider!
+  state: MediaConnectionState!
+  username: String
+  displayName: String
+  connectedAt: String
+  "El usuario actual puede conectar y desconectar la cuenta"
+  canManage: Boolean!
+}
+
+type MediaSourceAccount {
+  username: String!
+  name: String
+  pictureUrl: String
+}
+
+type MediaSourceAsset {
+  id: ID!
+  "PHOTO o VIDEO; solo las fotografías se importan"
+  kind: MediaKind!
+  "Dirección temporal del proveedor: solo para mostrar"
+  previewUrl: String
+}
+
+type MediaSourceItem {
+  id: ID!
+  kind: MediaKind!
+  caption: String
+  takenAt: String
+  permalink: String
+  previewUrl: String
+  assets: [MediaSourceAsset!]!
+}
+
+type MediaSourceConnectionResponse {
+  success: Boolean!
+  message: String!
+  "Código estable del error"
+  reason: String
+  data: MediaSourceConnection
+}
+
+type MediaSourceItemsResponse {
+  success: Boolean!
+  message: String!
+  reason: String
+  account: MediaSourceAccount
+  items: [MediaSourceItem!]!
+  nextCursor: String
+}
+
+type MediaSourceAuthorizationResponse {
+  success: Boolean!
+  message: String!
+  reason: String
+  transactionId: ID
+  "Página de autorización; se abre en una ventana o en el navegador del sistema"
+  authorizationUrl: String
+}
+
+input MediaSourceDesktopReturn {
+  callbackUrl: String!
+  callbackSecret: String!
+}
+
+type Query {
+  "Estado guardado en el equipo; no consulta al proveedor"
+  mediaSourceConnection(provider: MediaProvider!): MediaSourceConnection!
+  "Publicaciones por páginas (cursor del proveedor)"
+  mediaSourceItems(provider: MediaProvider!, after: String, refresh: Boolean): MediaSourceItemsResponse!
+}
+
+type Mutation {
+  startMediaSourceConnection(provider: MediaProvider!, desktop: MediaSourceDesktopReturn): MediaSourceAuthorizationResponse!
+  completeMediaSourceConnection(provider: MediaProvider!, transactionId: ID!, assertion: String!): MediaSourceConnectionResponse!
+  disconnectMediaSource(provider: MediaProvider!): MediaSourceConnectionResponse!
+}

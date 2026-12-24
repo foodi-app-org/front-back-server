@@ -53,6 +53,8 @@ const CATEGORY_CATALOG = can(['categories', 'read'], ['products', 'read'], SELLI
 export const QUERY_POLICIES: Record<string, OperationPolicy> = {
   // catalog_images (per entity type read permission checked in the resolver)
   catalogImages: can(['products', 'read'], ['categories', 'read']),
+  // media_sources: fotos de Instagram para quien edita el catálogo (galería reutilizable)
+  ...fill(['mediaSourceConnection', 'mediaSourceItems'], can(['products', 'create'], ['products', 'update'], ['categories', 'update'])),
   // accounting
   ...fill(['accountingAccounts', 'journalEntries', 'journalEntry', 'trialBalance', 'generalLedger', 'moneyAlerts', 'profitAndLoss'], can(['finance', 'read'])),
 
@@ -337,6 +339,8 @@ export const MUTATION_POLICIES: Record<string, OperationPolicy> = {
   // categories.update — checked per entity type in the resolver (requirePermission).
   ...fill(['addCatalogImages', 'removeCatalogImage', 'reorderCatalogImages', 'setCatalogImageCover'],
     can(['products', 'update'], ['categories', 'update'])),
+  // media_sources: vincular una cuenta externa es configuración del comercio
+  ...fill(['startMediaSourceConnection', 'completeMediaSourceConnection', 'disconnectMediaSource'], can(['settings', 'update'])),
   updatedProducts: can(['categories', 'create'], ['categories', 'update']),
   // Replacing/removing the image of an existing category is an edit.
   ...fill(['editOneCategoryProduct', 'updatedCatWithProducts', 'setImageCategoryProduct', 'removeImageCategoryProduct', 'restoreCategoryProduct'], can(['categories', 'update'])),

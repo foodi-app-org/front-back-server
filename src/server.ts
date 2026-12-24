@@ -18,7 +18,7 @@ import { WebSocketServer } from 'ws'
 import helmet from 'helmet'
 import { graphqlUploadExpress } from 'graphql-upload-ts'
 import { applyAuthorization } from './shared/infrastructure/authorization/authorize'
-import { getLocalIpv4 } from './shared/utils/network.utils'
+import { getLocalIpv4, trustedLanOrigin } from './shared/utils/network.utils'
 import {
   announceReady,
   announceDbLocked,
@@ -249,16 +249,9 @@ const server = new ApolloServer({
       if (req.socket.remoteAddress === '127.0.0.1' && key && ip && isIP(ip) &&
           Buffer.byteLength(key) === expectedKey.length && timingSafeEqual(Buffer.from(key), expectedKey)) {
         Object.defineProperty(req, 'ip', { value: ip })
-        if (origin) {
-          try {
-            const parsed = new URL(origin)
-            if (parsed.protocol === 'http:' && parsed.origin === origin && !parsed.username && !parsed.password) {
-              Object.defineProperty(req, 'posLanOrigin', { value: parsed.origin })
-            }
-          } catch {
-            // Ignore an invalid proxy origin; auth start will fail closed.
-          }
-        }
+        // An invalid proxy origin is ignored; auth start then fails closed.
+        const lanOrigin = trustedLanOrigin(origin)
+        if (lanOrigin) Object.defineProperty(req, 'posLanOrigin', { value: lanOrigin })
       }
       next()
     })

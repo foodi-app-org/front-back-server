@@ -24,7 +24,9 @@ const unitType = new GraphQLObjectType({
     shortage: { type: new GraphQLNonNull(GraphQLInt) },
     managed: { type: new GraphQLNonNull(GraphQLBoolean) },
     /** Parte de `reserved` apartada por daño o vencimiento. Ausente en REMOVED y UPDATED. */
-    blocked: { type: GraphQLInt }
+    blocked: { type: GraphQLInt },
+    /** Unidades del producto en cuentas abiertas y pedidos en espera. Solo productos, en CHANGE. */
+    openOrders: { type: GraphQLInt }
   }
 })
 

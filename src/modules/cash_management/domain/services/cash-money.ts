@@ -24,12 +24,17 @@ export function countCash(details:readonly Denomination[]):bigint {
   for(const d of details){requireRule(!!d&&DENOMS.includes(d.denominationMinor as typeof DENOMS[number])&&!seen.has(d.denominationMinor),'INVALID_COUNT','Denominación inválida o repetida');seen.add(d.denominationMinor);sum+=nonnegative(d.denominationMinor)*BigInt(integer(d.quantity))}
   return nonnegative(sum)
 }
-export type RoundingPolicy={unitMinor:string;rule:'REJECT'|'DOWN';version:number}
+/** Sentido del redondeo de efectivo: DOWN a favor del cliente (el comercio absorbe), UP a favor del comercio (el cliente paga de más). */
+export type CashRoundingDirection='DOWN'|'UP'
+export const CASH_ROUNDING_DIRECTIONS:readonly CashRoundingDirection[]=['DOWN','UP']
+export type RoundingPolicy={unitMinor:string;rule:'REJECT'|CashRoundingDirection;version:number}
 export const DEFAULT_POLICY:RoundingPolicy={unitMinor:'5000',rule:'REJECT',version:1}
 export function physicalTotal(amount:bigint,policy:RoundingPolicy):bigint {
-  const n=nonnegative(amount),unit=nonnegative(policy.unitMinor);requireRule(unit>ZERO&&['REJECT','DOWN'].includes(policy.rule)&&integer(policy.version)>0,'INVALID_POLICY','Política de efectivo inválida')
+  const n=nonnegative(amount),unit=nonnegative(policy.unitMinor);requireRule(unit>ZERO&&['REJECT','DOWN','UP'].includes(policy.rule)&&integer(policy.version)>0,'INVALID_POLICY','Política de efectivo inválida')
   const r=cashRounding(n,unit);if(r.representable)return n
-  requireRule(policy.rule==='DOWN','CASH_NOT_REPRESENTABLE','El total no se puede cobrar en efectivo con las denominaciones configuradas. Usa otro medio o acepta el redondeo.')
+  requireRule(policy.rule==='DOWN'||policy.rule==='UP','CASH_NOT_REPRESENTABLE','El total no se puede cobrar en efectivo con las denominaciones configuradas. Usa otro medio o acepta el redondeo.')
+  // UP: múltiplo superior (a favor del comercio); siempre mayor que cero.
+  if(policy.rule==='UP')return nonnegative(r.upperMinor)
   // Redondear nunca puede dejar una venta con importe en $0 de efectivo: sería regalarla.
   requireRule(r.payableMinor>ZERO,'CASH_ROUNDING_TO_ZERO','El total es menor que la moneda mínima; cóbralo con otro medio.')
   return r.payableMinor

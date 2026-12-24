@@ -189,7 +189,6 @@
     "scripts": "build/**/*.js",
     "assets": [
       "public/**/*",
-      "uploads/**/*",
       "config/**/*",
       "node_modules/sequelize/lib/**/*.js",
       "node_modules/sqlite3/**/*",

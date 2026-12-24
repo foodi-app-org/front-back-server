@@ -162,7 +162,7 @@ describe('Producto en cuentas abiertas y estado pedido — integración SQLite',
       await new SequelizeCashRepository(STORE).transaction(async tx => { await new InventoryLedger(tx, STORE).enqueue([{ unitType: 'PRODUCT', unitId: 'pizza' }]) })
       await relay.flushInventoryOutbox(STORE)
       const units = publish.mock.calls.flatMap(([event]) => (event as unknown as { payload: { units: unknown[] } }).payload.units)
-      expect(units).toEqual([{ unitType: 'PRODUCT', unitId: 'pizza', onHand: 10, reserved: 5, available: 5, shortage: 0, managed: true, blocked: 3 }])
+      expect(units).toEqual([{ unitType: 'PRODUCT', unitId: 'pizza', onHand: 10, reserved: 5, available: 5, shortage: 0, managed: true, blocked: 3, openOrders: 2 }])
     } finally { publish.mockRestore() }
   })
 })

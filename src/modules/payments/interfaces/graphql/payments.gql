@@ -1,12 +1,14 @@
 enum FinancialPaymentKind { CASH CARD BANK_TRANSFER DIGITAL_WALLET OTHER UNKNOWN }
 """
-cashRoundDown: el cajero aceptó cobrar en efectivo el múltiplo inferior de la
-moneda mínima cuando el total no es representable. La venta no cambia; la
-diferencia queda registrada como redondeo de efectivo (cuenta 5395).
+cashRounding: sentido del redondeo que el cajero aceptó cuando el total no es
+representable en efectivo: DOWN cobra el múltiplo inferior de la moneda mínima
+(a favor del cliente) y UP el superior (a favor del comercio). La venta no cambia;
+la diferencia queda registrada como redondeo de efectivo (cuenta 5395).
+cashRoundDown: contrato anterior, equivale a cashRounding DOWN.
 authorizationReference: referencia de autorización del datáfono o de la transferencia;
 opcional en todos los medios (vacía se guarda null).
 """
-input SalePaymentInput { methodId: ID! amountApplied: String! cashTendered: String expectedChange: String idempotencyKey: String! confirmed: Boolean! cashRoundDown: Boolean authorizationReference: String }
+input SalePaymentInput { methodId: ID! amountApplied: String! cashTendered: String expectedChange: String idempotencyKey: String! confirmed: Boolean! cashRoundDown: Boolean cashRounding: String authorizationReference: String }
 type CashPaymentMethodView { payId: ID! name: String! description: String financialKind: FinancialPaymentKind! state: String! }
 enum SalePaymentActorRole { EMPLOYEE SUPERADMIN }
 type SalePaymentEvidence { actorId: ID actorName: String actorRole: SalePaymentActorRole actorEmployeeId: ID actorEmployeeName: String registerId: ID registerName: String sessionOpenedAt: String id: ID! sessionId: ID! payId: ID! paymentKind: FinancialPaymentKind! methodNameSnapshot: String! direction: String! status: String! confirmationSource: String! amountAppliedMinor: String! settlementAmountMinor: String! cashTenderedMinor: String cashChangeMinor: String roundingDeltaMinor: String! confirmedAt: String! }

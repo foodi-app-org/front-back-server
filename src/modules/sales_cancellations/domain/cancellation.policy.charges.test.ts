@@ -68,6 +68,12 @@ describe('chargeBlockers: solo diferencias financieras, con importe', () => {
     expect(chargeBlockers(charges)).toEqual([{ code: 'CANCELLATION_UNEXPLAINED_CHARGE', amountMinor: '10000' }])
   })
 
+  it('un redondeo de efectivo hacia arriba (a favor del comercio) también queda explicado', () => {
+    const charges = describeSaleCharges(sale({ tipMinor: '0' }, { amountAppliedMinor: '3603556', settlementAmountMinor: '3605000' }))
+    expect(charges.roundingMinor).toBe('1444')
+    expect(chargeBlockers(charges)).toEqual([])
+  })
+
   it('recibido distinto de lo aplicado sin redondeo de efectivo es una diferencia financiera', () => {
     const charges = describeSaleCharges(sale({ tipMinor: '0' }, { kind: 'CARD', amountAppliedMinor: '3603556', settlementAmountMinor: '3600000' }))
     expect(chargeBlockers(charges)).toEqual([{ code: 'CANCELLATION_SETTLEMENT_MISMATCH', amountMinor: '-3556' }])

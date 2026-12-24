@@ -2,6 +2,7 @@ import { SequelizeCashRepository } from '@modules/cash_management/infrastructure
 import type { GraphQLContext } from '@shared/types/context'
 
 import { availability, type Availability, type InventoryUnitType } from '../../domain/inventory-reservation'
+import { committedToOrders, loadOpenOrderUnits } from './open-order-units'
 
 type Reserved = Map<string, number>
 interface ReservationTotals { reserved: Reserved, blocked: Reserved }
@@ -52,4 +53,31 @@ export async function availabilityOf (context: GraphQLContext, unitType: Invento
   if (!storeId || !unitId) return availability(Number(row.stock ?? 0), 0, managed)
 
   return availability(Number(row.stock ?? 0), (await totalsOf(context, storeId)).reserved.get(`${unitType}:${unitId}`) ?? 0, managed)
+}
+
+/** Una lectura por petición GraphQL (no una por tarjeta): unidades por producto en cuentas abiertas y pedidos en espera. */
+const openPerRequest = new WeakMap<object, Promise<Map<string, number>>>()
+
+const openUnitsOf = async (context: GraphQLContext, storeId: string): Promise<Map<string, number>> => {
+  let pending = openPerRequest.get(context)
+  if (!pending) {
+    const cash = new SequelizeCashRepository(storeId)
+    pending = (cash.read ? cash.read.bind(cash) : cash.transaction.bind(cash))(tx => loadOpenOrderUnits(tx, storeId))
+    openPerRequest.set(context, pending)
+  }
+  return await pending
+}
+
+/**
+ * Unidades del producto que están en cuentas de mesa abiertas y pedidos en espera. Con control de inventario
+ * es lo reservado (la cifra que ya limita la venta); sin él no hay reserva y se cuenta de las líneas.
+ */
+export async function openOrderUnitsOf (context: GraphQLContext, pId: string | null | undefined, row: { manageStock?: unknown }): Promise<number> {
+  const storeId = context.restaurant ?? ''
+  if (!storeId || !pId) return 0
+  const managed = row.manageStock === null || row.manageStock === undefined ? true : row.manageStock === true || Number(row.manageStock) === 1
+  if (!managed) return (await openUnitsOf(context, storeId)).get(pId) ?? 0
+  const totals = await totalsOf(context, storeId)
+
+  return committedToOrders(totals.reserved.get(`PRODUCT:${pId}`) ?? 0, totals.blocked.get(`PRODUCT:${pId}`) ?? 0)
 }

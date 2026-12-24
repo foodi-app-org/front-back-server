@@ -1,4 +1,4 @@
-import { UpdateStoreInfoUseCase, type LocationLookupPort } from './update-store-info.usecase'
+import { UpdateStoreInfoUseCase, type CategoryLookupPort, type LocationLookupPort } from './update-store-info.usecase'
 
 const makeRepo = () => ({ update: jest.fn().mockResolvedValue({ idStore: 's1' }) })
 
@@ -8,10 +8,14 @@ const locations: LocationLookupPort = {
   city: async (ctId) => (ctId === 'med' ? { ctId: 'med', dId: 'ant' } : null)
 }
 
+const categories: CategoryLookupPort = {
+  execute: async (id) => (id === 'pizza' ? { cState: 1 } : id === 'old' ? { cState: 0 } : null)
+}
+
 const setup = () => {
   const tenant = makeRepo()
   const publicRepo = makeRepo()
-  const useCase = new UpdateStoreInfoUseCase(tenant as never, publicRepo as never, locations)
+  const useCase = new UpdateStoreInfoUseCase(tenant as never, publicRepo as never, locations, categories)
   return { tenant, publicRepo, useCase }
 }
 
@@ -44,6 +48,19 @@ describe('UpdateStoreInfoUseCase', () => {
 
     await expect(useCase.execute('s1', { cId: 'co', dId: 'other', ctId: 'med' })).resolves.toMatchObject({ success: false })
     await expect(useCase.execute('s1', { ctId: 'med' })).resolves.toMatchObject({ success: false })
+  })
+
+  it('changes the category in both copies and rejects unknown, inactive or empty ones', async () => {
+    const { useCase, tenant, publicRepo } = setup()
+    await expect(useCase.execute('s1', { catStore: 'pizza' })).resolves.toMatchObject({ success: true })
+    expect(tenant.update).toHaveBeenCalledWith('s1', { catStore: 'pizza' })
+    expect(publicRepo.update).toHaveBeenCalledWith('s1', { catStore: 'pizza' })
+
+    tenant.update.mockClear()
+    for (const catStore of ['nope', 'old', '', null]) {
+      await expect(useCase.execute('s1', { catStore })).resolves.toMatchObject({ success: false, errors: [{ path: ['catStore'] }] })
+    }
+    expect(tenant.update).not.toHaveBeenCalled()
   })
 
   it('requires an active store and at least one change', async () => {

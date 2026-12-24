@@ -156,7 +156,8 @@ export function saleCollectionEntry (collected: PaymentFacts | readonly PaymentF
       const settled = big(p.settlementAmountMinor)
       return [
         debit(collectionConcept(p.paymentKind), settled, own),
-        // Cash rounding DOWN makes settled < applied: the store absorbs the difference.
+        // Cash rounding: DOWN makes settled < applied (the store absorbs it, debit); UP makes settled > applied
+        // (the customer pays the difference, `debit` with a negative amount posts it as a credit to 5395).
         debit('CASH_ROUNDING', big(p.amountAppliedMinor) - settled, own)
       ]
     }),

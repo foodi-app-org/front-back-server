@@ -43,6 +43,7 @@ import SequelizeConfigurationEventModel from '@modules/app_configurations/infras
 import { SequelizeEmployeeInvitationModel, SequelizeEmployeeModel } from '@modules/employees/infrastructure/db/sequelize/models/sequelize-employee.model'
 import { SequelizeSecurityEventModel, SequelizeTemporarySessionModel } from '@modules/auth/infrastructure/db/sequelize/models/sequelize-session-audit.models'
 import { SequelizeEmployeeAccessCodeModel } from '@modules/employees/infrastructure/db/sequelize/models/sequelize-employee-access.model'
+import { SequelizeMediaSourceConnectionModel } from '@modules/media_sources/infrastructure/db/sequelize/models/sequelize-media-source-connection.model'
 import { SequelizeLicenseStateModel } from '@modules/licensing/infrastructure/db/sequelize/license-state.model'
 import {
   SequelizeDevicePairingCodeModel,
@@ -131,6 +132,8 @@ export const models = {
   SecurityEvent: SequelizeSecurityEventModel,
   EmployeeAccessCode: SequelizeEmployeeAccessCodeModel,
   LicenseState: SequelizeLicenseStateModel,
+  // Galerías externas (Instagram)
+  MediaSourceConnection: SequelizeMediaSourceConnectionModel,
   // Vinculación de dispositivos (public)
   DevicePairingCode: SequelizeDevicePairingCodeModel,
   PairedDevice: SequelizePairedDeviceModel,

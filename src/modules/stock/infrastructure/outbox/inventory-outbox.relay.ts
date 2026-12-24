@@ -14,6 +14,7 @@ import { getTenantName } from '@shared/utils/tenant.utils'
 import type { Availability, InventoryUnitRef } from '../../domain/inventory-reservation'
 import { unitKey } from '../../domain/inventory-reservation'
 import { InventoryLedger } from '../reservations/inventory-ledger'
+import { committedToOrders, loadOpenOrderUnits } from '../reservations/open-order-units'
 
 export const INVENTORY_AVAILABILITY_EVENT = 'inventory.availability.changed'
 export const inventoryTopic = (storeId: string): string => `inventory.availability:${storeId}`
@@ -24,7 +25,8 @@ export interface InventoryAvailabilityPayload {
   /** Monotonic per store (ms): clients ignore anything older than what they have per unit. */
   version: number
   /** `blocked`: parte de `reserved` apartada por daño o vencimiento. Solo en CHANGE. */
-  units: Array<InventoryUnitRef & Availability & { blocked?: number }>
+  /** `openOrders`: unidades del producto en cuentas abiertas y pedidos en espera, controle o no inventario. Solo en CHANGE. */
+  units: Array<InventoryUnitRef & Availability & { blocked?: number, openOrders?: number }>
   /**
    * Absent = CHANGE. REMOVED = the units no longer exist in the catalog (deleted).
    * UPDATED = catalog data other than stock changed (e.g. the cover image): clients refetch.
@@ -97,7 +99,22 @@ async function flushBatch (storeId: string): Promise<number> {
       const current = await ledger.availability(Array.from(units.values()))
       const blocked = await ledger.blocked(Array.from(current.values()))
 
-      return { ids: rows.map(row => row.eventId), units: Array.from(current.values(), unit => ({ ...unit, blocked: blocked.get(unitKey(unit)) ?? 0 })) }
+      // Sin control de inventario no hay reserva: lo que hay en pedidos se cuenta de las líneas.
+      const loose = Array.from(current.values()).filter(unit => unit.unitType === 'PRODUCT' && !unit.managed).map(unit => unit.unitId)
+      const open = await loadOpenOrderUnits(tx, storeId, loose)
+
+      return {
+        ids: rows.map(row => row.eventId),
+        units: Array.from(current.values(), unit => {
+          const held = blocked.get(unitKey(unit)) ?? 0
+
+          return {
+            ...unit,
+            blocked: held,
+            ...(unit.unitType === 'PRODUCT' ? { openOrders: unit.managed ? committedToOrders(unit.reserved, held) : open.get(unit.unitId) ?? 0 } : {})
+          }
+        })
+      }
     })
     if (pending === null) return 0
     const payload: InventoryAvailabilityPayload = { eventId: randomUUID(), storeId, version: Date.now(), units: pending.units }

@@ -295,3 +295,13 @@ export const reservationLines = (snapshot: string): ReservationLine[] => {
   }
   return lines
 }
+
+/** Productos (con su cantidad) de un pedido en espera. Uno ilegible no se puede cobrar: no cuenta. */
+export const pendingOrderProducts = (snapshot: unknown): Map<string, number> => {
+  const units = new Map<string, number>()
+  try {
+    for (const line of reservationLines(String(snapshot ?? ''))) units.set(line.pId, (units.get(line.pId) ?? 0) + line.quantity)
+  } catch { /* snapshot ilegible */ }
+
+  return units
+}

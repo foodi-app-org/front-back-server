@@ -1501,6 +1501,16 @@ export type EmployeeInvitation = {
   status: Scalars['String']['output'];
 };
 
+/** Envíos de invitación a una persona dentro de la última hora. */
+export type EmployeeInvitationQuota = {
+  __typename?: 'EmployeeInvitationQuota';
+  limit: Scalars['Int']['output'];
+  /** Cuándo se libera el siguiente envío; null mientras queden envíos. */
+  nextAvailableAt?: Maybe<Scalars['DateTime']['output']>;
+  remaining: Scalars['Int']['output'];
+  used: Scalars['Int']['output'];
+};
+
 export type EmployeeMember = {
   __typename?: 'EmployeeMember';
   acceptedAt?: Maybe<Scalars['DateTime']['output']>;
@@ -1509,6 +1519,7 @@ export type EmployeeMember = {
   createdAt?: Maybe<Scalars['DateTime']['output']>;
   eId: Scalars['ID']['output'];
   email?: Maybe<Scalars['String']['output']>;
+  invitationQuota?: Maybe<EmployeeInvitationQuota>;
   isOwner: Scalars['Boolean']['output'];
   isSelf: Scalars['Boolean']['output'];
   lastInvitation?: Maybe<EmployeeInvitation>;
@@ -3167,6 +3178,98 @@ export type ManagedUnitsPagination = {
   totalRecords?: Maybe<Scalars['Int']['output']>;
 };
 
+export enum MediaConnectionState {
+  Connected = 'CONNECTED',
+  Disconnected = 'DISCONNECTED',
+  /** Venció la autorización (60 días sin uso) */
+  Expired = 'EXPIRED',
+  /** El proveedor o el usuario retiró el acceso */
+  Revoked = 'REVOKED'
+}
+
+export enum MediaKind {
+  Carousel = 'CAROUSEL',
+  Photo = 'PHOTO',
+  Video = 'VIDEO'
+}
+
+/** Galería externa del comercio de la que se pueden importar fotografías propias */
+export enum MediaProvider {
+  Instagram = 'INSTAGRAM'
+}
+
+export type MediaSourceAccount = {
+  __typename?: 'MediaSourceAccount';
+  name?: Maybe<Scalars['String']['output']>;
+  pictureUrl?: Maybe<Scalars['String']['output']>;
+  username: Scalars['String']['output'];
+};
+
+export type MediaSourceAsset = {
+  __typename?: 'MediaSourceAsset';
+  id: Scalars['ID']['output'];
+  /** PHOTO o VIDEO; solo las fotografías se importan */
+  kind: MediaKind;
+  /** Dirección temporal del proveedor: solo para mostrar */
+  previewUrl?: Maybe<Scalars['String']['output']>;
+};
+
+export type MediaSourceAuthorizationResponse = {
+  __typename?: 'MediaSourceAuthorizationResponse';
+  /** Página de autorización; se abre en una ventana o en el navegador del sistema */
+  authorizationUrl?: Maybe<Scalars['String']['output']>;
+  message: Scalars['String']['output'];
+  reason?: Maybe<Scalars['String']['output']>;
+  success: Scalars['Boolean']['output'];
+  transactionId?: Maybe<Scalars['ID']['output']>;
+};
+
+export type MediaSourceConnection = {
+  __typename?: 'MediaSourceConnection';
+  /** El usuario actual puede conectar y desconectar la cuenta */
+  canManage: Scalars['Boolean']['output'];
+  connectedAt?: Maybe<Scalars['String']['output']>;
+  displayName?: Maybe<Scalars['String']['output']>;
+  provider: MediaProvider;
+  state: MediaConnectionState;
+  username?: Maybe<Scalars['String']['output']>;
+};
+
+export type MediaSourceConnectionResponse = {
+  __typename?: 'MediaSourceConnectionResponse';
+  data?: Maybe<MediaSourceConnection>;
+  message: Scalars['String']['output'];
+  /** Código estable del error */
+  reason?: Maybe<Scalars['String']['output']>;
+  success: Scalars['Boolean']['output'];
+};
+
+export type MediaSourceDesktopReturn = {
+  callbackSecret: Scalars['String']['input'];
+  callbackUrl: Scalars['String']['input'];
+};
+
+export type MediaSourceItem = {
+  __typename?: 'MediaSourceItem';
+  assets: Array<MediaSourceAsset>;
+  caption?: Maybe<Scalars['String']['output']>;
+  id: Scalars['ID']['output'];
+  kind: MediaKind;
+  permalink?: Maybe<Scalars['String']['output']>;
+  previewUrl?: Maybe<Scalars['String']['output']>;
+  takenAt?: Maybe<Scalars['String']['output']>;
+};
+
+export type MediaSourceItemsResponse = {
+  __typename?: 'MediaSourceItemsResponse';
+  account?: Maybe<MediaSourceAccount>;
+  items: Array<MediaSourceItem>;
+  message: Scalars['String']['output'];
+  nextCursor?: Maybe<Scalars['String']['output']>;
+  reason?: Maybe<Scalars['String']['output']>;
+  success: Scalars['Boolean']['output'];
+};
+
 export type Module = {
   __typename?: 'Module';
   mIcon?: Maybe<Scalars['String']['output']>;
@@ -3286,6 +3389,7 @@ export type Mutation = {
   /** Cierra una orden recibida total o parcialmente (lo pendiente ya no se espera). */
   closePurchaseOrder: PurchaseOrderPayload;
   closeRewardsBudget: Scalars['Boolean']['output'];
+  completeMediaSourceConnection: MediaSourceConnectionResponse;
   confirmExternalSaleCancellation: SaleCancellationView;
   confirmExternalSaleRefund: SaleRefundView;
   /** Revalida en el servidor y encola solo las filas READY. onlyValid debe ser true si quedan filas bloqueadas. */
@@ -3366,6 +3470,7 @@ export type Mutation = {
   /** Disables a product and, in the same transaction, optionally writes off the stock of the product and its extras. Needs inventory.approve when units are committed in open tabs. */
   disableProductWithInventory: DisableProductInventoryResult;
   discardProductImport: ProductImportJobPayload;
+  disconnectMediaSource: MediaSourceConnectionResponse;
   /** Desvincula el dispositivo: elimina las credenciales de este equipo y, si está conectado, también en WhatsApp. */
   disconnectWhatsappSession: WhatsappSender;
   /** Stops the first-run redirect to /setup for the whole store. */
@@ -3567,6 +3672,7 @@ export type Mutation = {
   startEmployeeAccessChallenge: EmployeeAccessChallenge;
   /** Starts the payment of a plan (owner). The amount always comes from billing. */
   startLicenseCheckout: LicenseCheckout;
+  startMediaSourceConnection: MediaSourceAuthorizationResponse;
   /** Crea varias mesas a la vez (todas o ninguna). Máximo 50. */
   storeTablesCreate?: Maybe<StoreTablesResponse>;
   submitCashCount: CashCountView;
@@ -3829,6 +3935,13 @@ export type MutationClosePurchaseOrderArgs = {
 
 export type MutationCloseRewardsBudgetArgs = {
   id: Scalars['ID']['input'];
+};
+
+
+export type MutationCompleteMediaSourceConnectionArgs = {
+  assertion: Scalars['String']['input'];
+  provider: MediaProvider;
+  transactionId: Scalars['ID']['input'];
 };
 
 
@@ -4118,6 +4231,11 @@ export type MutationDisableProductWithInventoryArgs = {
 
 export type MutationDiscardProductImportArgs = {
   jobId: Scalars['ID']['input'];
+};
+
+
+export type MutationDisconnectMediaSourceArgs = {
+  provider: MediaProvider;
 };
 
 
@@ -4911,6 +5029,12 @@ export type MutationStartEmployeeAccessChallengeArgs = {
 export type MutationStartLicenseCheckoutArgs = {
   idempotencyKey: Scalars['String']['input'];
   priceId: Scalars['ID']['input'];
+};
+
+
+export type MutationStartMediaSourceConnectionArgs = {
+  desktop?: InputMaybe<MediaSourceDesktopReturn>;
+  provider: MediaProvider;
 };
 
 
@@ -5878,6 +6002,8 @@ export type ProductFood = {
   manageStock?: Maybe<Scalars['Boolean']['output']>;
   maxStock?: Maybe<Scalars['Int']['output']>;
   minStock?: Maybe<Scalars['Int']['output']>;
+  /** Units in open tabs and waitlist orders. Without stock control nothing is reserved: counted from the order lines. */
+  openOrderUnits?: Maybe<Scalars['Int']['output']>;
   pCode?: Maybe<Scalars['String']['output']>;
   pId?: Maybe<Scalars['ID']['output']>;
   pName?: Maybe<Scalars['String']['output']>;
@@ -7019,6 +7145,10 @@ export type Query = {
   licenseStatus: LicenseStatus;
   /** The main computer (runs the server): always allowed; who signed in on it, most recent first. */
   mainComputer: MainComputer;
+  /** Estado guardado en el equipo; no consulta al proveedor */
+  mediaSourceConnection: MediaSourceConnection;
+  /** Publicaciones por páginas (cursor del proveedor) */
+  mediaSourceItems: MediaSourceItemsResponse;
   module?: Maybe<Module>;
   modules?: Maybe<Array<Maybe<Module>>>;
   /** B-01: avisos de las cuentas de dinero al corte (sin sumar fondos pendientes al banco). Con accountId, solo esa cuenta. */
@@ -8011,6 +8141,18 @@ export type QueryJournalEntryArgs = {
 
 export type QueryLicenseCheckoutAttemptArgs = {
   attemptId: Scalars['ID']['input'];
+};
+
+
+export type QueryMediaSourceConnectionArgs = {
+  provider: MediaProvider;
+};
+
+
+export type QueryMediaSourceItemsArgs = {
+  after?: InputMaybe<Scalars['String']['input']>;
+  provider: MediaProvider;
+  refresh?: InputMaybe<Scalars['Boolean']['input']>;
 };
 
 
@@ -10110,9 +10252,11 @@ export type SalePaymentEvidence = {
 };
 
 /**
- * cashRoundDown: el cajero aceptó cobrar en efectivo el múltiplo inferior de la
- * moneda mínima cuando el total no es representable. La venta no cambia; la
- * diferencia queda registrada como redondeo de efectivo (cuenta 5395).
+ * cashRounding: sentido del redondeo que el cajero aceptó cuando el total no es
+ * representable en efectivo: DOWN cobra el múltiplo inferior de la moneda mínima
+ * (a favor del cliente) y UP el superior (a favor del comercio). La venta no cambia;
+ * la diferencia queda registrada como redondeo de efectivo (cuenta 5395).
+ * cashRoundDown: contrato anterior, equivale a cashRounding DOWN.
  * authorizationReference: referencia de autorización del datáfono o de la transferencia;
  * opcional en todos los medios (vacía se guarda null).
  */
@@ -10120,6 +10264,7 @@ export type SalePaymentInput = {
   amountApplied: Scalars['String']['input'];
   authorizationReference?: InputMaybe<Scalars['String']['input']>;
   cashRoundDown?: InputMaybe<Scalars['Boolean']['input']>;
+  cashRounding?: InputMaybe<Scalars['String']['input']>;
   cashTendered?: InputMaybe<Scalars['String']['input']>;
   confirmed: Scalars['Boolean']['input'];
   expectedChange?: InputMaybe<Scalars['String']['input']>;
@@ -10683,6 +10828,7 @@ export type Store = {
 
 export type StoreInfoInput = {
   addressStore?: InputMaybe<Scalars['String']['input']>;
+  catStore?: InputMaybe<Scalars['ID']['input']>;
   cId?: InputMaybe<Scalars['ID']['input']>;
   ctId?: InputMaybe<Scalars['ID']['input']>;
   dId?: InputMaybe<Scalars['ID']['input']>;
@@ -12557,6 +12703,7 @@ export type ResolversTypes = {
   EmployeeCashSessionTotals: ResolverTypeWrapper<EmployeeCashSessionTotals>;
   EmployeeCashSessionsPage: ResolverTypeWrapper<EmployeeCashSessionsPage>;
   EmployeeInvitation: ResolverTypeWrapper<EmployeeInvitation>;
+  EmployeeInvitationQuota: ResolverTypeWrapper<EmployeeInvitationQuota>;
   EmployeeMember: ResolverTypeWrapper<EmployeeMember>;
   EmployeeMembersResponse: ResolverTypeWrapper<EmployeeMembersResponse>;
   EmployeeRoleRef: ResolverTypeWrapper<EmployeeRoleRef>;
@@ -12707,6 +12854,17 @@ export type ResolversTypes = {
   ManageStockProduct: ResolverTypeWrapper<ManageStockProduct>;
   ManagedUnit: ResolverTypeWrapper<ManagedUnit>;
   ManagedUnitsPagination: ResolverTypeWrapper<ManagedUnitsPagination>;
+  MediaConnectionState: MediaConnectionState;
+  MediaKind: MediaKind;
+  MediaProvider: MediaProvider;
+  MediaSourceAccount: ResolverTypeWrapper<MediaSourceAccount>;
+  MediaSourceAsset: ResolverTypeWrapper<MediaSourceAsset>;
+  MediaSourceAuthorizationResponse: ResolverTypeWrapper<MediaSourceAuthorizationResponse>;
+  MediaSourceConnection: ResolverTypeWrapper<MediaSourceConnection>;
+  MediaSourceConnectionResponse: ResolverTypeWrapper<MediaSourceConnectionResponse>;
+  MediaSourceDesktopReturn: MediaSourceDesktopReturn;
+  MediaSourceItem: ResolverTypeWrapper<MediaSourceItem>;
+  MediaSourceItemsResponse: ResolverTypeWrapper<MediaSourceItemsResponse>;
   Module: ResolverTypeWrapper<Module>;
   ModuleInput: ModuleInput;
   ModuleInputLineItem: ModuleInputLineItem;
@@ -13294,6 +13452,7 @@ export type ResolversParentTypes = {
   EmployeeCashSessionTotals: EmployeeCashSessionTotals;
   EmployeeCashSessionsPage: EmployeeCashSessionsPage;
   EmployeeInvitation: EmployeeInvitation;
+  EmployeeInvitationQuota: EmployeeInvitationQuota;
   EmployeeMember: EmployeeMember;
   EmployeeMembersResponse: EmployeeMembersResponse;
   EmployeeRoleRef: EmployeeRoleRef;
@@ -13437,6 +13596,14 @@ export type ResolversParentTypes = {
   ManageStockProduct: ManageStockProduct;
   ManagedUnit: ManagedUnit;
   ManagedUnitsPagination: ManagedUnitsPagination;
+  MediaSourceAccount: MediaSourceAccount;
+  MediaSourceAsset: MediaSourceAsset;
+  MediaSourceAuthorizationResponse: MediaSourceAuthorizationResponse;
+  MediaSourceConnection: MediaSourceConnection;
+  MediaSourceConnectionResponse: MediaSourceConnectionResponse;
+  MediaSourceDesktopReturn: MediaSourceDesktopReturn;
+  MediaSourceItem: MediaSourceItem;
+  MediaSourceItemsResponse: MediaSourceItemsResponse;
   Module: Module;
   ModuleInput: ModuleInput;
   ModuleInputLineItem: ModuleInputLineItem;
@@ -14732,12 +14899,20 @@ export type EmployeeInvitationResolvers<ContextType = any, ParentType extends Re
   status?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
 };
 
+export type EmployeeInvitationQuotaResolvers<ContextType = any, ParentType extends ResolversParentTypes['EmployeeInvitationQuota'] = ResolversParentTypes['EmployeeInvitationQuota']> = {
+  limit?: Resolver<ResolversTypes['Int'], ParentType, ContextType>;
+  nextAvailableAt?: Resolver<Maybe<ResolversTypes['DateTime']>, ParentType, ContextType>;
+  remaining?: Resolver<ResolversTypes['Int'], ParentType, ContextType>;
+  used?: Resolver<ResolversTypes['Int'], ParentType, ContextType>;
+};
+
 export type EmployeeMemberResolvers<ContextType = any, ParentType extends ResolversParentTypes['EmployeeMember'] = ResolversParentTypes['EmployeeMember']> = {
   acceptedAt?: Resolver<Maybe<ResolversTypes['DateTime']>, ParentType, ContextType>;
   accessLocks?: Resolver<Array<ResolversTypes['EmployeeAccessLock']>, ParentType, ContextType>;
   createdAt?: Resolver<Maybe<ResolversTypes['DateTime']>, ParentType, ContextType>;
   eId?: Resolver<ResolversTypes['ID'], ParentType, ContextType>;
   email?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  invitationQuota?: Resolver<Maybe<ResolversTypes['EmployeeInvitationQuota']>, ParentType, ContextType>;
   isOwner?: Resolver<ResolversTypes['Boolean'], ParentType, ContextType>;
   isSelf?: Resolver<ResolversTypes['Boolean'], ParentType, ContextType>;
   lastInvitation?: Resolver<Maybe<ResolversTypes['EmployeeInvitation']>, ParentType, ContextType>;
@@ -15576,6 +15751,61 @@ export type ManagedUnitsPaginationResolvers<ContextType = any, ParentType extend
   totalRecords?: Resolver<Maybe<ResolversTypes['Int']>, ParentType, ContextType>;
 };
 
+export type MediaSourceAccountResolvers<ContextType = any, ParentType extends ResolversParentTypes['MediaSourceAccount'] = ResolversParentTypes['MediaSourceAccount']> = {
+  name?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  pictureUrl?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  username?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+};
+
+export type MediaSourceAssetResolvers<ContextType = any, ParentType extends ResolversParentTypes['MediaSourceAsset'] = ResolversParentTypes['MediaSourceAsset']> = {
+  id?: Resolver<ResolversTypes['ID'], ParentType, ContextType>;
+  kind?: Resolver<ResolversTypes['MediaKind'], ParentType, ContextType>;
+  previewUrl?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+};
+
+export type MediaSourceAuthorizationResponseResolvers<ContextType = any, ParentType extends ResolversParentTypes['MediaSourceAuthorizationResponse'] = ResolversParentTypes['MediaSourceAuthorizationResponse']> = {
+  authorizationUrl?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  message?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  reason?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  success?: Resolver<ResolversTypes['Boolean'], ParentType, ContextType>;
+  transactionId?: Resolver<Maybe<ResolversTypes['ID']>, ParentType, ContextType>;
+};
+
+export type MediaSourceConnectionResolvers<ContextType = any, ParentType extends ResolversParentTypes['MediaSourceConnection'] = ResolversParentTypes['MediaSourceConnection']> = {
+  canManage?: Resolver<ResolversTypes['Boolean'], ParentType, ContextType>;
+  connectedAt?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  displayName?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  provider?: Resolver<ResolversTypes['MediaProvider'], ParentType, ContextType>;
+  state?: Resolver<ResolversTypes['MediaConnectionState'], ParentType, ContextType>;
+  username?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+};
+
+export type MediaSourceConnectionResponseResolvers<ContextType = any, ParentType extends ResolversParentTypes['MediaSourceConnectionResponse'] = ResolversParentTypes['MediaSourceConnectionResponse']> = {
+  data?: Resolver<Maybe<ResolversTypes['MediaSourceConnection']>, ParentType, ContextType>;
+  message?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  reason?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  success?: Resolver<ResolversTypes['Boolean'], ParentType, ContextType>;
+};
+
+export type MediaSourceItemResolvers<ContextType = any, ParentType extends ResolversParentTypes['MediaSourceItem'] = ResolversParentTypes['MediaSourceItem']> = {
+  assets?: Resolver<Array<ResolversTypes['MediaSourceAsset']>, ParentType, ContextType>;
+  caption?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  id?: Resolver<ResolversTypes['ID'], ParentType, ContextType>;
+  kind?: Resolver<ResolversTypes['MediaKind'], ParentType, ContextType>;
+  permalink?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  previewUrl?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  takenAt?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+};
+
+export type MediaSourceItemsResponseResolvers<ContextType = any, ParentType extends ResolversParentTypes['MediaSourceItemsResponse'] = ResolversParentTypes['MediaSourceItemsResponse']> = {
+  account?: Resolver<Maybe<ResolversTypes['MediaSourceAccount']>, ParentType, ContextType>;
+  items?: Resolver<Array<ResolversTypes['MediaSourceItem']>, ParentType, ContextType>;
+  message?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  nextCursor?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  reason?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  success?: Resolver<ResolversTypes['Boolean'], ParentType, ContextType>;
+};
+
 export type ModuleResolvers<ContextType = any, ParentType extends ResolversParentTypes['Module'] = ResolversParentTypes['Module']> = {
   mIcon?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
   mId?: Resolver<Maybe<ResolversTypes['ID']>, ParentType, ContextType>;
@@ -15638,6 +15868,7 @@ export type MutationResolvers<ContextType = any, ParentType extends ResolversPar
   clearPrinterQueue?: Resolver<ResolversTypes['PrinterOverview'], ParentType, ContextType, RequireFields<MutationClearPrinterQueueArgs, 'name'>>;
   closePurchaseOrder?: Resolver<ResolversTypes['PurchaseOrderPayload'], ParentType, ContextType, RequireFields<MutationClosePurchaseOrderArgs, 'id' | 'reason'>>;
   closeRewardsBudget?: Resolver<ResolversTypes['Boolean'], ParentType, ContextType, RequireFields<MutationCloseRewardsBudgetArgs, 'id'>>;
+  completeMediaSourceConnection?: Resolver<ResolversTypes['MediaSourceConnectionResponse'], ParentType, ContextType, RequireFields<MutationCompleteMediaSourceConnectionArgs, 'assertion' | 'provider' | 'transactionId'>>;
   confirmExternalSaleCancellation?: Resolver<ResolversTypes['SaleCancellationView'], ParentType, ContextType, RequireFields<MutationConfirmExternalSaleCancellationArgs, 'input'>>;
   confirmExternalSaleRefund?: Resolver<ResolversTypes['SaleRefundView'], ParentType, ContextType, RequireFields<MutationConfirmExternalSaleRefundArgs, 'input'>>;
   confirmProductImport?: Resolver<ResolversTypes['ProductImportJobPayload'], ParentType, ContextType, RequireFields<MutationConfirmProductImportArgs, 'jobId'>>;
@@ -15690,6 +15921,7 @@ export type MutationResolvers<ContextType = any, ParentType extends ResolversPar
   desCategoryStore?: Resolver<Maybe<ResolversTypes['Boolean']>, ParentType, ContextType, Partial<MutationDesCategoryStoreArgs>>;
   disableProductWithInventory?: Resolver<ResolversTypes['DisableProductInventoryResult'], ParentType, ContextType, RequireFields<MutationDisableProductWithInventoryArgs, 'input'>>;
   discardProductImport?: Resolver<ResolversTypes['ProductImportJobPayload'], ParentType, ContextType, RequireFields<MutationDiscardProductImportArgs, 'jobId'>>;
+  disconnectMediaSource?: Resolver<ResolversTypes['MediaSourceConnectionResponse'], ParentType, ContextType, RequireFields<MutationDisconnectMediaSourceArgs, 'provider'>>;
   disconnectWhatsappSession?: Resolver<ResolversTypes['WhatsappSender'], ParentType, ContextType, RequireFields<MutationDisconnectWhatsappSessionArgs, 'id'>>;
   dismissStoreSetup?: Resolver<ResolversTypes['StoreSetupDismissResponse'], ParentType, ContextType>;
   editAvailableProduct?: Resolver<Maybe<ResolversTypes['Boolean']>, ParentType, ContextType, Partial<MutationEditAvailableProductArgs>>;
@@ -15832,6 +16064,7 @@ export type MutationResolvers<ContextType = any, ParentType extends ResolversPar
   setStoreUsesRecipes?: Resolver<ResolversTypes['StoreSetupDismissResponse'], ParentType, ContextType, RequireFields<MutationSetStoreUsesRecipesArgs, 'value'>>;
   startEmployeeAccessChallenge?: Resolver<ResolversTypes['EmployeeAccessChallenge'], ParentType, ContextType, RequireFields<MutationStartEmployeeAccessChallengeArgs, 'channel' | 'token'>>;
   startLicenseCheckout?: Resolver<ResolversTypes['LicenseCheckout'], ParentType, ContextType, RequireFields<MutationStartLicenseCheckoutArgs, 'idempotencyKey' | 'priceId'>>;
+  startMediaSourceConnection?: Resolver<ResolversTypes['MediaSourceAuthorizationResponse'], ParentType, ContextType, RequireFields<MutationStartMediaSourceConnectionArgs, 'provider'>>;
   storeTablesCreate?: Resolver<Maybe<ResolversTypes['StoreTablesResponse']>, ParentType, ContextType, RequireFields<MutationStoreTablesCreateArgs, 'tables'>>;
   submitCashCount?: Resolver<ResolversTypes['CashCountView'], ParentType, ContextType, RequireFields<MutationSubmitCashCountArgs, 'input'>>;
   suspendEmployees?: Resolver<ResolversTypes['EmployeesAffected'], ParentType, ContextType, RequireFields<MutationSuspendEmployeesArgs, 'eIds'>>;
@@ -16338,6 +16571,7 @@ export type ProductFoodResolvers<ContextType = any, ParentType extends Resolvers
   manageStock?: Resolver<Maybe<ResolversTypes['Boolean']>, ParentType, ContextType>;
   maxStock?: Resolver<Maybe<ResolversTypes['Int']>, ParentType, ContextType>;
   minStock?: Resolver<Maybe<ResolversTypes['Int']>, ParentType, ContextType>;
+  openOrderUnits?: Resolver<Maybe<ResolversTypes['Int']>, ParentType, ContextType>;
   pCode?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
   pId?: Resolver<Maybe<ResolversTypes['ID']>, ParentType, ContextType>;
   pName?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
@@ -17053,6 +17287,8 @@ export type QueryResolvers<ContextType = any, ParentType extends ResolversParent
   licensePlans?: Resolver<Array<ResolversTypes['LicensePlanPrice']>, ParentType, ContextType>;
   licenseStatus?: Resolver<ResolversTypes['LicenseStatus'], ParentType, ContextType>;
   mainComputer?: Resolver<ResolversTypes['MainComputer'], ParentType, ContextType>;
+  mediaSourceConnection?: Resolver<ResolversTypes['MediaSourceConnection'], ParentType, ContextType, RequireFields<QueryMediaSourceConnectionArgs, 'provider'>>;
+  mediaSourceItems?: Resolver<ResolversTypes['MediaSourceItemsResponse'], ParentType, ContextType, RequireFields<QueryMediaSourceItemsArgs, 'provider'>>;
   module?: Resolver<Maybe<ResolversTypes['Module']>, ParentType, ContextType>;
   modules?: Resolver<Maybe<Array<Maybe<ResolversTypes['Module']>>>, ParentType, ContextType>;
   moneyAlerts?: Resolver<Array<ResolversTypes['MoneyAlert']>, ParentType, ContextType, Partial<QueryMoneyAlertsArgs>>;
@@ -19865,6 +20101,7 @@ export type Resolvers<ContextType = any> = {
   EmployeeCashSessionTotals?: EmployeeCashSessionTotalsResolvers<ContextType>;
   EmployeeCashSessionsPage?: EmployeeCashSessionsPageResolvers<ContextType>;
   EmployeeInvitation?: EmployeeInvitationResolvers<ContextType>;
+  EmployeeInvitationQuota?: EmployeeInvitationQuotaResolvers<ContextType>;
   EmployeeMember?: EmployeeMemberResolvers<ContextType>;
   EmployeeMembersResponse?: EmployeeMembersResponseResolvers<ContextType>;
   EmployeeRoleRef?: EmployeeRoleRefResolvers<ContextType>;
@@ -19948,6 +20185,13 @@ export type Resolvers<ContextType = any> = {
   ManageStockProduct?: ManageStockProductResolvers<ContextType>;
   ManagedUnit?: ManagedUnitResolvers<ContextType>;
   ManagedUnitsPagination?: ManagedUnitsPaginationResolvers<ContextType>;
+  MediaSourceAccount?: MediaSourceAccountResolvers<ContextType>;
+  MediaSourceAsset?: MediaSourceAssetResolvers<ContextType>;
+  MediaSourceAuthorizationResponse?: MediaSourceAuthorizationResponseResolvers<ContextType>;
+  MediaSourceConnection?: MediaSourceConnectionResolvers<ContextType>;
+  MediaSourceConnectionResponse?: MediaSourceConnectionResponseResolvers<ContextType>;
+  MediaSourceItem?: MediaSourceItemResolvers<ContextType>;
+  MediaSourceItemsResponse?: MediaSourceItemsResponseResolvers<ContextType>;
   Module?: ModuleResolvers<ContextType>;
   Money?: GraphQLScalarType;
   MoneyAlert?: MoneyAlertResolvers<ContextType>;

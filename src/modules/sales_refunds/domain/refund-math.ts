@@ -101,7 +101,8 @@ export function asSafeInt(raw: unknown, label: string): number {
  * Efectivo a entregar al devolver mercancía de una venta cobrada con redondeo de efectivo.
  * El efectivo devuelto acumulado sigue al múltiplo inferior de la mercancía devuelta acumulada y,
  * al devolver toda la mercancía, suma el efectivo cobrado por ella llevado a denominaciones del turno:
- * nunca se entrega más de lo cobrado. Si ese efectivo ya es múltiplo (sin domicilio/propina impares y
+ * nunca se entrega más de lo cobrado. Con redondeo hacia arriba (a favor del comercio) lo cobrado supera al
+ * neto: el excedente vuelve al cliente solo al devolver toda la mercancía. Si ese efectivo ya es múltiplo (sin domicilio/propina impares y
  * misma unidad), es exacto y el redondeo de 5395 queda en cero; si no, el residuo (< unidad) queda
  * registrado en 5395. Un paso intermedio puede entregar 0 o hasta una unidad más que su importe.
  * @param input Importes en unidades menores.
@@ -115,7 +116,7 @@ export function roundedCashRefund (input: {
   amountMinor: bigint
 }): bigint {
   const { netMinor: net, physicalNetMinor: physical, unitMinor: unit, refundedBeforeMinor: before, amountMinor: amount } = input
-  ensure(unit > 0n && physical >= 0n && physical <= net && before >= 0n && amount >= 0n && before + amount <= net,
+  ensure(unit > 0n && physical >= 0n && before >= 0n && amount >= 0n && before + amount <= net,
     'REFUND_AMOUNT', 'Importe de devolución inválido')
   // Tope físico entregable: el efectivo cobrado por la mercancía, en denominaciones del turno
   // (domicilio o propina no múltiplos no pueden dejar la última devolución bloqueada).

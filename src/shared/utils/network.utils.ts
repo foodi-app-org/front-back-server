@@ -58,3 +58,20 @@ export const isDevLanOrigin = (origin: string): boolean => {
   const ip = match[2] ? match[2].replace(/-/g, '.') : match[1]
   return isPrivateIpv4(ip)
 }
+
+/**
+ * Origin reported by the desktop LAN gateway (already authenticated by its key) for the page a
+ * device opened: `http://<ip>:<port>`, or `https://<ip>:<port>` on the gateway's secure port
+ * (phones need a secure context for the live camera). Used as the return origin of the central
+ * sign-in. Anything that is not exactly an http(s) origin is rejected.
+ */
+export const trustedLanOrigin = (origin: string | null | undefined): string | null => {
+  if (!origin) return null
+  try {
+    const parsed = new URL(origin)
+    const web = parsed.protocol === 'http:' || parsed.protocol === 'https:'
+    return web && parsed.origin === origin && !parsed.username && !parsed.password ? parsed.origin : null
+  } catch {
+    return null
+  }
+}

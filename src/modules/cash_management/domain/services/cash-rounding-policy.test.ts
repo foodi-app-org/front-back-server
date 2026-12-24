@@ -1,6 +1,7 @@
 import { cashPayment, DEFAULT_POLICY, physicalTotal } from './cash-money'
 
 const down = { ...DEFAULT_POLICY, rule: 'DOWN' as const }
+const up = { ...DEFAULT_POLICY, rule: 'UP' as const }
 
 describe('política de redondeo de efectivo', () => {
   it('REJECT rechaza totales no representables; DOWN cobra el múltiplo inferior', () => {
@@ -20,5 +21,20 @@ describe('política de redondeo de efectivo', () => {
       amountAppliedMinor: '1002000', settlementAmountMinor: '1000000', cashTenderedMinor: '1100000', cashChangeMinor: '100000', roundingDeltaMinor: '-2000'
     })
     expect(() => cashPayment(1002000n, 999900n, down)).toThrow()
+  })
+
+  it('UP cobra el múltiplo superior (a favor del comercio) y el delta es positivo', () => {
+    expect(physicalTotal(1002000n, up)).toBe(1005000n)
+    expect(physicalTotal(1000000n, up)).toBe(1000000n)
+    expect(cashPayment(1002000n, 1100000n, up)).toEqual({
+      amountAppliedMinor: '1002000', settlementAmountMinor: '1005000', cashTenderedMinor: '1100000', cashChangeMinor: '95000', roundingDeltaMinor: '3000'
+    })
+    // El efectivo debe cubrir lo redondeado, no el total.
+    expect(() => cashPayment(1002000n, 1000000n, up)).toThrow('Efectivo insuficiente')
+  })
+
+  it('UP permite cobrar un total menor que la moneda mínima; un total en cero no se redondea', () => {
+    expect(physicalTotal(3000n, up)).toBe(5000n)
+    expect(physicalTotal(0n, up)).toBe(0n)
   })
 })

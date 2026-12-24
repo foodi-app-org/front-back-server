@@ -16,7 +16,9 @@ export enum PermissionAction {
   DELETE = 'delete',
   APPROVE = 'approve',
   CANCEL = 'cancel',
-  EXPORT = 'export'
+  EXPORT = 'export',
+  /** Alcance de visibilidad: ver lo que atienden otros empleados (ventas, mesas). */
+  READ_ALL = 'read_all'
 }
 
 /**
