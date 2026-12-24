@@ -1,4 +1,4 @@
-# 01 — Investigación normativa (Colombia) · Venty POS
+# 01 — Investigación normativa (Colombia) · POS
 
 Fecha de corte: 2026-12-01. Dimensión: normativa en fuentes oficiales. No se editó código.
 

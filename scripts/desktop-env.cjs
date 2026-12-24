@@ -20,11 +20,34 @@ const ALLOWED = [
   'JWT_EXPIRY', 'REFRESH_TOKEN_EXPIRY', 'TRIAL_DAYS', 'PRICE_MONTHLY', 'PRICE_YEAR', 'BUSSINESS_TITLE',
   'URL_ADMIN_SERVER', 'URL_ADMIN_SERVER_SOCKET', 'MAIN_URL_BASE', 'URL_BASE', 'LOCAL_SALES_STORE', 'WEB_CLIENT', 'WEB_ADMIN_STORE',
   'NEXT_PUBLIC_SESSION_NAME', 'VAPID_SUBJECT', 'VAPID_PUBLIC_KEY',
-  'VENTY_CASH_ALLOW_SELF_APPROVAL', 'VENTY_CASH_VALIDATE_PERMISSIONS', 'VENTY_CASH_VALIDATE_STORES', 'VENTY_CASH_ENFORCE_BLIND_COUNT',
+  'POS_CASH_ALLOW_SELF_APPROVAL', 'POS_CASH_VALIDATE_PERMISSIONS', 'POS_CASH_VALIDATE_STORES', 'POS_CASH_ENFORCE_BLIND_COUNT',
   'AUTH_BROKER_ENABLED', 'AUTH_BROKER_URL', 'AUTH_BROKER_SIGNING_PUBLIC_KEY'
 ]
 /** Sin estas el backend de escritorio no arranca correctamente (SQLite, carpeta de datos, país y categoría por defecto). */
 const REQUIRED = ['DIALECT_DB', 'PATH_EXTERNAL_OS', 'REGION', 'DEFAULT_CATEGORY']
+
+/**
+ * Suscripciones: servicio de PRODUCCIÓN y su llave pública. Fijas aquí a propósito y nunca leídas del `.env` ni del
+ * entorno: con la configuración de pruebas exportada en la terminal, el instalador cobraría en el sandbox.
+ * OBSERVE no bloquea ventas. Al rotar la llave de firma, publicar antes un instalador con la nueva junto a la actual.
+ */
+const BILLING_BASE = 'https://pos-billing-production.onrender.com'
+const BILLING = {
+  POS_BILLING_URL: `${BILLING_BASE}/api/v1/billing`,
+  POS_BILLING_ISSUER: BILLING_BASE,
+  POS_BILLING_JWKS: JSON.stringify({ keys: [{ kty: 'OKP', crv: 'Ed25519', x: 'w3XazI5wWSLtWUgoYGVW6UUg2kMhJ8OXFmXimnqzBBs', kid: 'production-1', alg: 'EdDSA', use: 'sig' }] }),
+  POS_LICENSING_MODE: 'OBSERVE'
+}
+/** JSON entre comillas simples: dotenv no deshace \" dentro de comillas dobles. */
+const billingEnv = () => Object.entries(BILLING).map(([key, value]) => `${key}='${value}'`).join('\n') + '\n'
+
+/** Valor de una clave; las `POS_*` también se aceptan con el prefijo que tenían antes de ser neutro. */
+const readKey = (source, key) => {
+  if (source?.[key] !== undefined || !key.startsWith('POS_')) return source?.[key]
+  const suffix = key.slice('POS'.length)
+  const legacy = Object.keys(source ?? {}).find(name => name.endsWith(suffix) && /^[A-Z]+$/.test(name.slice(0, -suffix.length)))
+  return legacy === undefined ? undefined : source[legacy]
+}
 
 const quote = (value) => /^[\w@%+=:,./-]*$/.test(value) ? value : JSON.stringify(value)
 
@@ -33,7 +56,7 @@ function desktopEnv (...sources) {
   const merged = {}
   for (const source of sources) {
     for (const key of ALLOWED) {
-      const value = source?.[key]
+      const value = readKey(source, key)
       if (typeof value === 'string' && value.trim() !== '') merged[key] = value.trim()
     }
   }
@@ -54,8 +77,9 @@ if (require.main === module) {
     process.exit(1)
   }
   fs.mkdirSync(path.join(root, 'config'), { recursive: true })
-  fs.writeFileSync(path.join(root, 'config', 'desktop.env'), content, { mode: 0o644 })
+  fs.writeFileSync(path.join(root, 'config', 'desktop.env'), content + billingEnv(), { mode: 0o644 })
+  console.log(`[desktop-env] suscripciones: ${BILLING_BASE} (${BILLING.POS_LICENSING_MODE})`)
   console.log(`[desktop-env] config/desktop.env con ${Object.keys(values).length} claves no secretas: ${Object.keys(values).sort().join(', ')}`)
 }
 
-module.exports = { desktopEnv, ALLOWED, REQUIRED }
+module.exports = { billingEnv, desktopEnv, ALLOWED, REQUIRED }

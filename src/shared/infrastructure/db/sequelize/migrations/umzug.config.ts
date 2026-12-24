@@ -1,7 +1,8 @@
-import { register } from 'ts-node'
-
-
-if (__filename.endsWith('.ts')) register({ transpileOnly: true })
+// Solo al ejecutar desde el código fuente. 'must-exclude' evita que pkg meta ts-node y TypeScript en el binario.
+if (__filename.endsWith('.ts')) {
+  const { register } = (require as (id: string, pkgHint: string) => typeof import('ts-node'))('ts-node', 'must-exclude')
+  register({ transpileOnly: true })
+}
 
 import glob from 'fast-glob'
 import path from 'path'

@@ -15,7 +15,7 @@ import {
 } from '../infrastructure/db/sequelize/models/sequelize-whatsapp-session.model'
 
 /** Failure causes the panel can explain; anything else is not forwarded. */
-const FAILURE_KINDS = new Set(['LOGGED_OUT', 'AUTH_FAILURE', 'QR_TIMEOUT', 'LAUNCH_TIMEOUT', 'SYNC_TIMEOUT', 'PROFILE_LOCKED', 'BLOCKED', 'CONFLICT', 'BROWSER_CLOSED', 'TRANSIENT', 'PROFILE_MISSING'])
+const FAILURE_KINDS = new Set(['LOGGED_OUT', 'AUTH_FAILURE', 'QR_TIMEOUT', 'LAUNCH_TIMEOUT', 'SYNC_TIMEOUT', 'PROFILE_LOCKED', 'BLOCKED', 'CONFLICT', 'BROWSER_CLOSED', 'BROWSER_UNAVAILABLE', 'BROWSER_DOWNLOADING', 'TRANSIENT', 'PROFILE_MISSING'])
 
 export interface WhatsappSessionView {
   id: string

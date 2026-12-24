@@ -5,6 +5,7 @@ import {
   levelRank, projectProgramLevel, validateProgram,
   type ProgramAchievement, type ProgramDefinition, type ProgramFeature, type ProgramLevel
 } from '../domain/program'
+import { INSTAGRAM_FEATURE, withInstagramFeature } from '../domain/instagram-feature'
 import { DEFAULT_PROGRAM_V1 } from '../domain/program-seed-v1'
 import { evaluateRewardRule, type RewardRule, type RuleExplanation } from '../domain/rule-engine'
 import { readRewardsStanding, readRewardsXpBalance } from './progress'
@@ -106,6 +107,36 @@ export class RewardsProgramService {
       }
     }
     return !existing.length
+  }
+
+  /**
+   * Adds the Instagram feature to the latest program as a new version and grants it to a store whose
+   * first sale is already recognized. Runs inside the caller's transaction and only once per store:
+   * a later program that drops the feature on purpose is not changed back.
+   */
+  async installInstagramFeature(tx: TransactionPort): Promise<void> {
+    await this.bootstrap(tx, 'LAZY')
+    const requestKey = 'seed:instagram-feature'
+    const done = await tx.query(`SELECT "version" FROM ${tx.table('rewards_program_versions')} WHERE "idStore"=:store AND "requestKey"=:requestKey`, { store: this.store, requestKey })
+    const latest = await this.latestProgram(tx)
+    if (done.length || !latest) return
+    const definition = validateProgram(withInstagramFeature(latest.definition), LIFETIME_METRICS)
+    const feature = definition.features.find(f => f.key === INSTAGRAM_FEATURE.key)
+    if (!feature) return
+    const now = this.clock().toISOString()
+    let version = latest.version
+    if (!latest.definition.features.some(f => f.key === feature.key)) {
+      version += 1
+      await tx.exec(`INSERT INTO ${tx.table('rewards_program_versions')}
+          ("idStore","version","programCode","definitionJson","source","requestKey","publishedBy","publishedAt")
+        VALUES (:store,:version,:code,:definition,'SEED',:requestKey,'system:rewards-bootstrap',:now)`, {
+        store: this.store, version, code: definition.code, definition: JSON.stringify(definition), requestKey, now
+      })
+      await this.recordTransition(tx, { reason: 'PROGRAM_VERSION', causeRef: `program:${version}`, actorId: 'system:rewards-bootstrap' })
+    }
+    const [medal] = await tx.query<{ confirmation: Confirmation | null }>(`SELECT "confirmation" FROM ${tx.table('rewards_achievements')}
+      WHERE "idStore"=:store AND "code"=:code AND "status"='EARNED'`, { store: this.store, code: feature.unlockedBy })
+    if (medal) await this.grant(tx, feature, version, 'ACHIEVEMENT', feature.unlockedBy, medal.confirmation ?? 'LOCAL', now)
   }
 
   /** Bootstraps lazily (write) only when the profile is missing; otherwise it never takes the write lock. */
@@ -414,7 +445,10 @@ export class RewardsProgramService {
         const key = `central:${input.program.version}`
         const [seen] = await tx.query<{ version: number }>(`SELECT "version" FROM ${tx.table('rewards_program_versions')} WHERE "idStore"=:store AND "requestKey"=:key`, { store: this.store, key })
         const latest = await this.latestProgram(tx)
-        if (!seen && latest && JSON.stringify(latest.definition) !== JSON.stringify(definition)) {
+        // A central service still on the previous release sends the program without the Instagram feature
+        // this installation already added: that is the same program, not a newer one.
+        const same = [definition, withInstagramFeature(definition)].some(d => JSON.stringify(d) === JSON.stringify(latest?.definition))
+        if (!seen && latest && !same) {
           programVersion = latest.version + 1
           await tx.exec(`INSERT INTO ${tx.table('rewards_program_versions')}
               ("idStore","version","programCode","definitionJson","source","requestKey","publishedBy","publishedAt")

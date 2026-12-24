@@ -5,6 +5,7 @@ import { GraphQLError } from 'graphql'
 import { PubSub } from 'graphql-subscriptions'
 
 import { enforcePolicy, enforceTemporaryScope } from '../../../../shared/infrastructure/authorization/authorize'
+import { enforceFeatureGate } from '../../../../shared/infrastructure/authorization/feature-gates'
 import { QUERY_POLICIES } from '../../../../shared/infrastructure/authorization/operation-policies'
 import { context as graphqlContext } from '../../../../shared/infrastructure/graphql/context'
 import {
@@ -43,7 +44,7 @@ const router = Router()
 /**
  * GET /api/media-sources/:provider/assets/:assetId/image
  * Verified bytes of one photo. GraphQL cannot carry binary data; session, store membership and
- * permissions are the same as in GraphQL (same context and same policy as `mediaSourceItems`).
+ * permissions are the same as in GraphQL (same context, policy and feature gate as `mediaSourceItems`).
  */
 router.get('/:provider/assets/:assetId/image', imageLimits, async (req: Request, res: Response) => {
   const controller = new AbortController()
@@ -55,6 +56,7 @@ router.get('/:provider/assets/:assetId/image', imageLimits, async (req: Request,
 
     enforceTemporaryScope('mediaSourceItems', QUERY_POLICIES.mediaSourceItems, context)
     await enforcePolicy(QUERY_POLICIES.mediaSourceItems, context)
+    await enforceFeatureGate('mediaSourceItems', context)
     const { provider, assetId } = req.params
 
     if (!isMediaProvider(provider) || !context.access) throw new MediaSourceError('INVALID_INPUT')

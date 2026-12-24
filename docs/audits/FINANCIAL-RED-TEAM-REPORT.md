@@ -1,4 +1,4 @@
-# Informe consolidado — Red team financiero de Venty POS
+# Informe consolidado — Red team financiero del POS
 
 Fecha: 2026-12-01 · Rama `feat/tax-engine` (árbol local sin commitear) · Repos: front-back-server (back), pkg-hook (hook), front-admin-storev2 (admin), exact-cart-totals (motor), pkg-components (comp, solo baseline).
 Fuentes: `docs/audits/red-team/01-matematica.md` … `07-auditor.md`, `docs/audits/AUDIT-BRIEF.md`, `docs/checklists/POS-TAX-FINANCIAL-READINESS.md` y la remediación aplicada después (vueltas 1–3 y RT-08-01).

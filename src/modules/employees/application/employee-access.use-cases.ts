@@ -22,6 +22,7 @@ import {
 import { EmployeeStatus, SequelizeEmployeeModel } from '../infrastructure/db/sequelize/models/sequelize-employee.model'
 import type { EmployeesService } from './employees.service'
 import { maskPhone, normalizeRecoveryPhone } from '../../auth/application/use-cases/whatsapp-password-recovery.use-case'
+import { BRAND_NAME } from '@shared/constants/brand'
 
 /* ------------------------------------------------------------------ */
 /* Policy                                                              */
@@ -617,7 +618,7 @@ export class RedeemEmployeeAccessQRUseCase {
     if (channel !== 'WHATSAPP') {
       this.deps.mailer.send({
         to: account.email,
-        subject: 'Se inició una sesión temporal en Venty',
+        subject: `Se inició una sesión temporal en ${BRAND_NAME}`,
         html: sessionNoticeEmail(firstName(account.name), name, session.expiresAt)
       }).catch(() => undefined)
     }

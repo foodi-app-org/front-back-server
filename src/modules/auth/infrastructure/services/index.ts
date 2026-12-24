@@ -29,6 +29,7 @@ import { GoogleJwksVerifier } from './google-jwks-verifier.service'
 import { JwtTokenService } from './jwt-token.service'
 import { securityAudit } from './security-audit.service'
 import { forgetTemporarySession } from './temporary-session.guard'
+import { BRAND_NAME } from '@shared/constants/brand'
 
 const escapeHtml = (value: string): string => value.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c] ?? c)
 
@@ -119,7 +120,7 @@ const accountLinkService = new AccountLinkService({
       notify: async (account, linkedEmail) => {
         await mailer.send({
           to: account.email,
-          subject: 'Se vinculó otra cuenta a tu cuenta de Venty',
+          subject: `Se vinculó otra cuenta a tu cuenta de ${BRAND_NAME}`,
           html: `<p>Hola ${escapeHtml(account.name || '')},</p>
     <p>Tu cuenta se vinculó con <strong>${escapeHtml(linkedEmail)}</strong>. Desde esa cuenta ahora se puede cambiar a tus comercios sin volver a iniciar sesión.</p>
     <p>Si no fuiste tú, cambia tu contraseña: eso anula el vínculo de inmediato.</p>`
@@ -129,7 +130,7 @@ const accountLinkService = new AccountLinkService({
         const when = new Intl.DateTimeFormat('es-CO', { dateStyle: 'long', timeStyle: 'short', timeZone: 'America/Bogota' }).format(at)
         await mailer.send({
           to: account.email,
-          subject: 'Alguien entró a tu cuenta de Venty desde una cuenta vinculada',
+          subject: `Alguien entró a tu cuenta de ${BRAND_NAME} desde una cuenta vinculada`,
           html: `<p>Hola ${escapeHtml(account.name || '')},</p>
     <p>El ${escapeHtml(when)} se entró a tu cuenta desde la cuenta vinculada <strong>${escapeHtml(fromEmail)}</strong>, usando el selector de comercios.</p>
     <p>Si fuiste tú, no tienes que hacer nada. Si no lo reconoces, cambia tu contraseña de inmediato: eso cierra tus sesiones y anula todos tus vínculos.</p>`

@@ -2,12 +2,13 @@
 import { createEmailSender, resolveSmtpConfig } from './email-sender.factory'
 import { LegacyEmailSender } from './legacy-email.sender'
 import { SmtpEmailSender } from './smtp-email.sender'
+import { BRAND_NAME } from '@shared/constants/brand'
 
 describe('email sender factory', () => {
   it('usa los presets de Brevo, Resend y Gmail', () => {
     expect(resolveSmtpConfig({ MAIL_PROVIDER: 'brevo', SMTP_USER: 'a@b.co', SMTP_PASS: 'k' }))
-      .toMatchObject({ host: 'smtp-relay.brevo.com', port: 587, secure: false, from: 'Venty <a@b.co>' })
-    expect(resolveSmtpConfig({ MAIL_PROVIDER: 'resend', SMTP_PASS: 're_x', MAIL_FROM: 'Venty <no-reply@venty.co>' }))
+      .toMatchObject({ host: 'smtp-relay.brevo.com', port: 587, secure: false, from: `${BRAND_NAME} <a@b.co>` })
+    expect(resolveSmtpConfig({ MAIL_PROVIDER: 'resend', SMTP_PASS: 're_x', MAIL_FROM: 'Mi tienda <no-reply@tienda.co>' }))
       .toMatchObject({ host: 'smtp.resend.com', port: 465, secure: true, user: 'resend' })
     expect(resolveSmtpConfig({ MAIL_PROVIDER: 'gmail', SMTP_USER: 'yo@gmail.com', SMTP_PASS: 'app-pass' }))
       .toMatchObject({ host: 'smtp.gmail.com', secure: true })

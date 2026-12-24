@@ -25,9 +25,9 @@ export function createTenantSandbox (store: string, owner: { id: string }) {
     })
   }
   // Rules under test must not depend on the developer's .env.
-  process.env.VENTY_CASH_ALLOW_SELF_APPROVAL = 'false'
-  process.env.VENTY_CASH_VALIDATE_PERMISSIONS = 'false'
-  process.env.VENTY_CASH_VALIDATE_STORES = 'false'
+  process.env.POS_CASH_ALLOW_SELF_APPROVAL = 'false'
+  process.env.POS_CASH_VALIDATE_PERMISSIONS = 'false'
+  process.env.POS_CASH_VALIDATE_STORES = 'false'
 
   const load = () => ({
     connect: require('@shared/infrastructure/db/sequelize/sequelize.connect').default,

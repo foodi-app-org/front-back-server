@@ -195,6 +195,20 @@ describe('LicenseService', () => {
   })
 })
 
+describe('LicenseService · unknown attempt', () => {
+  it('reports NOT_FOUND only when billing says so; a bare 404 or an outage never discards the payment', async () => {
+    const owner = jest.fn()
+    const { service } = setup({ billing: { owner: owner as unknown as BillingApi['owner'] } })
+    await service.completeEnrollment(STORE, assertion)
+    owner.mockRejectedValueOnce(new BillingHttpError(404, 'NOT_FOUND', 'x'))
+    expect(await service.attempt(STORE, ATTEMPT)).toMatchObject({ status: 'NOT_FOUND', licenseRenewed: null })
+    owner.mockRejectedValueOnce(new BillingHttpError(404, null, 'x'))
+    await expect(service.attempt(STORE, ATTEMPT)).rejects.toBeDefined()
+    owner.mockRejectedValueOnce(new BillingHttpError(503, null, 'x'))
+    await expect(service.attempt(STORE, ATTEMPT)).rejects.toMatchObject({ code: 'BILLING_UNAVAILABLE' })
+  })
+})
+
 describe('LicenseService · audit fixes', () => {
   const flush = async () => await new Promise(resolve => setTimeout(resolve, 0))
   const blockedPermit = (seq: number) => permit({ seq, allowed: false, status: 'CANCELED', reason: 'CANCELED' })

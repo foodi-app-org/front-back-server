@@ -1,11 +1,16 @@
 import path from 'node:path'
 
+import { parse } from 'dotenv'
+
+import { buildLicensingPorts } from '../../modules/licensing/main/licensing.factory'
+
 import { desktopEnvPath, loadDesktopEnv } from '../desktop-env'
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports -- script CommonJS de empaquetado
-const { desktopEnv, ALLOWED } = require('../../../scripts/desktop-env.cjs') as {
+const { billingEnv, desktopEnv, ALLOWED } = require('../../../scripts/desktop-env.cjs') as {
   desktopEnv: (...sources: Array<Record<string, string | undefined>>) => { values: Record<string, string>, content: string, missing: string[], excluded: string[] }
   ALLOWED: string[]
+  billingEnv: () => string
 }
 const SECRETS = {
   JWT_SECRET: 'SENTINEL-JWT', JWT_REFRESH_SECRET: 'SENTINEL-REFRESH', OTP_SECRET: 'SENTINEL-OTP', SESSION_KEY: 'SENTINEL-SESSION',
@@ -36,8 +41,22 @@ describe('configuración del backend de escritorio sin secretos', () => {
     expect(desktopEnv({ DIALECT_DB: 'sqlite' }).missing).toEqual(['PATH_EXTERNAL_OS', 'REGION', 'DEFAULT_CATEGORY'])
   })
 
+  it('una regla de caja definida con el prefijo anterior viaja con el neutro', () => {
+    expect(desktopEnv({ ...DESKTOP, ANTERIOR_CASH_VALIDATE_STORES: 'true' }).values).toMatchObject({ POS_CASH_VALIDATE_STORES: 'true' })
+  })
+
   it('valores con espacios o comillas quedan entre comillas', () => {
     expect(desktopEnv({ ...DESKTOP, BUSSINESS_TITLE: 'Mi "POS" local' }).content).toContain('BUSSINESS_TITLE="Mi \\"POS\\" local"')
+  })
+
+  it('las suscripciones salen activas contra producción, sin bloquear ventas ni depender del entorno', () => {
+    const env = parse(desktopEnv({ ...DESKTOP, POS_BILLING_URL: 'https://pruebas.example.com' }).content + billingEnv())
+    const ports = buildLicensingPorts(env)
+
+    expect(env.POS_BILLING_URL).toBe('https://pos-billing-production.onrender.com/api/v1/billing')
+    expect(ports?.config).toMatchObject({ issuer: 'https://pos-billing-production.onrender.com', mode: 'OBSERVE', allowRemoteJwks: false })
+    expect(ports?.config.trustedJwks?.keys.map(key => key.kid)).toEqual(['production-1'])
+    expect(billingEnv()).not.toMatch(/staging|localhost|"d":/)
   })
 
   it('fuera del binario no carga nada; empaquetado lee config/desktop.env en la raíz del paquete', () => {

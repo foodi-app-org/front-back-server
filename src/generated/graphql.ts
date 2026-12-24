@@ -12378,7 +12378,7 @@ export type WhatsappSendResult = {
 export type WhatsappSender = {
   __typename?: 'WhatsappSender';
   canManage: Scalars['Boolean']['output'];
-  /** Causa del último fallo: LOGGED_OUT | AUTH_FAILURE | QR_TIMEOUT | LAUNCH_TIMEOUT | SYNC_TIMEOUT | PROFILE_LOCKED | BLOCKED | CONFLICT | BROWSER_CLOSED | TRANSIENT | PROFILE_MISSING (null si no hay). */
+  /** Causa del último fallo: LOGGED_OUT | AUTH_FAILURE | QR_TIMEOUT | LAUNCH_TIMEOUT | SYNC_TIMEOUT | PROFILE_LOCKED | BLOCKED | CONFLICT | BROWSER_CLOSED | BROWSER_UNAVAILABLE | BROWSER_DOWNLOADING (descarga en curso, no es un fallo) | TRANSIENT | PROFILE_MISSING (null si no hay). */
   failureKind?: Maybe<Scalars['String']['output']>;
   /** ok | degraded (navegador abierto pero WhatsApp sin conexión, p. ej. sin internet). */
   health?: Maybe<Scalars['String']['output']>;

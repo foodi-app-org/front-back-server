@@ -1,4 +1,4 @@
-const { google } = require('googleapis')
+const { OAuth2Client } = require('google-auth-library')
 const nodemailer = require('nodemailer')
 
 const sendEmail = async ({
@@ -10,7 +10,7 @@ const sendEmail = async ({
   if (!to || !html || typeof html !== 'string' || !subject || typeof subject !== 'string') return
 
   const { CLIENT_ID, CLIENT_SECRET, REDIRECT_URL, REFRESH_TOKEN, EMAIL_TRANSPORT_ACCESS } = process.env
-  const authClient = new google.auth.OAuth2(CLIENT_ID, CLIENT_SECRET, REDIRECT_URL)
+  const authClient = new OAuth2Client(CLIENT_ID, CLIENT_SECRET, REDIRECT_URL)
   authClient.setCredentials({ refresh_token: REFRESH_TOKEN })
 
   try {

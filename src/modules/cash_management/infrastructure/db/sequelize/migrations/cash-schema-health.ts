@@ -1,7 +1,7 @@
 import { PG_INDEX_VALIDITY_SQL } from '../../../../../../shared/infrastructure/db/sequelize/migrations/unique-index'
 import { cashDDL, descriptionDDL, externalFKs, financialKindDDL, table, type Dialect } from './cash-schema'
 
-/** Same physical naming as Venty's delivery module. Never fall back to public. */
+/** Same physical naming as the delivery module. Never fall back to public. */
 export type SchemaPort = {
   query<T extends object = Record<string, unknown>>(sql: string, params?: Record<string, unknown>): Promise<T[]>
   exec(sql: string, params?: Record<string, unknown>): Promise<void>

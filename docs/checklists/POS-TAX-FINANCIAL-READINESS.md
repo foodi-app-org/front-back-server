@@ -1,4 +1,4 @@
-# Checklist — Preparación tributaria y financiera de Venty POS
+# Checklist — Preparación tributaria y financiera del POS
 
 Fecha: 2026-12-01 · SPEC: `docs/specs/POS-TAX-FINANCIAL-COMPLIANCE.md` · Veredicto: `docs/audits/POS-PRODUCTION-READINESS.md`.
 Hallazgos: `docs/audits/research/01`…`06` (citados como R01…R06). Backlog previo: `TAREAS.md` (se reutilizan TAX-PUB, SEC-01, T-01, D-01).
@@ -151,14 +151,14 @@ Notas:
 | R8.07 | DIAN-7 | Adquirente: consumidor final 222222222222 o cliente identificado | P1 | IA | back, hook | R8.02 | `register-sale.usecase.ts:150-153` | XML con AccountingCustomerParty | E2E | PENDIENTE | R06 DIAN-7 |
 | R8.08 | SEC-8 | Credenciales y certificado en vault/KMS por tenant | P1 | RA | back | — | — | Nada en claro en BD ni en `.env` | Revisión de seguridad | PENDIENTE | R06 SEC-8 |
 | R8.09 | Tope 5 UVT | Decidir bloqueo/aviso/factura sobre 5 UVT antes de impuestos | P1 | RC | back | — | — | Decisión escrita | — | PENDIENTE | R01 §5.4 |
-| R8.10 | Operación interina | Procedimiento con facturador externo: misma venta, mismos valores, nota de ajuste externa, conciliación diaria Venty ↔ facturador | P1 | RC | docs | R2.09 | — | Viabilidad firmada por contador (SPEC §42.14) | Conciliación de piloto | PENDIENTE | SPEC §28 |
+| R8.10 | Operación interina | Procedimiento con facturador externo: misma venta, mismos valores, nota de ajuste externa, conciliación diaria el POS ↔ facturador | P1 | RC | docs | R2.09 | — | Viabilidad firmada por contador (SPEC §42.14) | Conciliación de piloto | PENDIENTE | SPEC §28 |
 | R8.11 | REF-3, DIAN-10 | Separar ajuste fiscal del pago de devolución; reporte "Facturas emitidas" | P2 | RC | back, admin | R8.04 | `report-catalog.ts:320-327` | — | — | PENDIENTE | R04, R06 |
 
 ## Fase 9 — Datos, concurrencia, seguridad y arquitectura
 
 | ID | Hallazgo | Descripción | Prio | Cat | Repo | Deps | Archivos | Aceptación | Pruebas | Estado | Evidencia |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| R9.01 | SEC-01 | Activar permisos de caja (`VENTY_CASH_VALIDATE_PERMISSIONS`) con roles definidos por el dueño | P1 | IA | back | Definición de roles | `operation-policies.ts` | Roles activos en producción multiusuario | Integración por rol | PENDIENTE | TAREAS SEC-01 |
+| R9.01 | SEC-01 | Activar permisos de caja (`POS_CASH_VALIDATE_PERMISSIONS`) con roles definidos por el dueño | P1 | IA | back | Definición de roles | `operation-policies.ts` | Roles activos en producción multiusuario | Integración por rol | PENDIENTE | TAREAS SEC-01 |
 | R9.02 | `.env` versionado | Sacar `.env` del back de git y rotar secretos | P1 | RA | back | — | `.env` | Sin secretos en el historial vigente | `git ls-files` | PENDIENTE | R06 SEC-8; memoria de push |
 | R9.03 | T-01, TBL-4/CON-18 | CI con Postgres para concurrencia, caja y migraciones | P2 | IA | back | — | `__tests__` de concurrent-sales, tables, pending_sales, cash | Mismos tests verdes en PG | CI PG | **PARCIAL** | sandbox con TEST_DB=postgres + workflow integration-postgres.yml (postgres:16); sin Postgres/docker local: no ejecutado en PG (lote 5, 2026-12-01) |
 | R9.04 | TBL-5/CON-17 | Migración de UNIQUE `pCodeRef`: fallar o bloquear ventas del tenant hasta deduplicar | P2 | IA | back | — | migración del índice | Tenant con duplicados no queda sin UNIQUE | Migración sobre tenant sucio | **HECHO** | migración 20261201170000: falla con SALE_DUPLICATE_PCODEREF (sin borrar datos), CONCURRENTLY + detección INVALID (lote 5, 2026-12-01) |

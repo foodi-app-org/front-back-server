@@ -1,6 +1,7 @@
 import type { EmailSenderPort } from './email-sender.port'
 import { LegacyEmailSender } from './legacy-email.sender'
 import { type SmtpConfig, SmtpEmailSender } from './smtp-email.sender'
+import { BRAND_NAME } from '@shared/constants/brand'
 
 /** Known SMTP relays: only credentials (and sender) are needed for them. */
 const PRESETS: Record<string, { host: string, port: number, secure: boolean, user?: string }> = {
@@ -29,7 +30,7 @@ export const resolveSmtpConfig = (env: Env = process.env): SmtpConfig | null => 
 
   const port = Number(env.SMTP_PORT ?? preset?.port ?? 587)
   const secure = env.SMTP_SECURE !== undefined ? env.SMTP_SECURE === 'true' : (preset?.secure ?? port === 465)
-  const from = env.MAIL_FROM?.trim() || (user.includes('@') ? `Venty <${user}>` : '')
+  const from = env.MAIL_FROM?.trim() || (user.includes('@') ? `${BRAND_NAME} <${user}>` : '')
   if (!from) return null
 
   return { host, port, secure, user, pass, from }

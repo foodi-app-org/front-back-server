@@ -1,4 +1,4 @@
-# Preparación para producción por modalidad — Venty POS
+# Preparación para producción por modalidad — POS
 
 Fecha: 2026-12-01 · Rama: `feat/tax-engine` · SPEC: `docs/specs/POS-TAX-FINANCIAL-COMPLIANCE.md` · Checklist: `docs/checklists/POS-TAX-FINANCIAL-READINESS.md`.
 Hallazgos: `docs/audits/research/01`…`06` (R01…R06).
@@ -9,9 +9,9 @@ Hallazgos: `docs/audits/research/01`…`06` (R01…R06).
 
 1. **Documento fiscal (P0):** no hay documento equivalente electrónico tiquete POS, factura electrónica, numeración autorizada ni notas de ajuste (DIAN-1..4, ACC-5). Es obligatorio para todos desde el 1-jul-2024 (Res. DIAN 227/2025, art. 1.5.1.3.3.1). **Ninguna modalidad es APTA para emitir el documento fiscal.**
 2. **Build (P0):** `exact-cart-totals@16.0.0` no está publicado y `npm ci` falla con ETARGET en back, pkg-hook y admin (DEP-1..4). El motor 16 no está commiteado (DEP-5). **Hasta cerrar R1.01–R1.03, ninguna modalidad se puede desplegar**, así que hoy todas son NO APTA en la práctica. Los veredictos de abajo suponen DEP resuelto.
-3. **¿Es viable APTA CON RESTRICCIONES con un facturador externo?** La obligación recae sobre el documento: que cada venta tenga su documento equivalente electrónico, validado por la DIAN y entregado al adquirente. No exige que el POS operativo lo genere. En principio, entonces, Venty puede usarse para la operación (cobro, caja, inventario, contabilidad interna) si cada venta se emite también en un facturador o proveedor habilitado. Esto exige:
+3. **¿Es viable APTA CON RESTRICCIONES con un facturador externo?** La obligación recae sobre el documento: que cada venta tenga su documento equivalente electrónico, validado por la DIAN y entregado al adquirente. No exige que el POS operativo lo genere. En principio, entonces, el POS puede usarse para la operación (cobro, caja, inventario, contabilidad interna) si cada venta se emite también en un facturador o proveedor habilitado. Esto exige:
    - mismos valores e impuestos por tributo y tarifa;
-   - ticket de Venty rotulado como no fiscal (R2.09);
+   - ticket del POS rotulado como no fiscal (R2.09);
    - notas de ajuste emitidas en el facturador para cada devolución;
    - conciliación diaria (R8.10).
 
@@ -53,7 +53,7 @@ Abreviaturas de modalidad: RI = restaurante INC · RN = restaurante no responsab
 
 | # | Pregunta | Respuesta | Pruebas / evidencia | Veredicto por modalidad |
 |---|---|---|---|---|
-| 1 | ¿Venty cumple hoy la normativa tributaria colombiana para vender a consumidor final? | **No se declara cumplimiento.** Falta el documento equivalente electrónico, obligatorio para todos | DIAN-1..4; R01 R15 | Todas: no, por sí solas. RI, RN, FR, TB (no responsable), SV, BD: solo como POS operativo con facturador externo (PENDIENTE legal) |
+| 1 | ¿El POS cumple hoy la normativa tributaria colombiana para vender a consumidor final? | **No se declara cumplimiento.** Falta el documento equivalente electrónico, obligatorio para todos | DIAN-1..4; R01 R15 | Todas: no, por sí solas. RI, RN, FR, TB (no responsable), SV, BD: solo como POS operativo con facturador externo (PENDIENTE legal) |
 | 2 | ¿Emite factura electrónica o documento equivalente POS con CUDE, numeración y QR? | **No** | grep sin cufe/cude/resolución (R06); `billing.invoices` `PENDING_NO_MODEL` | Todas: NO APTA para emitir |
 | 3 | ¿Calcula bien IVA 19 %, IVA 5 %, INC 8 %, exento, excluido y bolsa? | **Sí, en el motor** (casos 1, 2, 3, 6 y 7 al centavo). El fallo está en la clasificación (PRD-19) y en el front con bolsa (DSC-3) | R03: tabla de casos; navegador $899 | RI/BD/SV/FR: sí. SU/TB: cálculo sí, clasificación no. MX/PA/HO: no por resolución |
 | 4 | ¿Resuelve el impuesto correcto según actividad, régimen y producto? | **Parcial.** Jerarquía producto → tienda → CIIU principal. Sin responsabilidades RUT, franquicia, categoría ni contexto | PRF-2, ONB-6/7/8, MUL-1/2/5 | RI: sí. RN/FR: manual. MX/PA/HO: no |
@@ -85,4 +85,4 @@ Abreviaturas de modalidad: RI = restaurante INC · RN = restaurante no responsab
 3. R8.10: procedimiento con facturador externo validado por el contador (SPEC §42.14).
 4. R10.01: diagnóstico del tenant limpio; `taxEnabled` activado por el dueño con default confirmado.
 5. SEC-01 activo si hay más de un usuario.
-6. Conciliación diaria Venty ↔ facturador durante 30 días (R10.04).
+6. Conciliación diaria el POS ↔ facturador durante 30 días (R10.04).

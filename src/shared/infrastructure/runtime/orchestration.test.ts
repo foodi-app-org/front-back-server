@@ -19,7 +19,7 @@ import { invitationBaseUrl } from '../../../modules/employees/domain/invitation-
 
 describe('runtime orchestration contract', () => {
   it('reads the current LAN origin and ignores a snapshot from another instance', () => {
-    const file = join(mkdtempSync(join(tmpdir(), 'venty-lan-origin-')), 'services.json')
+    const file = join(mkdtempSync(join(tmpdir(), 'pos-lan-origin-')), 'services.json')
     const env = {
       POS_ORCHESTRATED: '1', POS_INSTANCE_ID: 'our-instance',
       POS_SERVICES_FILE: file, POS_PUBLIC_ORIGIN: 'http://localhost:30011'

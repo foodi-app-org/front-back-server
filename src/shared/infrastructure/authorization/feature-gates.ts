@@ -15,7 +15,11 @@ export const FEATURE_GATES: Readonly<Record<string, string>> = Object.freeze({
   storeWhatsappContacts: 'whatsapp.access',
   whatsappRecipients: 'whatsapp.access',
   inviteEmployee: 'employees.invite',
-  resendEmployeeInvitation: 'employees.invite'
+  resendEmployeeInvitation: 'employees.invite',
+  // The connection status and disconnecting stay open: the first shows the lock, the second is always the merchant's right.
+  startMediaSourceConnection: 'media.instagram',
+  completeMediaSourceConnection: 'media.instagram',
+  mediaSourceItems: 'media.instagram'
 })
 
 export type FeatureDecision =

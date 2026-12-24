@@ -50,6 +50,13 @@ describe('Menú de la tienda — integración SQLite', () => {
     expect(found).toEqual([{ smName: 'Dispositivos', view: 'settings', mPath: 'configuration', smIcon: 'IconQrCode' }])
   })
 
+  it('Plan y pagos aparece una vez, al final de Tienda, con la vista settings', async () => {
+    const found = await rows<{ smName: string; view: string; smPath: string }>(
+      `SELECT s."smName", s."view", s."smPath" FROM ${table('sub_modules')} s JOIN ${table('modules')} m ON m."mId" = s."mId" WHERE m."mPath" = 'configuration' ORDER BY s."smPriority"`)
+    expect(found.filter(s => s.smPath === 'plans')).toHaveLength(1)
+    expect(found[found.length - 1]).toEqual({ smName: 'Plan y pagos', view: 'settings', smPath: 'plans' })
+  })
+
   it('el SUPERADMIN tiene lectura en todas las vistas del menú, también las de submódulos', async () => {
     const views = await rows<{ view: string }>(
       `SELECT "view" FROM ${table('modules')} UNION SELECT "view" FROM ${table('sub_modules')}`)

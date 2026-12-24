@@ -47,7 +47,7 @@ export class JwtTokenService implements TokenGenerator {
     // Never share the access secret with refresh tokens: a refresh token must
     // not verify as an access token (and vice versa), even without `type`.
     this.refreshSecret = process.env.JWT_REFRESH_SECRET ||
-      createHmac('sha256', String(this.secret)).update('venty:refresh-token').digest('hex')
+      createHmac('sha256', String(this.secret)).update('pos:refresh-token').digest('hex')
     // Short-lived access token (default 15 min): the client refreshes it with
     // the HttpOnly refresh cookie. A stolen access token (e.g. via XSS, it is
     // mirrored in a JS-readable cookie) is only useful for minutes.

@@ -10,6 +10,7 @@ import type {CashSession} from '../../../domain/entities/cash.entity'
 import {documentOfMovement} from '../../../domain/services/movement-document'
 import {policyOf} from '../../../domain/services/cash-state'
 import type {CashOperations} from '../../../application/use-cases/cash-operations'
+import { posEnv } from '@shared/utils/pos-env'
 export async function resolveCash<T>(fn:()=>Promise<T>|T,operation='CashManagement'):Promise<T>{
   try{return await fn()}catch(e){
     if(e instanceof GraphQLError)throw e
@@ -17,7 +18,7 @@ export async function resolveCash<T>(fn:()=>Promise<T>|T,operation='CashManageme
     const details=describeCashDbError(e)
     console.error(`[CashManagement] ${operation}`,{name:e instanceof Error?e.name:'unknown',...details})
     // Opt-in local diagnostics: raw driver errors can contain SQL/data. Never sent to the client.
-    if(process.env.VENTY_CASH_DEBUG==='true')console.error(`[CashManagement] ${operation} original error`,e)
+    if(posEnv('CASH_DEBUG')==='true')console.error(`[CashManagement] ${operation} original error`,e)
     throw new GraphQLError(`No fue posible completar la operación de caja. ${details.hint}`,{extensions:{code:'CASH_OPERATION_FAILED',...details}})
   }
 }

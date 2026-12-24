@@ -13,7 +13,7 @@ jest.mock('node:https', () => ({ get: jest.fn() }))
 const google = generateKeyPairSync('rsa', { modulusLength: 2048 })
 const attacker = generateKeyPairSync('rsa', { modulusLength: 2048 })
 
-const AUD = 'venty-client.apps.googleusercontent.com'
+const AUD = 'pos-client.apps.googleusercontent.com'
 const keys: Record<string, KeyObject> = { 'kid-1': google.publicKey }
 const verifier = new GoogleJwksVerifier(async kid => keys[kid] ?? null, () => [AUD])
 

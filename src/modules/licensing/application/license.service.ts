@@ -464,6 +464,8 @@ export class LicenseService {
   /**
    * Attempt state; when approved, the permit is renewed right away. `licenseRenewed` (APPROVED only, else null)
    * is false when this device still blocks sales: the UI must not offer to pay again.
+   * NOT_FOUND only when billing itself says the attempt does not exist for this store; any other failure
+   * (outage, proxy 404) throws, so a payment in flight is never discarded by mistake.
    */
   async attempt (idStore: string, attemptId: string): Promise<{
     attemptId: string, status: string, coverageEndsAt: string | null, licenseRenewed: boolean | null, renewalError: string | null
@@ -472,7 +474,14 @@ export class LicenseService {
     if (!UUID.test(attemptId)) throw new LicensingError('NOT_FOUND', 'Pago no encontrado')
     const entry = await this.enrolledEntry(idStore)
     const token = await this.ownerToken(idStore, entry)
-    const r = await this.billingCall(() => ports.billing.owner<Record<string, unknown>>(token, 'GET', `/owner/checkout-attempts/${encodeURIComponent(attemptId)}`))
+    const r = await this.billingCall(async () => {
+      try {
+        return await ports.billing.owner<Record<string, unknown>>(token, 'GET', `/owner/checkout-attempts/${encodeURIComponent(attemptId)}`)
+      } catch (error) {
+        if (error instanceof BillingHttpError && error.status === 404 && error.code === 'NOT_FOUND') return { attemptId, status: 'NOT_FOUND' }
+        throw error
+      }
+    })
     if (!r || r.attemptId !== attemptId || !isText(r.status, 64)) throw invalidBillingResponse()
     let licenseRenewed: boolean | null = null
     let renewalError: string | null = null

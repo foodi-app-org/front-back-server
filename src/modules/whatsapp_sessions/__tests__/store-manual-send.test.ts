@@ -225,6 +225,8 @@ describe('Vista de la sesión · causa del fallo', () => {
   it('reenvía la causa y la salud solo desde la lista conocida', async () => {
     const known = gateway({ status: 'connecting', phase: 'reconnecting', lastErrorKind: 'PROFILE_LOCKED', health: 'degraded' })
     await expect(service(MANAGE, known.port).get('row-1')).resolves.toMatchObject({ failureKind: 'PROFILE_LOCKED', health: 'degraded' })
+    const downloading = gateway({ status: 'connecting', phase: 'starting', lastErrorKind: 'BROWSER_DOWNLOADING' })
+    await expect(service(MANAGE, downloading.port).get('row-1')).resolves.toMatchObject({ failureKind: 'BROWSER_DOWNLOADING' })
     const unknown = gateway({ status: 'connecting', phase: 'reconnecting', lastErrorKind: 'tel 573001234567', health: 'weird' as never })
     await expect(service(MANAGE, unknown.port).get('row-1')).resolves.toMatchObject({ failureKind: null, health: null })
   })

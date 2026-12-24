@@ -129,3 +129,6 @@ config/desktop.env
 /debug
 *.sqlite-shm
 *.sqlite-wal
+
+# Generado por scripts/desktop-pkg-config.cjs
+desktop.config.json

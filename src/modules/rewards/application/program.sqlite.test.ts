@@ -12,6 +12,7 @@ import { up as migrateSync } from '../infrastructure/db/sequelize/migrations/ddl
 import { up as migrateProgram, down as dropProgram } from '../infrastructure/db/sequelize/migrations/ddl/20261205170000-rewards-program'
 import { up as migrateEligibility } from '../infrastructure/db/sequelize/migrations/ddl/20261205210000-rewards-eligibility'
 import { up as bootstrapMigration } from '../infrastructure/db/sequelize/migrations/dml/20261205170100-rewards-bootstrap'
+import { up as instagramMigration } from '../infrastructure/db/sequelize/migrations/dml/20261224110000-rewards-instagram-feature'
 import { createRewardsRepository } from '../infrastructure/sqlite-repository'
 import { createRewardsAchievementsRunner } from '../infrastructure/program.factory'
 import { LifetimeMetricsReader } from '../infrastructure/lifetime-metrics.reader'
@@ -357,6 +358,57 @@ describe('Rewards default program on SQLite', () => {
     expect(profile).toMatchObject({ programName: 'Programa 2027', programVersion: 2 })
     expect(profile.achievements.find(a => a.code === 'first_sale')?.confirmation).toBe('CENTRAL')
     expect(profile.features.every(f => f.confirmation === 'CENTRAL')).toBe(true)
+  })
+
+  it('unlocks the Instagram photos with the first sale, without touching the connection status or disconnecting', async () => {
+    await bootstrapMigration(db.getQueryInterface(), getTenantName(A))
+    await instagramMigration(db.getQueryInterface(), getTenantName(A))
+    await instagramMigration(db.getQueryInterface(), getTenantName(A)) // retry is a no-op
+    const { rewardsFeatureAccessChecker } = await import('../infrastructure/feature-access')
+    registerFeatureAccessChecker(rewardsFeatureAccessChecker)
+    const context = { access: { idStore: A } } as never
+    for (const operation of ['startMediaSourceConnection', 'completeMediaSourceConnection', 'mediaSourceItems']) {
+      await expect(enforceFeatureGate(operation, context)).rejects.toMatchObject({ extensions: { code: 'FEATURE_LOCKED', feature: 'media.instagram', requirement: 'first_sale' } })
+    }
+    for (const operation of ['mediaSourceConnection', 'disconnectMediaSource']) await expect(enforceFeatureGate(operation, context)).resolves.toBeUndefined()
+    expect((await view()).programVersion).toBe(2)
+
+    await sale(db, A, 'paid-1', 'concluded', '2026-12-05 11:00:00.000 +00:00')
+    await evaluate()
+    await expect(enforceFeatureGate('mediaSourceItems', context)).resolves.toBeUndefined()
+    const profile = await view()
+    expect(profile.features.map(f => [f.key, f.state])).toEqual([['whatsapp.access', 'PROVISIONAL'], ['employees.invite', 'PROVISIONAL'], ['media.instagram', 'PROVISIONAL']])
+    expect(JSON.parse(profile.notifications.find(n => n.kind === 'ACHIEVEMENT_EARNED')?.payload ?? '{}').unlocked).toContain('media.instagram')
+  })
+
+  it('gives the Instagram photos to a store that already had its first sale and keeps an operator program', async () => {
+    await bootstrapMigration(db.getQueryInterface(), getTenantName(A))
+    await bootstrapMigration(db.getQueryInterface(), getTenantName(B))
+    await sale(db, A, 'paid-1', 'concluded', '2026-12-05 11:00:00.000 +00:00')
+    await evaluate()
+    const own = JSON.parse(JSON.stringify(DEFAULT_PROGRAM_V1))
+    own.name = 'Programa propio'
+    await service().publish(own, 1, 'own', 'operator')
+    const before = await view()
+    await instagramMigration(db.getQueryInterface(), getTenantName(A))
+    await instagramMigration(db.getQueryInterface(), getTenantName(B))
+    const after = await view()
+    expect(after).toMatchObject({ programName: 'Programa propio', programVersion: 3, xp: before.xp, level: { code: before.level.code } })
+    expect(after.notifications).toEqual(before.notifications)
+    expect(after.features.find(f => f.key === 'media.instagram')).toMatchObject({ state: 'PROVISIONAL', source: 'ACHIEVEMENT' })
+    expect((await view(B)).features.find(f => f.key === 'media.instagram')?.state).toBe('LOCKED')
+    // The next evaluation neither repeats the grant nor awards the medal again.
+    expect((await evaluate())?.earned).toEqual([])
+  })
+
+  it('does not lose the Instagram feature when a central service on the previous release sends its program', async () => {
+    await bootstrapMigration(db.getQueryInterface(), getTenantName(A))
+    await instagramMigration(db.getQueryInterface(), getTenantName(A))
+    const previous = { program: { version: 1, definitionJson: JSON.stringify(DEFAULT_PROGRAM_V1) }, confirmed: [] }
+    expect((await service().applyCentral(previous)).programVersion).toBeNull()
+    expect((await view()).features.map(f => f.key)).toContain('media.instagram')
+    const newer = { program: { version: 2, definitionJson: JSON.stringify({ ...DEFAULT_PROGRAM_V1, name: 'Programa 2027' }) }, confirmed: [] }
+    expect((await service().applyCentral(newer)).programVersion).toBe(3)
   })
 
   it('drops its tables on rollback', async () => {

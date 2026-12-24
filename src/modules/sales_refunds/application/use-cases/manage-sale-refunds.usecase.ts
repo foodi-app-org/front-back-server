@@ -5,6 +5,7 @@ import type { PendingRefundSummary, SaleRefundsRepository, RefundSaleSnapshot, R
 import type { RequestSaleRefundInput, ConfirmExternalSaleRefundInput, CancelSaleRefundInput, SaleRefund, SaleRefundItem, RefundLineRequest } from '../../domain/refund.entity'
 import { refundCashIneligibility, revealRefundCashBalance, type RefundCashIneligibleReason } from '../../domain/refund-cash-eligibility'
 import { allocateMerchandise, ensure, extraDelta, qty, refundDelta, refundTaxDelta, roundedCashRefund } from '../../domain/refund-math'
+import { posEnv } from '@shared/utils/pos-env'
 
 export type RefundActor = { id: string; storeId: string; rbac?: { isOwner: boolean } }
 export type RefundCashOption = {
@@ -547,7 +548,7 @@ export class ManageSaleRefundsUseCase {
       ensure(refund.status === 'PENDING_EXTERNAL', 'REFUND_INVALID_STATE', 'La devolución ya no está pendiente')
       // Explicit two-person rule; SUPERADMIN (store owner) is exempt, and an opt-in development flag disables it.
       ensure(refund.requestedBy !== this.actor.id || isSuperAdmin(this.actor) ||
-        (process.env.NODE_ENV !== 'production' && process.env.VENTY_REFUNDS_ALLOW_SELF_CONFIRMATION === 'true'),
+        (process.env.NODE_ENV !== 'production' && posEnv('REFUNDS_ALLOW_SELF_CONFIRMATION') === 'true'),
         'REFUND_SECOND_APPROVER_REQUIRED', 'Otro supervisor debe confirmar el desembolso externo')
       const sale = await work.loadSale(refund.saleReference)
       validateSale(sale)

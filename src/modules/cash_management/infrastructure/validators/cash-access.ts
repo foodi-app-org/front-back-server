@@ -8,6 +8,7 @@ import { currentAuthVersion, tokenAuthVersion } from '@modules/auth/infrastructu
 import { checkTemporarySession } from '@modules/auth/infrastructure/services/temporary-session.guard'
 import { enforcePolicy } from '@shared/infrastructure/authorization/authorize'
 import { QUERY_POLICIES } from '@shared/infrastructure/authorization/operation-policies'
+import { posEnv } from '@shared/utils/pos-env'
 
 
 export type CashPermission = 'read'|'manage'|'open'|'collect'|'move'|'close'|'approve'|'audit'
@@ -16,16 +17,16 @@ export type CashPermission = 'read'|'manage'|'open'|'collect'|'move'|'close'|'ap
  * Physical custody, authenticated context, tenant, money and state are never bypassed.
  */
 export const CASH_ACCESS_CONFIG = Object.freeze({
-  validatePermissions: process.env.VENTY_CASH_VALIDATE_PERMISSIONS === 'true',
-  validateEnabledStores: process.env.VENTY_CASH_VALIDATE_STORES === 'true',
-  enforceBlindCount: process.env.VENTY_CASH_ENFORCE_BLIND_COUNT !== 'false'
+  validatePermissions: posEnv('CASH_VALIDATE_PERMISSIONS') === 'true',
+  validateEnabledStores: posEnv('CASH_VALIDATE_STORES') === 'true',
+  enforceBlindCount: posEnv('CASH_ENFORCE_BLIND_COUNT') !== 'false'
 })
 /** Backwards-compatible alias for local resolvers updated in the prior fix. */
 export const VALIDATE_CASH_ACCESS = CASH_ACCESS_CONFIG.validatePermissions
-function jsonEnv(name:string):unknown { try{return JSON.parse(process.env[name]??'null')}catch{return null} }
+function jsonEnv(name:string):unknown { try{return JSON.parse(posEnv(name)??'null')}catch{return null} }
 export function cashEnabled(store:string):boolean {
   if(!CASH_ACCESS_CONFIG.validateEnabledStores) return true
-  const stores=jsonEnv('VENTY_CASH_STORES')
+  const stores=jsonEnv('CASH_STORES')
   return Array.isArray(stores)&&stores.includes(store)
 }
 /** Cash permission → RBAC grants (any of). Single source of truth: roles. */
@@ -45,7 +46,7 @@ export function permission(actor:Actor,perm:CashPermission):boolean {
     return CASH_RBAC[perm].some(([view,action])=>actor.rbac!.permissions[view]?.includes(action))
   }
   if(!CASH_ACCESS_CONFIG.validatePermissions)return true
-  const config=jsonEnv('VENTY_CASH_GRANTS')
+  const config=jsonEnv('CASH_GRANTS')
   return Array.isArray(config)&&config.some(g=>g&&g.store===actor.storeId&&g.user===actor.id&&Array.isArray(g.permissions)&&g.permissions.includes(perm))
 }
 export function sessionActor(context:GraphQLContext):Actor {
@@ -63,7 +64,7 @@ export function authorizedCash(context:GraphQLContext,perm:CashPermission):Actor
 }
 
 /** Explicit development-only exception, independent of RBAC. */
-export const allowSelfApproval = process.env.NODE_ENV !== 'production' && process.env.VENTY_CASH_ALLOW_SELF_APPROVAL === 'true'
+export const allowSelfApproval = process.env.NODE_ENV !== 'production' && posEnv('CASH_ALLOW_SELF_APPROVAL') === 'true'
 interface CashSocketParams {
   authorization?: string
   restaurant?: string

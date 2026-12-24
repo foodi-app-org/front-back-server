@@ -50,7 +50,7 @@ type LicenseCheckout {
 
 type LicenseCheckoutAttempt {
   attemptId: ID!
-  "CREATED | PENDING | APPROVED | DECLINED | ERROR | VOIDED | EXPIRED"
+  "CREATED | PENDING | APPROVED | DECLINED | ERROR | VOIDED | EXPIRED | NOT_FOUND (billing does not know it for this store)"
   status: String!
   coverageEndsAt: String
   "APPROVED only (else null): false when this device still blocks sales after the payment. Never offer to pay again then."

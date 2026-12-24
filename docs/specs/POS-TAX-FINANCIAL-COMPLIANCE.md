@@ -1,4 +1,4 @@
-# SPEC — Cumplimiento tributario y financiero de Venty POS
+# SPEC — Cumplimiento tributario y financiero del POS
 
 Fecha: 2026-12-01 · Rama auditada: `feat/tax-engine` (back, pkg-hook, pkg-components, admin, `exact-cart-totals` 16.0.0 local).
 Fuentes: `docs/audits/AUDIT-BRIEF.md`; informes `docs/audits/research/01` a `06`; `SPEC-IMPUESTOS.md`; `TAREAS.md`; verificación en navegador del orquestador (2026-12-01, local).
@@ -95,7 +95,7 @@ Resumen de informe 01 (fuentes oficiales DIAN; fecha de corte 2026-12-01):
 
 ## 8. Matriz tributaria
 
-| Tributo | Aplica al POS | Código DIAN | Estado legal (01) | Soporte en Venty |
+| Tributo | Aplica al POS | Código DIAN | Estado legal (01) | Soporte en el POS |
 |---|---|---|---|---|
 | IVA 19 % | Comercio; restaurante en franquicia | 01 | VALIDADO | `IVA_19` (franquicia: manual, ONB-8) |
 | IVA 5 % | Bienes art. 468-1 | 01 | VALIDADO | `IVA_5`; clasificación por partida a cargo del comercio |
@@ -323,7 +323,7 @@ Categoría 3 de 4 (informe 05). Asientos por concepto → cuenta configurable po
 
 ## 28. Facturación electrónica
 
-Roles (06): Venty genera el documento, numera, guarda CUDE/XML/estado, emite notas y opera contingencia; el **proveedor tecnológico** firma, transmite y custodia; el **comercio** se habilita, pide resolución, elige proveedor y declara. Diseño: módulo `fiscal_documents` con `FiscalDocumentPort` (emitir, ajustar, consultar estado) y adaptador por proveedor; `sale_tax_lines` ya alimenta TaxTotal (01/04/22) (DIAN-8). Requisitos del art. 1.5.1.3.2.4: denominación, NIT, discriminación por tributo y tarifa, consecutivo autorizado, fechas de generación/expedición, CUDE-SHA384, QR, firma, software. Adquirente consumidor final `222222222222` o identificado (DIAN-7). Tope de 5 UVT del tiquete POS: PENDIENTE (§42). Mientras no exista: el ticket se rotula "documento no fiscal" (UX-9) y el comercio usa un facturador externo.
+Roles (06): el POS genera el documento, numera, guarda CUDE/XML/estado, emite notas y opera contingencia; el **proveedor tecnológico** firma, transmite y custodia; el **comercio** se habilita, pide resolución, elige proveedor y declara. Diseño: módulo `fiscal_documents` con `FiscalDocumentPort` (emitir, ajustar, consultar estado) y adaptador por proveedor; `sale_tax_lines` ya alimenta TaxTotal (01/04/22) (DIAN-8). Requisitos del art. 1.5.1.3.2.4: denominación, NIT, discriminación por tributo y tarifa, consecutivo autorizado, fechas de generación/expedición, CUDE-SHA384, QR, firma, software. Adquirente consumidor final `222222222222` o identificado (DIAN-7). Tope de 5 UVT del tiquete POS: PENDIENTE (§42). Mientras no exista: el ticket se rotula "documento no fiscal" (UX-9) y el comercio usa un facturador externo.
 
 ## 29. Onboarding
 
@@ -456,7 +456,7 @@ De 01 §5 y §6, más las surgidas en la consolidación:
 11. Ventas bajo el DL 1474 (30-dic-2025 a 28-ene-2026).
 12. Reformas en trámite (PL 477/2026, PL 454/2026).
 13. Tasas departamentales de licores y cigarrillos.
-14. Viabilidad de operar con Venty como POS operativo y emitir el DEE en un facturador externo: misma venta, mismos valores, entrega al adquirente; y si las personas naturales no responsables de IVA e INC están exceptuadas de facturar (no verificado en 01).
+14. Viabilidad de operar con el POS como POS operativo y emitir el DEE en un facturador externo: misma venta, mismos valores, entrega al adquirente; y si las personas naturales no responsables de IVA e INC están exceptuadas de facturar (no verificado en 01).
 15. Momento de la nota de ajuste en devoluciones externas pendientes (REF-3).
 16. Tratamiento del 4175 como contra-ingreso y del pasivo 2810.
 17. Lecturas oficiales pendientes: Ley 1935/2018, Circular DIAN 000005/2025 ($73), resolutivos C-435/2023, C-006/2026, C-020/2026, C-503/2023, DUR 1625 retenciones, Decretos 2420/2015 y 2483/2019, Leyes 223/1995 y 1816/2016.
