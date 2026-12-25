@@ -45,7 +45,9 @@ export class ManageOrderStatusesUseCase {
   constructor (private readonly storeId: string, private readonly transaction: <T>(work: (tx: TransactionPort) => Promise<T>) => Promise<T>,
     private readonly isSystem: (name: string) => boolean,
     /** Takes the workflow writers' lock (order_workflow head row) so a concurrent save cannot re-add the status. */
-    private readonly lockWorkflow?: (tx: TransactionPort) => Promise<void>) {}
+    private readonly lockWorkflow?: (tx: TransactionPort) => Promise<void>,
+    /** Other modules' settings of a removed status, in the same transaction (order_notifications). */
+    private readonly onRemoved?: (tx: TransactionPort, idStatus: string) => Promise<void>) {}
 
   private async all (tx: TransactionPort): Promise<StatusRow[]> {
     return (await tx.query<StatusRow>(`SELECT "idStatus","name","description","color","backgroundColor","state","priority","active"
@@ -161,6 +163,7 @@ export class ManageOrderStatusesUseCase {
         if (!/no such table|does not exist/i.test(String(error instanceof Error ? error.message : error))) throw error
         await tx.exec('ROLLBACK TO SAVEPOINT order_workflow_cleanup')
       }
+      await this.onRemoved?.(tx, idStatus)
 
       return true
     })

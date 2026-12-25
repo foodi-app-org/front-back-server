@@ -14,6 +14,7 @@ export const FEATURE_GATES: Readonly<Record<string, string>> = Object.freeze({
   importStoreWhatsappContacts: 'whatsapp.access',
   storeWhatsappContacts: 'whatsapp.access',
   whatsappRecipients: 'whatsapp.access',
+  sendOrderNotification: 'whatsapp.access',
   inviteEmployee: 'employees.invite',
   resendEmployeeInvitation: 'employees.invite',
   // The connection status and disconnecting stay open: the first shows the lock, the second is always the merchant's right.

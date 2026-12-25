@@ -20,6 +20,23 @@ export interface MoveOrderBoardResult {
   toStatusName: string
   changed: boolean
   changedAt: string
+  /** What `onStageChanged` returned (e.g. the customer notice it recorded). */
+  notification?: unknown
+}
+
+/** A committed-with-the-move column change, identified by its row in the board history. */
+export interface OrderStageChanged {
+  pCodeRef: string
+  saleNo: number
+  partitionKey: string
+  moveNo: number
+  fromStatusId: string
+  toStatusId: string
+  toStatusName: string
+  /** False when the card goes back to a financial column. */
+  operational: boolean
+  actorId: string
+  atMs: number
 }
 
 export type OrderBoardErrorCode =

@@ -376,3 +376,97 @@ describe('LicenseService · enrollment with the clock off', () => {
     expect(repo.rows.get(STORE)?.lastError).toBe(CLOCK_SKEW_MESSAGE)
   })
 })
+
+describe('LicenseService · refusals of a new payment', () => {
+  it.each([
+    [409, 'PAYMENT_IN_PROGRESS', 'CONFLICT', /en proceso/],
+    [409, 'PAYMENT_ALREADY_APPROVED', 'CONFLICT', /ya fue aprobado/],
+    [503, 'PROVIDER_UNAVAILABLE', 'BILLING_UNAVAILABLE', /pasarela/]
+  ])('%s %s explains what to do', async (status, code, expected, message) => {
+    const owner = jest.fn(async () => { throw new BillingHttpError(status, code, 'raw') })
+    const { service } = setup({ billing: { owner } as unknown as Partial<BillingApi> })
+    await service.completeEnrollment(STORE, assertion)
+    await expect(service.checkout(STORE, PRICE, 'idem-key-0003')).rejects.toMatchObject({ code: expected, message: expect.stringMatching(message) })
+  })
+
+  it('renews the license when an earlier link turned out to be paid', async () => {
+    const owner = jest.fn(async () => { throw new BillingHttpError(409, 'PAYMENT_ALREADY_APPROVED', 'raw') })
+    const { service, billing } = setup({ billing: { owner } as unknown as Partial<BillingApi> })
+    await service.completeEnrollment(STORE, assertion)
+    const coverage = new Date(T0 + 35 * DAY).toISOString()
+    // Not credited yet when the checkout asks; credited by the refusal itself.
+    billing.entitlement.mockResolvedValueOnce({ permit: permit() })
+    billing.entitlement.mockResolvedValueOnce({ permit: permit({ seq: 2, status: 'ACTIVE', coverageEndsAt: coverage, entitledUntil: coverage }) })
+    await expect(service.checkout(STORE, PRICE, 'idem-key-0004')).rejects.toMatchObject({ code: 'CONFLICT', message: expect.stringContaining('ya fue aprobado') })
+    expect(owner).toHaveBeenCalledTimes(1)
+    expect((await service.status(STORE, { isOwner: true })).state).toBe('ACTIVE')
+  })
+
+  it('passes the end of the link through, and null when an older billing does not send it', async () => {
+    const expiresAt = new Date(T0 + 3_600_000).toISOString()
+    const owner = jest.fn().mockResolvedValueOnce({ attemptId: ATTEMPT, status: 'CREATED', expiresAt }).mockResolvedValueOnce({ attemptId: ATTEMPT, status: 'CREATED' })
+    const { service } = setup({ billing: { owner } as unknown as Partial<BillingApi> })
+    await service.completeEnrollment(STORE, assertion)
+    expect(await service.attempt(STORE, ATTEMPT)).toMatchObject({ expiresAt })
+    expect(await service.attempt(STORE, ATTEMPT)).toMatchObject({ expiresAt: null })
+  })
+
+  describe('license behind a payment already credited', () => {
+    const paid = new Date(T0 + 35 * DAY).toISOString()
+    const accepted = {
+      attemptId: ATTEMPT, status: 'CREATED', amountCents: 2_990_000, currency: 'COP', price: { label: 'Mensual' }, expiresAt: paid,
+      checkout: { kind: 'REDIRECT', url: 'https://checkout.wompi.co/p/?x=1' }
+    }
+    const open = async (fresh: Record<string, unknown>) => {
+      const owner = jest.fn(async () => accepted)
+      const context = setup({ billing: { owner } as unknown as Partial<BillingApi> })
+      await context.service.completeEnrollment(STORE, assertion)
+      context.billing.entitlement.mockResolvedValue({ permit: permit({ seq: 2, ...fresh }) })
+      return { ...context, owner }
+    }
+
+    it.each([
+      ['ACTIVE', { status: 'ACTIVE', coverageEndsAt: paid, entitledUntil: paid }],
+      ['TRIALING already paid', { status: 'TRIALING', coverageEndsAt: paid }]
+    ])('%s: refuses without creating a payment', async (_name, fresh) => {
+      const { service, owner } = await open(fresh)
+      await expect(service.checkout(STORE, PRICE, 'idem-key-0005')).rejects.toMatchObject({ code: 'CONFLICT', message: expect.stringContaining('ya está pagado') })
+      expect(owner).not.toHaveBeenCalled()
+      expect((await service.status(STORE, { isOwner: true })).coverageEndsAt).toBe(paid)
+    })
+
+    const ended = new Date(T0 - DAY).toISOString()
+    it.each([
+      ['trial without a payment', {}],
+      ['trial with an old coverage', { coverageEndsAt: ended }],
+      ['grace period', { status: 'PAST_DUE', coverageEndsAt: ended }],
+      ['expired trial', { allowed: false, status: 'TRIAL_EXPIRED', reason: 'TRIAL_EXPIRED' }],
+      ['unpaid', { allowed: false, status: 'PAST_DUE', reason: 'UNPAID', coverageEndsAt: ended, entitledUntil: ended }],
+      ['canceled', { allowed: false, status: 'CANCELED', reason: 'CANCELED' }]
+    ])('%s: the payment goes on', async (_name, fresh) => {
+      const { service, owner } = await open(fresh)
+      expect(await service.checkout(STORE, PRICE, 'idem-key-0006')).toMatchObject({ attemptId: ATTEMPT, amountCents: 2_990_000 })
+      expect(owner).toHaveBeenCalledTimes(1)
+    })
+
+    it('charges nothing when the license cannot be refreshed, and works on the next try', async () => {
+      const { service, owner, billing } = await open({})
+      billing.entitlement.mockRejectedValueOnce(new LicensingError('BILLING_UNAVAILABLE', 'sin red'))
+      await expect(service.checkout(STORE, PRICE, 'idem-key-0007')).rejects.toMatchObject({ code: 'BILLING_UNAVAILABLE', message: expect.stringContaining('No se creó ningún pago') })
+      expect(owner).not.toHaveBeenCalled()
+      await expect(service.checkout(STORE, PRICE, 'idem-key-0008')).resolves.toMatchObject({ attemptId: ATTEMPT })
+    })
+  })
+
+  it.each([
+    ['PAID', true, null],
+    [undefined, true, null],
+    ['VOIDED', false, expect.stringContaining('está en revisión')]
+  ])('approved during the trial with obligation %s: licenseRenewed %s', async (obligationStatus, licenseRenewed, renewalError) => {
+    const owner = jest.fn(async () => ({ attemptId: ATTEMPT, status: 'APPROVED', obligationStatus }))
+    const { service, repo } = setup({ billing: { owner } as unknown as Partial<BillingApi> })
+    await service.completeEnrollment(STORE, assertion)
+    expect(await service.attempt(STORE, ATTEMPT)).toMatchObject({ licenseRenewed, renewalError })
+    expect(repo.rows.get(STORE)?.lastError).toEqual(renewalError)
+  })
+})

@@ -181,6 +181,9 @@ export const QUERY_POLICIES: Record<string, OperationPolicy> = {
   // expenses (plan de proveedores, fase 1)
   ...fill(['expenseCategories', 'expenses', 'expense', 'expenseSummary'], can(['purchases', 'read'], ['finance', 'read'])),
   getOrderWorkflow: can(ORDERS_READ, ['settings', 'read']),
+  // order_notifications: `orderNotificationsChanged` is the realtime subscription (invalidations only)
+  ...fill(['orderNotificationSettings', 'orderNotificationChannel'], can(ORDERS_READ, ['settings', 'read'])),
+  ...fill(['orderNotificationStatuses', 'orderNotificationHistory', 'orderNotificationPreview', 'orderNotificationsChanged'], can(ORDERS_READ)),
 
   // payment_method / payments
   ...fill(['getPaymentMethod', 'getAllPaymentMethods'], can(ORDERS_READ, ['settings', 'read'], ['finance', 'read'])),
@@ -410,6 +413,10 @@ export const MUTATION_POLICIES: Record<string, OperationPolicy> = {
   openInventoryValuation: can(['finance', 'approve']),
   ...fill(['upsertSupplierProduct', 'removeSupplierProduct'], can(['purchases', 'update'], ['suppliers', 'update'])),
   saveOrderWorkflow: can(['settings', 'update']),
+  // order_notifications: automations send from the store's number, so the resolver also requires whatsapp:update;
+  // a manual notice also requires whatsapp:read (same rule as sending a receipt).
+  ...fill(['setOrderNotificationsEnabled', 'updateOrderNotificationStage'], can(['settings', 'update'])),
+  ...fill(['sendOrderNotification', 'cancelOrderNotification', 'setOrderNotificationOptOut'], can(['orders', 'update'])),
 
   // payment_method / payments
   ...fill(['createPaymentMethod', 'updatePaymentMethod', 'deletePaymentMethod'], can(['settings', 'update'])),

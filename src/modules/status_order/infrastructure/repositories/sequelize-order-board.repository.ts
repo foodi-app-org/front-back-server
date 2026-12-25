@@ -1,4 +1,4 @@
-import { ORDER_STATE_REJECTED, assertBoardTransitionAllowed, boardSortOf } from '../../domain/services/order-board-policy'
+import { ORDER_STATE_CONCLUDED, ORDER_STATE_REJECTED, assertBoardTransitionAllowed, boardSortOf } from '../../domain/services/order-board-policy'
 import { Transaction } from 'sequelize'
 
 import connect from '../../../../shared/infrastructure/db/sequelize/sequelize.connect'
@@ -10,7 +10,7 @@ import { partitionRouter } from '../../../partitioning/main/partition-catalog'
 import { BOARD_RANK_MAX_SHIFT, BOARD_RANK_SCALE, rankBetween, rankKeyOf, shiftBelow } from '../../domain/services/order-board-rank'
 import {
   type MoveOrderBoardCommand, type MoveOrderBoardResult,
-  type OrderBoardRepository, OrderBoardError
+  type OrderBoardRepository, OrderBoardError, type OrderStageChanged
 } from '../../domain/repositories/order-board.repository'
 
 type BoardStatus = { idStatus: string; name: string; state: number }
@@ -77,6 +77,8 @@ async function placeInColumn (sql: SqlPort, index: string, saleId: string, colum
   }
   return placed.key
 }
+/** Runs inside the move's transaction. It must not throw: the move does not depend on it. */
+export type StageChangedHook = (change: OrderStageChanged, sql: SqlPort, transaction: Transaction) => Promise<unknown>
 export type WorkflowCheck = (from: BoardStatus, to: BoardStatus) => void
 
 /** One instance bound to an authenticated tenant schema. */
@@ -88,7 +90,9 @@ export class SequelizeOrderBoardRepository implements OrderBoardRepository {
      * Store workflow for internal statuses (order_workflow module); absent means free movement.
      * Prepared BEFORE the board transaction so the check never opens a second transaction.
      */
-    private readonly prepareWorkflowCheck: () => Promise<WorkflowCheck> = async () => () => undefined) {}
+    private readonly prepareWorkflowCheck: () => Promise<WorkflowCheck> = async () => () => undefined,
+    /** Other modules' reaction to a column change, atomic with it (order_notifications). */
+    private readonly onStageChanged: StageChangedHook | null = null) {}
 
   async move(command: MoveOrderBoardCommand): Promise<MoveOrderBoardResult> {
     const db = connect()
@@ -180,13 +184,25 @@ export class SequelizeOrderBoardRepository implements OrderBoardRepository {
       const history = await partitionRouter.forKey(sql, 'sale_board_history', order.partitionKey)
       await sql.exec(`INSERT INTO ${history} ("saleNo","fromStatusId","toStatusId","movedBy","atMs") VALUES (:saleNo,:from,:to,:by,:at)`,
         { saleNo: order.saleNo, from: fromStatusId, to: command.toStatusId, by: command.actorId, at: Date.parse(changedAt) })
+      let notification: unknown = null
+      if (this.onStageChanged) {
+        // The sale is locked: its last history row is the one just written.
+        const [{ moveNo }] = await sql.query<{ moveNo: number | string }>(`SELECT MAX("moveNo") AS "moveNo" FROM ${history} WHERE "saleNo" = :saleNo`, { saleNo: order.saleNo })
+        notification = await this.onStageChanged({
+          pCodeRef: command.pCodeRef, saleNo: order.saleNo, partitionKey: order.partitionKey, moveNo: Number(moveNo),
+          fromStatusId, toStatusId: command.toStatusId, toStatusName: statusType.name,
+          operational: ![ORDER_STATE_CONCLUDED, ORDER_STATE_REJECTED].includes(Number(statusType.state)),
+          actorId: command.actorId, atMs: Date.parse(changedAt)
+        }, sql, transaction)
+      }
       return {
         pCodeRef: command.pCodeRef,
         fromStatusId,
         toStatusId: command.toStatusId,
         toStatusName: statusType.name,
         changed: true,
-        changedAt
+        changedAt,
+        notification
       }
     }).catch((error: unknown) => { throw toOrderBoardError(error) })
   }

@@ -1,6 +1,7 @@
 import { models } from '@shared/infrastructure/db/sequelize/orm/models'
 import { getTenantName } from '@shared/utils/tenant.utils'
 
+import { silenceRemovedStage } from '@modules/order_notifications/infrastructure/repositories/record-stage-change'
 import { SequelizeCashRepository } from '@modules/cash_management/infrastructure/repositories/sequelize-cash.repository'
 
 import { ManageOrderStatusesUseCase } from '../../application/use-cases/order-statuses.usecases'
@@ -29,6 +30,7 @@ export function OrderWorkflowFactory (storeId: string) {
       async tx => {
         await SequelizeOrderWorkflowRepository.lockHead(tx, storeId)
         await tx.exec(`UPDATE ${tx.table('order_workflows')} SET "version"="version"+1 WHERE "idStore"=:store`, { store: storeId })
-      })
+      },
+      (tx, idStatus) => silenceRemovedStage(storeId, tx, idStatus))
   }
 }

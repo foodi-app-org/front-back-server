@@ -1,0 +1,98 @@
+enum OrderNotificationStatus {
+  PENDING
+  SENDING
+  "Accepted by WhatsApp. It does not mean delivered or read: the provider does not report it here."
+  SENT
+  "It may have been sent: never resent automatically."
+  UNCONFIRMED
+  FAILED
+  SKIPPED
+  "It stopped being true before it was sent."
+  OBSOLETE
+}
+
+enum OrderNotificationOrigin { AUTO MANUAL }
+
+enum OrderNotificationChannelState { CONNECTED NO_INTERNET CONNECTING DISCONNECTED NOT_LINKED UNAVAILABLE LOCKED }
+
+"One WhatsApp notice about the stage of an order."
+type OrderNotification {
+  id: ID!
+  pCodeRef: String!
+  statusId: ID!
+  stageName: String!
+  origin: OrderNotificationOrigin!
+  status: OrderNotificationStatus!
+  "Why it was skipped, delayed or failed (notification-policy.ts)."
+  reason: String
+  attempts: Int!
+  "Last 4 digits of the number."
+  recipientTail: String
+  actorId: ID!
+  createdAt: String!
+  "When it will be sent, while PENDING."
+  sendAt: String
+  "Milliseconds left on the server's clock, while PENDING."
+  sendInMs: Int
+  processedAt: String
+}
+
+type OrderNotificationVariable { key: String! label: String! sample: String! }
+
+type OrderNotificationStage {
+  statusId: ID!
+  name: String!
+  enabled: Boolean!
+  template: String!
+  defaultTemplate: String!
+}
+
+type OrderNotificationSettings {
+  "Master switch of the automatic notices. Off by default; turning it off keeps the stages' preferences."
+  enabled: Boolean!
+  "False until the store turns them on for the first time."
+  configured: Boolean!
+  maxLength: Int!
+  variables: [OrderNotificationVariable!]!
+  stages: [OrderNotificationStage!]!
+}
+
+"Exactly what the customer would receive now."
+type OrderNotificationPreview {
+  pCodeRef: String!
+  stageId: ID
+  stageName: String
+  message: String
+  recipientName: String
+  recipientTail: String
+  hasClient: Boolean!
+  optedOut: Boolean!
+  channel: OrderNotificationChannelState!
+  blockedCode: String
+  blockedMessage: String
+  "Last notice of this same stage accepted by WhatsApp."
+  lastSent: OrderNotification
+}
+
+type OrderNotificationSettingsPayload { success: Boolean! message: String! code: String settings: OrderNotificationSettings }
+type OrderNotificationPayload { success: Boolean! message: String! code: String notification: OrderNotification }
+
+type Query {
+  orderNotificationSettings: OrderNotificationSettings!
+  orderNotificationChannel: OrderNotificationChannelState!
+  "Last notice of each order (at most 300 codes)."
+  orderNotificationStatuses(pCodeRefs: [String!]!): [OrderNotification!]!
+  orderNotificationHistory(pCodeRef: String!): [OrderNotification!]!
+  orderNotificationPreview(pCodeRef: String!): OrderNotificationPreview
+}
+
+type Mutation {
+  setOrderNotificationsEnabled(enabled: Boolean!): OrderNotificationSettingsPayload!
+  "Omitted fields keep their value."
+  updateOrderNotificationStage(statusId: ID!, enabled: Boolean, template: String): OrderNotificationSettingsPayload!
+  "Manual notice of the current stage; `requestId` makes a repeated request return the same notice."
+  sendOrderNotification(pCodeRef: String!, stageId: ID!, requestId: String!): OrderNotificationPayload!
+  "«No avisar» for one change, while it has not been sent."
+  cancelOrderNotification(id: ID!): OrderNotificationPayload!
+  setOrderNotificationOptOut(pCodeRef: String!, optedOut: Boolean!): OrderNotificationPayload!
+}

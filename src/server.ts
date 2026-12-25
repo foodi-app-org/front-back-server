@@ -70,6 +70,7 @@ import { graphqlJsonParser } from '@shared/infrastructure/graphql/graphql-json-p
 import { sqliteFiles } from '@shared/infrastructure/db/sequelize/sequelize.connect'
 import { bootstrapCancellationRecovery } from '@modules/sales_cancellations/main/cancellation-recovery.bootstrap'
 import { startRewardsReconciliation } from '@modules/rewards/infrastructure/reconcile-worker'
+import { startOrderNotifications } from '@modules/order_notifications/infrastructure/dispatcher'
 import { startRewardsSync } from '@modules/rewards/infrastructure/sync/sync-worker'
 import { productImportProgressSubscriber, startProductImportProcessor } from '@modules/product_imports/infrastructure/processing/product-import-runner'
 import { startRewardsAchievements } from '@modules/rewards/infrastructure/achievements-worker'
@@ -97,6 +98,7 @@ const SQLITE_BLOCKING_BACKUP_MAX_BYTES = 256 * 1024 * 1024
 let stopRewardsReconciliation: (() => void) | undefined
 let stopRewardsSync: (() => void) | undefined
 let stopProductImports: (() => void) | undefined
+let stopOrderNotifications: (() => void) | undefined
 let stopRewardsAchievements: (() => void) | undefined
 let stopRewardsCampaigns: (() => void) | undefined
 let saleMaintenance: SaleMaintenance | undefined
@@ -116,6 +118,7 @@ const shutdown = createShutdown({
     stopRewardsReconciliation?.()
     stopRewardsSync?.()
     stopProductImports?.()
+    stopOrderNotifications?.()
     stopRewardsAchievements?.()
     stopRewardsCampaigns?.()
     stopSqliteBackups?.()
@@ -564,6 +567,8 @@ const server = new ApolloServer({
   stopRewardsSync = startRewardsSync()
   // Product imports: resumes confirmed jobs left QUEUED or PROCESSING and processes new ones, one per store.
   stopProductImports = startProductImportProcessor()
+  // Order notices left pending by the previous run, then each one at its own time.
+  stopOrderNotifications = startOrderNotifications(pubsub)
   stopRewardsAchievements = startRewardsAchievements()
   stopRewardsCampaigns = startRewardsCampaigns()
   // Sale aggregates (rollup refresh, counter reconciliation): background only, never on a sale or a read.

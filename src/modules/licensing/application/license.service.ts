@@ -97,6 +97,14 @@ const invalidBillingResponse = (): LicensingError =>
 const isCents = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0
 const isText = (v: unknown, max = 200): v is string => typeof v === 'string' && v.length > 0 && v.length <= max
 
+/** What the owner reads for the refusals of billing they can act on. */
+const BILLING_MESSAGES: Record<string, string> = {
+  PAYMENT_IN_PROGRESS: 'Ya hay un pago en proceso. No pagues de nuevo: espera unos minutos a que se confirme.',
+  PAYMENT_ALREADY_APPROVED: 'Tu pago anterior ya fue aprobado. No pagues de nuevo.',
+  PRICE_NOT_AVAILABLE: 'Ese plan ya no está disponible. Recarga la página para ver los precios actuales.',
+  PROVIDER_UNAVAILABLE: 'La pasarela de pago no responde. Inténtalo en unos minutos.'
+}
+
 /** Checkout URL: https only (http on loopback for billing's local sandbox, never in production), without credentials. */
 const safeCheckoutUrl = (value: unknown): string | null => {
   if (typeof value !== 'string' || value.length > 4096) return null
@@ -431,6 +439,25 @@ export class LicenseService {
     return entry
   }
 
+  /**
+   * The stored license may be behind a payment already credited (webhook, another tab): paying again would buy a
+   * second period. Same rule as the screen: no plans with ACTIVE, nor TRIALING with paid coverage ahead.
+   * Without a fresh license nothing is charged: no attempt exists yet, so trying again is free.
+   */
+  private async assertPayable (idStore: string, entry: Entry): Promise<void> {
+    try {
+      await this.refresh(idStore)
+    } catch (error) {
+      if (error instanceof LicensingError && error.code !== 'BILLING_UNAVAILABLE') throw error
+      throw new LicensingError('BILLING_UNAVAILABLE', 'No pudimos comprobar tu plan antes de cobrar. No se creó ningún pago: inténtalo en unos minutos.')
+    }
+    const { state } = this.decide(idStore, entry)
+    const coverageEndsAt = Date.parse(entry.stored?.claims.coverageEndsAt ?? '')
+    if (state === 'ACTIVE' || (state === 'TRIALING' && coverageEndsAt > trustedNow(entry.stored, this.now()).getTime())) {
+      throw new LicensingError('CONFLICT', 'Tu plan ya está pagado. No pagues de nuevo.')
+    }
+  }
+
   /** Creates the payment attempt in billing; the amount always comes from the server price. */
   async checkout (idStore: string, priceId: string, idempotencyKey: string) {
     const ports = this.requirePorts()
@@ -438,10 +465,20 @@ export class LicenseService {
     if (!/^[\w-]{8,128}$/.test(idempotencyKey)) throw new LicensingError('CONFLICT', 'Clave de idempotencia inválida')
     const entry = await this.enrolledEntry(idStore)
     const billingStoreId = entry.row!.billingStoreId!
+    // First: its long timeout wakes billing up, so the refresh below (10 s) finds it answering.
     const token = await this.ownerToken(idStore, entry)
-    const r = await this.billingCall(() => ports.billing.owner<Record<string, unknown>>(
-      token, 'POST', `/owner/stores/${encodeURIComponent(billingStoreId)}/checkout`, { priceId }, idempotencyKey
-    ))
+    await this.assertPayable(idStore, entry)
+    const r = await this.billingCall(async () => {
+      try {
+        return await ports.billing.owner<Record<string, unknown>>(
+          token, 'POST', `/owner/stores/${encodeURIComponent(billingStoreId)}/checkout`, { priceId }, idempotencyKey
+        )
+      } catch (error) {
+        // Billing just credited an earlier link: renew the license, so the screen stops offering to pay.
+        if (error instanceof BillingHttpError && error.code === 'PAYMENT_ALREADY_APPROVED') await this.refresh(idStore).catch(() => undefined)
+        throw error
+      }
+    })
     const checkout = r?.checkout as Record<string, unknown> | undefined
     const price = r?.price as Record<string, unknown> | undefined
     const url = checkout?.kind === 'REDIRECT' ? safeCheckoutUrl(checkout.url) : null
@@ -463,12 +500,13 @@ export class LicenseService {
 
   /**
    * Attempt state; when approved, the permit is renewed right away. `licenseRenewed` (APPROVED only, else null)
-   * is false when this device still blocks sales: the UI must not offer to pay again.
+   * is false when this device still blocks sales or billing did not apply the payment to the plan (an incident:
+   * during the trial sales stay open anyway): the UI must not offer to pay again.
    * NOT_FOUND only when billing itself says the attempt does not exist for this store; any other failure
    * (outage, proxy 404) throws, so a payment in flight is never discarded by mistake.
    */
   async attempt (idStore: string, attemptId: string): Promise<{
-    attemptId: string, status: string, coverageEndsAt: string | null, licenseRenewed: boolean | null, renewalError: string | null
+    attemptId: string, status: string, expiresAt: string | null, coverageEndsAt: string | null, licenseRenewed: boolean | null, renewalError: string | null
   }> {
     const ports = this.requirePorts()
     if (!UUID.test(attemptId)) throw new LicensingError('NOT_FOUND', 'Pago no encontrado')
@@ -486,21 +524,25 @@ export class LicenseService {
     let licenseRenewed: boolean | null = null
     let renewalError: string | null = null
     if (r.status === 'APPROVED') {
+      // An older billing does not send it.
+      const applied = r.obligationStatus === undefined || r.obligationStatus === null || r.obligationStatus === 'PAID'
       try {
         await this.refresh(idStore)
-        licenseRenewed = this.decide(idStore, entry).commercialAllowed
+        licenseRenewed = this.decide(idStore, entry).commercialAllowed && applied
       } catch (error) {
         // refresh() already stored lastError.
         licenseRenewed = false
         renewalError = safeErrorMessage(error, 'No se pudo renovar la suscripción')
       }
       if (!licenseRenewed && !renewalError) {
-        renewalError = 'El pago fue aprobado pero la suscripción aún no se refleja en este equipo. No pagues de nuevo: reintenta en unos minutos.'
+        renewalError = applied
+          ? 'El pago fue aprobado pero la suscripción aún no se refleja en este equipo. No pagues de nuevo: reintenta en unos minutos.'
+          : 'El pago fue aprobado, pero está en revisión y aún no se aplica a tu plan. No pagues de nuevo: escribe a soporte.'
         entry.row = await ports.repo.save(idStore, { lastError: renewalError }).catch(() => entry.row)
       }
     }
     return {
-      attemptId, status: String(r.status), coverageEndsAt: typeof r.coverageEndsAt === 'string' ? r.coverageEndsAt : null, licenseRenewed, renewalError
+      attemptId, status: String(r.status), expiresAt: isText(r.expiresAt, 40) ? r.expiresAt : null, coverageEndsAt: typeof r.coverageEndsAt === 'string' ? r.coverageEndsAt : null, licenseRenewed, renewalError
     }
   }
 
@@ -510,7 +552,7 @@ export class LicenseService {
     } catch (error) {
       if (error instanceof BillingHttpError) {
         if (error.status === 401 || error.status === 403) for (const entry of this.entries.values()) entry.ownerToken = null
-        throw new LicensingError(error.status === 404 ? 'NOT_FOUND' : error.status >= 500 ? 'BILLING_UNAVAILABLE' : 'CONFLICT', error.message)
+        throw new LicensingError(error.status === 404 ? 'NOT_FOUND' : error.status >= 500 ? 'BILLING_UNAVAILABLE' : 'CONFLICT', BILLING_MESSAGES[error.code ?? ''] ?? error.message)
       }
       throw error
     }

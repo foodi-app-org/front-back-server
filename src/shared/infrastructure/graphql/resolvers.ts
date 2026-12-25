@@ -22,6 +22,7 @@ import { purchasesResolvers } from '../../../modules/purchases/interfaces/graphq
 import { productImportsResolvers } from '../../../modules/product_imports/interfaces/graphql/resolvers/product-imports.resolver'
 import { recipesResolvers } from '../../../modules/recipes/interfaces/graphql/resolvers/recipes.resolver'
 import { thirdPartiesResolvers } from '../../../modules/third_parties/interfaces/graphql/resolvers/third-parties.resolver'
+import { orderNotificationsResolvers } from '../../../modules/order_notifications/interfaces/graphql/resolvers/order-notifications.resolver'
 import { orderWorkflowResolvers } from '../../../modules/order_workflow/interfaces/graphql/resolvers/order-workflow.resolver'
 import { tableSessionsResolvers } from '../../../modules/tables/interfaces/graphql/resolvers/table-sessions.resolver'
 import { pendingSalesResolvers } from '../../../modules/pending_sales/interfaces/graphql/resolvers/pending-sales.resolver'
@@ -90,6 +91,7 @@ export default {
     ...deliveryResolvers.Type,
     // StoreOrders gets fields from several modules: merge them instead of letting
     // the last spread win (cancellationSummary was silently dropped before).
+    OrderBoardMoveResult: orderNotificationsResolvers.OrderBoardMoveResult,
     SalePaymentEvidence: paymentActorResolvers,
     OrderBoardHistoryItem: orderBoardHistoryResolvers,
     StoreOrders: {
@@ -126,6 +128,7 @@ export default {
         ...tableResolvers.Query,
         ...salesResolvers.Query,
         ...orderWorkflowResolvers.Query,
+        ...orderNotificationsResolvers.Query,
         ...orderNotesResolvers.Query,
         ...thirdPartiesResolvers.Query,
         ...purchasesResolvers.Query,
@@ -195,6 +198,7 @@ export default {
         ...tableResolvers.Mutation,
         ...salesResolvers.Mutation,
         ...orderWorkflowResolvers.Mutation,
+        ...orderNotificationsResolvers.Mutation,
         ...orderNotesResolvers.Mutation,
         ...thirdPartiesResolvers.Mutation,
         ...purchasesResolvers.Mutation,

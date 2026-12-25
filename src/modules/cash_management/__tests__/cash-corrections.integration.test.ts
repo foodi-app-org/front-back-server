@@ -213,7 +213,10 @@ describe('Correcciones de caja — integración SQLite', () => {
       await expect(edit({ expectedRevision: 2, minimumFloat: '60000.00' })).rejects.toMatchObject({ code: 'INVALID_REGISTER' })
       await expect(edit({ expectedRevision: 2, name: ' ' })).rejects.toMatchObject({ code: 'INVALID_INPUT' })
       // Repetir el alta choca con el código único: no nace otra caja.
-      await expect(saveRegister('EDIT')).rejects.toThrow()
+      await expect(saveRegister('EDIT')).rejects.toMatchObject({ code: 'REGISTER_CODE_TAKEN', message: expect.stringContaining('Barra') })
+      const other = await saveRegister('EDIT-2')
+      await expect(saveRegister('EDIT', { id: other.id, expectedRevision: 1 })).rejects.toMatchObject({ code: 'REGISTER_CODE_TAKEN' })
+      expect(await saveRegister('EDIT-2', { id: other.id, expectedRevision: 1, name: 'Mismo código' })).toMatchObject({ revision: 2 })
       expect((await ops().registers()).filter((row: { code: string }) => row.code === 'EDIT')).toMatchObject([{ name: 'Barra', revision: 2 }])
       expect(await edit({ expectedRevision: 2, name: 'EDIT' })).toMatchObject({ name: 'EDIT', revision: 3 })
       expect(await edit({ expectedRevision: 3, active: false })).toMatchObject({ active: false })
@@ -235,6 +238,26 @@ describe('Correcciones de caja — integración SQLite', () => {
       await ops().finalize({ sessionId: opened.id, version: opened.version + 2, retained: '50000.00', confirmedTransfer: false, idempotencyKey: key() })
       await expect(ops().open(openArgs(register.id))).rejects.toMatchObject({ code: 'PREVIOUS_FLOAT_REQUIRED' })
       await expect(ops().open(openArgs(register.id, { details: fifty(2), source: 'PREVIOUS_SESSION', reference: null, previousSessionId: opened.id }))).rejects.toMatchObject({ code: 'OPENING_VARIANCE' })
+    })
+
+    it('abrir con base 0 no exige referencia ni genera asiento; con dinero sí, y no permite saltarse la base anterior', async () => {
+      const register = await saveRegister('ZERO')
+      const none = { details: fifty(0), reference: null }
+      await expect(ops().open(openArgs(register.id, { reference: null }))).rejects.toMatchObject({ code: 'SOURCE_REQUIRED' })
+      await expect(ops().open(openArgs(register.id, { reference: '   ' }))).rejects.toThrow()
+      const before = await accounts()
+      const args = openArgs(register.id, none)
+      const opened = await ops().open(args)
+      expect(opened).toMatchObject({ status: 'OPEN', openingMinor: '0', expectedBalanceMinor: '0' })
+      expect(await ops().open(args)).toMatchObject({ id: opened.id })
+      expect(change(before, await accounts())).toEqual({})
+      await move(opened.id, 'MANUAL_IN', '50000.00')
+      const { version } = await box(opened.id)
+      await ops().begin(opened.id, version)
+      await ops().count({ sessionId: opened.id, phase: 'CLOSING', version: version + 1, details: fifty(), idempotencyKey: key() })
+      await ops().finalize({ sessionId: opened.id, version: version + 2, retained: '50000.00', confirmedTransfer: false, idempotencyKey: key() })
+      // Quedaron 50.000 en el cajón: declarar base 0 sin conciliarlos ocultaría un faltante.
+      await expect(ops().open(openArgs(register.id, none))).rejects.toMatchObject({ code: 'PREVIOUS_FLOAT_REQUIRED' })
     })
 
     it('cierre con reconteo: el error de conteo se corrige antes de aprobar y cada paso resiste repetición y versión vieja', async () => {

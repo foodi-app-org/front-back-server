@@ -1,3 +1,4 @@
+import { afterStageChange } from '@modules/order_notifications/interfaces/graphql/after-stage-change'
 import { memoPerRequest } from '@shared/infrastructure/graphql/request-memo'
 import { salesOf } from '../../../domain/ports/sale-records.port'
 import { canApproveDiscount, visibilityScope } from '@shared/infrastructure/authorization/visibility-scope'
@@ -733,6 +734,7 @@ export const orderResolvers = {
           storeId,
           actorId
         })
+        if (data.toStatusId !== data.fromStatusId) await afterStageChange(context.pubsub, storeId, data)
         return { success: true, message: 'Posición del tablero guardada.', code: null, data }
       } catch (error) {
         if (error instanceof OrderBoardError) return {

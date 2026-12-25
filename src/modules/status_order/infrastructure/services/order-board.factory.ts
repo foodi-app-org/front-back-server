@@ -1,3 +1,4 @@
+import { recordStageChange } from '@modules/order_notifications/infrastructure/repositories/record-stage-change'
 import { assertWorkflowTransition, WorkflowError } from '@modules/order_workflow/domain/workflow'
 import { SequelizeOrderWorkflowRepository } from '@modules/order_workflow/infrastructure/repositories/sequelize-order-workflow.repository'
 import { settleSale } from '@modules/sales/domain/sale-settlement'
@@ -28,6 +29,6 @@ export function createOrderBoardService(authenticatedStoreId: string) {
           throw error
         }
       }
-    })
+    }, (change, sql, transaction) => recordStageChange(authenticatedStoreId, sql, transaction, change))
   )
 }

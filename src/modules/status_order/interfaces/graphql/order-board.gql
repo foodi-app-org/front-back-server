@@ -67,6 +67,8 @@ type OrderBoardMoveResult {
   toStatusName: String!
   changed: Boolean!
   changedAt: String!
+  "WhatsApp notice recorded with this change; null when the stage does not notify."
+  notification: OrderNotification
 }
 
 type OrderBoardMovePayload {

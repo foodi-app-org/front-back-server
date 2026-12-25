@@ -3068,7 +3068,9 @@ export type LicenseCheckoutAttempt = {
   __typename?: 'LicenseCheckoutAttempt';
   attemptId: Scalars['ID']['output'];
   coverageEndsAt?: Maybe<Scalars['String']['output']>;
-  /** APPROVED only (else null): false when this device still blocks sales after the payment. Never offer to pay again then. */
+  /** When the payment page stops accepting the payment. */
+  expiresAt?: Maybe<Scalars['String']['output']>;
+  /** APPROVED only (else null): false when this device still blocks sales or billing did not apply the payment to the plan. Never offer to pay again then. */
   licenseRenewed?: Maybe<Scalars['Boolean']['output']>;
   /** Why the license was not renewed (licenseRenewed = false); also stored as the owner's lastError. */
   renewalError?: Maybe<Scalars['String']['output']>;
@@ -15677,6 +15679,7 @@ export type LicenseCheckoutResolvers<ContextType = any, ParentType extends Resol
 export type LicenseCheckoutAttemptResolvers<ContextType = any, ParentType extends ResolversParentTypes['LicenseCheckoutAttempt'] = ResolversParentTypes['LicenseCheckoutAttempt']> = {
   attemptId?: Resolver<ResolversTypes['ID'], ParentType, ContextType>;
   coverageEndsAt?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
+  expiresAt?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
   licenseRenewed?: Resolver<Maybe<ResolversTypes['Boolean']>, ParentType, ContextType>;
   renewalError?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
   status?: Resolver<ResolversTypes['String'], ParentType, ContextType>;

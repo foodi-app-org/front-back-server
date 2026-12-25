@@ -7,6 +7,7 @@ import { inventoryAvailability } from '@modules/stock/interfaces/graphql/subscri
 import { productImportProgress } from '@modules/product_imports/interfaces/graphql/subscriptions/product-import-progress.subscription'
 import { devicePaired } from '@modules/device_pairing/infrastructure/realtime/device-paired'
 import { employeeSignedIn } from '@modules/device_pairing/infrastructure/realtime/employee-sign-in'
+import { orderNotificationsChanged } from '@modules/order_notifications/interfaces/graphql/subscriptions/order-notifications-changed.subscription'
 import { whatsappSessionChanged } from '@modules/whatsapp_sessions/interfaces/graphql/subscriptions/whatsapp-session-changed.subscription'
 import { QUERY_POLICIES } from '@shared/infrastructure/authorization/operation-policies'
 import { enforcePolicy } from '@shared/infrastructure/authorization/authorize'
@@ -139,6 +140,8 @@ export const wsSchema = new GraphQLSchema({
       productImportProgress,
       // WhatsApp session status/QR invalidations per store (authorized per event, no QR in the payload).
       whatsappSessionChanged,
+      // Order notices and their settings per store (invalidations, authorized per event).
+      orderNotificationsChanged,
       // Employees of the store signing in (employees:read).
       employeeSignedIn,
       // Pairing codes of the store redeemed (settings:read).

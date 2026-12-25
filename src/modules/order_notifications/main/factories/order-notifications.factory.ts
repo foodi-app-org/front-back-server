@@ -1,0 +1,17 @@
+import { createHourlyQuota } from '@modules/whatsapp_sessions/application/whatsapp-sessions.service'
+
+import { OrderNotificationsService } from '../../application/order-notifications.service'
+import { SequelizeOrderNotificationsRepository } from '../../infrastructure/repositories/sequelize-order-notifications.repository'
+import { isFullyRefunded } from '../../infrastructure/sale-state'
+import { whatsappChannel } from '../../infrastructure/whatsapp-channel'
+
+/** Mismo tope que los mensajes manuales del panel de WhatsApp. */
+const manualQuota = createHourlyQuota(60)
+
+/** @param storeId Siempre el de la sesión autenticada. */
+export const OrderNotificationsFactory = (storeId: string): OrderNotificationsService => new OrderNotificationsService({
+  repository: new SequelizeOrderNotificationsRepository(storeId),
+  channel: whatsappChannel(storeId),
+  isRefunded: pCodeRef => isFullyRefunded(storeId, pCodeRef),
+  allowManual: () => manualQuota(storeId) !== null
+})
