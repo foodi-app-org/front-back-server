@@ -1,6 +1,7 @@
 import { sessionActor } from '@modules/cash_management/infrastructure/validators/cash-access'
 import { requirePermission } from '@shared/infrastructure/authorization/authorize'
 import type { GraphQLContext } from '@shared/types/context'
+import { GraphQLError } from 'graphql'
 
 import { OrderNotificationError, type SettingsView } from '../../../application/order-notifications.service'
 import { stageLabel } from '../../../domain/message-template'
@@ -23,6 +24,8 @@ export const notificationView = ({ toStatusId, stageName, createdAtMs, nextAttem
 })
 
 const rejected = (error: unknown) => {
+  // Contrato con el cliente: se informa como error de GraphQL, no en la respuesta.
+  if (error instanceof OrderNotificationError && error.code === 'TOO_SOON') throw new GraphQLError(error.message, { extensions: { code: error.code } })
   if (error instanceof OrderNotificationError) return { success: false, message: error.message, code: error.code, settings: null, notification: null }
   throw error
 }
@@ -54,7 +57,7 @@ export const orderNotificationsResolvers = {
       try {
         const preview = await OrderNotificationsFactory(sessionActor(context).storeId).preview(pCodeRef)
 
-        return { ...preview, lastSent: preview.lastSent && notificationView(preview.lastSent) }
+        return { ...preview, lastNotice: preview.lastNotice && notificationView(preview.lastNotice) }
       } catch (error) {
         if (error instanceof OrderNotificationError) return null
         throw error

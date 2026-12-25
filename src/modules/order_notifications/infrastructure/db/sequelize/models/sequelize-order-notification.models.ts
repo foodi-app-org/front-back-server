@@ -55,9 +55,10 @@ export const notificationColumns = {
   processedAtMs: ms(true)
 }
 
-/** Clientes que pidieron no recibir avisos de sus pedidos. */
+/** Última decisión de cada cliente sobre los avisos de sus pedidos: quién la registró y cuándo, también al revertirla. */
 export const optOutColumns = {
   clientId: { ...text(36), primaryKey: true },
+  optedOut: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: true },
   updatedBy: text(36),
   updatedAtMs: ms()
 }

@@ -98,7 +98,7 @@ const SQLITE_BLOCKING_BACKUP_MAX_BYTES = 256 * 1024 * 1024
 let stopRewardsReconciliation: (() => void) | undefined
 let stopRewardsSync: (() => void) | undefined
 let stopProductImports: (() => void) | undefined
-let stopOrderNotifications: (() => void) | undefined
+let stopOrderNotifications: (() => Promise<void>) | undefined
 let stopRewardsAchievements: (() => void) | undefined
 let stopRewardsCampaigns: (() => void) | undefined
 let saleMaintenance: SaleMaintenance | undefined
@@ -118,12 +118,11 @@ const shutdown = createShutdown({
     stopRewardsReconciliation?.()
     stopRewardsSync?.()
     stopProductImports?.()
-    stopOrderNotifications?.()
     stopRewardsAchievements?.()
     stopRewardsCampaigns?.()
     stopSqliteBackups?.()
     // Statistics are refreshed before the connections close; a failure never blocks the shutdown.
-    return Promise.all([stopPrintManager(), saleMaintenance?.stop().catch(() => undefined), stopSqliteMaintenance?.().catch(() => undefined)])
+    return Promise.all([stopPrintManager(), stopOrderNotifications?.(), saleMaintenance?.stop().catch(() => undefined), stopSqliteMaintenance?.().catch(() => undefined)])
   },
   exit: () => process.exit(),
   onTimeout: () => { console.error('⛔ Apagado forzado: el cierre no terminó a tiempo (consulta SQLite larga o tarea colgada)') }

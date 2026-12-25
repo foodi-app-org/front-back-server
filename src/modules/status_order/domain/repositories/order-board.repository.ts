@@ -24,12 +24,11 @@ export interface MoveOrderBoardResult {
   notification?: unknown
 }
 
-/** A committed-with-the-move column change, identified by its row in the board history. */
+/** A committed-with-the-move column change. */
 export interface OrderStageChanged {
   pCodeRef: string
   saleNo: number
   partitionKey: string
-  moveNo: number
   fromStatusId: string
   toStatusId: string
   toStatusName: string

@@ -95,7 +95,12 @@ export const CONFIGURATION_SCHEMAS: Record<string, { scope: ConfigurationScope, 
       soundEnabled: bool,
       soundVolume: int(0, 100),
       voiceAnnouncements: bool,
-      toastPosition: oneOf('top-right', 'top-left', 'bottom-right'),
+      // Las mismas posiciones que admite el Toast de pkg-components.
+      toastPosition: oneOf(
+        'top-left', 'top-center', 'top-right',
+        'center-left', 'center', 'center-right',
+        'bottom-left', 'bottom-center', 'bottom-right'
+      ),
       showOrderToasts: bool,
       quietHoursEnabled: bool,
       quietHoursFrom: text(5, TIME),

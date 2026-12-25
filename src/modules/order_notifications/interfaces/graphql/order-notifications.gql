@@ -70,8 +70,8 @@ type OrderNotificationPreview {
   channel: OrderNotificationChannelState!
   blockedCode: String
   blockedMessage: String
-  "Last notice of this same stage accepted by WhatsApp."
-  lastSent: OrderNotification
+  "Most recent notice of this same stage that was sent or may have been (SENDING, SENT, UNCONFIRMED)."
+  lastNotice: OrderNotification
 }
 
 type OrderNotificationSettingsPayload { success: Boolean! message: String! code: String settings: OrderNotificationSettings }
@@ -90,7 +90,7 @@ type Mutation {
   setOrderNotificationsEnabled(enabled: Boolean!): OrderNotificationSettingsPayload!
   "Omitted fields keep their value."
   updateOrderNotificationStage(statusId: ID!, enabled: Boolean, template: String): OrderNotificationSettingsPayload!
-  "Manual notice of the current stage; `requestId` makes a repeated request return the same notice."
+  "Manual notice of the current stage; `requestId` makes a repeated request return the same notice. Fails with extensions.code TOO_SOON when one is on its way or was just sent."
   sendOrderNotification(pCodeRef: String!, stageId: ID!, requestId: String!): OrderNotificationPayload!
   "«No avisar» for one change, while it has not been sent."
   cancelOrderNotification(id: ID!): OrderNotificationPayload!

@@ -4,6 +4,8 @@ import { LogWarning } from '@shared/utils/logger.utils'
 import type { PubSub } from 'graphql-subscriptions'
 
 import { dispatchDue } from '../application/dispatch-notifications'
+import { passRetryMs } from '../domain/notification-policy'
+import { isMissingTable } from './missing-table'
 import { publishOrderNotifications } from './realtime/order-notifications-events'
 import { SequelizeOrderNotificationsRepository } from './repositories/sequelize-order-notifications.repository'
 import { isFullyRefunded } from './sale-state'
@@ -18,6 +20,8 @@ const PER_HOUR = Number(process.env.WHATSAPP_ORDER_NOTICES_PER_HOUR ?? 200)
 const quota = createHourlyQuota(Number.isFinite(PER_HOUR) && PER_HOUR > 0 ? PER_HOUR : 200)
 const timers = new Map<string, { at: number, timer: NodeJS.Timeout }>()
 const running = new Map<string, Promise<void>>()
+/** Pasadas fallidas seguidas por comercio. */
+const failures = new Map<string, number>()
 let pubsub: PubSub | null = null
 let stopped = true
 const message = (error: unknown): string => error instanceof Error ? error.message : String(error)
@@ -28,25 +32,32 @@ export const runOrderNotifications = (storeId: string): Promise<void> => {
 
   if (current) return current
   const repository = new SequelizeOrderNotificationsRepository(storeId)
+  const warn = (text: string): void => { LogWarning(`[order-notifications] ${storeId}: ${text}`) }
   const job = (async () => {
     try {
       await dispatchDue({
         repository,
         channel: whatsappChannel(storeId),
         isRefunded: pCodeRef => isFullyRefunded(storeId, pCodeRef),
-        allow: () => quota(storeId) !== null,
-        onChanged: pCodeRefs => { void publishOrderNotifications(pubsub, storeId, 'ORDERS', pCodeRefs) }
+        allow: () => quota(storeId),
+        onChanged: pCodeRefs => { void publishOrderNotifications(pubsub, storeId, 'ORDERS', pCodeRefs) },
+        stopped: () => stopped,
+        onError: (pCodeRef, error) => { warn(`${pCodeRef}: ${message(error)}`) }
       })
+      failures.delete(storeId)
     } catch (error) {
+      failures.set(storeId, (failures.get(storeId) ?? 0) + 1)
       // Comercio sin migrar: aún no hay avisos que enviar.
-      if (!/no such table|does not exist/i.test(message(error))) LogWarning(`[order-notifications] ${storeId}: ${message(error)}`)
+      if (!isMissingTable(error)) warn(message(error))
     }
   })().finally(async () => {
     running.delete(storeId)
+    if (stopped) return
     const next = await repository.nextDueAtMs().catch(() => null)
+    const failed = failures.get(storeId)
 
-    // Nunca en bucle: lo que quedó sin tomar espera al menos un segundo.
-    if (next !== null) scheduleOrderNotifications(storeId, Math.max(next, Date.now() + 1000))
+    // Nunca en bucle: lo que quedó sin tomar espera al menos un segundo; tras un fallo, cada vez más.
+    if (next !== null) scheduleOrderNotifications(storeId, Math.max(next, Date.now() + (failed ? passRetryMs(failed) : 1000)))
   })
 
   running.set(storeId, job)
@@ -70,8 +81,11 @@ export const scheduleOrderNotifications = (storeId: string, atMs: number): void 
   timers.set(storeId, { at: atMs, timer })
 }
 
-/** Al arrancar retoma lo que quedó pendiente de la ejecución anterior. */
-export function startOrderNotifications (events: PubSub): () => void {
+/**
+ * Al arrancar retoma lo que quedó pendiente de la ejecución anterior. Devuelve cómo detenerlo: no
+ * toma más avisos y espera el envío en curso (el apagado del proceso limita esa espera).
+ */
+export function startOrderNotifications (events: PubSub): () => Promise<void> {
   pubsub = events
   stopped = false
   let lastPurge = 0
@@ -89,7 +103,7 @@ export function startOrderNotifications (events: PubSub): () => void {
         if (next !== null) scheduleOrderNotifications(storeId, next)
         if (purge) await repository.purge(Date.now() - RETENTION_MS)
       } catch (error) {
-        if (!/no such table|does not exist/i.test(message(error))) LogWarning(`[order-notifications] ${storeId}: ${message(error)}`)
+        if (!isMissingTable(error)) LogWarning(`[order-notifications] ${storeId}: ${message(error)}`)
       }
     }
   }
@@ -100,10 +114,11 @@ export function startOrderNotifications (events: PubSub): () => void {
 
   interval.unref?.()
 
-  return () => {
+  return async () => {
     stopped = true
     clearInterval(interval)
     for (const { timer } of timers.values()) clearTimeout(timer)
     timers.clear()
+    await Promise.allSettled(running.values())
   }
 }

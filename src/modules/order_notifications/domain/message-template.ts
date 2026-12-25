@@ -25,15 +25,29 @@ export class TemplateError extends Error {
 }
 
 /**
- * Quita caracteres de control y los que cambian la dirección del texto o lo ocultan. Conserva
- * saltos de línea y U+200D/U+FE0F, que componen emojis.
+ * Quita caracteres de control y los invisibles (los que cambian la dirección del texto o lo ocultan).
+ * Conserva saltos de línea y lo que compone emojis: U+200D, U+FE0E/U+FE0F y las etiquetas de una bandera.
  */
-const clean = (value: string): string =>
-  // eslint-disable-next-line no-control-regex
-  value.replace(/\r\n?/g, '\n').replace(/[\u0000-\u0009\u000B-\u001F\u007F-\u009F\u200B\u200E\u200F\u2028-\u202E\u2060-\u2069\uFEFF]/g, '')
+const clean = (value: string): string => value.replace(/\r\n?/g, '\n')
+  .replace(/(\u{1F3F4}[\u{E0020}-\u{E007E}]+\u{E007F})|(?!\n|\u200D|\uFE0E|\uFE0F)[\p{Cc}\p{Default_Ignorable_Code_Point}\u2028\u2029]/gu, '$1')
 /** Valor de una variable: una línea, sin marcas de formato de WhatsApp (`*_~` y acento grave). */
 const cleanValue = (value: string | null | undefined): string =>
   Array.from(clean(String(value ?? '')).replace(/[*_~`]/g, '').replace(/\s+/g, ' ').trim()).slice(0, MAX_VALUE_LENGTH).join('')
+/** Una palabra larga seguida de un dominio en minúsculas o de dos letras, o un dominio conocido. «J.Pérez» y «Ma.Fernanda» no lo son. */
+const DOMAIN = /([\p{L}\p{N}-]+)\.(\p{L}{2,24}|xn--[a-z0-9-]+)(?![\p{L}\p{N}])/gu
+const KNOWN_DOMAIN = /^(com|net|org|info|biz|app|dev|xyz|site|online|shop|store|link|click|club|live|io|co|me|ly|gg|tv|xn--.+)$/i
+const hasLink = (value: string): boolean => {
+  const text = value.normalize('NFKC').replace(/。/g, '.')
+
+  return /:\/\/|www\./i.test(text) || Array.from(text.matchAll(DOMAIN)).some(([, label, end]) =>
+    KNOWN_DOMAIN.test(end) || (Array.from(label).length > 2 && (end.length === 2 || end === end.toLowerCase())))
+}
+/** El nombre lo escribe el propio cliente: sin caracteres invisibles, y ausente si lleva un enlace o no tiene letras ni números. */
+const customerName = (value: string | null | undefined): string => {
+  const name = String(value ?? '').replace(/\p{Default_Ignorable_Code_Point}/gu, '')
+
+  return hasLink(name) || !/[\p{L}\p{N}]/u.test(name) ? '' : cleanValue(name)
+}
 
 /** Devuelve la plantilla lista para guardar o lanza TemplateError. */
 export function validateTemplate (raw: string): string {
@@ -63,7 +77,7 @@ const withoutName = (template: string): string => template
   .replace(/,?[ \t]*\{nombre_cliente\}/g, '')
 
 export function renderTemplate (template: string, values: TemplateValues): string {
-  const name = cleanValue(values.nombre_cliente)
+  const name = customerName(values.nombre_cliente)
   const source = name ? template : withoutName(template)
 
   return source.replace(PLACEHOLDER, (match, key: string) => {
@@ -74,17 +88,20 @@ export function renderTemplate (template: string, values: TemplateValues): strin
   }).trim()
 }
 
-/** Mensaje sugerido según el nombre de la etapa; una etapa desconocida usa el genérico. */
+/**
+ * Mensaje sugerido según el nombre de la etapa. Se compara el nombre completo: «Pendiente por confirmar»
+ * o «Lista de espera» no afirman que el pedido esté confirmado o listo. Ante la duda, el genérico.
+ */
 const SUGGESTIONS: ReadonlyArray<{ hint: RegExp, template: string }> = [
-  { hint: /list[oa]|termin/, template: '¡Buenas noticias! Tu pedido #{codigo_pedido} está listo. Gracias por comprar en {nombre_comercio}.' },
-  { hint: /proces|cocina|prepar|empac/, template: 'Hola, {nombre_cliente}. Estamos preparando tu pedido #{codigo_pedido}. ¡Gracias por elegirnos!' },
-  { hint: /acept|confirm/, template: '¡Hola, {nombre_cliente}! Tu pedido #{codigo_pedido} ha sido confirmado. Pronto comenzaremos a prepararlo.' },
-  { hint: /espera|recib|nuev|pendiente/, template: 'Hola, {nombre_cliente}. Hemos recibido tu pedido #{codigo_pedido} en {nombre_comercio}.' }
+  { hint: /^(list|terminad)[oa]s?( para (entregar|entrega|recoger|recogida))?$/, template: '¡Buenas noticias! Tu pedido #{codigo_pedido} está listo. Gracias por comprar en {nombre_comercio}.' },
+  { hint: /^(en )?(proceso|cocina|preparacion)$|^(procesando|preparando|empacando)$/, template: 'Hola, {nombre_cliente}. Estamos preparando tu pedido #{codigo_pedido}. ¡Gracias por elegirnos!' },
+  { hint: /^(aceptad|confirmad)[oa]s?$/, template: '¡Hola, {nombre_cliente}! Tu pedido #{codigo_pedido} ha sido confirmado. Pronto comenzaremos a prepararlo.' },
+  { hint: /^(en )?espera$|^(recibid[oa]|nuev[oa]|pendiente)s?$/, template: 'Hola, {nombre_cliente}. Hemos recibido tu pedido #{codigo_pedido} en {nombre_comercio}.' }
 ]
 const GENERIC = 'Hola, {nombre_cliente}. Tu pedido #{codigo_pedido} ha cambiado de estado a {nombre_etapa}.'
 
 export const defaultTemplate = (stageName: string): string => {
-  const name = stageName.normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase()
+  const name = stageName.normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase().replace(/\s+/g, ' ').trim()
 
   return SUGGESTIONS.find(suggestion => suggestion.hint.test(name))?.template ?? GENERIC
 }

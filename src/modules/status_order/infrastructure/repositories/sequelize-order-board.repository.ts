@@ -186,10 +186,8 @@ export class SequelizeOrderBoardRepository implements OrderBoardRepository {
         { saleNo: order.saleNo, from: fromStatusId, to: command.toStatusId, by: command.actorId, at: Date.parse(changedAt) })
       let notification: unknown = null
       if (this.onStageChanged) {
-        // The sale is locked: its last history row is the one just written.
-        const [{ moveNo }] = await sql.query<{ moveNo: number | string }>(`SELECT MAX("moveNo") AS "moveNo" FROM ${history} WHERE "saleNo" = :saleNo`, { saleNo: order.saleNo })
         notification = await this.onStageChanged({
-          pCodeRef: command.pCodeRef, saleNo: order.saleNo, partitionKey: order.partitionKey, moveNo: Number(moveNo),
+          pCodeRef: command.pCodeRef, saleNo: order.saleNo, partitionKey: order.partitionKey,
           fromStatusId, toStatusId: command.toStatusId, toStatusName: statusType.name,
           operational: ![ORDER_STATE_CONCLUDED, ORDER_STATE_REJECTED].includes(Number(statusType.state)),
           actorId: command.actorId, atMs: Date.parse(changedAt)

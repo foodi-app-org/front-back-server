@@ -1,5 +1,6 @@
-// Solo al ejecutar desde el código fuente. 'must-exclude' evita que pkg meta ts-node y TypeScript en el binario.
-if (__filename.endsWith('.ts')) {
+// Solo al ejecutar desde el código fuente y sin otro compilador registrado: un segundo registro transpila cada archivo
+// dos veces. 'must-exclude' evita que pkg meta ts-node y TypeScript en el binario.
+if (__filename.endsWith('.ts') && !(Symbol.for('ts-node.register.instance') in process)) {
   const { register } = (require as (id: string, pkgHint: string) => typeof import('ts-node'))('ts-node', 'must-exclude')
   register({ transpileOnly: true })
 }
@@ -109,7 +110,6 @@ export const createUmzugMigrator = async (
   logger.info(`Creating Umzug migrator for schema: ${schemaName}, type: ${type}`)
   // Get all migration paths
   const allMigrations = await getMigrationPaths(MigrationType.All)
-  console.log("🚀 ~ createUmzugMigrator ~ allMigrations:", allMigrations)
 
   const migrationFiles = customMigrationFiles.length > 0
     ? customMigrationFiles

@@ -51,10 +51,10 @@ describe('avisos de seguimiento (integración)', () => {
  return results.shift() ?? 'OK' }
   }
   const dispatch = (overrides: Record<string, unknown> = {}) => require('../application/dispatch-notifications').dispatchDue({
-    repository: repository(), channel, isRefunded: async () => false, allow: () => true, onChanged: () => undefined, now: () => Date.now() + clock, ...overrides
+    repository: repository(), channel, isRefunded: async () => false, allow: () => () => undefined, onChanged: () => undefined, now: () => Date.now() + clock, ...overrides
   })
   const service = () => new (require('../application/order-notifications.service').OrderNotificationsService)({
-    repository: repository(), channel, isRefunded: async () => false, allowManual: () => true
+    repository: repository(), channel, isRefunded: async () => false, allowManual: () => () => undefined
   })
   const enable = (enabled: boolean) => repository().setEnabled(enabled, OWNER, (all: Array<{ statusId: string }>) => all.map(stage => ({ statusId: stage.statusId, enabled: true, template: null })))
   const setStage = (statusId: string, enabled: boolean, template: string | null = 'Hola, {nombre_cliente}: {codigo_pedido}') => repository().saveStage({ statusId, enabled, template }, OWNER)
@@ -87,6 +87,7 @@ describe('avisos de seguimiento (integración)', () => {
 
     expect((await move(ref, stages[0], stages[1])).success).toBe(true)
     const activated = await service().setEnabled(true, OWNER)
+
     expect(activated.stages.map(stage => stage.enabled)).toEqual([false, true, true, true])
     expect(activated.stages[1].template).toBe('Propio {codigo_pedido}')
     await dispatch()
@@ -346,5 +347,415 @@ describe('avisos de seguimiento (integración)', () => {
 
     await up(sandbox.db.connect().getQueryInterface(), sandbox.db.tenant)
     expect(await repository().settings()).toEqual(before)
+  })
+
+  // --- Lo que ocurre mientras un aviso está en envío ---
+
+  /** Envía lo que toca; el primer envío no sale (con certeza) y mientras tanto ocurre `work`. */
+  const rejectWhile = async (work: () => Promise<unknown>) => {
+    let first = true
+    let failure: unknown = null
+
+    await dispatch({ channel: { ...channel, send: async (session: string, phone: string, message: string) => {
+      if (!first) return channel.send(session, phone, message)
+      first = false
+      // El despacho trata un error de `send` como resultado dudoso: se guarda para que falle la prueba.
+      await work().catch(error => { failure = error })
+
+      return 'SERVICE_UNAVAILABLE'
+    } } })
+    if (failure) throw failure
+  }
+  const models = () => require('../infrastructure/db/sequelize/models/sequelize-order-notification.models')
+  const manual = (ref: string, requestId: string, stageId = stages[1]) => ({ pCodeRef: ref, stageId, requestId })
+
+  it('el pedido sale y vuelve a la etapa durante un envío fallido: solo llega el aviso del último movimiento', async () => {
+    const ref = await newOrder()
+
+    await move(ref, stages[0], stages[1])
+    await rejectWhile(async () => { await move(ref, stages[1], stages[2]); await move(ref, stages[2], stages[1]) })
+    expect((await rowsOf(ref)).map(row => `${row.status}:${row.reason}`)).toEqual(['OBSOLETE:MOVED', 'OBSOLETE:MOVED', 'SENT:null'])
+    clock += 120_000
+    await dispatch()
+    expect(sent).toHaveLength(1)
+  })
+
+  it('un aviso manual más reciente reemplaza al que no salió', async () => {
+    const ref = await newOrder()
+
+    await move(ref, stages[0], stages[1])
+    await rejectWhile(async () => {
+      const [{ id }] = await rowsOf(ref)
+      const [row] = await query<Record<string, unknown>>(`SELECT "dedupeKey","pCodeRef","toStatusId","stageName","actorId","createdAtMs","nextAttemptAtMs","updatedAtMs" FROM ${table('order_notifications')} WHERE "id"='${id}'`)
+
+      await models().SequelizeOrderNotificationModel.schema(sandbox.db.tenant).create({ ...row, id: 'manual', dedupeKey: 'manual:x', origin: 'MANUAL', status: 'SENT', createdAtMs: Number(row.createdAtMs) + 1 })
+    })
+    expect((await rowsOf(ref))[0]).toMatchObject({ status: 'SKIPPED', reason: 'REPLACED' })
+  })
+
+  it.each([
+    ['el general', () => enable(false), () => enable(true)],
+    ['la etapa', () => setStage(stages[1], false), () => setStage(stages[1], true)]
+  ])('apagar y encender %s durante un envío fallido: ese aviso ya no se reintenta', async (_name, off, on) => {
+    const ref = await newOrder()
+
+    await move(ref, stages[0], stages[1])
+    await rejectWhile(async () => { await off(); await on() })
+    expect(await rowsOf(ref)).toMatchObject([{ status: 'SKIPPED', reason: 'SETTINGS_OFF', attempts: 1 }])
+    clock += 120_000
+    await dispatch()
+    expect(sent).toHaveLength(0)
+  })
+
+  it('apagar durante un envío que sí salió conserva su resultado', async () => {
+    const ref = await newOrder()
+
+    await move(ref, stages[0], stages[1])
+    await dispatch({ channel: { ...channel, send: async () => { await enable(false)
+
+ return 'OK' } } })
+    expect(await rowsOf(ref)).toMatchObject([{ status: 'SENT', reason: null }])
+  })
+
+  it('editar el mensaje durante un envío fallido no impide el reintento, que sale con el texto nuevo', async () => {
+    const ref = await newOrder()
+
+    await move(ref, stages[0], stages[1])
+    await rejectWhile(() => setStage(stages[1], true, 'Nuevo {codigo_pedido}'))
+    clock += 120_000
+    await dispatch()
+    expect(sent.map(item => item.message)).toEqual([`Nuevo ${ref}`])
+  })
+
+  it('un aviso pendiente no sale si el pedido se movió y volvió sin registrar otro (comercio que nunca activó los automáticos)', async () => {
+    const ref = await newOrder()
+
+    await move(ref, stages[0], stages[1])
+    await query(`DELETE FROM ${table('order_notifications')}`)
+    await service().send(manual(ref, 'request-unconfigured-1'), OWNER)
+    await query(`DELETE FROM ${table('order_notification_settings')}`)
+    // El historial distingue movimientos por milisegundo.
+    await new Promise(resolve => setTimeout(resolve, 5))
+    await move(ref, stages[1], stages[2]); await move(ref, stages[2], stages[1])
+    expect(await rowsOf(ref)).toMatchObject([{ status: 'PENDING' }])
+    await dispatch()
+    await enable(true)
+    expect(await rowsOf(ref)).toMatchObject([{ status: 'OBSOLETE', reason: 'MOVED' }])
+    expect(sent).toHaveLength(0)
+  })
+
+  it('dos avisos del mismo pedido no se envían a la vez: el segundo espera', async () => {
+    const ref = await newOrder()
+
+    await move(ref, stages[0], stages[1])
+    const [{ id }] = await rowsOf(ref)
+
+    expect((await repository().claim(id, false, Date.now() + clock)).kind).toBe('SEND')
+    await move(ref, stages[1], stages[2])
+    const second = (await rowsOf(ref)).find(row => row.status === 'PENDING')!
+
+    expect(await repository().claim(second.id, false, Date.now() + clock)).toEqual({ kind: 'BUSY' })
+    await dispatch()
+    expect(sent).toHaveLength(0)
+    expect((await repository().latest([ref]))[0].nextAttemptAtMs).toBeGreaterThan(Date.now() + clock + 25_000)
+  })
+
+  // --- Envío manual ---
+
+  it('manual: no se repite en dos minutos ni mientras sale otro; la misma solicitud devuelve el mismo aviso', async () => {
+    const ref = await newOrder()
+
+    await move(ref, stages[0], stages[1])
+    const first = await service().send(manual(ref, 'request-repeat-00001'), OWNER)
+    const factory = jest.spyOn(require('../main/factories/order-notifications.factory'), 'OrderNotificationsFactory').mockReturnValue(service())
+    const soon = api().Mutation.sendOrderNotification(null, manual(ref, 'request-repeat-00002'), context)
+
+    factory.mockRestore()
+    await expect(soon).rejects.toMatchObject({ extensions: { code: 'TOO_SOON' }, message: expect.stringContaining('Espera') })
+    expect((await service().send(manual(ref, 'request-repeat-00001'), OWNER)).id).toBe(first.id)
+    results = ['UNCONFIRMED']
+    await dispatch()
+    await expect(service().send(manual(ref, 'request-repeat-00003'), OWNER)).rejects.toMatchObject({ code: 'TOO_SOON' })
+    expect((await service().preview(ref)).lastNotice).toMatchObject({ id: first.id, status: 'UNCONFIRMED' })
+    await query(`UPDATE ${table('order_notifications')} SET "createdAtMs" = "createdAtMs" - 121000 WHERE "id"='${first.id}'`)
+    expect((await service().send(manual(ref, 'request-repeat-00003'), OWNER)).id).not.toBe(first.id)
+  })
+
+  it('manual: se rechaza con un automático en envío y se permite tras uno fallido o en otra etapa', async () => {
+    const ref = await newOrder()
+
+    await move(ref, stages[0], stages[1])
+    await rejectWhile(async () => {
+      await expect(service().send(manual(ref, 'request-sending-0001'), OWNER)).rejects.toMatchObject({ code: 'TOO_SOON' })
+      expect((await service().preview(ref)).lastNotice).toMatchObject({ status: 'SENDING' })
+    })
+    await service().send(manual(ref, 'request-sending-0002'), OWNER)
+    results = ['INVALID_PHONE']
+    await dispatch()
+    await service().send(manual(ref, 'request-sending-0003'), OWNER)
+    await dispatch()
+    await move(ref, stages[1], stages[2])
+    await service().send(manual(ref, 'request-sending-0004', stages[2]), OWNER)
+    expect((await rowsOf(ref)).filter(row => row.origin === 'MANUAL').map(row => row.status).sort()).toEqual(['FAILED', 'PENDING', 'SENT'])
+  })
+
+  it('cupos: el manual se libera si no se registró el aviso y agotado rechaza; el automático agotado aplaza', async () => {
+    const { createHourlyQuota } = require('../../whatsapp_sessions/application/whatsapp-sessions.service')
+    const { OrderNotificationsService } = require('../application/order-notifications.service')
+    const one = createHourlyQuota(1)
+    const limited = new OrderNotificationsService({ repository: repository(), channel, isRefunded: async () => false, allowManual: () => one(STORE) })
+    const [ref, other] = [await newOrder(), await newOrder()]
+
+    await move(ref, stages[0], stages[1]); await move(other, stages[0], stages[1])
+    await service().send(manual(ref, 'request-quota-000001'), OWNER)
+    await expect(limited.send(manual(ref, 'request-quota-000002'), OWNER)).rejects.toMatchObject({ code: 'TOO_SOON' })
+    await limited.send(manual(other, 'request-quota-000003'), OWNER)
+    await expect(limited.send(manual(await newOrder(), 'request-quota-000004', stages[0]), OWNER)).rejects.toMatchObject({ code: 'RATE_LIMITED' })
+    const auto = createHourlyQuota(1)
+
+    await dispatch({ allow: () => auto(STORE) })
+    expect(sent).toHaveLength(1)
+    expect([...await rowsOf(ref), ...await rowsOf(other)].filter(row => row.status === 'PENDING')).toMatchObject([{ reason: 'RATE_LIMITED', attempts: 0 }])
+  })
+
+  // --- Registro del cambio y ajustes ---
+
+  it('SAVEPOINT: si falla crear el aviso, el pedido se mueve y el pendiente anterior queda intacto, pero no sale', async () => {
+    const ref = await newOrder()
+
+    await move(ref, stages[0], stages[1])
+    const spy = jest.spyOn(models().SequelizeOrderNotificationModel, 'create').mockRejectedValueOnce(new Error('disco lleno'))
+
+    await new Promise(resolve => setTimeout(resolve, 5))
+    expect(await move(ref, stages[1], stages[2])).toMatchObject({ success: true, data: { toStatusId: stages[2], notification: null } })
+    expect(spy).toHaveBeenCalledTimes(1)
+    spy.mockRestore()
+    expect(await rowsOf(ref)).toMatchObject([{ status: 'PENDING', toStatusId: stages[1] }])
+    expect((await repository().order(ref)).stageId).toBe(stages[2])
+    await dispatch()
+    expect(sent).toHaveLength(0)
+  })
+
+  it('SAVEPOINT: un fallo al leer el historial del tablero tampoco impide mover', async () => {
+    const ref = await newOrder()
+    const { partitionRouter } = require('../../partitioning/main/partition-catalog')
+    const original = partitionRouter.forKey.bind(partitionRouter)
+    let reads = 0
+    // Solo falla la lectura de este módulo; el tablero usa la misma tabla.
+    const spy = jest.spyOn(partitionRouter, 'forKey').mockImplementation((...args: unknown[]) => {
+      if (args[1] === 'sale_board_history' && new Error().stack?.includes('record-stage-change') && ++reads) throw new Error('partición ilegible')
+
+      return original(...args)
+    })
+    const result = await move(ref, stages[0], stages[1])
+
+    spy.mockRestore()
+    expect(reads).toBe(1)
+    expect(result).toMatchObject({ success: true, data: { notification: null } })
+    expect((await repository().order(ref)).stageId).toBe(stages[1])
+  })
+
+  it('con el general apagado mover no registra nada', async () => {
+    const ref = await newOrder()
+
+    await enable(false)
+    await move(ref, stages[0], stages[1])
+    expect(await rowsOf(ref)).toHaveLength(0)
+  })
+
+  it('apagar sin haber activado nunca no cuenta como configurar: la primera activación sigue proponiendo etapas', async () => {
+    await query(`DELETE FROM ${table('order_notification_settings')}`)
+    await query(`DELETE FROM ${table('order_notification_stages')}`)
+    expect(await service().setEnabled(false, OWNER)).toMatchObject({ configured: false, enabled: false })
+    expect((await service().setEnabled(true, OWNER)).stages.map(stage => stage.enabled)).toEqual([false, true, true, true])
+  })
+
+  it('dos ediciones simultáneas de una etapa se conservan ambas', async () => {
+    await setStage(stages[1], true, 'Antes')
+    const original = repository().constructor.prototype.saveStage
+    // Las dos leen antes de que cualquiera escriba.
+    let waiting: Array<() => void> = []
+    const spy = jest.spyOn(repository().constructor.prototype, 'saveStage').mockImplementation(async function (this: unknown, ...args: unknown[]) {
+      await new Promise<void>(resolve => { waiting.push(resolve); if (waiting.length === 2) { for (const go of waiting) go(); waiting = [] } })
+
+      return original.apply(this, args)
+    })
+
+    await Promise.all([service().updateStage({ statusId: stages[1], template: 'Después' }, OWNER), service().updateStage({ statusId: stages[1], enabled: false }, OWNER)])
+    spy.mockRestore()
+    expect((await service().settings()).stages[1]).toMatchObject({ enabled: false, template: 'Después' })
+  })
+
+  it('una etapa creada con los avisos apagados no se enciende al reactivarlos, y eliminarla de verdad la silencia', async () => {
+    const { OrderWorkflowFactory } = require('../../order_workflow/main/factories/order-workflow.factory')
+    const statuses = OrderWorkflowFactory(STORE).statusesAdmin
+
+    await enable(false)
+    const { idStatus } = await statuses.create({ name: 'EN CAMINO' })
+
+    await enable(true)
+    const stage = async () => (await service().settings()).stages.find(item => item.statusId === idStatus)
+
+    expect(await stage()).toMatchObject({ enabled: false })
+    await service().updateStage({ statusId: idStatus, enabled: true, template: 'Va en camino' }, OWNER)
+    expect(await stage()).toMatchObject({ enabled: true })
+    await statuses.remove(idStatus)
+    expect((await repository().settings()).stages.find((item: { statusId: string }) => item.statusId === idStatus)).toMatchObject({ enabled: false, template: 'Va en camino' })
+  })
+
+  // --- Datos ---
+
+  it('pedido rechazado: no se avisa', async () => {
+    const ref = await newOrder()
+    const [{ idStatus }] = await query<{ idStatus: string }>(`SELECT "idStatus" FROM ${table('order_status_types')} WHERE "state"=5`)
+
+    await move(ref, stages[0], stages[1])
+    await query(`UPDATE ${table('sale_index')} SET "idStatus"='${idStatus}' WHERE "pCodeRef"='${ref}'`)
+    await dispatch()
+    expect(await rowsOf(ref)).toMatchObject([{ status: 'OBSOLETE', reason: 'ORDER_CLOSED' }])
+  })
+
+  it('una transición no puede tener dos avisos', async () => {
+    const ref = await newOrder()
+
+    await move(ref, stages[0], stages[1])
+    await expect(query(`INSERT INTO ${table('order_notifications')} ("id","dedupeKey","pCodeRef","toStatusId","stageName","actorId","origin","status","attempts","createdAtMs","nextAttemptAtMs","updatedAtMs")
+      SELECT 'otro',"dedupeKey","pCodeRef","toStatusId","stageName","actorId","origin","status","attempts","createdAtMs","nextAttemptAtMs","updatedAtMs" FROM ${table('order_notifications')} WHERE "pCodeRef"='${ref}'`)).rejects.toThrow()
+    expect(await rowsOf(ref)).toHaveLength(1)
+  })
+
+  it('la limpieza borra lo antiguo ya terminado, nunca lo pendiente ni lo que está en envío', async () => {
+    const statuses = ['PENDING', 'SENDING', 'SENT', 'UNCONFIRMED', 'FAILED', 'SKIPPED', 'OBSOLETE']
+
+    await models().SequelizeOrderNotificationModel.schema(sandbox.db.tenant).bulkCreate([...statuses, 'RECENT'].map(status => ({
+      id: status, dedupeKey: status, pCodeRef: 'purge', toStatusId: 's', stageName: 's', actorId: OWNER, origin: 'AUTO', status: status === 'RECENT' ? 'SENT' : status,
+      createdAtMs: status === 'RECENT' ? 2000 : 1000, nextAttemptAtMs: 1000, updatedAtMs: 1000
+    })))
+    await repository().purge(2000)
+    expect((await rowsOf('purge')).map(row => row.id).sort()).toEqual(['PENDING', 'RECENT', 'SENDING'])
+  })
+
+  it('revertir una baja conserva quién la cambió', async () => {
+    const client = await newClient()
+    const ref = await newOrder(client)
+    const optOut = () => query<{ optedOut: unknown, updatedBy: string }>(`SELECT "optedOut","updatedBy" FROM ${table('order_notification_optouts')} WHERE "clientId"='${client}'`)
+
+    await service().setOptOut(ref, true, OWNER)
+    expect((await service().preview(ref)).optedOut).toBe(true)
+    await service().setOptOut(ref, false, 'otro-usuario')
+    const [row] = await optOut()
+
+    expect(Boolean(row.optedOut)).toBe(false)
+    expect(row.updatedBy).toBe('otro-usuario')
+    expect((await service().preview(ref)).optedOut).toBe(false)
+  })
+
+  it('la migración de bajas agrega la columna a una tabla anterior, conserva las filas como baja y es repetible', async () => {
+    const migration = require('../infrastructure/db/sequelize/migrations/ddl/20261224220000-order-notification-optout-history')
+    const qi = sandbox.db.connect().getQueryInterface()
+    const at = { tableName: 'order_notification_optouts', schema: sandbox.db.tenant }
+
+    await query(`DELETE FROM ${table('order_notification_optouts')}`)
+    await migration.down(qi, sandbox.db.tenant)
+    expect(await qi.describeTable(at)).not.toHaveProperty('optedOut')
+    await query(`INSERT INTO ${table('order_notification_optouts')} ("clientId","updatedBy","updatedAtMs") VALUES ('${clientId}','${OWNER}',1)`)
+    await migration.up(qi, sandbox.db.tenant)
+    await migration.up(qi, sandbox.db.tenant)
+    expect((await service().preview(await newOrder())).optedOut).toBe(true)
+    await query(`DELETE FROM ${table('order_notification_optouts')}`)
+  })
+
+  it('dos comercios migrados no comparten ajustes, avisos ni bajas', async () => {
+    const other = '7d2c6e3a-9f54-4ba8-8c33-4e5f6a7b8c9d'
+    const { SequelizeOrderNotificationsRepository } = require('../infrastructure/repositories/sequelize-order-notifications.repository')
+    const { getTenantName } = require('../../../shared/utils/tenant.utils')
+
+    await sandbox.db.models.User.schema('public').create({ id: other, email: 'otra@test.local', name: 'Otra' } as never)
+    await sandbox.db.models.Store.schema('public').create({ idStore: other, id: other, storeName: 'Otra tienda', deliveryTimeMinutes: 30, emailStore: 'otra@test.local', storePhone: '3000000001' } as never)
+    await (await sandbox.db.umzug.createUmzugMigrator(getTenantName(other))).up()
+    const second = new SequelizeOrderNotificationsRepository(other)
+    const ref = await newOrder()
+
+    await move(ref, stages[0], stages[1])
+    const [{ id }] = await rowsOf(ref)
+
+    expect(await second.settings()).toEqual({ configured: false, enabled: false, stages: [] })
+    expect(await second.latest([ref])).toEqual([])
+    expect(await second.history(ref, 10)).toEqual([])
+    expect(await second.order(ref)).toBeNull()
+    expect(await second.cancel(id, Date.now())).toBeNull()
+    expect(await second.claim(id, false, Date.now() + clock)).toEqual({ kind: 'BUSY' })
+    await second.setEnabled(true, OWNER, () => [])
+    await second.setEnabled(false, OWNER, () => [])
+    expect((await repository().settings()).enabled).toBe(true)
+    expect(await rowsOf(ref)).toMatchObject([{ status: 'PENDING' }])
+  })
+
+  it('el cliente genérico se reconoce por su id aunque no tenga la marca', async () => {
+    const clients = sandbox.db.models.Client.schema(sandbox.db.tenant)
+
+    await clients.update({ default: null } as never, { where: { cliId: STORE } as never })
+    await clients.update({ clientNumber: '3001234567' } as never, { where: { cliId: STORE } as never })
+    const ref = await newOrder(STORE)
+
+    await move(ref, stages[0], stages[1])
+    expect(await rowsOf(ref)).toMatchObject([{ status: 'SKIPPED', reason: 'NO_CLIENT' }])
+  })
+
+  it('manual: no repite el automático de la misma etapa que acaba de salir, también si quedó sin confirmar', async () => {
+    for (const result of ['OK', 'UNCONFIRMED'] as const) {
+      const ref = await newOrder()
+
+      await move(ref, stages[0], stages[1])
+      results = [result]
+      await dispatch()
+      await expect(service().send(manual(ref, `request-auto-${ref}-01`), OWNER)).rejects.toMatchObject({ code: 'TOO_SOON', message: expect.stringContaining('Acabas de avisar') })
+      await query(`UPDATE ${table('order_notifications')} SET "processedAtMs" = "processedAtMs" - 180000 WHERE "pCodeRef"='${ref}'`)
+      expect(await service().send(manual(ref, `request-auto-${ref}-02`), OWNER)).toMatchObject({ status: 'PENDING' })
+    }
+  })
+
+  it('manual: con otro aviso saliendo explica que hay que esperar a que termine', async () => {
+    const ref = await newOrder()
+
+    await move(ref, stages[0], stages[1])
+    await rejectWhile(() => expect(service().send(manual(ref, 'request-inflight-001'), OWNER)).rejects.toMatchObject({ code: 'TOO_SOON', message: expect.stringContaining('Hay otro aviso') }))
+  })
+
+  /** Deja lo ya escrito `ms` adelante, como si después se corrigiera la hora del equipo. */
+  const intoTheFuture = async (ms: number): Promise<void> => {
+    for (const { name } of await query<{ name: string }>(`SELECT "name" FROM sqlite_master WHERE type='table' AND "name" LIKE '${sandbox.db.tenant}.sale_board_history%'`)) {
+      await query(`UPDATE "${name}" SET "atMs" = "atMs" + ${ms}`)
+    }
+    await query(`UPDATE ${table('order_notifications')} SET "createdAtMs" = "createdAtMs" + ${ms}`)
+  }
+
+  it('si el reloj del equipo se atrasa, el aviso del último movimiento sale igual', async () => {
+    const [auto, byHand] = [await newOrder(), await newOrder()]
+    const HOUR = 3_600_000
+
+    await move(auto, stages[0], stages[1]); await move(byHand, stages[0], stages[1])
+    await service().send(manual(auto, 'request-clock-000002'), OWNER)
+    // Lo escrito antes de corregir la hora queda en el futuro.
+    await intoTheFuture(HOUR)
+    await move(auto, stages[1], stages[2])
+    await query(`DELETE FROM ${table('order_notifications')} WHERE "pCodeRef"='${byHand}'`)
+    await service().send(manual(byHand, 'request-clock-000001'), OWNER)
+    await dispatch()
+    expect(sent).toHaveLength(2)
+    expect((await rowsOf(auto)).map(row => row.status).sort()).toEqual(['OBSOLETE', 'SENT', 'SKIPPED'])
+  })
+
+  it('si el reloj se atrasa durante un envío fallido, los movimientos posteriores lo dejan atrás igual', async () => {
+    const ref = await newOrder()
+
+    await move(ref, stages[0], stages[1])
+    await rejectWhile(async () => {
+      await intoTheFuture(60_000)
+      await move(ref, stages[1], stages[2]); await move(ref, stages[2], stages[1])
+    })
+    clock += 120_000
+    await dispatch()
+    expect(sent).toHaveLength(1)
   })
 })

@@ -1,6 +1,6 @@
 {
   "watch": ["src"],
   "ext": "ts,js,json,gql,graphql",
-  "ignore": ["src/**/*.spec.ts"],
-  "exec": "node --loader ts-node/esm --loader tsconfig-paths/register ./src/server.ts"
+  "ignore": ["**/*.spec.ts", "**/*.test.ts", "**/__tests__/**"],
+  "exec": "node --enable-source-maps -r ./scripts/dev-register.cjs -r tsconfig-paths/register ./src/server.ts"
 }

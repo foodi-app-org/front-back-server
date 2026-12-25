@@ -46,8 +46,8 @@ export interface OrderSnapshot {
   /** Etapa operativa actual; null si está en una columna financiera. */
   stageId: string | null
   stageName: string | null
-  /** Rechazado: no se avisa. (La devolución total la informa `isRefunded`.) */
-  rejected: boolean
+  /** Rechazado, o con una cancelación en curso o completada: no se avisa. (La devolución total la informa `isRefunded`.) */
+  closed: boolean
   recipient: Recipient
 }
 
@@ -60,7 +60,8 @@ export type ClaimResult =
 export interface OrderNotificationsRepository {
   settings (): Promise<NotificationSettings>
   setEnabled (enabled: boolean, actorId: string, firstTime: (stages: Array<{ statusId: string, name: string }>) => StageSettings[]): Promise<void>
-  saveStage (stage: StageSettings, actorId: string): Promise<void>
+  /** Escribe solo los campos presentes: dos ediciones simultáneas no se pisan. `initial` completa una etapa sin guardar. */
+  saveStage (change: Pick<StageSettings, 'statusId'> & Partial<StageSettings>, actorId: string, initial?: Omit<StageSettings, 'statusId'>): Promise<void>
   /** Etapas operativas activas, en el orden del tablero. */
   stages (): Promise<Array<{ statusId: string, name: string }>>
   storeName (): Promise<string>
@@ -70,8 +71,8 @@ export interface OrderNotificationsRepository {
   latest (pCodeRefs: readonly string[]): Promise<OrderNotification[]>
   history (pCodeRef: string, limit: number): Promise<OrderNotification[]>
   byKey (dedupeKey: string): Promise<OrderNotification | null>
-  /** Registra un aviso manual y retira el automático pendiente del pedido. Null si el pedido ya no está en la etapa. */
-  addManual (input: { dedupeKey: string, pCodeRef: string, stageId: string, stageName: string, actorId: string, message: string, recipientTail: string | null, nowMs: number }): Promise<OrderNotification | null>
+  /** Registra un aviso manual y retira el automático pendiente del pedido. Null si el pedido ya no está en la etapa; IN_FLIGHT si otro aviso del pedido está saliendo; TOO_SOON si se avisó esa etapa hace poco. */
+  addManual (input: { dedupeKey: string, pCodeRef: string, stageId: string, stageName: string, actorId: string, message: string, recipientTail: string | null, nowMs: number }): Promise<OrderNotification | 'IN_FLIGHT' | 'TOO_SOON' | null>
   /** Solo si sigue PENDING. */
   cancel (id: string, nowMs: number): Promise<OrderNotification | null>
 
@@ -81,8 +82,11 @@ export interface OrderNotificationsRepository {
   sweep (nowMs: number): Promise<string[]>
   /** Canal o cupo no disponibles: aplaza todo lo que ya tocaba, sin gastar intentos. */
   deferDue (nowMs: number, nextAttemptAtMs: number, reason: NotificationReason): Promise<string[]>
+  /** Aplaza un aviso; sin efecto si ya no está PENDING. */
+  defer (id: string, nextAttemptAtMs: number, nowMs: number): Promise<void>
   /** Revalida sobre lo confirmado y pasa a SENDING en la misma transacción. */
   claim (id: string, refunded: boolean, nowMs: number): Promise<ClaimResult>
+  /** Guarda el resultado. Un reintento se descarta si el pedido o los ajustes cambiaron durante el envío. */
   complete (id: string, outcome: Outcome, nowMs: number): Promise<OrderNotification | null>
   close (id: string, status: NotificationStatus, reason: NotificationReason, nowMs: number): Promise<void>
   purge (beforeMs: number): Promise<void>

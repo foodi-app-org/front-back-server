@@ -8,7 +8,7 @@ import type {
 
 export type NotificationErrorCode =
   | TemplateError['code'] | NotificationReason
-  | 'STAGE_NOT_FOUND' | 'ORDER_NOT_FOUND' | 'NO_STAGE' | 'STAGE_CHANGED' | 'CHANNEL_NOT_READY' | 'NOT_FOUND' | 'ALREADY_SENT' | 'INVALID_INPUT'
+  | 'STAGE_NOT_FOUND' | 'ORDER_NOT_FOUND' | 'NO_STAGE' | 'STAGE_CHANGED' | 'CHANNEL_NOT_READY' | 'NOT_FOUND' | 'ALREADY_SENT' | 'INVALID_INPUT' | 'TOO_SOON'
 
 export class OrderNotificationError extends Error {
   constructor (readonly code: NotificationErrorCode, message: string) {
@@ -22,7 +22,7 @@ const BLOCKED: Partial<Record<NotificationReason, string>> = {
   NO_PHONE: 'El cliente no tiene número de teléfono.',
   INVALID_PHONE: 'El número del cliente no es válido para WhatsApp.',
   OPTED_OUT: 'Este cliente pidió no recibir avisos.',
-  ORDER_CLOSED: 'El pedido fue rechazado o devuelto: ya no se informa su seguimiento.'
+  ORDER_CLOSED: 'El pedido fue rechazado, cancelado o devuelto: ya no se informa su seguimiento.'
 }
 
 /** Propuesta inicial: todas menos la primera (el cliente acaba de pedir). */
@@ -40,8 +40,8 @@ export interface OrderNotificationsDeps {
   repository: OrderNotificationsRepository
   channel: NotificationChannel
   isRefunded: (pCodeRef: string) => Promise<boolean>
-  /** Cupo de avisos manuales por hora; false = agotado. */
-  allowManual: () => boolean
+  /** Reserva un lugar del cupo manual por hora y devuelve cómo liberarlo; null = agotado. */
+  allowManual: () => (() => void) | null
   now?: () => number
 }
 
@@ -80,15 +80,15 @@ export class OrderNotificationsService {
     return this.settings()
   }
 
-  /** Guarda siempre el texto completo: renombrar la etapa después no cambia el mensaje. */
+  /** La primera edición guarda el texto completo: renombrar la etapa después no cambia el mensaje. */
   async updateStage (input: { statusId: string, enabled?: boolean | null, template?: string | null }, actorId: string): Promise<SettingsView> {
     const current = (await this.settings()).stages.find(stage => stage.statusId === input.statusId)
 
     if (!current) throw new OrderNotificationError('STAGE_NOT_FOUND', 'La etapa ya no existe. Actualiza la página.')
     try {
-      const template = input.template === undefined || input.template === null ? current.template : validateTemplate(input.template)
+      const template = input.template === undefined || input.template === null ? undefined : validateTemplate(input.template)
 
-      await this.deps.repository.saveStage({ statusId: input.statusId, enabled: input.enabled ?? current.enabled, template }, actorId)
+      await this.deps.repository.saveStage({ statusId: input.statusId, enabled: input.enabled ?? undefined, template }, actorId, { enabled: current.enabled, template: current.template })
     } catch (error) {
       if (error instanceof TemplateError) throw new OrderNotificationError(error.code, error.message)
       throw error
@@ -107,7 +107,7 @@ export class OrderNotificationsService {
     if (!order) throw new OrderNotificationError('ORDER_NOT_FOUND', 'No encontramos ese pedido en tu comercio.')
     const { recipient, stageId, stageName } = order
     const template = settings.stages.find(stage => stage.statusId === stageId)?.template ?? defaultTemplate(stageName ?? '')
-    const blocked: NotificationErrorCode | null = order.rejected || refunded ? 'ORDER_CLOSED' : !stageId ? 'NO_STAGE' : recipient.issue
+    const blocked: NotificationErrorCode | null = order.closed || refunded ? 'ORDER_CLOSED' : !stageId ? 'NO_STAGE' : recipient.issue
 
     return {
       pCodeRef,
@@ -123,7 +123,7 @@ export class OrderNotificationsService {
       channel,
       blockedCode: blocked,
       blockedMessage: blocked === 'NO_STAGE' ? 'Mueve el pedido a una etapa de seguimiento para informar su estado.' : blocked ? BLOCKED[blocked as NotificationReason] ?? null : null,
-      lastSent: history.find(item => item.status === 'SENT' && item.toStatusId === stageId) ?? null
+      lastNotice: history.find(item => item.toStatusId === stageId && ['SENDING', 'SENT', 'UNCONFIRMED'].includes(item.status)) ?? null
     }
   }
 
@@ -144,12 +144,25 @@ export class OrderNotificationsService {
 
     if (preview.stageId !== input.stageId || !preview.message) return moved()
     if (preview.channel !== 'CONNECTED') throw new OrderNotificationError('CHANNEL_NOT_READY', 'El WhatsApp del comercio no está conectado.')
-    if (!this.deps.allowManual()) throw new OrderNotificationError('RATE_LIMITED', 'Enviaste muchos avisos en poco tiempo. Espera un momento para proteger tu número.')
+    const release = this.deps.allowManual()
 
-    return await this.deps.repository.addManual({
-      dedupeKey, pCodeRef: input.pCodeRef, stageId: input.stageId, stageName: preview.stageName ?? '', actorId,
-      message: preview.message, recipientTail: preview.recipientTail, nowMs: this.now()
-    }) ?? moved()
+    if (!release) throw new OrderNotificationError('RATE_LIMITED', 'Enviaste muchos avisos en poco tiempo. Espera un momento para proteger tu número.')
+
+    let added: Awaited<ReturnType<OrderNotificationsRepository['addManual']>> = null
+
+    try {
+      added = await this.deps.repository.addManual({
+        dedupeKey, pCodeRef: input.pCodeRef, stageId: input.stageId, stageName: preview.stageName ?? '', actorId,
+        message: preview.message, recipientTail: preview.recipientTail, nowMs: this.now()
+      })
+    } finally {
+      // Sin aviso registrado no hay envío que contar.
+      if (!added || typeof added === 'string') release()
+    }
+    if (added === 'IN_FLIGHT') throw new OrderNotificationError('TOO_SOON', 'Hay otro aviso de este pedido saliendo. Espera a que termine.')
+    if (added === 'TOO_SOON') throw new OrderNotificationError('TOO_SOON', 'Acabas de avisar a este cliente. Espera un par de minutos antes de enviarle otro mensaje.')
+
+    return added ?? moved()
   }
 
   /** «No avisar» de un cambio concreto, mientras no haya salido. */

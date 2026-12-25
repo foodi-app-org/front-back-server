@@ -1,3 +1,4 @@
+import { isDefaultClient } from '@modules/clients/domain/entities/clients.entity'
 import { partitionRouter } from '@modules/partitioning/main/partition-catalog'
 import { normalizeWhatsappPhone } from '@modules/pos_print_core/domain/services/whatsapp-receipt.service'
 import { models } from '@shared/infrastructure/db/sequelize/orm/models'
@@ -7,7 +8,7 @@ import type { Transaction } from 'sequelize'
 import type { Recipient } from '../../domain/order-notifications.ports'
 import { SequelizeNotificationOptOutModel } from '../db/sequelize/models/sequelize-order-notification.models'
 
-type ClientRow = { clientName: string | null, clientLastName: string | null, clientNumber: string | null, default: boolean | number | null }
+type ClientRow = { cliId: string, idStore: string, clientName: string | null, clientLastName: string | null, clientNumber: string | null, default: boolean | number | null }
 
 /** Cliente de una venta y si se le puede escribir. El cliente genérico del comercio no cuenta como contacto. */
 export async function recipientOf (sql: SqlPort, schema: string, sale: { saleNo: number, partitionKey: string }, transaction?: Transaction): Promise<Recipient> {
@@ -19,10 +20,10 @@ export async function recipientOf (sql: SqlPort, schema: string, sale: { saleNo:
   if (!row?.clientId) return none
   const clientId = String(row.clientId)
   const client = await models.Client.schema(schema).findOne({
-    where: { cliId: clientId }, attributes: ['clientName', 'clientLastName', 'clientNumber', 'default'], raw: true, transaction
+    where: { cliId: clientId }, attributes: ['cliId', 'idStore', 'clientName', 'clientLastName', 'clientNumber', 'default'], raw: true, transaction
   }) as unknown as ClientRow | null
 
-  if (!client || Boolean(client.default)) return none
+  if (!client || isDefaultClient(client)) return none
   const fullName = [client.clientName, client.clientLastName].filter(Boolean).join(' ').trim() || null
   const base = { clientId, name: client.clientName?.trim() || fullName, fullName }
 
@@ -30,7 +31,7 @@ export async function recipientOf (sql: SqlPort, schema: string, sale: { saleNo:
   const phone = normalizeWhatsappPhone(client.clientNumber)
 
   if (!phone) return { ...base, phone: null, tail: null, issue: 'INVALID_PHONE' }
-  const optedOut = await SequelizeNotificationOptOutModel.schema(schema).findOne({ where: { clientId }, attributes: ['clientId'], raw: true, transaction })
+  const optedOut = await SequelizeNotificationOptOutModel.schema(schema).findOne({ where: { clientId, optedOut: true }, attributes: ['clientId'], raw: true, transaction })
 
   return optedOut
     ? { ...base, phone: null, tail: phone.slice(-4), issue: 'OPTED_OUT' }
