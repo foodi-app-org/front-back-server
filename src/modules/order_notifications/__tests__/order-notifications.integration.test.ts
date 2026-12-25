@@ -10,6 +10,11 @@ const sandbox = createTenantSandbox(STORE, { id: OWNER })
 
 jest.setTimeout(180_000)
 
+/** El mismo WhatsApp simulado para el servicio, los resolvers y el despachador. */
+let mockChannel: unknown
+
+jest.mock('../infrastructure/whatsapp-channel', () => ({ whatsappChannel: () => mockChannel }))
+
 /** Transición, intención y envío sobre la base real migrada; solo WhatsApp es simulado. */
 describe('avisos de seguimiento (integración)', () => {
   type Row = { id: string, status: string, reason: string | null, origin: string, attempts: number, toStatusId: string, message: string | null }
@@ -22,12 +27,15 @@ describe('avisos de seguimiento (integración)', () => {
   let stages: string[]
   let financial: string
   let clientId: string
+  /** Ajustes de un comercio recién migrado, antes de que alguna prueba los active. */
+  let initial: { configured: boolean }
   const api = () => require('../interfaces/graphql/resolvers/order-notifications.resolver').orderNotificationsResolvers
   const orders = () => require('../../status_order/interfaces/graphql/resolvers/order.resolver').orderResolvers
   const repository = () => new (require('../infrastructure/repositories/sequelize-order-notifications.repository').SequelizeOrderNotificationsRepository)(STORE)
   const query = async <T>(sql: string): Promise<T[]> => (await sandbox.db.connect().query(sql))[0] as T[]
   const table = (name: string) => sandbox.db.connect().getDialect() === 'postgres' ? `"${sandbox.db.tenant}"."${name}"` : `"${sandbox.db.tenant}.${name}"`
   const rowsOf = (ref: string) => query<Row>(`SELECT "id","status","reason","origin","attempts","toStatusId","message" FROM ${table('order_notifications')} WHERE "pCodeRef"='${ref}' ORDER BY "createdAtMs","id"`)
+  const timesOf = async (id: string) => (await query<{ nextAttemptAtMs: number, updatedAtMs: number }>(`SELECT "nextAttemptAtMs","updatedAtMs" FROM ${table('order_notifications')} WHERE "id"='${id}'`))[0]
   const move = (ref: string, from: string, to: string) => orders().Mutation.moveOrderBoardStatus(null, { input: { pCodeRef: ref, expectedStatusId: from, toStatusId: to } }, context)
   const newClient = async (values: Record<string, unknown> = {}): Promise<string> => {
     const client = await sandbox.db.models.Client.schema(sandbox.db.tenant).create({
@@ -50,11 +58,13 @@ describe('avisos de seguimiento (integración)', () => {
 
  return results.shift() ?? 'OK' }
   }
+
+  mockChannel = channel
   const dispatch = (overrides: Record<string, unknown> = {}) => require('../application/dispatch-notifications').dispatchDue({
-    repository: repository(), channel, isRefunded: async () => false, allow: () => () => undefined, onChanged: () => undefined, now: () => Date.now() + clock, ...overrides
+    repository: repository(), channel, isRefunded: async () => false, onChanged: () => undefined, now: () => Date.now() + clock, ...overrides
   })
   const service = () => new (require('../application/order-notifications.service').OrderNotificationsService)({
-    repository: repository(), channel, isRefunded: async () => false, allowManual: () => () => undefined
+    repository: repository(), channel, isRefunded: async () => false
   })
   const enable = (enabled: boolean) => repository().setEnabled(enabled, OWNER, (all: Array<{ statusId: string }>) => all.map(stage => ({ statusId: stage.statusId, enabled: true, template: null })))
   const setStage = (statusId: string, enabled: boolean, template: string | null = 'Hola, {nombre_cliente}: {codigo_pedido}') => repository().saveStage({ statusId, enabled, template }, OWNER)
@@ -69,15 +79,20 @@ describe('avisos de seguimiento (integración)', () => {
     stages = all.filter(status => ![4, 5].includes(Number(status.state))).map(status => status.idStatus)
     financial = all.find(status => Number(status.state) === 4)!.idStatus
     clientId = await newClient()
+    initial = await repository().settings()
   })
   afterAll(() => sandbox.teardown())
   beforeEach(async () => {
     sent.length = 0; results = []; state = 'CONNECTED'; clock = GRACE_MS + 1000
     await query(`DELETE FROM ${table('order_notifications')}`)
-    if ((await repository().settings()).configured) { await enable(true); for (const stage of stages) await setStage(stage, true) }
+    await enable(true)
+    for (const stage of stages) await setStage(stage, true)
   })
 
   it('nace apagado: mover no registra nada, y encenderlo no avisa de cambios anteriores', async () => {
+    expect(initial.configured).toBe(false)
+    await query(`DELETE FROM ${table('order_notification_settings')}`)
+    await query(`DELETE FROM ${table('order_notification_stages')}`)
     expect((await repository().settings()).configured).toBe(false)
     expect((await service().settings()).enabled).toBe(false)
     // Un mensaje editado antes de activar se conserva y no apaga las demás etapas.
@@ -100,6 +115,9 @@ describe('avisos de seguimiento (integración)', () => {
     const moved = await move(ref, stages[0], stages[1])
 
     expect(orders() && api().OrderBoardMoveResult.notification(moved.data)).toMatchObject({ status: 'PENDING', recipientTail: '4567', statusId: stages[1] })
+    const [created] = await query<{ createdAtMs: number, nextAttemptAtMs: number }>(`SELECT "createdAtMs","nextAttemptAtMs" FROM ${table('order_notifications')} WHERE "pCodeRef"='${ref}'`)
+
+    expect(Number(created.nextAttemptAtMs) - Number(created.createdAtMs)).toBe(5_000)
     await dispatch({ now: () => Date.now() })
     expect(sent).toHaveLength(0)
     await Promise.all([dispatch(), dispatch(), dispatch()])
@@ -184,6 +202,118 @@ describe('avisos de seguimiento (integración)', () => {
     expect(await api().Mutation.cancelOrderNotification(null, { id: last.id }, context)).toMatchObject({ success: false, code: 'ALREADY_SENT' })
   })
 
+  it('«Enviar ahora» sale sin esperar el margen, una sola vez y solo ese aviso', async () => {
+    const [ref, other] = [await newOrder(), await newOrder()]
+    const now = () => dispatch({ now: () => Date.now() })
+    const sendNow = (id: string) => api().Mutation.sendOrderNotificationNow(null, { id }, context)
+
+    await move(ref, stages[0], stages[1]); await move(other, stages[0], stages[1])
+    const [{ id }] = await rowsOf(ref)
+
+    await now()
+    expect(sent).toHaveLength(0)
+    expect(await sendNow(id)).toMatchObject({ success: true, notification: { status: 'PENDING', sendInMs: 0 } })
+    expect((await sendNow(id)).success).toBe(true)
+    await now(); await now()
+    expect(sent).toHaveLength(1)
+    expect(await rowsOf(ref)).toMatchObject([{ status: 'SENT' }])
+    expect(await rowsOf(other)).toMatchObject([{ status: 'PENDING' }])
+    expect(await sendNow(id)).toMatchObject({ success: false, code: 'ALREADY_SENT' })
+    expect(await sendNow('no-existe')).toMatchObject({ success: false, code: 'NOT_FOUND' })
+  })
+
+  it('«Enviar ahora» no revive un aviso evitado ni envía el de una etapa que ya cambió', async () => {
+    const ref = await newOrder()
+
+    await move(ref, stages[0], stages[1])
+    const [{ id }] = await rowsOf(ref)
+
+    await service().cancel(id)
+    expect(await api().Mutation.sendOrderNotificationNow(null, { id }, context)).toMatchObject({ success: false, code: 'NOT_PENDING' })
+    await move(ref, stages[1], stages[2])
+    const pending = (await rowsOf(ref)).find(row => row.status === 'PENDING')!
+
+    await service().sendNow(pending.id)
+    expect((await timesOf(pending.id)).nextAttemptAtMs).toBeLessThanOrEqual(Date.now())
+    await move(ref, stages[2], stages[1])
+    await dispatch({ now: () => Date.now() })
+    expect(sent).toHaveLength(0)
+    expect((await rowsOf(ref)).find(row => row.id === pending.id)).toMatchObject({ status: 'OBSOLETE', reason: 'MOVED' })
+  })
+
+  it('«Enviar ahora» sale por el despachador real antes de que venza el margen, y avisa a las demás pantallas', async () => {
+    const { startOrderNotifications } = require('../infrastructure/dispatcher')
+    const quiet = { publish: async () => undefined }
+    const publish = jest.fn(async (_topic: string, _event: unknown) => undefined)
+    const stop = startOrderNotifications(quiet)
+
+    try {
+      const [ref, other] = [await newOrder(), await newOrder()]
+
+      await move(ref, stages[0], stages[1]); await move(other, stages[0], stages[1])
+      const [{ id }] = await rowsOf(ref)
+
+      expect(await api().Mutation.sendOrderNotificationNow(null, { id }, { ...context, pubsub: { publish } })).toMatchObject({ success: true })
+      expect(publish.mock.calls.map(call => call[1])).toEqual([expect.objectContaining({ eventType: 'ORDERS', pCodeRefs: [ref] })])
+      const limit = Date.now() + GRACE_MS / 3
+
+      while (!sent.length && Date.now() < limit) await new Promise(resolve => setTimeout(resolve, 50))
+      expect(sent).toHaveLength(1)
+      await stop()
+      expect(await rowsOf(ref)).toMatchObject([{ status: 'SENT' }])
+      expect(await rowsOf(other)).toMatchObject([{ status: 'PENDING', attempts: 0 }])
+    } finally { await stop() }
+  })
+
+  it('«Enviar ahora» sin WhatsApp conectado lo dice y deja el aviso intacto; si ya no está por enviar, dice eso', async () => {
+    const [ref, gone] = [await newOrder(), await newOrder()]
+
+    await move(ref, stages[0], stages[1]); await move(gone, stages[0], stages[1])
+    const [[{ id }], [{ id: skipped }]] = [await rowsOf(ref), await rowsOf(gone)]
+    const before = await timesOf(id)
+
+    await service().cancel(skipped)
+    for (state of ['DISCONNECTED', 'LOCKED']) {
+      await expect(service().sendNow(id)).rejects.toMatchObject({ code: 'CHANNEL_NOT_READY' })
+      await expect(service().sendNow(skipped)).rejects.toMatchObject({ code: 'NOT_PENDING' })
+      await expect(service().sendNow('no-existe')).rejects.toMatchObject({ code: 'NOT_FOUND' })
+    }
+    expect(await timesOf(id)).toEqual(before)
+  })
+
+  it('«Enviar ahora» no salta la espera de un reintento ni gasta sus intentos', async () => {
+    const [failed, deferred] = [await newOrder(), await newOrder()]
+
+    await move(failed, stages[0], stages[1])
+    results = ['SERVICE_UNAVAILABLE']
+    await dispatch()
+    await move(deferred, stages[0], stages[1])
+    state = 'DISCONNECTED'
+    await dispatch()
+    state = 'CONNECTED'
+    for (const [ref, attempts, reason] of [[failed, 1, 'SERVICE_DOWN'], [deferred, 0, 'NOT_CONNECTED']] as const) {
+      const [row] = await rowsOf(ref)
+      const before = await timesOf(row.id)
+
+      expect(row).toMatchObject({ status: 'PENDING', attempts, reason })
+      for (let press = 0; press < 3; press++) await expect(service().sendNow(row.id)).rejects.toMatchObject({ code: 'RETRYING', message: 'WhatsApp no respondió antes. El aviso se reintentará solo.' })
+      expect(await timesOf(row.id)).toEqual(before)
+    }
+  })
+
+  it.each(['SENDING', 'SENT', 'UNCONFIRMED', 'FAILED', 'SKIPPED', 'OBSOLETE'])('adelantar no cambia nada en un aviso %s', async status => {
+    const ref = await newOrder()
+
+    await move(ref, stages[0], stages[1])
+    const [{ id }] = await rowsOf(ref)
+
+    await query(`UPDATE ${table('order_notifications')} SET "status"='${status}' WHERE "id"='${id}'`)
+    const before = await timesOf(id)
+
+    expect(await repository().expedite(id, Date.now() + 5)).toMatchObject({ id, status })
+    expect(await timesOf(id)).toEqual(before)
+  })
+
   it.each([
     ['sin cliente', async () => null, 'NO_CLIENT'],
     ['cliente genérico', async () => STORE, 'NO_CLIENT'],
@@ -212,11 +342,42 @@ describe('avisos de seguimiento (integración)', () => {
 
     state = 'DISCONNECTED'
     expect((await move(ref, stages[0], stages[1])).success).toBe(true)
-    await dispatch()
+    const changed: string[] = []
+    const onChanged = (refs: string[]) => { changed.push(...refs) }
+
+    await dispatch({ onChanged })
     expect(await rowsOf(ref)).toMatchObject([{ status: 'PENDING', reason: 'NOT_CONNECTED', attempts: 0 }])
-    state = 'CONNECTED'; clock += 120_000
+    expect(changed).toEqual([ref])
+    clock += 3_500
+    await dispatch({ onChanged })
+    expect(changed).toEqual([ref])
+    state = 'CONNECTED'; clock += 3_500
     await dispatch()
     expect(sent).toHaveLength(1)
+  })
+
+  it('sin WhatsApp, el aviso más reciente fija la espera aunque haya más de un lote de avisos viejos delante', async () => {
+    const ref = await newOrder()
+
+    await move(ref, stages[0], stages[1])
+    const [{ id }] = await rowsOf(ref)
+
+    for (let n = 0; n < 51; n++) {
+      await query(`INSERT INTO ${table('order_notifications')} ("id","dedupeKey","pCodeRef","toStatusId","stageName","actorId","origin","status","attempts","createdAtMs","nextAttemptAtMs","updatedAtMs")
+        SELECT 'viejo-${n}','viejo-${n}','V-${n}',"toStatusId","stageName","actorId","origin","status","attempts","createdAtMs" - 1800000,"nextAttemptAtMs" - 1800000,"updatedAtMs" FROM ${table('order_notifications')} WHERE "id"='${id}'`)
+    }
+    state = 'DISCONNECTED'
+    const at = Date.now() + clock
+
+    await dispatch({ now: () => at })
+    for (const row of [id, 'viejo-0', 'viejo-50']) expect(Number((await timesOf(row)).nextAttemptAtMs)).toBe(at + 3_000)
+  })
+
+  it('aplazar sin avisos vencidos no calcula ninguna espera ni anuncia nada', async () => {
+    const retryMs = jest.fn(() => 3_000)
+
+    expect(await repository().deferDue(Date.now(), retryMs, 'NOT_CONNECTED')).toEqual([])
+    expect(retryMs).not.toHaveBeenCalled()
   })
 
   it('pasada una hora ya no informa: no se envía', async () => {
@@ -462,23 +623,25 @@ describe('avisos de seguimiento (integración)', () => {
 
   // --- Envío manual ---
 
-  it('manual: no se repite en dos minutos ni mientras sale otro; la misma solicitud devuelve el mismo aviso', async () => {
+  it('manual: puede repetirse enseguida; la misma solicitud devuelve el mismo aviso y el que no salió se reemplaza', async () => {
     const ref = await newOrder()
 
     await move(ref, stages[0], stages[1])
     const first = await service().send(manual(ref, 'request-repeat-00001'), OWNER)
-    const factory = jest.spyOn(require('../main/factories/order-notifications.factory'), 'OrderNotificationsFactory').mockReturnValue(service())
-    const soon = api().Mutation.sendOrderNotification(null, manual(ref, 'request-repeat-00002'), context)
 
-    factory.mockRestore()
-    await expect(soon).rejects.toMatchObject({ extensions: { code: 'TOO_SOON' }, message: expect.stringContaining('Espera') })
     expect((await service().send(manual(ref, 'request-repeat-00001'), OWNER)).id).toBe(first.id)
     results = ['UNCONFIRMED']
     await dispatch()
-    await expect(service().send(manual(ref, 'request-repeat-00003'), OWNER)).rejects.toMatchObject({ code: 'TOO_SOON' })
     expect((await service().preview(ref)).lastNotice).toMatchObject({ id: first.id, status: 'UNCONFIRMED' })
-    await query(`UPDATE ${table('order_notifications')} SET "createdAtMs" = "createdAtMs" - 121000 WHERE "id"='${first.id}'`)
-    expect((await service().send(manual(ref, 'request-repeat-00003'), OWNER)).id).not.toBe(first.id)
+    const second = await service().send(manual(ref, 'request-repeat-00002'), OWNER)
+    const third = await service().send(manual(ref, 'request-repeat-00003'), OWNER)
+    const before = sent.length
+
+    await dispatch()
+    expect(sent.length - before).toBe(1)
+    expect((await rowsOf(ref)).filter(row => row.origin === 'MANUAL').map(row => [row.id, row.status, row.reason])).toEqual(expect.arrayContaining([
+      [first.id, 'UNCONFIRMED', 'NO_CONFIRMATION'], [second.id, 'SKIPPED', 'REPLACED'], [third.id, 'SENT', null]
+    ]))
   })
 
   it('manual: se rechaza con un automático en envío y se permite tras uno fallido o en otra etapa', async () => {
@@ -497,25 +660,6 @@ describe('avisos de seguimiento (integración)', () => {
     await move(ref, stages[1], stages[2])
     await service().send(manual(ref, 'request-sending-0004', stages[2]), OWNER)
     expect((await rowsOf(ref)).filter(row => row.origin === 'MANUAL').map(row => row.status).sort()).toEqual(['FAILED', 'PENDING', 'SENT'])
-  })
-
-  it('cupos: el manual se libera si no se registró el aviso y agotado rechaza; el automático agotado aplaza', async () => {
-    const { createHourlyQuota } = require('../../whatsapp_sessions/application/whatsapp-sessions.service')
-    const { OrderNotificationsService } = require('../application/order-notifications.service')
-    const one = createHourlyQuota(1)
-    const limited = new OrderNotificationsService({ repository: repository(), channel, isRefunded: async () => false, allowManual: () => one(STORE) })
-    const [ref, other] = [await newOrder(), await newOrder()]
-
-    await move(ref, stages[0], stages[1]); await move(other, stages[0], stages[1])
-    await service().send(manual(ref, 'request-quota-000001'), OWNER)
-    await expect(limited.send(manual(ref, 'request-quota-000002'), OWNER)).rejects.toMatchObject({ code: 'TOO_SOON' })
-    await limited.send(manual(other, 'request-quota-000003'), OWNER)
-    await expect(limited.send(manual(await newOrder(), 'request-quota-000004', stages[0]), OWNER)).rejects.toMatchObject({ code: 'RATE_LIMITED' })
-    const auto = createHourlyQuota(1)
-
-    await dispatch({ allow: () => auto(STORE) })
-    expect(sent).toHaveLength(1)
-    expect([...await rowsOf(ref), ...await rowsOf(other)].filter(row => row.status === 'PENDING')).toMatchObject([{ reason: 'RATE_LIMITED', attempts: 0 }])
   })
 
   // --- Registro del cambio y ajustes ---
@@ -702,17 +846,53 @@ describe('avisos de seguimiento (integración)', () => {
     expect(await rowsOf(ref)).toMatchObject([{ status: 'SKIPPED', reason: 'NO_CLIENT' }])
   })
 
-  it('manual: no repite el automático de la misma etapa que acaba de salir, también si quedó sin confirmar', async () => {
+  it('manual: tras un automático de la misma etapa se advierte en la vista previa y puede enviarse', async () => {
     for (const result of ['OK', 'UNCONFIRMED'] as const) {
       const ref = await newOrder()
 
       await move(ref, stages[0], stages[1])
       results = [result]
       await dispatch()
-      await expect(service().send(manual(ref, `request-auto-${ref}-01`), OWNER)).rejects.toMatchObject({ code: 'TOO_SOON', message: expect.stringContaining('Acabas de avisar') })
-      await query(`UPDATE ${table('order_notifications')} SET "processedAtMs" = "processedAtMs" - 180000 WHERE "pCodeRef"='${ref}'`)
-      expect(await service().send(manual(ref, `request-auto-${ref}-02`), OWNER)).toMatchObject({ status: 'PENDING' })
+      expect((await service().preview(ref)).lastNotice).toMatchObject({ origin: 'AUTO', status: result === 'OK' ? 'SENT' : 'UNCONFIRMED' })
+      expect(await service().send(manual(ref, `request-auto-${ref}-01`), OWNER)).toMatchObject({ status: 'PENDING' })
+      await dispatch()
     }
+  })
+
+  it.each(['OK', 'UNCONFIRMED'] as const)('manual: si el automático salió (%s) con la vista previa abierta, no se repite sin confirmarlo', async result => {
+    const ref = await newOrder()
+    const send = (requestId: string, seen: { seenNoticeId?: string | null } = {}) => api().Mutation.sendOrderNotification(null, { ...manual(ref, requestId), ...seen }, context)
+    const id = `request-seen-${ref}-01`
+
+    await move(ref, stages[0], stages[1])
+    expect((await service().preview(ref)).lastNotice).toBeNull()
+    results = [result]
+    await dispatch()
+    expect(await send(id, { seenNoticeId: null })).toMatchObject({ success: false, code: 'ALREADY_NOTIFIED', notification: null })
+    expect(await send(id, { seenNoticeId: 'otro' })).toMatchObject({ success: false, code: 'ALREADY_NOTIFIED' })
+    expect(await rowsOf(ref)).toHaveLength(1)
+    const { lastNotice } = await service().preview(ref)
+    const confirmed = await send(id, { seenNoticeId: lastNotice.id })
+
+    expect(confirmed).toMatchObject({ success: true, notification: { status: 'PENDING' } })
+    await dispatch()
+    // La misma solicitud sigue siendo el mismo aviso, aunque ya haya otro más reciente que el visto.
+    expect((await send(id, { seenNoticeId: null })).notification.id).toBe(confirmed.notification.id)
+    // Un cliente anterior no informa lo que vio: se envía como siempre.
+    expect(await send(`request-seen-${ref}-02`)).toMatchObject({ success: true })
+  })
+
+  it('manual: lo que salió en otra etapa no exige confirmar, y un aviso antiguo se ve aunque después haya muchos descartados', async () => {
+    const ref = await newOrder()
+
+    await move(ref, stages[0], stages[1])
+    await dispatch()
+    const [{ id }] = await rowsOf(ref)
+
+    for (let turn = 0; turn < 11; turn++) { await move(ref, stages[1], stages[2]); await move(ref, stages[2], stages[1]) }
+    expect((await service().preview(ref)).lastNotice).toMatchObject({ id })
+    await move(ref, stages[1], stages[2])
+    expect(await service().send({ ...manual(ref, 'request-stage-000001', stages[2]), seenNoticeId: null }, OWNER)).toMatchObject({ status: 'PENDING' })
   })
 
   it('manual: con otro aviso saliendo explica que hay que esperar a que termine', async () => {

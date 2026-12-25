@@ -23,7 +23,7 @@ const notice = { id: 'n', pCodeRef: 'p', toStatusId: 's', stageName: 'LISTO', st
 jest.mock('../main/factories/order-notifications.factory', () => ({
   OrderNotificationsFactory: () => ({
     settings: async () => settings, channelState: async () => 'CONNECTED', latest: async () => [], history: async () => [], preview: async () => ({ lastNotice: null }),
-    setEnabled: async () => settings, updateStage: async () => settings, send: async () => notice, cancel: async () => notice, setOptOut: async () => undefined
+    setEnabled: async () => settings, updateStage: async () => settings, send: async () => notice, sendNow: async () => notice, cancel: async () => notice, setOptOut: async () => undefined
   })
 }))
 
@@ -35,6 +35,7 @@ const MATRIX: Array<['Query' | 'Mutation', string, PermissionMap, PermissionMap[
   ['Mutation', 'setOrderNotificationsEnabled', { settings: ['update'], whatsapp: ['update'] }, [{ settings: ['update'] }, { whatsapp: ['update'] }, { orders: ['read', 'update'], whatsapp: ['read'] }]],
   ['Mutation', 'updateOrderNotificationStage', { settings: ['update'], whatsapp: ['update'] }, [{ settings: ['update'] }, { whatsapp: ['update'] }]],
   ['Mutation', 'sendOrderNotification', { orders: ['update'], whatsapp: ['read'] }, [{ orders: ['update'] }, { whatsapp: ['read'] }, { orders: ['read'], whatsapp: ['read'] }]],
+  ['Mutation', 'sendOrderNotificationNow', { orders: ['update'] }, [{ orders: ['read'] }, { whatsapp: ['read'] }]],
   ['Mutation', 'cancelOrderNotification', { orders: ['update'] }, [{ orders: ['read'] }]],
   ['Mutation', 'setOrderNotificationOptOut', { orders: ['update'] }, [{ orders: ['read'] }]],
   ['Query', 'orderNotificationSettings', { orders: ['read'] }, [{ products: ['read'] }]],
@@ -71,9 +72,9 @@ describe('permisos de los avisos de seguimiento', () => {
       .toEqual([...Object.keys(orderNotificationsResolvers.Query), ...Object.keys(orderNotificationsResolvers.Mutation)].sort())
   })
 
-  it('el envío manual exige además que el plan incluya WhatsApp', async () => {
+  it.each([['sendOrderNotification'], ['sendOrderNotificationNow']])('%s exige además que el plan incluya WhatsApp', async operation => {
     registerFeatureAccessChecker(async (_store, feature) => feature === 'whatsapp.access' ? { allowed: false, code: 'FEATURE_LOCKED', message: 'no' } as never : { allowed: true } as never)
-    expect(await run('Mutation', 'sendOrderNotification', { orders: ['update'], whatsapp: ['read'] })).toBe('FEATURE_LOCKED')
+    expect(await run('Mutation', operation, { orders: ['update'], whatsapp: ['read'] })).toBe('FEATURE_LOCKED')
   })
 
   it('la suscripción se autoriza con la política de lectura de pedidos', async () => {

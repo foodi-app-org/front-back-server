@@ -8,7 +8,7 @@ import type {
 
 export type NotificationErrorCode =
   | TemplateError['code'] | NotificationReason
-  | 'STAGE_NOT_FOUND' | 'ORDER_NOT_FOUND' | 'NO_STAGE' | 'STAGE_CHANGED' | 'CHANNEL_NOT_READY' | 'NOT_FOUND' | 'ALREADY_SENT' | 'INVALID_INPUT' | 'TOO_SOON'
+  | 'STAGE_NOT_FOUND' | 'ORDER_NOT_FOUND' | 'NO_STAGE' | 'STAGE_CHANGED' | 'CHANNEL_NOT_READY' | 'NOT_FOUND' | 'ALREADY_SENT' | 'NOT_PENDING' | 'INVALID_INPUT' | 'TOO_SOON' | 'ALREADY_NOTIFIED' | 'RETRYING'
 
 export class OrderNotificationError extends Error {
   constructor (readonly code: NotificationErrorCode, message: string) {
@@ -40,8 +40,6 @@ export interface OrderNotificationsDeps {
   repository: OrderNotificationsRepository
   channel: NotificationChannel
   isRefunded: (pCodeRef: string) => Promise<boolean>
-  /** Reserva un lugar del cupo manual por hora y devuelve cómo liberarlo; null = agotado. */
-  allowManual: () => (() => void) | null
   now?: () => number
 }
 
@@ -99,9 +97,9 @@ export class OrderNotificationsService {
 
   /** Mensaje exacto que recibiría el cliente ahora, y por qué no se podría enviar. */
   async preview (pCodeRef: string) {
-    const [order, settings, storeName, refunded, channel, history] = await Promise.all([
+    const [order, settings, storeName, refunded, channel] = await Promise.all([
       this.deps.repository.order(pCodeRef), this.deps.repository.settings(), this.deps.repository.storeName(),
-      this.deps.isRefunded(pCodeRef), this.channelState(), this.deps.repository.history(pCodeRef, 20)
+      this.deps.isRefunded(pCodeRef), this.channelState()
     ])
 
     if (!order) throw new OrderNotificationError('ORDER_NOT_FOUND', 'No encontramos ese pedido en tu comercio.')
@@ -123,15 +121,16 @@ export class OrderNotificationsService {
       channel,
       blockedCode: blocked,
       blockedMessage: blocked === 'NO_STAGE' ? 'Mueve el pedido a una etapa de seguimiento para informar su estado.' : blocked ? BLOCKED[blocked as NotificationReason] ?? null : null,
-      lastNotice: history.find(item => item.toStatusId === stageId && ['SENDING', 'SENT', 'UNCONFIRMED'].includes(item.status)) ?? null
+      lastNotice: stageId ? await this.deps.repository.lastNotice(pCodeRef, stageId) : null
     }
   }
 
   /**
    * Aviso pedido por una persona; no depende del interruptor general ni del de la etapa.
-   * `requestId` identifica la solicitud: repetirla devuelve el mismo aviso.
+   * `requestId` identifica la solicitud: repetirla devuelve el mismo aviso. `seenNoticeId` es el
+   * `lastNotice` que mostró la vista previa: si salió otro después, hay que volver a confirmar.
    */
-  async send (input: { pCodeRef: string, stageId: string, requestId: string }, actorId: string): Promise<OrderNotification> {
+  async send (input: { pCodeRef: string, stageId: string, requestId: string, seenNoticeId?: string | null }, actorId: string): Promise<OrderNotification> {
     if (!/^[A-Za-z0-9-]{16,64}$/.test(input.requestId)) throw new OrderNotificationError('INVALID_INPUT', 'La solicitud no es válida. Vuelve a abrir el aviso.')
     const dedupeKey = `manual:${input.requestId}`
     const existing = await this.deps.repository.byKey(dedupeKey)
@@ -143,38 +142,55 @@ export class OrderNotificationsService {
     const moved = (): never => { throw new OrderNotificationError('STAGE_CHANGED', 'El pedido cambió de etapa. Revisa el mensaje antes de enviarlo.') }
 
     if (preview.stageId !== input.stageId || !preview.message) return moved()
-    if (preview.channel !== 'CONNECTED') throw new OrderNotificationError('CHANNEL_NOT_READY', 'El WhatsApp del comercio no está conectado.')
-    const release = this.deps.allowManual()
+    this.assertConnected(preview.channel)
+    const added = await this.deps.repository.addManual({
+      dedupeKey, pCodeRef: input.pCodeRef, stageId: input.stageId, stageName: preview.stageName ?? '', actorId,
+      message: preview.message, recipientTail: preview.recipientTail, nowMs: this.now(), seenNoticeId: input.seenNoticeId
+    })
 
-    if (!release) throw new OrderNotificationError('RATE_LIMITED', 'Enviaste muchos avisos en poco tiempo. Espera un momento para proteger tu número.')
-
-    let added: Awaited<ReturnType<OrderNotificationsRepository['addManual']>> = null
-
-    try {
-      added = await this.deps.repository.addManual({
-        dedupeKey, pCodeRef: input.pCodeRef, stageId: input.stageId, stageName: preview.stageName ?? '', actorId,
-        message: preview.message, recipientTail: preview.recipientTail, nowMs: this.now()
-      })
-    } finally {
-      // Sin aviso registrado no hay envío que contar.
-      if (!added || typeof added === 'string') release()
-    }
     if (added === 'IN_FLIGHT') throw new OrderNotificationError('TOO_SOON', 'Hay otro aviso de este pedido saliendo. Espera a que termine.')
-    if (added === 'TOO_SOON') throw new OrderNotificationError('TOO_SOON', 'Acabas de avisar a este cliente. Espera un par de minutos antes de enviarle otro mensaje.')
+    if (added === 'ALREADY_NOTIFIED') throw new OrderNotificationError('ALREADY_NOTIFIED', 'Acaba de salir otro aviso de esta etapa. Confirma si quieres enviar uno más.')
 
     return added ?? moved()
   }
 
-  /** «No avisar» de un cambio concreto, mientras no haya salido. */
-  async cancel (id: string): Promise<OrderNotification> {
-    const result = await this.deps.repository.cancel(id, this.now())
+  /**
+   * «Enviar ahora»: no espera el margen para evitarlo. Las comprobaciones del envío son las mismas.
+   * Si el aviso ya no está por enviar se dice eso, no que falta WhatsApp.
+   */
+  async sendNow (id: string): Promise<OrderNotification> {
+    this.assertPending(await this.deps.repository.one(id))
+    this.assertConnected(await this.channelState())
+    // Pudo salir o evitarse mientras se consultaba WhatsApp.
+    const result = this.assertPending(await this.deps.repository.expedite(id, this.now()))
 
-    if (!result) throw new OrderNotificationError('NOT_FOUND', 'No encontramos ese aviso.')
-    if (result.status === 'SENDING' || result.status === 'SENT' || result.status === 'UNCONFIRMED') {
+    if (result.attempts > 0 || result.reason !== null) throw new OrderNotificationError('RETRYING', 'WhatsApp no respondió antes. El aviso se reintentará solo.')
+
+    return result
+  }
+
+  private assertConnected (channel: ChannelState): void {
+    if (channel !== 'CONNECTED') throw new OrderNotificationError('CHANNEL_NOT_READY', 'El WhatsApp del comercio no está conectado.')
+  }
+
+  private assertUnsent (notice: OrderNotification | null): OrderNotification {
+    if (!notice) throw new OrderNotificationError('NOT_FOUND', 'No encontramos ese aviso.')
+    if (notice.status === 'SENDING' || notice.status === 'SENT' || notice.status === 'UNCONFIRMED') {
       throw new OrderNotificationError('ALREADY_SENT', 'El aviso ya había salido.')
     }
 
-    return result
+    return notice
+  }
+
+  private assertPending (notice: OrderNotification | null): OrderNotification {
+    if (this.assertUnsent(notice).status !== 'PENDING') throw new OrderNotificationError('NOT_PENDING', 'Ese aviso ya no está por enviar.')
+
+    return notice!
+  }
+
+  /** «No avisar» de un cambio concreto, mientras no haya salido. */
+  async cancel (id: string): Promise<OrderNotification> {
+    return this.assertUnsent(await this.deps.repository.cancel(id, this.now()))
   }
 
   async setOptOut (pCodeRef: string, optedOut: boolean, actorId: string): Promise<void> {

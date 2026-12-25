@@ -22,13 +22,15 @@ export type NotificationReason =
   | 'NO_CLIENT' | 'NO_PHONE' | 'INVALID_PHONE' | 'OPTED_OUT'
   | 'USER' | 'SETTINGS_OFF' | 'REPLACED' | 'CHANNEL_LOCKED'
   | 'MOVED' | 'EXPIRED' | 'ORDER_CLOSED'
-  | 'NOT_CONNECTED' | 'SERVICE_DOWN' | 'RATE_LIMITED'
+  | 'NOT_CONNECTED' | 'SERVICE_DOWN'
+  /** Ya no se produce: solo existe en filas guardadas cuando había cupo por hora. */
+  | 'RATE_LIMITED'
   | 'NOT_ON_WHATSAPP' | 'REJECTED' | 'NO_CONFIRMATION' | 'INTERRUPTED'
 
 export type ContactIssue = Extract<NotificationReason, 'NO_CLIENT' | 'NO_PHONE' | 'INVALID_PHONE' | 'OPTED_OUT'>
 
 /** Margen para evitar un aviso concreto y para que varios movimientos seguidos produzcan uno solo. */
-export const GRACE_MS = 15_000
+export const GRACE_MS = 5_000
 /** Pasado este tiempo, el aviso ya no informa: confunde. */
 export const EXPIRES_MS = 60 * 60_000
 /**
@@ -37,15 +39,12 @@ export const EXPIRES_MS = 60 * 60_000
  */
 export const SENDING_LEASE_MS = 180_000
 export const MAX_ATTEMPTS = 5
-/** Canal caído: se vuelve a mirar sin gastar intentos (EXPIRES_MS le pone fin). */
-export const CHANNEL_RETRY_MS = 60_000
-export const RATE_LIMIT_RETRY_MS = 5 * 60_000
+/** Canal caído: se vuelve a mirar sin gastar intentos (EXPIRES_MS le pone fin). Seguido al principio: suele ser una reconexión. */
+export const channelRetryMs = (ageMs: number): number => ageMs < 60_000 ? 3_000 : 10_000
 /** Hay otro envío del mismo pedido en curso. */
 export const BUSY_RETRY_MS = 30_000
 /** Fallo inesperado con un aviso concreto: espera él, no la cola. */
 export const ITEM_ERROR_RETRY_MS = 60_000
-/** Tiempo mínimo entre dos avisos manuales de la misma etapa de un pedido. */
-export const MANUAL_REPEAT_MS = 2 * 60_000
 
 /** Falló la pasada completa de un comercio (canal o base): espera creciente, de 5 s a 5 min. */
 export const passRetryMs = (failures: number): number => Math.min(5_000 * 2 ** (failures - 1), 5 * 60_000)

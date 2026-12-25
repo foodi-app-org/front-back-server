@@ -29,9 +29,9 @@ describe('avisos de pedidos cancelados o devueltos (integración)', () => {
   const channel = { state: async () => ({ state: 'CONNECTED', sessionId: 's' }), send: async (_session: string, _phone: string, message: string) => { sent.push(message)
 
  return 'OK' } }
-  const service = () => new (require('../application/order-notifications.service').OrderNotificationsService)({ repository: repository(), channel, isRefunded, allowManual: () => () => undefined })
+  const service = () => new (require('../application/order-notifications.service').OrderNotificationsService)({ repository: repository(), channel, isRefunded })
   const dispatch = () => require('../application/dispatch-notifications').dispatchDue({
-    repository: repository(), channel, isRefunded, allow: () => () => undefined, onChanged: () => undefined, now: () => Date.now() + GRACE_MS + 1000
+    repository: repository(), channel, isRefunded, onChanged: () => undefined, now: () => Date.now() + GRACE_MS + 1000
   })
   const rowsOf = (ref: string) => query<{ status: string, reason: string | null }>(`SELECT "status","reason" FROM ${table('order_notifications')} WHERE "pCodeRef"='${ref}' ORDER BY "createdAtMs"`)
   const move = async (ref: string, from: string, to: string) => {

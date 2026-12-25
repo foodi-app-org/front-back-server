@@ -90,8 +90,10 @@ type Mutation {
   setOrderNotificationsEnabled(enabled: Boolean!): OrderNotificationSettingsPayload!
   "Omitted fields keep their value."
   updateOrderNotificationStage(statusId: ID!, enabled: Boolean, template: String): OrderNotificationSettingsPayload!
-  "Manual notice of the current stage; `requestId` makes a repeated request return the same notice. Fails with extensions.code TOO_SOON when one is on its way or was just sent."
-  sendOrderNotification(pCodeRef: String!, stageId: ID!, requestId: String!): OrderNotificationPayload!
+  "Manual notice of the current stage; `requestId` makes a repeated request return the same notice. Fails with extensions.code TOO_SOON while another one of the order is on its way. `seenNoticeId` is the preview's lastNotice (null: there was none): if another one went out since, answers ALREADY_NOTIFIED and sends nothing. Omitted: not checked."
+  sendOrderNotification(pCodeRef: String!, stageId: ID!, requestId: String!, seenNoticeId: ID): OrderNotificationPayload!
+  "Sends a PENDING notice without waiting for its undo margin; the checks made when it goes out are the same. Answers CHANNEL_NOT_READY without WhatsApp, and RETRYING when it is waiting to be retried: that wait is kept."
+  sendOrderNotificationNow(id: ID!): OrderNotificationPayload!
   "«No avisar» for one change, while it has not been sent."
   cancelOrderNotification(id: ID!): OrderNotificationPayload!
   setOrderNotificationOptOut(pCodeRef: String!, optedOut: Boolean!): OrderNotificationPayload!

@@ -12,7 +12,7 @@ import { literal, Op, type Transaction } from 'sequelize'
 
 import { defaultTemplate, renderTemplate } from '../../domain/message-template'
 import {
- EXPIRES_MS, MANUAL_REPEAT_MS, type NotificationReason, type NotificationStatus, type Outcome, SENDING_LEASE_MS, staleness
+ EXPIRES_MS, type NotificationReason, type NotificationStatus, type Outcome, SENDING_LEASE_MS, staleness
 } from '../../domain/notification-policy'
 import type {
   ClaimResult, NotificationSettings, OrderNotification, OrderNotificationsRepository, OrderSnapshot, StageSettings
@@ -61,7 +61,7 @@ export class SequelizeOrderNotificationsRepository implements OrderNotifications
     return this.cash.transaction((tx, transaction) => work(transaction, tx))
   }
 
-  private async one (id: string, transaction?: Transaction): Promise<OrderNotification | null> {
+  async one (id: string, transaction?: Transaction): Promise<OrderNotification | null> {
     const row = await this.rows.findOne({ where: { id }, attributes: COLUMNS, raw: true, transaction }) as unknown as Row | null
 
     return row && toNotification(row)
@@ -201,6 +201,16 @@ export class SequelizeOrderNotificationsRepository implements OrderNotifications
     return row && toNotification(row)
   }
 
+  /** La vista previa y el envío manual comparan con esta misma lectura; `id` desempata avisos del mismo instante. */
+  async lastNotice (pCodeRef: string, stageId: string, transaction?: Transaction): Promise<OrderNotification | null> {
+    const row = await this.rows.findOne({
+      where: { pCodeRef, toStatusId: stageId, status: ['SENDING', 'SENT', 'UNCONFIRMED'] }, attributes: COLUMNS,
+      order: [['createdAtMs', 'DESC'], ['id', 'DESC']], raw: true, transaction
+    }) as unknown as Row | null
+
+    return row && toNotification(row)
+  }
+
   async addManual (input: Parameters<OrderNotificationsRepository['addManual']>[0]): ReturnType<OrderNotificationsRepository['addManual']> {
     return this.write(async (transaction, tx) => {
       await this.lockOrder(tx, input.pCodeRef)
@@ -211,20 +221,11 @@ export class SequelizeOrderNotificationsRepository implements OrderNotifications
 
       if (!sale || (sale.boardStatusId ?? sale.idStatus) !== input.stageId) return null
       if (await this.rows.count({ where: { pCodeRef: input.pCodeRef, status: 'SENDING' }, transaction }) > 0) return 'IN_FLIGHT'
-      const since = { [Op.gt]: input.nowMs - MANUAL_REPEAT_MS }
-      // Un automático cuenta desde que salió: la persona pudo abrir el mensaje durante su margen.
-      const recent = await this.rows.count({
-        where: {
-          pCodeRef: input.pCodeRef, toStatusId: input.stageId,
-          [Op.or]: [
-            { origin: 'MANUAL', status: ['PENDING', 'SENT', 'UNCONFIRMED'], createdAtMs: since },
-            { origin: 'AUTO', status: ['SENT', 'UNCONFIRMED'], processedAtMs: since }
-          ]
-        },
-        transaction
-      })
+      if (input.seenNoticeId !== undefined) {
+        const last = await this.lastNotice(input.pCodeRef, input.stageId, transaction)
 
-      if (recent > 0) return 'TOO_SOON'
+        if (last && last.id !== input.seenNoticeId) return 'ALREADY_NOTIFIED'
+      }
       await this.rows.update({ status: 'SKIPPED', reason: 'REPLACED', message: null, updatedAtMs: input.nowMs, processedAtMs: input.nowMs },
         { where: { pCodeRef: input.pCodeRef, status: 'PENDING' }, transaction })
       const id = randomUUID()
@@ -254,6 +255,15 @@ export class SequelizeOrderNotificationsRepository implements OrderNotifications
   async cancel (id: string, nowMs: number): Promise<OrderNotification | null> {
     return this.write(async transaction => {
       await this.transition(id, 'PENDING', { status: 'SKIPPED', reason: 'USER', message: null, processedAtMs: nowMs }, nowMs, transaction)
+
+      return this.one(id, transaction)
+    })
+  }
+
+  async expedite (id: string, nowMs: number): Promise<OrderNotification | null> {
+    return this.write(async transaction => {
+      // Con motivo o intentos ya no está en su margen: adelantar un reintento agotaría los intentos en segundos.
+      await this.rows.update({ nextAttemptAtMs: nowMs, updatedAtMs: nowMs }, { where: { id, status: 'PENDING', attempts: 0, reason: null }, transaction })
 
       return this.one(id, transaction)
     })
@@ -294,15 +304,19 @@ export class SequelizeOrderNotificationsRepository implements OrderNotifications
     return affected.map(row => row.pCodeRef)
   }
 
-  async deferDue (nowMs: number, nextAttemptAtMs: number, reason: NotificationReason): Promise<string[]> {
+  async deferDue (nowMs: number, retryMs: (ageMs: number) => number, reason: NotificationReason): Promise<string[]> {
     const where = { status: 'PENDING', nextAttemptAtMs: { [Op.lte]: nowMs } }
 
     return this.write(async transaction => {
-      const rows = await this.rows.findAll({ where, attributes: ['pCodeRef'], raw: true, transaction }) as unknown as Array<{ pCodeRef: string }>
+      const rows = await this.rows.findAll({ where, attributes: ['pCodeRef', 'reason', 'createdAtMs'], raw: true, transaction }) as unknown as Array<{ pCodeRef: string, reason: string | null, createdAtMs: number | string }>
 
-      await this.rows.update({ nextAttemptAtMs, reason, updatedAtMs: nowMs }, { where, transaction })
+      if (!rows.length) return []
+      const newest = Math.max(...rows.map(row => Number(row.createdAtMs)))
 
-      return rows.map(row => row.pCodeRef)
+      await this.rows.update({ nextAttemptAtMs: nowMs + retryMs(nowMs - newest), reason, updatedAtMs: nowMs }, { where, transaction })
+
+      // Se repite cada pocos segundos: solo se anuncia lo que se ve distinto.
+      return rows.filter(row => row.reason !== reason).map(row => row.pCodeRef)
     })
   }
 

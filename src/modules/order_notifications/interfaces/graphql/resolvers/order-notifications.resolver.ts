@@ -70,7 +70,7 @@ export const orderNotificationsResolvers = {
         view => view.enabled ? 'Avisos automáticos activados.' : 'Avisos automáticos desactivados. Tus mensajes se conservan.'),
     updateOrderNotificationStage: async (_: unknown, input: { statusId: string, enabled?: boolean | null, template?: string | null }, context: GraphQLContext) =>
       settingsMutation(context, (service, actorId) => service.updateStage(input, actorId), () => 'Etapa guardada.'),
-    sendOrderNotification: async (_: unknown, input: { pCodeRef: string, stageId: string, requestId: string }, context: GraphQLContext) => {
+    sendOrderNotification: async (_: unknown, input: { pCodeRef: string, stageId: string, requestId: string, seenNoticeId?: string | null }, context: GraphQLContext) => {
       const actor = sessionActor(context)
 
       requirePermission(context, 'whatsapp', 'read')
@@ -78,6 +78,18 @@ export const orderNotificationsResolvers = {
         const notification = await OrderNotificationsFactory(actor.storeId).send(input, actor.id)
 
         if (notification.status === 'PENDING') scheduleOrderNotifications(actor.storeId, notification.nextAttemptAtMs)
+        await publishOrderNotifications(context.pubsub, actor.storeId, 'ORDERS', [notification.pCodeRef])
+
+        return { success: true, message: 'Enviando el aviso.', code: null, notification: notificationView(notification) }
+      } catch (error) { return rejected(error) }
+    },
+    sendOrderNotificationNow: async (_: unknown, { id }: { id: string }, context: GraphQLContext) => {
+      const actor = sessionActor(context)
+
+      try {
+        const notification = await OrderNotificationsFactory(actor.storeId).sendNow(id)
+
+        scheduleOrderNotifications(actor.storeId, notification.nextAttemptAtMs)
         await publishOrderNotifications(context.pubsub, actor.storeId, 'ORDERS', [notification.pCodeRef])
 
         return { success: true, message: 'Enviando el aviso.', code: null, notification: notificationView(notification) }

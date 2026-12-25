@@ -431,7 +431,7 @@ export const MUTATION_POLICIES: Record<string, OperationPolicy> = {
   // porque el ZIP lleva el XML que fiscalDocumentXml/Package reservan a finanzas.
   sendFiscalDocument: can(ORDERS_READ, ['finance', 'read']),
   ...fill(['setOrderNotificationsEnabled', 'updateOrderNotificationStage'], can(['settings', 'update'])),
-  ...fill(['sendOrderNotification', 'cancelOrderNotification', 'setOrderNotificationOptOut'], can(['orders', 'update'])),
+  ...fill(['sendOrderNotification', 'sendOrderNotificationNow', 'cancelOrderNotification', 'setOrderNotificationOptOut'], can(['orders', 'update'])),
 
   // payment_method / payments
   ...fill(['createPaymentMethod', 'updatePaymentMethod', 'deletePaymentMethod'], can(['settings', 'update'])),

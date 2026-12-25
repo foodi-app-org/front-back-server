@@ -1,4 +1,3 @@
-import { createHourlyQuota } from '@modules/whatsapp_sessions/application/whatsapp-sessions.service'
 import { listStoreIds } from '@shared/infrastructure/db/sequelize/store-ids'
 import { LogWarning } from '@shared/utils/logger.utils'
 import type { PubSub } from 'graphql-subscriptions'
@@ -16,8 +15,6 @@ const HOUR = 60 * 60_000
 const SAFETY_SWEEP_MS = 5 * 60_000
 /** El tablero ya conserva el historial de movimientos: los avisos se guardan 180 días. */
 const RETENTION_MS = 180 * 24 * HOUR
-const PER_HOUR = Number(process.env.WHATSAPP_ORDER_NOTICES_PER_HOUR ?? 200)
-const quota = createHourlyQuota(Number.isFinite(PER_HOUR) && PER_HOUR > 0 ? PER_HOUR : 200)
 const timers = new Map<string, { at: number, timer: NodeJS.Timeout }>()
 const running = new Map<string, Promise<void>>()
 /** Pasadas fallidas seguidas por comercio. */
@@ -39,7 +36,6 @@ export const runOrderNotifications = (storeId: string): Promise<void> => {
         repository,
         channel: whatsappChannel(storeId),
         isRefunded: pCodeRef => isFullyRefunded(storeId, pCodeRef),
-        allow: () => quota(storeId),
         onChanged: pCodeRefs => { void publishOrderNotifications(pubsub, storeId, 'ORDERS', pCodeRefs) },
         stopped: () => stopped,
         onError: (pCodeRef, error) => { warn(`${pCodeRef}: ${message(error)}`) }

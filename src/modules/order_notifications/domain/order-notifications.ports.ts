@@ -70,9 +70,14 @@ export interface OrderNotificationsRepository {
 
   latest (pCodeRefs: readonly string[]): Promise<OrderNotification[]>
   history (pCodeRef: string, limit: number): Promise<OrderNotification[]>
+  one (id: string): Promise<OrderNotification | null>
   byKey (dedupeKey: string): Promise<OrderNotification | null>
-  /** Registra un aviso manual y retira el automático pendiente del pedido. Null si el pedido ya no está en la etapa; IN_FLIGHT si otro aviso del pedido está saliendo; TOO_SOON si se avisó esa etapa hace poco. */
-  addManual (input: { dedupeKey: string, pCodeRef: string, stageId: string, stageName: string, actorId: string, message: string, recipientTail: string | null, nowMs: number }): Promise<OrderNotification | 'IN_FLIGHT' | 'TOO_SOON' | null>
+  /** El más reciente de la etapa que salió o pudo salir (SENDING, SENT o UNCONFIRMED). */
+  lastNotice (pCodeRef: string, stageId: string): Promise<OrderNotification | null>
+  /** Registra un aviso manual y retira el automático pendiente del pedido. Null si el pedido ya no está en la etapa; IN_FLIGHT si otro aviso del pedido está saliendo; ALREADY_NOTIFIED si `lastNotice` no es el que la persona vio (`seenNoticeId`: null, no vio ninguno; ausente, no se compara). */
+  addManual (input: { dedupeKey: string, pCodeRef: string, stageId: string, stageName: string, actorId: string, message: string, recipientTail: string | null, nowMs: number, seenNoticeId?: string | null }): Promise<OrderNotification | 'IN_FLIGHT' | 'ALREADY_NOTIFIED' | null>
+  /** Adelanta a `nowMs` un aviso que sigue en su margen inicial. Un reintento conserva su espera. */
+  expedite (id: string, nowMs: number): Promise<OrderNotification | null>
   /** Solo si sigue PENDING. */
   cancel (id: string, nowMs: number): Promise<OrderNotification | null>
 
@@ -80,8 +85,11 @@ export interface OrderNotificationsRepository {
   nextDueAtMs (): Promise<number | null>
   /** PENDING vencidos → OBSOLETE; SENDING huérfanos → UNCONFIRMED (nunca se reenvían). Devuelve los códigos afectados. */
   sweep (nowMs: number): Promise<string[]>
-  /** Canal o cupo no disponibles: aplaza todo lo que ya tocaba, sin gastar intentos. */
-  deferDue (nowMs: number, nextAttemptAtMs: number, reason: NotificationReason): Promise<string[]>
+  /**
+   * Canal no disponible: aplaza todo lo que ya tocaba, sin gastar intentos. La espera depende de la edad
+   * del más reciente de los aplazados. Devuelve los códigos cuyo motivo cambió.
+   */
+  deferDue (nowMs: number, retryMs: (ageMs: number) => number, reason: NotificationReason): Promise<string[]>
   /** Aplaza un aviso; sin efecto si ya no está PENDING. */
   defer (id: string, nextAttemptAtMs: number, nowMs: number): Promise<void>
   /** Revalida sobre lo confirmado y pasa a SENDING en la misma transacción. */

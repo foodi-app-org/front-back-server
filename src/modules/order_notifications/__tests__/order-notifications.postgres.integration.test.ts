@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import type { Sequelize, Transaction } from 'sequelize'
 
 import { assertSandboxHost } from '../../cash_management/__tests__/support/tenant-sandbox'
-import { GRACE_MS } from '../domain/notification-policy'
+import { channelRetryMs, GRACE_MS } from '../domain/notification-policy'
 
 /**
  * Carreras del envío en PostgreSQL (READ COMMITTED), que SQLite no puede mostrar porque serializa
@@ -161,12 +161,13 @@ describePg('avisos de seguimiento — carreras en PostgreSQL', () => {
     expect((await rowsOf(ref)).map(row => row.status)).toEqual(['OBSOLETE', 'OBSOLETE', 'PENDING'])
   })
 
-  it('dos avisos manuales simultáneos del mismo pedido: se registra uno', async () => {
+  it('dos avisos manuales simultáneos del mismo pedido: solo uno queda por salir', async () => {
     const { ref } = await pending()
     const add = (key: string) => repository().addManual({ dedupeKey: key, pCodeRef: ref, stageId: STAGE_A, stageName: 'En proceso', actorId: OWNER, message: 'Hola', recipientTail: '4567', nowMs: Date.now() })
-    const results = await Promise.all([add(`manual:${ref}-1`), add(`manual:${ref}-2`)])
 
-    expect(results.filter(result => result === 'TOO_SOON')).toHaveLength(1)
+    await Promise.all([add(`manual:${ref}-1`), add(`manual:${ref}-2`)])
+    // El automático y uno de los manuales se retiran; sale el otro.
+    expect((await rowsOf(ref)).map(row => `${row.status}:${row.reason}`).sort()).toEqual(['PENDING:null', 'SKIPPED:REPLACED', 'SKIPPED:REPLACED'])
   })
 
   it('dos personas activan los avisos por primera vez a la vez: ninguna falla', async () => {
@@ -183,6 +184,18 @@ describePg('avisos de seguimiento — carreras en PostgreSQL', () => {
     await holder.commit()
     await both
     expect((await repository().settings()).stages).toHaveLength(2)
+  })
+
+  it('sin WhatsApp, la espera sale de la edad del aviso más reciente (BIGINT llega como texto)', async () => {
+    const [old, recent] = [await pending(), await pending()]
+    const at = now()
+
+    await query(`UPDATE "${tenant}"."order_notifications" SET "createdAtMs"="createdAtMs" - 1800000 WHERE "id"='${old.id}'`)
+    expect(await repository().deferDue(at, channelRetryMs, 'NOT_CONNECTED')).toEqual(expect.arrayContaining([old.ref, recent.ref]))
+    const rows = await query<{ nextAttemptAtMs: string }>(`SELECT "nextAttemptAtMs" FROM "${tenant}"."order_notifications" WHERE "id" IN ('${old.id}','${recent.id}')`)
+
+    expect(rows.map(row => Number(row.nextAttemptAtMs))).toEqual([at + 3_000, at + 3_000])
+    expect(await repository().deferDue(at + 3_000, channelRetryMs, 'NOT_CONNECTED')).toEqual([])
   })
 
   it('un fallo de SQL al registrar el aviso no aborta el movimiento', async () => {
