@@ -50,5 +50,4 @@ Cada corrección tiene su prueba en `__tests__/review-regressions.test.ts`. La r
 - **Exactamente una impresión** no se puede garantizar con ESC/POS. El cliente legado no envía `Idempotency-Key`, así que un doble clic produce dos tickets.
 - `unicodeFont` proporcional: el ajuste de línea estima con 0,65 em y puede recortar texto ancho en negrita (con `monospace`, el valor por defecto, no pasa).
 - USB directo, serial y Bluetooth no están implementados ([ADR-12](DECISIONS.md)).
-- `qr-image`, `pngjs`, `jpeg-js` y `omggif` llegan de forma transitiva (por `escpos`). No se pudieron declarar como dependencias directas porque `npm install` falla por `exact-cart-totals@16.0.0`.
-- CI multiplataforma bloqueado por el mismo motivo.
+- CI multiplataforma bloqueado: `npm install` falla por `exact-cart-totals@16.0.0`.

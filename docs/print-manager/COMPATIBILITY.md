@@ -49,6 +49,6 @@ Fuente "doc" = `ReceiptPrinterEncoder/data/printers` (MIT): lenguaje, ancho, ava
 | Componente | Requisito | Estado en el `.exe` (`pkg node16-win-x64`) |
 |---|---|---|
 | `sharp` 0.34 | Node ≥ 18.17 y binario nativo | **No disponible.** Se usa el decodificador JS (pngjs, jpeg-js, omggif). `textSpecial` y `textAsian` responden 503 `IMAGE_ENGINE_UNAVAILABLE`. |
-| `qr-image` | JS puro | Disponible (llega a través de `escpos`) |
+| `qr-image` | JS puro | Disponible (dependencia directa) |
 | PowerShell 5.1 | Windows | Incluido en Windows 10/11 |
 | `lpstat`/`lp`/`lpoptions` | CUPS | Incluido en macOS; en Linux requiere `cups-client` |

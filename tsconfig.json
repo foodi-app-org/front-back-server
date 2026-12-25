@@ -1,6 +1,5 @@
 {
   "compilerOptions": {
-    "jsx": "react-jsx",
     /* ✅ Modern target & modules */
     "target": "ES2022",
     "module": "CommonJS",
