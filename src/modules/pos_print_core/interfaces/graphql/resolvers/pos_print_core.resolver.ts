@@ -1,4 +1,5 @@
 import { ClientServicesTenantFactory } from '@modules/clients/main/factories/roles-services.factory'
+import { saleReceiptDocument } from '@modules/electronic_invoicing/main/sale-receipt-document'
 import { EscposNetworkPrinterAdapter } from '@modules/pos_print_core/infrastructure/adapters/escpos-usb-printer.adapter'
 import { ShoppingCartServicesTenantFactory } from '@modules/shopping/main/factories/shopping.factories'
 import { StatusOrderServicesTenantFactory } from '@modules/status_order/infrastructure/services'
@@ -30,6 +31,14 @@ import { listPaymentEvidence } from '@modules/payments/application/use-cases/reg
 import type { ReceiptPayment } from '@modules/pos_print_core/infrastructure/adapters/helpers/receipt-printer'
 
 const printer = new EscposNetworkPrinterAdapter()
+
+/** The receipt is still useful without its electronic document: a read failure never blocks it. */
+const loadFiscalDocument = async (idStore: string, saleRef: string) => {
+  try { return await saleReceiptDocument(idStore, saleRef) } catch (error) {
+    LogWarning(`Receipt fiscal document unavailable for ${saleRef}: ${(error as Error).message}`)
+    return null
+  }
+}
 
 /**
  * Coerces a value into a finite number for totals computation.
@@ -200,10 +209,11 @@ const loadWhatsappReceipt = async (idStore: string, saleId: string): Promise<Wha
     return null
   }
   const { createdAt, store, client, safeShopping, totals, change } = snapshot
-  const [settings, payments, settlement] = await Promise.all([
+  const [settings, payments, settlement, fiscal] = await Promise.all([
     loadReceiptSettings(idStore),
     loadReceiptPayments(idStore, saleId),
-    loadReceiptSettlement(idStore, saleId)
+    loadReceiptSettlement(idStore, saleId),
+    loadFiscalDocument(idStore, saleId)
   ])
   const details = totals.lines
   const storeData = (store ?? {}) as Record<string, string | null | undefined>
@@ -255,6 +265,7 @@ const loadWhatsappReceipt = async (idStore: string, saleId: string): Promise<Wha
       change: change === null || change === undefined || change === '' ? null : toFiniteNumber(change, 0)
     },
     settlement,
+    fiscal,
     header: settings.header,
     footer: settings.footer,
     currency: settings.currency,
@@ -293,7 +304,8 @@ export const printResolvers = {
           totals: { ...totals, payments: await loadReceiptPayments(idStore, saleId), change },
           info: {
             pCodeRef
-          }
+          },
+          fiscal: await loadFiscalDocument(idStore, saleId)
         }
         // Owner receipt settings (paper, header, footer, logo, copies).
         const settings = await loadReceiptSettings(idStore)

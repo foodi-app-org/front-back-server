@@ -477,7 +477,7 @@ describe('Contabilidad de partida doble — integración SQLite', () => {
        JOIN "${sandbox.db.tenant}.${MODULES_MODEL}" m ON m."mId" = s."mId"
        WHERE m."mName" = 'Caja y contabilidad' ORDER BY s."smPriority"`,
       { type: 'SELECT' })
-    expect(rows.map((r: { smName: string }) => r.smName)).toEqual(['Cajas', 'Contabilidad'])
+    expect(rows.map((r: { smName: string }) => r.smName)).toEqual(['Cajas', 'Contabilidad', 'Facturación electrónica'])
   })
 
   it('el libro mayor de Caja termina en el mismo saldo que el balance', async () => {

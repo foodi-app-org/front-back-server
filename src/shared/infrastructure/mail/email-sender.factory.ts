@@ -36,6 +36,10 @@ export const resolveSmtpConfig = (env: Env = process.env): SmtpConfig | null => 
   return { host, port, secure, user, pass, from }
 }
 
+/** Whether outgoing mail has credentials. Screens use it to offer another way instead of a send that must fail. */
+export const isEmailConfigured = (env: Env = process.env): boolean =>
+  resolveSmtpConfig(env) !== null || Boolean(env.CLIENT_ID && env.CLIENT_SECRET && env.REFRESH_TOKEN && env.EMAIL_TRANSPORT_ACCESS)
+
 let shared: EmailSenderPort | null = null
 
 export const createEmailSender = (env: Env = process.env): EmailSenderPort => {

@@ -6,7 +6,7 @@ import { assertCancellation } from '../../domain/cancellation.policy'
 import { CREDIT_NOTE_REQUIRED_EVENT, RECOVERABLE_PHASES, decideTransition, fiscalStatusAfter } from '../../domain/cancellation-operation'
 import type { CancellationOperation, CancellationOperationPhase, NewCancellationOperation } from '../../domain/cancellation-operation'
 import type {
-  CancellationOperationRepository, CreditNoteEvidence, ProviderSettlementEvidence
+  CancellationOperationRepository, CreditNoteEvidence, ExternalNoteClaim, ProviderSettlementEvidence
 } from '../../domain/repositories/cancellation-operation.repository'
 
 const iso = (value: unknown): string | null => value == null ? null : new Date(value as string).toISOString()
@@ -245,7 +245,7 @@ export class SequelizeCancellationOperationRepository implements CancellationOpe
       })
     })
   }
-  async registerCreditNote(op:string,evidence:CreditNoteEvidence,actor:string):Promise<boolean> {
+  async registerCreditNote(op:string,evidence:CreditNoteEvidence,actor:string,claim?:ExternalNoteClaim):Promise<boolean> {
     return this.cash.transaction(async tx=>{
       const row=await this.locked(tx,op)
       if(row.fiscalStatus==='CREDIT_NOTE_ISSUED') {
@@ -255,6 +255,8 @@ export class SequelizeCancellationOperationRepository implements CancellationOpe
       }
       assertCancellation(row.fiscalStatus==='CREDIT_NOTE_PENDING','CANCELLATION_CREDIT_NOTE_NOT_DUE',
         'La nota crédito se registra cuando la cancelación está cerrada financieramente')
+      assertCancellation(!claim || !row.refundId || await claim(row.refundId,row.saleReference,tx.transaction),'CANCELLATION_CREDIT_NOTE_AUTOMATIC',
+        'La nota crédito de esta venta la expide el sistema: no se registra a mano')
       await tx.exec(`UPDATE ${tx.table('sale_cancellation_operations')}
         SET "fiscalStatus"='CREDIT_NOTE_ISSUED',"fiscalDocumentReference"=:ref,"fiscalIssuedAt"=:issued,
             "fiscalIssuedBy"=:actor,"updatedAt"=:when

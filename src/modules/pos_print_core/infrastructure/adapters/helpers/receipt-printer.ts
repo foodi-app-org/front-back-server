@@ -1,6 +1,7 @@
 import type Printer from 'esc-pos-printer';
 import { JustifyModes, PrinterImagesModes, PrinterModes } from 'esc-pos-printer';
 import { receiptCourtesySavings, resolveReceiptLine, type ReceiptLineDetail } from '../../../domain/services/receipt-lines';
+import type { ReceiptFiscalDocument } from '@modules/electronic_invoicing/application/receipt-document';
 import { formatMoneyAmount, formatDecimalQuantity, CURRENCY_LOCALES, toFiniteNumber } from '@shared/utils/money-format';
 import { DEFAULT_RECEIPT_SETTINGS, NON_FISCAL_RECEIPT_LEGEND, wrapReceiptText, wrapProductName, type ReceiptAppearance, type ReceiptRegionalSettings } from '../../../domain/receipt-settings';
 
@@ -129,7 +130,10 @@ export class ReceiptPrinter {
     if (this.layout.showClient !== false) this.printClient(sale);
     this.printProducts(sale.products, { prices: hasPrices, lines: sale.totals?.lines });
     if (hasPrices) this.printTotals(sale.totals);
-    this.printFooter(sale.info?.pCodeRef, !hasPrices || this.layout.showQr !== false, hasPrices);
+    const fiscal: ReceiptFiscalDocument | null = hasPrices ? sale.fiscal ?? null : null;
+    if (fiscal) this.printFiscalDocument(fiscal);
+    // One QR only: with an electronic document it is the DIAN verification code.
+    this.printFooter(sale.info?.pCodeRef, !fiscal && (!hasPrices || this.layout.showQr !== false), hasPrices && !fiscal?.official);
   }
 
   // ------------------------------------------------------------------ header
@@ -382,6 +386,28 @@ export class ReceiptPrinter {
       this.row(String(line.label), this.formatMoney(line.tax));
       this.row('Base', this.formatMoney(line.base), 2);
     }
+  }
+
+  /** Electronic document of the sale. With it the ticket is its printed representation. */
+  private printFiscalDocument(fiscal: ReceiptFiscalDocument): void {
+    this.printLine(this.rule());
+    this.printer.justify(JustifyModes.justifyCenter);
+    this.printer.setEmphasis(true);
+    this.printWrapped(fiscal.title);
+    this.printWrapped(fiscal.number);
+    this.printer.setEmphasis(false);
+    this.printWrapped(fiscal.notice);
+    this.printer.justify(JustifyModes.justifyLeft);
+    for (const { label, value } of fiscal.details) this.printWrapped(`${label}: ${value}`);
+    if (fiscal.adjustments.length) this.printWrapped(`Ajustado por: ${fiscal.adjustments.join(', ')}`);
+    // The code has no spaces: split it at the paper width instead of letting the printer cut it.
+    this.printLine(`${fiscal.codeName}:`);
+    for (let at = 0; at < fiscal.code.length; at += this.width) this.printLine(fiscal.code.slice(at, at + this.width));
+    this.printer.justify(JustifyModes.justifyCenter);
+    this.printer.feed();
+    this.printer.qrCode(fiscal.verificationUrl, 5);
+    this.printWrapped('Verifica este documento en la DIAN');
+    this.printer.justify(JustifyModes.justifyLeft);
   }
 
   printFooter(pCodeRef?: string | null, showQr = true, nonFiscal = false) {

@@ -181,6 +181,14 @@ export const QUERY_POLICIES: Record<string, OperationPolicy> = {
   // expenses (plan de proveedores, fase 1)
   ...fill(['expenseCategories', 'expenses', 'expense', 'expenseSummary'], can(['purchases', 'read'], ['finance', 'read'])),
   getOrderWorkflow: can(ORDERS_READ, ['settings', 'read']),
+  // electronic_invoicing: configuración y numeración con settings; documentos con finanzas o pedidos. El XML lleva datos del cliente.
+  ...fill(['fiscalSettings', 'fiscalReadiness', 'fiscalRanges', 'fiscalAttention'], can(['settings', 'read'], ['finance', 'read'])),
+  ...fill(['fiscalDocuments', 'fiscalDocumentXml', 'fiscalDocumentPackage', 'fiscalIntents', 'fiscalStatusCounts', 'fiscalPeriodSummary'], can(['finance', 'read'])),
+  // Datos personales del cliente: los ve quien puede atenderlo, no todo el que lee pedidos.
+  fiscalCustomer: can(['clients', 'read'], ['orders', 'create']),
+  fiscalEnabled: can(ORDERS_READ, ['orders', 'create'], ['clients', 'read'], ['finance', 'read']),
+  readReceivedFiscalDocument: can(['purchases', 'create']),
+  ...fill(['fiscalDocument', 'fiscalRepresentation', 'fiscalSaleState'], can(ORDERS_READ, ['finance', 'read'])),
   // order_notifications: `orderNotificationsChanged` is the realtime subscription (invalidations only)
   ...fill(['orderNotificationSettings', 'orderNotificationChannel'], can(ORDERS_READ, ['settings', 'read'])),
   ...fill(['orderNotificationStatuses', 'orderNotificationHistory', 'orderNotificationPreview', 'orderNotificationsChanged'], can(ORDERS_READ)),
@@ -415,6 +423,13 @@ export const MUTATION_POLICIES: Record<string, OperationPolicy> = {
   saveOrderWorkflow: can(['settings', 'update']),
   // order_notifications: automations send from the store's number, so the resolver also requires whatsapp:update;
   // a manual notice also requires whatsapp:read (same rule as sending a receipt).
+  // electronic_invoicing: activar, numerar y conciliar consecutivos comprometen fiscalmente al comercio: solo el propietario.
+  ...fill(['setFiscalEnabled', 'updateFiscalSettings', 'createFiscalRange', 'closeFiscalRange', 'reconcileFiscalRange', 'authorizeFiscalCredential'], OWNER),
+  setFiscalCustomer: can(['clients', 'update'], ['orders', 'create']),
+  ...fill(['retryFiscalIntent', 'reissueFiscalDocument'], can(['finance', 'approve'])),
+  // Con orders:read solo sale al correo registrado en el documento; otro destino exige finance:read (lo valida el resolver),
+  // porque el ZIP lleva el XML que fiscalDocumentXml/Package reservan a finanzas.
+  sendFiscalDocument: can(ORDERS_READ, ['finance', 'read']),
   ...fill(['setOrderNotificationsEnabled', 'updateOrderNotificationStage'], can(['settings', 'update'])),
   ...fill(['sendOrderNotification', 'cancelOrderNotification', 'setOrderNotificationOptOut'], can(['orders', 'update'])),
 

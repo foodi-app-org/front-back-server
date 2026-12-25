@@ -3,6 +3,8 @@ import { ManageSaleCancellationUseCase } from '../../application/use-cases/manag
 import { RecoverSaleCancellationUseCase } from '../../application/use-cases/recover-sale-cancellation.usecase'
 import { SequelizeCancellationReadRepository } from '../../infrastructure/repositories/sequelize-cancellation-read.repository'
 import { SequelizeCancellationOperationRepository } from '../../infrastructure/repositories/sequelize-cancellation-operation.repository'
+import type { Transaction } from 'sequelize'
+import { FiscalRepository } from '@modules/electronic_invoicing/infrastructure/repositories/fiscal.repository'
 import { RefundsCancellationGateway } from '../../infrastructure/repositories/refunds-cancellation.gateway'
 
 export function SaleCancellationsFactory(actor: Actor) {
@@ -10,7 +12,8 @@ export function SaleCancellationsFactory(actor: Actor) {
     new SequelizeCancellationReadRepository(actor.storeId),
     new RefundsCancellationGateway(actor),
     new SequelizeCancellationOperationRepository(actor.storeId),
-    actor
+    actor,
+    (refundId, reference, transaction) => new FiscalRepository(actor.storeId).claimExternalNote(refundId, reference, Date.now(), transaction as Transaction)
   )
 }
 

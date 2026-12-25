@@ -1,7 +1,7 @@
 import {isSuperAdmin} from '@modules/cash_management/application/use-cases/cash-operations'
 import { createHash } from 'node:crypto'
 import type { CancellationReadRepository } from '../../domain/repositories/cancellation.repository'
-import type { CancellationOperationRepository } from '../../domain/repositories/cancellation-operation.repository'
+import type { CancellationOperationRepository, ExternalNoteClaim } from '../../domain/repositories/cancellation-operation.repository'
 import type { CancellationRefundGateway } from '../../domain/repositories/refund-gateway'
 import type { CancellationOperation } from '../../domain/cancellation-operation'
 import { canonicalLineDispositions, decideTransition, phaseAfterRefund, requestFingerprint } from '../../domain/cancellation-operation'
@@ -39,7 +39,9 @@ export class ManageSaleCancellationUseCase {
     private readonly repo:CancellationReadRepository,
     private readonly refunds:CancellationRefundGateway,
     private readonly operations:CancellationOperationRepository,
-    private readonly actor:{id:string;storeId:string;rbac?:{isOwner:boolean}}
+    private readonly actor:{id:string;storeId:string;rbac?:{isOwner:boolean}},
+    /** Reserva la nota crédito para una registrada a mano; falso si la expide la facturación electrónica. */
+    private readonly claimExternalNote:ExternalNoteClaim
   ) {
     assertCancellation(Boolean(actor.id) && repo.storeId===actor.storeId && operations.storeId===actor.storeId,
       'CANCELLATION_FORBIDDEN','Operador o comercio inválido')
@@ -281,7 +283,7 @@ export class ManageSaleCancellationUseCase {
     const issuedAt=pastInstant(input.issuedAt,'Fecha de emisión')
     const op=await this.operations.byId(operationId)
     assertCancellation(op!==null,'CANCELLATION_NOT_FOUND','Operación no encontrada')
-    await this.operations.registerCreditNote(op.id,{reference,issuedAt},this.actor.id)
+    await this.operations.registerCreditNote(op.id,{reference,issuedAt},this.actor.id,this.claimExternalNote)
     return this.get(op.saleReference)
   }
   /** Bandeja: operaciones que requieren a una persona, con la siguiente acción. */

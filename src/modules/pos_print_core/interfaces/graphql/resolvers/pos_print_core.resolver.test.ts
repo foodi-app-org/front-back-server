@@ -16,7 +16,9 @@ jest.mock('@modules/store/main/factories/store-services.factory', () => ({ Store
 jest.mock('@modules/clients/main/factories/roles-services.factory', () => ({ ClientServicesTenantFactory: () => ({ findById: execute({ data: null }) }) }))
 jest.mock('fs/promises', () => ({ ...jest.requireActual('fs/promises'), mkdir: jest.fn(), writeFile: jest.fn() }))
 jest.mock('@modules/delivery/application/read-sale-delivery-terms', () => ({ readSaleDeliveryTerms: jest.fn().mockResolvedValue({ deliveryTerms: null }) }))
+jest.mock('@modules/electronic_invoicing/main/sale-receipt-document', () => ({ saleReceiptDocument: jest.fn().mockResolvedValue(null) }))
 
+import { saleReceiptDocument } from '@modules/electronic_invoicing/main/sale-receipt-document'
 import { loadLogoBase64, loadReceiptSettings } from '@modules/pos_print_core/infrastructure/receipt-settings.reader'
 import type { GraphQLContext } from '@shared/types/context'
 import { printResolvers } from './pos_print_core.resolver'
@@ -44,4 +46,16 @@ describe('printSaleTicket (rol de impresión)', () => {
     expect(print).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ logoBase64: 'logo-base64' }))
   })
 
+  it('prints the electronic document, and still prints when it cannot be read', async () => {
+    print.mockResolvedValue(true)
+    const run = async () => await printResolvers.Mutation.printSaleTicket(null, { saleId: 'V1' }, { restaurant: 'store-1' } as unknown as GraphQLContext)
+    const fiscal = { number: 'SETP1' }
+    jest.mocked(saleReceiptDocument).mockResolvedValueOnce(fiscal as never)
+    expect(await run()).toMatchObject({ success: true })
+    expect(saleReceiptDocument).toHaveBeenLastCalledWith('store-1', 'V1')
+    expect(print).toHaveBeenLastCalledWith(expect.objectContaining({ fiscal }), expect.anything())
+    jest.mocked(saleReceiptDocument).mockRejectedValueOnce(new Error('database is locked'))
+    expect(await run()).toMatchObject({ success: true })
+    expect(print).toHaveBeenLastCalledWith(expect.objectContaining({ fiscal: null }), expect.anything())
+  })
 })

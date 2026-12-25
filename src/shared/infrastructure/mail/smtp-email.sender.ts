@@ -1,4 +1,13 @@
-import type { EmailSenderPort } from './email-sender.port'
+import { EmailNotSentError, type EmailAttachment, type EmailSenderPort } from './email-sender.port'
+
+/** Failures that can only happen before MAIL FROM. ECONNECTION, ESOCKET and ETIMEDOUT also happen after DATA: unknown. */
+const BEFORE_SENDING = new Set(['EDNS', 'ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED', 'EAUTH', 'ENOAUTH'])
+/** nodemailer reports a refused connection as ESOCKET, but keeps the failed system call. */
+const neverSent = (error: unknown): string | null => {
+  const { code, syscall } = (error ?? {}) as { code?: unknown, syscall?: unknown }
+  if (typeof code !== 'string') return null
+  return BEFORE_SENDING.has(code) || syscall === 'connect' || syscall === 'getaddrinfo' ? code : null
+}
 
 export interface SmtpConfig {
   host: string
@@ -10,7 +19,7 @@ export interface SmtpConfig {
 }
 
 interface Transport {
-  sendMail (input: { from: string, to: string, subject: string, html: string }): Promise<unknown>
+  sendMail (input: { from: string, to: string, subject: string, html: string, attachments?: EmailAttachment[] }): Promise<unknown>
 }
 
 /**
@@ -48,11 +57,13 @@ export class SmtpEmailSender implements EmailSenderPort {
     return await this.transport
   }
 
-  async send ({ to, subject, html }: { to: string, subject: string, html: string }): Promise<void> {
+  async send ({ to, subject, html, attachments }: { to: string, subject: string, html: string, attachments?: EmailAttachment[] }): Promise<void> {
     const transport = await this.getTransport()
     try {
-      await transport.sendMail({ from: this.config.from, to, subject, html })
+      await transport.sendMail({ from: this.config.from, to, subject, html, ...(attachments?.length ? { attachments } : {}) })
     } catch (error) {
+      const code = neverSent(error)
+      if (code) throw new EmailNotSentError(`No fue posible enviar el correo (${code}).`)
       // Never log the message body (it may carry one-time links).
       throw new Error(`No fue posible enviar el correo (${error instanceof Error ? error.name : 'SMTP'}).`)
     }

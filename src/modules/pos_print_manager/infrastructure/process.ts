@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process'
+import { childEnv } from '@shared/utils/child-env'
 import { PrintError } from '../domain/types'
 
 /**
@@ -8,7 +9,7 @@ import { PrintError } from '../domain/types'
  */
 export async function run(command: string, args: string[], input?: Buffer, timeout = 12000, emptyOnError?: RegExp): Promise<string> {
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, { shell: false, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, LC_ALL: 'C', LANG: 'C' } })
+    const child = spawn(command, args, { shell: false, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], env: { ...childEnv(), LC_ALL: 'C', LANG: 'C' } })
     const out: Buffer[] = []
     let size = 0, settled = false, stderr = ''
     const printing = input !== undefined

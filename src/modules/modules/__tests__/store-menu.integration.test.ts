@@ -57,6 +57,12 @@ describe('Menú de la tienda — integración SQLite', () => {
     expect(found[found.length - 1]).toEqual({ smName: 'Plan y pagos', view: 'settings', smPath: 'plans' })
   })
 
+  it('Facturación electrónica aparece una vez bajo Caja y contabilidad', async () => {
+    const found = await rows<{ smName: string; view: string; mPath: string }>(
+      `SELECT s."smName", s."view", m."mPath" FROM ${table('sub_modules')} s JOIN ${table('modules')} m ON m."mId" = s."mId" WHERE s."smPath" = 'finance/electronic-invoicing'`)
+    expect(found).toEqual([{ smName: 'Facturación electrónica', view: 'finance', mPath: 'finance' }])
+  })
+
   it('el SUPERADMIN tiene lectura en todas las vistas del menú, también las de submódulos', async () => {
     const views = await rows<{ view: string }>(
       `SELECT "view" FROM ${table('modules')} UNION SELECT "view" FROM ${table('sub_modules')}`)

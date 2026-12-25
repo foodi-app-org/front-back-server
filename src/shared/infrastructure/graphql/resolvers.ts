@@ -22,6 +22,7 @@ import { purchasesResolvers } from '../../../modules/purchases/interfaces/graphq
 import { productImportsResolvers } from '../../../modules/product_imports/interfaces/graphql/resolvers/product-imports.resolver'
 import { recipesResolvers } from '../../../modules/recipes/interfaces/graphql/resolvers/recipes.resolver'
 import { thirdPartiesResolvers } from '../../../modules/third_parties/interfaces/graphql/resolvers/third-parties.resolver'
+import { electronicInvoicingResolvers } from '../../../modules/electronic_invoicing/interfaces/graphql/electronic-invoicing.resolver'
 import { orderNotificationsResolvers } from '../../../modules/order_notifications/interfaces/graphql/resolvers/order-notifications.resolver'
 import { orderWorkflowResolvers } from '../../../modules/order_workflow/interfaces/graphql/resolvers/order-workflow.resolver'
 import { tableSessionsResolvers } from '../../../modules/tables/interfaces/graphql/resolvers/table-sessions.resolver'
@@ -91,6 +92,8 @@ export default {
     ...deliveryResolvers.Type,
     // StoreOrders gets fields from several modules: merge them instead of letting
     // the last spread win (cancellationSummary was silently dropped before).
+    FiscalDocument: electronicInvoicingResolvers.FiscalDocument,
+    FiscalIntent: electronicInvoicingResolvers.FiscalIntent,
     OrderBoardMoveResult: orderNotificationsResolvers.OrderBoardMoveResult,
     SalePaymentEvidence: paymentActorResolvers,
     OrderBoardHistoryItem: orderBoardHistoryResolvers,
@@ -128,6 +131,7 @@ export default {
         ...tableResolvers.Query,
         ...salesResolvers.Query,
         ...orderWorkflowResolvers.Query,
+        ...electronicInvoicingResolvers.Query,
         ...orderNotificationsResolvers.Query,
         ...orderNotesResolvers.Query,
         ...thirdPartiesResolvers.Query,
@@ -198,6 +202,7 @@ export default {
         ...tableResolvers.Mutation,
         ...salesResolvers.Mutation,
         ...orderWorkflowResolvers.Mutation,
+        ...electronicInvoicingResolvers.Mutation,
         ...orderNotificationsResolvers.Mutation,
         ...orderNotesResolvers.Mutation,
         ...thirdPartiesResolvers.Mutation,

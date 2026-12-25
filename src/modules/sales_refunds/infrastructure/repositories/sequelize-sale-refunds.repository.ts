@@ -1,5 +1,6 @@
 import type { Transaction } from 'sequelize'
 
+import { scheduleFiscal } from '@modules/electronic_invoicing/infrastructure/fiscal-schedule'
 import { bogotaDate } from '@modules/third_parties/domain/third-party'
 import { scheduleInventoryFlush } from '@modules/stock/infrastructure/outbox/inventory-outbox.relay'
 import { InventoryLedger } from '@modules/stock/infrastructure/reservations/inventory-ledger'
@@ -38,6 +39,8 @@ function minorAmount(raw: unknown): bigint { return decimalMinor(String(raw ?? '
 class SqlRefundUnit implements RefundWork {
   /** Esta transacción reintegró existencias: al confirmarse hay disponibilidad encolada por publicar. */
   stockChanged = false
+  /** Se anotó una nota fiscal: tras el commit se despierta la cola. */
+  fiscalPending = false
 
   constructor(private readonly tx: TransactionPort, private readonly store: string) {}
 
@@ -209,6 +212,17 @@ class SqlRefundUnit implements RefundWork {
       "confirmationKey"=:confirmationKey,"confirmationHash"=:confirmationHash
       WHERE "id"=:id AND "idStore"=:store`, { ...info, id: refundId, store: this.store })
     this.tx.markCashChanged?.('SALES')
+    await this.recordFiscalIntent(refundId)
+  }
+
+  /** Nota fiscal pendiente en el mismo commit de la devolución (outbox); expedirla ocurre después. */
+  private async recordFiscalIntent(refundId: string): Promise<void> {
+    if (!this.tx.transaction) return
+    const refund = await find<{ saleReference: string }>(this.tx, 'sale_refunds', this.store, 'id', refundId)
+    if (!refund) return
+    // Carga diferida: los modelos fiscales se registran al importarse y este repositorio se usa también sin base conectada.
+    const { recordFiscalIntent } = await import('@modules/electronic_invoicing/infrastructure/repositories/record-intent')
+    this.fiscalPending = await recordFiscalIntent(this.store, this.tx.transaction as Transaction, { kind: 'REFUND', id: refundId, reference: refund.saleReference })
   }
   async markCancelled(refundId:string,info:{cancelledBy:string;cancelledAt:string;cancelReason:string;cancelKey:string;cancelHash:string}):Promise<void>{
     await this.tx.exec(`UPDATE ${this.tx.table('sale_refunds')} SET "status"='CANCELLED',
@@ -411,13 +425,16 @@ export class SequelizeSaleRefundsRepository implements SaleRefundsRepository {
   /** Única salida de devoluciones y cancelaciones: si reintegró existencias, avisa tras el commit como una venta. */
   async transaction<T>(fn: (work: RefundWork) => Promise<T>): Promise<T> {
     let stockChanged = false
+    let fiscalPending = false
     const result = await this.cash.transaction(async tx => {
       const unit = new SqlRefundUnit(tx, this.idStore)
       const value = await fn(unit)
       stockChanged = unit.stockChanged
+      fiscalPending = unit.fiscalPending
       return value
     })
     if (stockChanged) scheduleInventoryFlush(this.idStore)
+    if (fiscalPending) scheduleFiscal(this.idStore)
     return result
   }
   read<T>(fn: (work: RefundWork) => Promise<T>): Promise<T> {

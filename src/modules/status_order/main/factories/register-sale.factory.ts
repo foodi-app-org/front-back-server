@@ -11,6 +11,8 @@ import { SequelizeFinancialMethodReader } from '@modules/cash_management/infrast
 import { SequelizeSessionPaymentPolicyRepository } from '@modules/cash_management/infrastructure/repositories/sequelize-session-payment-policy.repository'
 import { ClientServicesTenantFactory } from '@modules/clients/main/factories/roles-services.factory'
 import { validateQuote } from '@modules/delivery/infrastructure/validators/delivery.validator'
+import { scheduleFiscal } from '@modules/electronic_invoicing/infrastructure/fiscal-schedule'
+import { recordFiscalIntent } from '@modules/electronic_invoicing/infrastructure/repositories/record-intent'
 import { DeliveryServicesTenantFactory } from '@modules/delivery/main/factories/delivery-services.factory'
 import { ExtraStockServicesTenantFactory } from '@modules/product_extra/infrastructure/inventory/extra-stock.factory'
 import { StatusOrderTypesServicesTenantFactory } from '@modules/status_order_types/main/factories/status_order_types.factory'
@@ -64,6 +66,7 @@ export function RegisterSaleFactory (options: {
   pubsub?: PubSub
 }): RegisterSaleUseCase {
   const { idStore } = options
+  let fiscalPending = false
   const db = connect()
   const orders = StatusOrderServicesTenantFactory(idStore)
   const pricing = new SequelizeSalePricingRepository(idStore)
@@ -202,7 +205,11 @@ export function RegisterSaleFactory (options: {
         return { errors: error ? toDetails(error.details as Details) : null, value }
       }
     },
-    publishSale: options.publish,
+    recordFiscalIntent: async (sale, tx) => { fiscalPending = await recordFiscalIntent(idStore, asTx(tx), { kind: 'SALE', id: sale.saleId, reference: sale.reference }) },
+    publishSale: async order => {
+      if (fiscalPending) scheduleFiscal(idStore)
+      await options.publish(order)
+    },
     ...(options.publishTableSale ? { publishTableSale: options.publishTableSale } : {}),
     ...(options.notifySale ? { notifySale: options.notifySale } : {})
   }

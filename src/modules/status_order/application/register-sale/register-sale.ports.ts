@@ -258,4 +258,6 @@ export interface RegisterSaleDeps {
   publishTableSale?(event: TableSaleEvent): Promise<void>
   /** Called only after commit of a new sale (never on a replay). Must not throw nor block. */
   notifySale?(sale: { idStore: string; pCodeRef: string; total: string }): void
+  /** Anota la obligación de documento electrónico dentro de la transacción de la venta (outbox fiscal). */
+  recordFiscalIntent?(sale: { saleId: string; reference: string }, tx: unknown): Promise<void>
 }

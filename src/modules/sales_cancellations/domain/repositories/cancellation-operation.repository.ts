@@ -1,6 +1,8 @@
 import type { CancellationOperation, NewCancellationOperation, CancellationOperationPhase } from '../cancellation-operation'
 
 export interface ProviderSettlementEvidence { reference: string; amountMinor: string; settledAt: string }
+/** Reserves the refund's credit note for an external document. `transaction` is the unit of work of the caller. */
+export type ExternalNoteClaim = (refundId: string, saleReference: string, transaction: unknown) => Promise<boolean>
 export interface CreditNoteEvidence { reference: string; issuedAt: string }
 
 export interface CancellationOperationRepository {
@@ -37,8 +39,11 @@ export interface CancellationOperationRepository {
   /** OPERATOR_CONFIRMED → PROVIDER_VERIFIED by someone other than the confirmer; same evidence replays. */
   /** allowSameActor: SUPERADMIN (store owner) may reconcile a refund they confirmed. */
   verifyProviderSettlement(operationId: string, evidence: ProviderSettlementEvidence, actorId: string, allowSameActor?: boolean): Promise<boolean>
-  /** CREDIT_NOTE_PENDING → CREDIT_NOTE_ISSUED; the same reference replays, another one conflicts. */
-  registerCreditNote(operationId: string, evidence: CreditNoteEvidence, actorId: string): Promise<boolean>
+  /**
+   * CREDIT_NOTE_PENDING → CREDIT_NOTE_ISSUED; the same reference replays, another one conflicts. `claim` runs in the same
+   * transaction for a note registered by a person: false means the system issues it, and nothing is written.
+   */
+  registerCreditNote(operationId: string, evidence: CreditNoteEvidence, actorId: string, claim?: ExternalNoteClaim): Promise<boolean>
   /** Operations that still need a person: stuck, pending provider, pending verification or credit note. */
   followUps(limit: number): Promise<CancellationOperation[]>
   /** Atomically verify no collection/refund or unresolved stock and mark an unpaid order RECHAZADA. */

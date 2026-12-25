@@ -1,0 +1,135 @@
+enum FiscalEnvironment { TEST PRODUCTION }
+enum FiscalDocumentType { INVOICE POS CREDIT_NOTE POS_ADJUSTMENT SUPPORT SUPPORT_ADJUSTMENT }
+"READY signed, not sent. UNCERTAIN sent with unknown result. ACCEPTED validated by DIAN. REJECTED final for this number."
+enum FiscalDocumentStatus { READY SENDING UNCERTAIN ACCEPTED REJECTED }
+enum FiscalSaleDocument { INVOICE POS }
+enum FiscalPerson { NATURAL JURIDICA }
+enum FiscalIntentStatus { PENDING ISSUED SKIPPED BLOCKED }
+enum FiscalCourtesyPolicy { UNSET REFERENCE_PRICE_WITHOUT_TAX }
+
+type FiscalAddress { municipalityCode: String! municipality: String! department: String! postalCode: String line: String! }
+type FiscalParty {
+  person: FiscalPerson! documentCode: String! documentNumber: String! verificationDigit: String legalName: String! tradeName: String
+  responsibilities: [String!]! taxScheme: String! economicActivity: String email: String phone: String address: FiscalAddress
+}
+input FiscalAddressInput { municipalityCode: String! municipality: String! department: String! postalCode: String line: String! }
+input FiscalPartyInput {
+  person: FiscalPerson! documentCode: String! documentNumber: String! verificationDigit: String legalName: String! tradeName: String
+  responsibilities: [String!]! taxScheme: String! economicActivity: String email: String phone: String address: FiscalAddressInput
+}
+
+"Never includes certificates, PIN or technical keys."
+type FiscalSettings {
+  enabled: Boolean! environment: FiscalEnvironment! activatedAt: String defaultDocument: FiscalSaleDocument! courtesyPolicy: FiscalCourtesyPolicy!
+  issuer: FiscalParty softwareId: String softwareName: String manufacturerId: String manufacturerName: String testSetId: String
+  "Sends each validated invoice and credit note to the customer's email."
+  emailDelivery: Boolean!
+}
+input FiscalSettingsInput {
+  environment: FiscalEnvironment defaultDocument: FiscalSaleDocument courtesyPolicy: FiscalCourtesyPolicy issuer: FiscalPartyInput
+  softwareId: String softwareName: String manufacturerId: String manufacturerName: String testSetId: String emailDelivery: Boolean
+}
+type FiscalReadinessCheck { code: String! label: String! done: Boolean! }
+type FiscalReadiness { ready: Boolean! checks: [FiscalReadinessCheck!]! "Holder and expiry of the certificate." certificate: String "Development only: replies come from a local simulator, never from DIAN." simulated: Boolean! "This server can send email." mailConfigured: Boolean! }
+
+type FiscalRange {
+  id: ID! docType: FiscalDocumentType! environment: FiscalEnvironment! resolution: String! prefix: String! fromNumber: String! toNumber: String! nextNumber: String!
+  validFrom: String! validTo: String! active: Boolean! "EXHAUSTED, LOW, EXPIRED, EXPIRING." alerts: [String!]!
+}
+input FiscalRangeInput { docType: FiscalDocumentType! resolution: String! prefix: String! fromNumber: String! toNumber: String! validFrom: String! validTo: String! }
+
+type FiscalReason { code: String! message: String! rule: String }
+type FiscalIntent { id: ID! sourceKind: String! sourceId: ID! reference: String! status: FiscalIntentStatus! reasons: [FiscalReason!]! createdAt: String! cursor: String! environment: FiscalEnvironment! "Refunds only: the system will not issue this note by itself, so an external one can be registered." manualNoteAllowed: Boolean! }
+type FiscalTransmission { id: ID! operation: String! outcome: String! statusCode: String messages: [String!]! startedAt: String! endedAt: String! }
+"recipient is masked (j***@domain.co) without clients:read or finance:read."
+type FiscalDelivery { id: ID! source: String! recipient: String! "SENDING SENT FAILED SKIPPED" status: String! message: String createdAt: String! endedAt: String }
+"ZIP with the signed container (document plus DIAN validation; a contingency invoice goes without it), base64."
+type FiscalPackage { fileName: String! content: String! }
+"Single use, short lived. Lets the desktop app load one credential on this computer."
+type FiscalCredentialGrant { success: Boolean! message: String! grant: String }
+type FiscalDocument {
+  id: ID! docType: FiscalDocumentType! environment: FiscalEnvironment! number: String! code: String! status: FiscalDocumentStatus! contingency: Boolean!
+  saleId: ID reference: String! payable: String! taxes: String! messages: [String!]! statusCode: String attempts: Int! nextAttemptAt: String issuedAt: String! acceptedAt: String
+  "It can be downloaded or sent now: validated, or an invoice issued in contingency (04)." deliverable: Boolean!
+  "Validated, but it is unknown whether DIAN holds version 01 or 04." versionUnconfirmed: Boolean!
+  transmissions: [FiscalTransmission!]!
+  deliveries: [FiscalDelivery!]!
+  "Another document can be issued in its place (consumes a new number)."
+  reissuable: Boolean!
+  cursor: String!
+}
+type FiscalRepresentationParty { name: String! tradeName: String id: String! email: String address: String responsibilities: [String!] }
+type FiscalRepresentationLine { code: String! description: String! quantity: Int! gross: String! discount: String! net: String! free: Boolean! tax: String taxName: String taxRate: String }
+type FiscalRepresentationTax { name: String! rate: String base: String! amount: String! }
+type FiscalRepresentationCharge { reason: String! amount: String! }
+type FiscalRepresentationAuthorization { resolution: String! prefix: String! validFrom: String! validTo: String! from: String! to: String! }
+type FiscalRepresentationReference { number: String! code: String! reason: String }
+type FiscalRepresentationPayment { form: String! means: String! dueDate: String! }
+"Manufacturer id without check digit."
+type FiscalRepresentationSoftware { name: String! manufacturer: String! manufacturerId: String! }
+type FiscalRepresentationPos { register: String! cashier: String! }
+"Derived only from the stored document. Amounts are decimal strings. customer.email is null without clients:read or finance:read."
+type FiscalRepresentation {
+  title: String! number: String! codeName: String! code: String! issueDate: String! issueTime: String! verificationUrl: String! reference: String! notice: String!
+  authorization: FiscalRepresentationAuthorization issuer: FiscalRepresentationParty! customer: FiscalRepresentationParty!
+  lines: [FiscalRepresentationLine!]! taxes: [FiscalRepresentationTax!]! charges: [FiscalRepresentationCharge!]!
+  subtotal: String! discountTotal: String! taxTotal: String! total: String! corrects: FiscalRepresentationReference
+  payment: FiscalRepresentationPayment! software: FiscalRepresentationSoftware pos: FiscalRepresentationPos
+}
+"Sale plus its refunds. adjustments: fiscal obligation of each refund."
+type FiscalSaleState { enabled: Boolean! intent: FiscalIntent adjustments: [FiscalIntent!]! documents: [FiscalDocument!]! }
+type FiscalPeriodTotal { docType: FiscalDocumentType! environment: FiscalEnvironment! status: FiscalDocumentStatus! documents: Int! payable: String! taxes: String! }
+type ReceivedFiscalParty { documentNumber: String! name: String! }
+type ReceivedFiscalTax { scheme: String! rate: String amount: String! }
+type ReceivedFiscalLine { code: String description: String! quantity: String! unit: String unitPrice: String! net: String! taxes: [ReceivedFiscalTax!]! }
+"Interpretation only: nothing is stored, posted or verified against DIAN."
+type ReceivedFiscalDocument {
+  kind: String! "DIAN document type code; null for notes." typeCode: String number: String! prefix: String code: String! issueDate: String! dueDate: String currency: String! supplier: ReceivedFiscalParty! customer: ReceivedFiscalParty!
+  lines: [ReceivedFiscalLine!]! subtotal: String! taxTotal: String! total: String! "What the sender attached; not proof." declaredValidated: Boolean! warnings: [String!]!
+}
+"What needs a person. All zero when the module was never enabled."
+type FiscalAttention {
+  blocked: Int! "Rejected and not replaced yet." rejected: Int! "Issued more than one hour ago and not validated." unsent: Int! unsentSince: String unsentReason: String deliveryFailed: Int!
+  "Numbering in use (EXHAUSTED, EXPIRED, LOW, EXPIRING) and certificate (CERTIFICATE_EXPIRED, CERTIFICATE_EXPIRING)." alerts: [FiscalReason!]!
+}
+type FiscalStatusCount { status: String! total: Int! }
+type FiscalMutationResult { success: Boolean! message: String! code: String }
+
+extend type Query {
+  "Only whether it is on: for screens whose role cannot read the settings."
+  fiscalEnabled: Boolean!
+  fiscalSettings: FiscalSettings!
+  fiscalReadiness: FiscalReadiness!
+  fiscalRanges: [FiscalRange!]!
+  "Newest first. Page with after (cursor of the last row)."
+  fiscalDocuments(status: FiscalDocumentStatus, docType: FiscalDocumentType, after: String, limit: Int): [FiscalDocument!]!
+  fiscalDocument(id: ID!): FiscalDocument
+  fiscalDocumentXml(id: ID!): String
+  "What the customer must receive. Error when the document is not deliverable."
+  fiscalDocumentPackage(id: ID!): FiscalPackage!
+  fiscalRepresentation(id: ID!): FiscalRepresentation
+  fiscalSaleState(reference: String!): FiscalSaleState!
+  fiscalIntents(status: FiscalIntentStatus!, after: String, limit: Int): [FiscalIntent!]!
+  "DOCUMENT_*, INTENT_*, DOCUMENT_UNSENT (READY for more than one hour, also counted in DOCUMENT_READY) and DELIVERY_FAILED (not delivered automatically and nobody sent it later)."
+  fiscalStatusCounts: [FiscalStatusCount!]!
+  fiscalAttention: FiscalAttention!
+  "Null when the client has no fiscal data."
+  fiscalCustomer(clientId: ID!): FiscalParty
+  "Issued per type and status. Dates are Colombian calendar days, both included."
+  fiscalPeriodSummary(from: String!, to: String!): [FiscalPeriodTotal!]!
+  readReceivedFiscalDocument(xml: String!): ReceivedFiscalDocument!
+}
+extend type Mutation {
+  updateFiscalSettings(input: FiscalSettingsInput!): FiscalMutationResult!
+  setFiscalEnabled(enabled: Boolean!): FiscalMutationResult!
+  createFiscalRange(input: FiscalRangeInput!): FiscalMutationResult!
+  closeFiscalRange(id: ID!): FiscalMutationResult!
+  "After restoring a backup: skips numbers DIAN already knows. Forward only."
+  reconcileFiscalRange(id: ID!, nextNumber: String!): FiscalMutationResult!
+  setFiscalCustomer(clientId: ID!, party: FiscalPartyInput!): FiscalMutationResult!
+  retryFiscalIntent(id: ID!): FiscalMutationResult!
+  reissueFiscalDocument(id: ID!): FiscalMutationResult!
+  "Without email uses the customer's. Another recipient requires finance:read (RECIPIENT_NOT_ALLOWED)."
+  sendFiscalDocument(id: ID!, email: String): FiscalMutationResult!
+  authorizeFiscalCredential: FiscalCredentialGrant!
+}

@@ -96,6 +96,7 @@
     "commitlint": "commitlint -E HUSKY_GIT_PARAMS",
     "migration:run:public": "node -r ts-node/register -r tsconfig-paths/register src/shared/infrastructure/db/sequelize/migrations/public/cli.ts",
     "migration:tenants:run": "node -r ts-node/register -r tsconfig-paths/register src/shared/infrastructure/db/sequelize/migrations/tenant-cli.ts",
+    "fiscal:credentials": "node -r ts-node/register -r tsconfig-paths/register src/modules/electronic_invoicing/main/fiscal-credentials.cli.ts",
     "product-search:index": "node -r ts-node/register -r tsconfig-paths/register src/modules/products/infrastructure/cli/product-search-index.cli.ts",
     "migration:down": "npx sequelize-cli db:migrate:undo",
     "refund:diagnostics": "node -r ts-node/register -r tsconfig-paths/register scripts/refund-diagnostics.ts",

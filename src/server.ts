@@ -70,6 +70,9 @@ import { graphqlJsonParser } from '@shared/infrastructure/graphql/graphql-json-p
 import { sqliteFiles } from '@shared/infrastructure/db/sequelize/sequelize.connect'
 import { bootstrapCancellationRecovery } from '@modules/sales_cancellations/main/cancellation-recovery.bootstrap'
 import { startRewardsReconciliation } from '@modules/rewards/infrastructure/reconcile-worker'
+import { CREDENTIAL_COMMAND, credentialCommandMain } from '@modules/electronic_invoicing/main/credential-command'
+import { startFiscal } from '@modules/electronic_invoicing/main/fiscal-worker'
+import { childEnv } from '@shared/utils/child-env'
 import { startOrderNotifications } from '@modules/order_notifications/infrastructure/dispatcher'
 import { startRewardsSync } from '@modules/rewards/infrastructure/sync/sync-worker'
 import { productImportProgressSubscriber, startProductImportProcessor } from '@modules/product_imports/infrastructure/processing/product-import-runner'
@@ -99,6 +102,7 @@ let stopRewardsReconciliation: (() => void) | undefined
 let stopRewardsSync: (() => void) | undefined
 let stopProductImports: (() => void) | undefined
 let stopOrderNotifications: (() => Promise<void>) | undefined
+let stopFiscal: (() => Promise<void>) | undefined
 let stopRewardsAchievements: (() => void) | undefined
 let stopRewardsCampaigns: (() => void) | undefined
 let saleMaintenance: SaleMaintenance | undefined
@@ -122,7 +126,7 @@ const shutdown = createShutdown({
     stopRewardsCampaigns?.()
     stopSqliteBackups?.()
     // Statistics are refreshed before the connections close; a failure never blocks the shutdown.
-    return Promise.all([stopPrintManager(), stopOrderNotifications?.(), saleMaintenance?.stop().catch(() => undefined), stopSqliteMaintenance?.().catch(() => undefined)])
+    return Promise.all([stopPrintManager(), stopOrderNotifications?.(), stopFiscal?.(), saleMaintenance?.stop().catch(() => undefined), stopSqliteMaintenance?.().catch(() => undefined)])
   },
   exit: () => process.exit(),
   onTimeout: () => { console.error('⛔ Apagado forzado: el cierre no terminó a tiempo (consulta SQLite larga o tarea colgada)') }
@@ -173,6 +177,8 @@ const server = new ApolloServer({
   ]
 })
 ;(async () => {
+  // Desktop app: this same binary loads one fiscal credential and exits; it never becomes a server.
+  if (process.argv[2] === CREDENTIAL_COMMAND) await credentialCommandMain(process.argv.slice(3))
   // One server per SQLite file (sqlite-instance-lock.ts): before anything opens the database.
   const lockedDatabase = sqliteFiles()?.database
   if (lockedDatabase) {
@@ -568,6 +574,8 @@ const server = new ApolloServer({
   stopProductImports = startProductImportProcessor()
   // Order notices left pending by the previous run, then each one at its own time.
   stopOrderNotifications = startOrderNotifications(pubsub)
+  // Electronic invoicing: issues and transmits what earlier runs left pending. Idle until a store enables it.
+  stopFiscal = startFiscal()
   stopRewardsAchievements = startRewardsAchievements()
   stopRewardsCampaigns = startRewardsCampaigns()
   // Sale aggregates (rollup refresh, counter reconciliation): background only, never on a sale or a read.
@@ -604,7 +612,7 @@ const server = new ApolloServer({
       console.log('🌐 Abriendo sandbox Apollo por primera vez...')
 
       void import('node:child_process').then(({ exec }) => {
-        exec(`start ${config.GRAPHQL_ENDPOINT}`)
+        exec(`start ${config.GRAPHQL_ENDPOINT}`, { env: childEnv() })
       })
     } else {
       console.log('ℹ️ Sandbox ya fue abierto previamente. No se abre otra vez.')

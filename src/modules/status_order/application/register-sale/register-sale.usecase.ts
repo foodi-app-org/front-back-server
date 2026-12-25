@@ -475,6 +475,9 @@ export class RegisterSaleUseCase {
             header.change, pricing.totals.settlement)
         }
 
+        // Obligación fiscal en el mismo commit: solo se anota; numerar, firmar y transmitir ocurre después.
+        await deps.recordFiscalIntent?.({ saleId: String(result.data.stPId), reference: pCodeRef }, tx)
+
         return result as ServiceResult<PersistedSale> & { data: PersistedSale }
       })
 

@@ -5,7 +5,8 @@ const sendEmail = async ({
   html = '<html></html>',
   from = process.env.EMAIL_TRANSPORT_ACCESS,
   to,
-  subject = ''
+  subject = '',
+  attachments
 }) => {
   if (!to || !html || typeof html !== 'string' || !subject || typeof subject !== 'string') return
 
@@ -28,7 +29,7 @@ const sendEmail = async ({
         accessToken: accessToken.token
       }
     })
-    return await transport.sendMail({ from, to, text: subject, subject, html })
+    return await transport.sendMail({ from, to, text: subject, subject, html, ...(attachments ? { attachments } : {}) })
   } catch {
     // Legacy callers check the result to detect an unavailable transport.
     return undefined

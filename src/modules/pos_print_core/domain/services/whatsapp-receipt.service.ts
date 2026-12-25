@@ -3,6 +3,7 @@
  * WhatsApp: *negrita*, _cursiva_). Función pura: no consulta nada.
  */
 
+import type { ReceiptFiscalDocument } from '@modules/electronic_invoicing/application/receipt-document'
 import { NON_FISCAL_RECEIPT_LEGEND } from '../receipt-settings'
 import type { ResolvedReceiptLine } from './receipt-lines'
 import { formatMoneyAmount, formatDecimalQuantity, toFiniteNumber, type MoneyFormat } from '@shared/utils/money-format'
@@ -106,6 +107,8 @@ export interface WhatsappReceiptData {
   totals: WhatsappReceiptTotals
   /** Estado financiero actual: devoluciones y cancelación se avisan en el comprobante. */
   settlement?: WhatsappReceiptSettlement | null
+  /** Documento electrónico de la venta; sin él el comprobante es no fiscal. */
+  fiscal?: ReceiptFiscalDocument | null
   /** Encabezado y pie configurados por el dueño para el ticket. */
   header?: string | null
   footer?: string | null
@@ -168,7 +171,7 @@ export const buildWhatsappReceiptText = (data: WhatsappReceiptData): string => {
   if (header) lines.push(header)
   lines.push('')
   lines.push(`*Comprobante de venta #${clean(data.code)}*`)
-  lines.push(`_${NON_FISCAL_RECEIPT_LEGEND}_`)
+  if (!data.fiscal?.official) lines.push(`_${NON_FISCAL_RECEIPT_LEGEND}_`)
   const date = formatDate(data.date, data.timezone ?? undefined)
   if (date) lines.push(`Fecha: ${date}`)
   // El estado financiero va arriba: quien recibe el comprobante debe verlo antes que los importes.
@@ -276,6 +279,16 @@ export const buildWhatsappReceiptText = (data: WhatsappReceiptData): string => {
       lines.push(`${clean(tax.label)} Base ${money(tax.base)} Imp ${money(tax.tax)}`)
     }
     if (totals.pricesIncludeTax) lines.push('_Precios con impuestos incluidos_')
+  }
+
+  const fiscal = data.fiscal
+  if (fiscal) {
+    lines.push('')
+    lines.push(`*${clean(fiscal.title)} ${clean(fiscal.number)}*`)
+    lines.push(`_${clean(fiscal.notice)}_`)
+    if (fiscal.adjustments.length) lines.push(`Ajustado por: ${fiscal.adjustments.map(clean).join(', ')}`)
+    lines.push(`${fiscal.codeName}: ${fiscal.code}`)
+    lines.push(`Verifícalo en la DIAN: ${fiscal.verificationUrl}`)
   }
 
   const footer = clean(data.footer)
