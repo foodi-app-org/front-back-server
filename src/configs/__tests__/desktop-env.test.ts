@@ -54,7 +54,7 @@ describe('configuración del backend de escritorio sin secretos', () => {
     const ports = buildLicensingPorts(env)
 
     expect(env.POS_BILLING_URL).toBe('https://pos-billing-production.onrender.com/api/v1/billing')
-    expect(ports?.config).toMatchObject({ issuer: 'https://pos-billing-production.onrender.com', mode: 'OBSERVE', allowRemoteJwks: false })
+    expect(ports?.config).toMatchObject({ issuer: 'https://pos-billing-production.onrender.com', mode: 'ENFORCE', allowRemoteJwks: false })
     expect(ports?.config.trustedJwks?.keys.map(key => key.kid)).toEqual(['production-1'])
     expect(billingEnv()).not.toMatch(/staging|localhost|"d":/)
   })

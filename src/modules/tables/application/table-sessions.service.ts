@@ -570,9 +570,10 @@ export class TableSessionService {
    * "Separar": moves active lines of this tab to another table. If that table has a tab (or is joined
    * to one) the lines go into it; if it is free a new tab is opened there for the same handler.
    * Reservations follow the lines unchanged. A requested bill on either side is no longer valid.
+   * `newSaleBlocked`: message when the store may not start a new sale (subscription); only a free table needs one.
    */
   async moveItems (input: { sessionId: string; expectedVersion?: number | null; itemIds: string[]; toTableId: string; requestKey?: string | null },
-    actor: SessionActor): Promise<SessionView> {
+    actor: SessionActor, newSaleBlocked: string | null = null): Promise<SessionView> {
     const requestKey = requestKeyOf(input.requestKey)
     const itemIds = idList(input.itemIds, MAX_MOVED_ITEMS, 'Líneas')
     const [toTableId] = idList([input.toTableId], 1, 'Mesa destino')
@@ -619,6 +620,8 @@ export class TableSessionService {
           failSession('TABLE_SESSION_VERSION_CONFLICT', TABLE_MOVED)
         }
       } else {
+        // Decided under the table locks: a tab opened now is a new sale.
+        if (newSaleBlocked) failSession('LICENSE_REQUIRED', newSaleBlocked)
         destination = {
           sessionId: randomUUID(), idStore: this.storeId, tableId: table!.tableId, status: 'OPEN',
           guests: null, clientId: null, note: null, version: 1, nextOrderNumber: 1, saleId: null, saleReference: null, settledTotal: null,

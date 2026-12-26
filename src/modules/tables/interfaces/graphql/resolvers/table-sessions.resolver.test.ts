@@ -91,12 +91,12 @@ describe('openTableSession · licencia (abrir una cuenta es una venta nueva)', (
     const gate = jest.mocked(LicensingServices.license.gate)
     const add = () => tableSessionsResolvers.Mutation.addTableSessionItems({}, { input: { sessionId: 's1' } } as never, context)
 
-    gate.mockResolvedValue({ newSale: null, openOrder: () => null })
+    gate.mockResolvedValue({ newSale: null, openOrder: () => null, settleOrder: () => null })
     await expect(add()).resolves.toMatchObject({ success: true })
     expect(get).not.toHaveBeenCalled()
 
     const openOrder = jest.fn((_openedAt: Date) => null as string | null)
-    gate.mockResolvedValue({ newSale: 'Tu suscripción venció', openOrder })
+    gate.mockResolvedValue({ newSale: 'Tu suscripción venció', openOrder, settleOrder: () => null })
     await expect(add()).resolves.toMatchObject({ success: true })
     expect(openOrder).toHaveBeenCalledWith(new Date('2027-03-01T10:00:00.000Z'))
     expect(addItems).toHaveBeenCalledTimes(2)
@@ -105,5 +105,14 @@ describe('openTableSession · licencia (abrir una cuenta es una venta nueva)', (
     await expect(add()).resolves.toMatchObject({ success: false, code: 'LICENSE_REQUIRED' })
     expect(addItems).toHaveBeenCalledTimes(2)
     expect(assertSale).not.toHaveBeenCalled()
+  })
+
+  it('mover productos entrega al servicio el veredicto de venta nueva (solo una mesa libre lo necesita)', async () => {
+    const moveItems = jest.fn(async () => null)
+    jest.mocked(TableSessionsFactory).mockReturnValue({ moveItems } as never)
+    jest.mocked(LicensingServices.license.gate).mockResolvedValue({ newSale: 'Tu suscripción venció', openOrder: () => null, settleOrder: () => null })
+    const input = { sessionId: 's1', itemIds: ['i1'], toTableId: 't2' }
+    await expect(tableSessionsResolvers.Mutation.moveTableSessionItems({}, { input } as never, context)).resolves.toMatchObject({ success: true })
+    expect(moveItems).toHaveBeenCalledWith(input, expect.objectContaining({ id: 'owner-1' }), 'Tu suscripción venció')
   })
 })

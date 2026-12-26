@@ -37,7 +37,7 @@ const license = () => LicensingServices.license
 export const licenseResolvers = {
   Query: {
     licenseStatus: async (_: unknown, __: unknown, context: GraphQLContext) =>
-      await run('licenseStatus', async () => await license().status(storeOf(context), { isOwner: Boolean(context.access?.isOwner) })),
+      await run('licenseStatus', async () => await license().status(storeOf(context), { isOwner: Boolean(context.access?.isOwner), userId: context.access?.userId ?? null })),
     licensePlans: async () => await run('licensePlans', async () => (await license().plans()).map(p => ({
       priceId: p.priceId, planCode: p.planCode, planName: p.planName, label: p.label, frequency: p.frequency,
       intervalUnit: p.interval?.unit ?? 'MONTH', intervalCount: p.interval?.count ?? 1,

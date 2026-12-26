@@ -163,7 +163,7 @@ export const tableSessionsResolvers = {
   Mutation: {
     openTableSession: (_: unknown, { input }: Input<Parameters<ReturnType<typeof TableSessionsFactory>['open']>[0]>, context: GraphQLContext) =>
       mutate(context, 'Mesa abierta.', async ctx => {
-        // Opening a tab starts a new sale (adding to an open tab or charging it is never blocked).
+        // Opening a tab starts a new sale (adding to an open tab and charging it have their own rules: SaleGate).
         await LicensingServices.license.assertSale(actorOf(ctx).storeId)
         return await service(ctx).open(input, actorOf(ctx))
       }),
@@ -193,7 +193,11 @@ export const tableSessionsResolvers = {
     unlinkTable: (_: unknown, { input }: Input<Parameters<ReturnType<typeof TableSessionsFactory>['unlinkTable']>[0]>, context: GraphQLContext) =>
       mutate(context, 'Mesa separada del grupo.', ctx => service(ctx).unlinkTable(input, actorOf(ctx))),
     moveTableSessionItems: (_: unknown, { input }: Input<Parameters<ReturnType<typeof TableSessionsFactory>['moveItems']>[0]>, context: GraphQLContext) =>
-      mutate(context, 'Productos movidos.', ctx => service(ctx).moveItems(input, actorOf(ctx))),
+      mutate(context, 'Productos movidos.', async ctx => {
+        // Moving to a free table opens a tab (a new sale); the service rejects only that case.
+        const { newSale } = await LicensingServices.license.gate(actorOf(ctx).storeId)
+        return await service(ctx).moveItems(input, actorOf(ctx), newSale)
+      }),
     assignTableSession: async (_: unknown, { input }: Input<Parameters<ReturnType<typeof TableSessionsFactory>['assign']>[0]>, context: GraphQLContext) => {
       // The new handler must be an active member of THIS store whose role can operate tables.
       const storeId = actorOf(context).storeId

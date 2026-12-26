@@ -44,7 +44,7 @@ describe('Venta real cobrando una cuenta de mesa — integración SQLite', () =>
     dataExtra: extras.map(extra => ({ pId, exPid: extra.exPid, exState: 1, extraName: 'Queso', extraPrice: 100, quantity: extra.quantity, newExtraPrice: 100 * extra.quantity }))
   })
   const sell = async (input: ReturnType<typeof line>[], total: number, extra: Record<string, unknown> = {}, pCodeRef = `T-IT-${++counter}`,
-    license?: { newSale: string | null; openOrder: (openedAt: Date) => string | null }) => {
+    license?: { newSale: string | null; settleOrder: (openedAt: Date) => string | null }) => {
     const tableEvents: unknown[] = []
     const command = { input, pCodeRef, shoppingCartRefCode: `REF-IT-${counter}`, totalProductsPrice: total, change: 0, valueDelivery: 0, tip: 0, ...extra }
     const sale = RegisterSaleFactory({
@@ -252,7 +252,7 @@ describe('Venta real cobrando una cuenta de mesa — integración SQLite', () =>
     const opened = (await service().open({ tableId: T1 }, actor)).session
     await service().addItems({ sessionId: opened.sessionId, items: [{ pId: 'tea', quantity: 1 }] }, actor)
     const seen: Date[] = []
-    const license = { newSale: 'Tu suscripción venció', openOrder: (openedAt: Date) => { seen.push(openedAt); return null } }
+    const license = { newSale: 'Tu suscripción venció', settleOrder: (openedAt: Date) => { seen.push(openedAt); return null } }
     const direct = await sell([line('tea', 1)], 1000, {}, undefined, license)
     expect(direct.result.errors).toEqual([expect.objectContaining({ type: 'LICENSE_REQUIRED' })])
     const charged = await sell([line('tea', 1)], 1000, { tableId: T1, tableSessionId: opened.sessionId }, undefined, license)

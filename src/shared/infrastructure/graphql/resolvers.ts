@@ -69,9 +69,13 @@ import { taxesResolvers } from '@modules/taxes/interfaces/graphql/resolvers/taxe
 import { rewardsResolvers } from '@modules/rewards/interfaces/graphql/rewards.resolver'
 import { registerFeatureAccessChecker } from '@shared/infrastructure/authorization/feature-gates'
 import { rewardsFeatureAccessChecker } from '@modules/rewards/infrastructure/feature-access'
+import { registerLicenseWriteChecker } from '@shared/infrastructure/authorization/license-gate'
+import { LicensingServices } from '@modules/licensing/main/licensing.factory'
 
 // Commercial availability (Rewards entitlements) is checked after RBAC for the operations in FEATURE_GATES.
 registerFeatureAccessChecker(rewardsFeatureAccessChecker)
+// A store without a plan may read and finish what was open, but not create or change anything.
+registerLicenseWriteChecker(async (idStore, mutation) => await LicensingServices.license.writeBlock(idStore, mutation))
 
 
 const pubsub = new PubSub() // create a PubSub instance with correct type

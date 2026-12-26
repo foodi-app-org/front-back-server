@@ -8,6 +8,7 @@ import type { Jwks } from '../domain/permit'
 import { createBillingClient } from '../infrastructure/billing-client'
 import { SequelizeLicenseRepository } from '../infrastructure/db/sequelize/sequelize-license.repository'
 import { loadOrCreateDeviceIdentity, type DeviceIdentity } from '../infrastructure/device-identity'
+import { hasOpenOrders, hasOpenWork } from '../infrastructure/open-work.reader'
 
 /** POS_BILLING_JWKS: inline JSON or a file path (pinned keys shipped with the installer). */
 const readJwks = (value: string | undefined): Jwks | null => {
@@ -60,6 +61,8 @@ export const buildLicensingPorts = (env: NodeJS.ProcessEnv = process.env): Licen
       const store = await models.Store.schema('public').findOne({ attributes: ['storeName'], where: { idStore }, raw: true }) as { storeName?: string } | null
       return store?.storeName ?? ''
     },
+    hasOpenWork,
+    hasOpenOrders,
     config: { issuer: env.POS_BILLING_ISSUER, trustedJwks, allowRemoteJwks, mode }
   }
 }

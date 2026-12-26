@@ -43,6 +43,10 @@ export interface LicensingPorts {
   repo: LicenseRepository
   identityFor: (idStore: string) => DeviceIdentity
   storeName: (idStore: string) => Promise<string>
+  /** Something left open to finish: an active tab, a parked order or a cash shift not closed. */
+  hasOpenWork: (idStore: string, userId: string | null) => Promise<boolean>
+  /** Tabs or parked orders still to be charged. */
+  hasOpenOrders: (idStore: string) => Promise<boolean>
   config: LicensingConfig
   now?: () => Date
 }
@@ -55,6 +59,8 @@ export interface LicenseStatus {
   commercialAllowed: boolean
   /** A new sale would be rejected right now. */
   salesBlocked: boolean
+  /** Without a plan, something was left open that the store may still finish. */
+  openWork: boolean
   message: string | null
   trialEndsAt: string | null
   entitledUntil: string | null
@@ -184,7 +190,7 @@ export class LicenseService {
         const claims = verifyPermit(row.permit, this.jwks ?? { keys: [] }, this.expected(idStore, entry))
         entry.stored = { token: row.permit, claims, maxTrustedTimeMs: Number(row.maxTrustedTimeMs) || 0 }
       } catch {
-        // Unverifiable locally (no pinned key yet): accepted again only after the next refresh.
+        // Unverifiable locally (no pinned key yet): LICENSE_UNVERIFIED until the next refresh brings a valid one.
         entry.stored = null
       }
     }
@@ -193,6 +199,10 @@ export class LicenseService {
   }
 
   private decide (idStore: string, entry: Entry): LicenseDecision {
+    // A saved permit that does not verify is not a missing plan: sales stop, but the store did activate one.
+    if (!entry.stored && entry.row?.permit && this.isEnrolled(idStore, entry)) {
+      return { state: 'LICENSE_UNVERIFIED', commercialAllowed: false, enforced: true, cutoffAt: null, refreshDue: true }
+    }
     const now = trustedNow(entry.stored, this.now())
     if (entry.stored && now.getTime() > entry.stored.maxTrustedTimeMs) {
       entry.stored = { ...entry.stored, maxTrustedTimeMs: now.getTime() }
@@ -224,19 +234,20 @@ export class LicenseService {
     void this.refresh(idStore).catch(() => undefined)
   }
 
-  async status (idStore: string, options: { isOwner: boolean }): Promise<LicenseStatus> {
+  async status (idStore: string, options: { isOwner: boolean, userId?: string | null }): Promise<LicenseStatus> {
     const mode = this.ports?.config.mode ?? 'OFF'
     if (!this.enabled) {
       return {
-        licensing: 'DISABLED', mode, enrolled: false, state: 'ACTIVE', commercialAllowed: true, salesBlocked: false, message: null,
+        licensing: 'DISABLED', mode, enrolled: false, state: 'ACTIVE', commercialAllowed: true, salesBlocked: false, openWork: false, message: null,
         trialEndsAt: null, entitledUntil: null, coverageEndsAt: null, planCode: null, ownerEmail: null, lastError: null
       }
     }
     const entry = await this.entry(idStore)
     const decision = this.decide(idStore, entry)
-    this.refreshIfDue(idStore, entry, decision)
     const verdict = saleVerdict(mode, decision)
     const claims = entry.stored?.claims ?? null
+    const openWork = !verdict.allowed && decision.state === 'BLOCKED_NO_LICENSE' && await this.hasOpenWork(idStore, options.userId ?? null)
+    this.refreshIfDue(idStore, entry, decision)
     return {
       licensing: 'ENABLED',
       mode,
@@ -244,6 +255,7 @@ export class LicenseService {
       state: decision.state,
       commercialAllowed: decision.commercialAllowed,
       salesBlocked: !verdict.allowed,
+      openWork,
       message: verdict.message,
       trialEndsAt: claims?.trialEndsAt ?? null,
       entitledUntil: claims?.entitledUntil ?? null,
@@ -251,6 +263,16 @@ export class LicenseService {
       planCode: claims?.plan.code ?? null,
       ownerEmail: options.isOwner ? entry.row?.ownerEmail ?? null : null,
       lastError: options.isOwner ? entry.row?.lastError ?? null : null
+    }
+  }
+
+  /** A failed read counts as open work: the store is never locked out of finishing it. */
+  private async hasOpenWork (idStore: string, userId: string | null): Promise<boolean> {
+    try {
+      return await this.requirePorts().hasOpenWork(idStore, userId)
+    } catch (error) {
+      console.error('licensing: open work unavailable, assumed open:', error instanceof Error ? error.message : String(error))
+      return true
     }
   }
 
@@ -272,10 +294,8 @@ export class LicenseService {
       const now = trustedNow(entry.stored, this.now()).getTime()
       const cutoff = decision.cutoffAt?.getTime() ?? null
       const graceMs = Math.max(0, Number(entry.stored?.claims.openOrdersGraceSeconds) || 0) * 1000
-      return {
-        newSale: message,
-        openOrder: openedAt => cutoff !== null && openedAt.getTime() < cutoff && now < cutoff + graceMs ? null : message
-      }
+      const openOrder = (openedAt: Date): string | null => cutoff !== null && openedAt.getTime() < cutoff && now < cutoff + graceMs ? null : message
+      return { newSale: message, openOrder, settleOrder: entry.stored && decision.state !== 'BLOCKED_NO_LICENSE' ? openOrder : () => null }
     } catch (error) {
       if (error instanceof LicensingError) throw error
       console.error('licensing: verdict unavailable, sale allowed:', error instanceof Error ? error.message : String(error))
@@ -287,6 +307,27 @@ export class LicenseService {
   async assertSale (idStore: string): Promise<void> {
     const { newSale } = await this.gate(idStore)
     if (newSale) throw new LicensingError('LICENSE_REQUIRED', newSale)
+  }
+
+  /**
+   * Message when the store has no plan and may not create or change anything, else null. Same verdict as a new
+   * sale, except LICENSE_UNVERIFIED: without internet only sales stop, it is not a missing plan. A cash shift may be
+   * opened while tabs or parked orders remain: charging them requires one. Never throws.
+   */
+  async writeBlock (idStore: string, mutation: string): Promise<string | null> {
+    if (!this.enabled) return null
+    try {
+      const entry = await this.entry(idStore)
+      const decision = this.decide(idStore, entry)
+      this.refreshIfDue(idStore, entry, decision)
+      const verdict = saleVerdict(this.ports!.config.mode, decision)
+      if (verdict.allowed || decision.state === 'LICENSE_UNVERIFIED') return null
+      if (mutation === 'openCashSession' && await this.ports!.hasOpenOrders(idStore)) return null
+      return verdict.message
+    } catch (error) {
+      console.error('licensing: verdict unavailable, change allowed:', error instanceof Error ? error.message : String(error))
+      return null
+    }
   }
 
   get observedBlocks (): number { return this.wouldBlockCount }

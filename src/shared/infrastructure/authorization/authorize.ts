@@ -1,5 +1,6 @@
 import { GraphQLError } from 'graphql'
 import { enforceFeatureGate } from './feature-gates'
+import { enforceLicenseGate } from './license-gate'
 
 import type { GraphQLContext } from '../../types/context'
 import {
@@ -375,7 +376,8 @@ export const enforceTemporaryScope = (
 const wrapField = (
   resolver: Resolver,
   policy: OperationPolicy | undefined,
-  name = ''
+  name = '',
+  isMutation = false
 ): Resolver => {
   return async (
     parent,
@@ -389,6 +391,8 @@ const wrapField = (
       policy,
       context
     )
+
+    if (isMutation) await enforceLicenseGate(name, context)
 
     await enforceFeatureGate(name, context)
 
@@ -407,7 +411,8 @@ const wrapField = (
  */
 const wrapRoot = (
   root: Record<string, unknown> | undefined,
-  policies: Record<string, OperationPolicy>
+  policies: Record<string, OperationPolicy>,
+  isMutation = false
 ): Record<string, unknown> | undefined => {
   if (!root) {
     return root
@@ -426,7 +431,8 @@ const wrapRoot = (
           wrapField(
             resolver as Resolver,
             policies[name],
-            name
+            name,
+            isMutation
           )
         ]
       }
@@ -456,7 +462,8 @@ export const applyAuthorization = <
 
     Mutation: wrapRoot(
       resolvers.Mutation as Record<string, unknown>,
-      MUTATION_POLICIES
+      MUTATION_POLICIES,
+      true
     )
   }
 }

@@ -1,6 +1,6 @@
 import type { LicenseDecision } from './permit'
 
-/** Local switch (env POS_LICENSING_MODE). OFF: never blocks; OBSERVE: reports only; ENFORCE: blocks new sales. */
+/** Local switch (env POS_LICENSING_MODE). OFF: never blocks; OBSERVE: reports only; ENFORCE: blocks new sales and, without a plan, every change outside OPEN_WITHOUT_PLAN. */
 export type LicensingMode = 'OFF' | 'OBSERVE' | 'ENFORCE'
 
 export const parseLicensingMode = (value: string | undefined): LicensingMode =>
@@ -14,7 +14,7 @@ export class LicensingError extends Error {
 
 /** Customer-facing message for each blocked state (debt is never confused with connectivity). */
 export const BLOCK_MESSAGES: Record<string, string> = {
-  BLOCKED_NO_LICENSE: 'Activa tu prueba gratis o elige un plan en Configuración inicial para seguir vendiendo.',
+  BLOCKED_NO_LICENSE: 'Este comercio aún no tiene un plan. El propietario debe activar la prueba gratis o elegir un plan en «Plan y pagos».',
   BLOCKED_TRIAL_EXPIRED: 'Tu prueba gratis terminó. Elige un plan para seguir vendiendo.',
   BLOCKED_UNPAID: 'Tu plan venció. Renueva el pago para seguir vendiendo.',
   BLOCKED_PAYMENT_REVERSED: 'El último pago fue reversado. Paga de nuevo para seguir vendiendo.',
@@ -27,13 +27,16 @@ export const BLOCK_MESSAGES: Record<string, string> = {
  * Subscription verdicts of one request, evaluated once (no I/O afterwards: safe inside a transaction).
  * `newSale`: message when a NEW sale is blocked, else null. `openOrder`: message when finishing or adding to an
  * order opened at `openedAt` is blocked, else null (POS-CONTRACT §4: opened before the cutoff, within the grace).
+ * `settleOrder`: same for CHARGING it, except that a store without a usable permit may always charge what it had
+ * open: there is no cutoff to measure from and nothing new can be opened, so it is finite.
  */
 export interface SaleGate {
   newSale: string | null
   openOrder: (openedAt: Date) => string | null
+  settleOrder: (openedAt: Date) => string | null
 }
 
-export const OPEN_GATE: SaleGate = { newSale: null, openOrder: () => null }
+export const OPEN_GATE: SaleGate = { newSale: null, openOrder: () => null, settleOrder: () => null }
 
 /**
  * Whether a new sale may start. Closing open orders, cash counts and reads never go through this.

@@ -29,14 +29,14 @@ const REQUIRED = ['DIALECT_DB', 'PATH_EXTERNAL_OS', 'REGION', 'DEFAULT_CATEGORY'
 /**
  * Suscripciones: servicio de PRODUCCIÓN y su llave pública. Fijas aquí a propósito y nunca leídas del `.env` ni del
  * entorno: con la configuración de pruebas exportada en la terminal, el instalador cobraría en el sandbox.
- * OBSERVE no bloquea ventas. Al rotar la llave de firma, publicar antes un instalador con la nueva junto a la actual.
+ * ENFORCE: sin plan elegido no se crea ni se vende nada; con la prueba o el plan vencidos manda el modo que firma billing. Al rotar la llave de firma, publicar antes un instalador con la nueva junto a la actual.
  */
 const BILLING_BASE = 'https://pos-billing-production.onrender.com'
 const BILLING = {
   POS_BILLING_URL: `${BILLING_BASE}/api/v1/billing`,
   POS_BILLING_ISSUER: BILLING_BASE,
   POS_BILLING_JWKS: JSON.stringify({ keys: [{ kty: 'OKP', crv: 'Ed25519', x: 'w3XazI5wWSLtWUgoYGVW6UUg2kMhJ8OXFmXimnqzBBs', kid: 'production-1', alg: 'EdDSA', use: 'sig' }] }),
-  POS_LICENSING_MODE: 'OBSERVE'
+  POS_LICENSING_MODE: 'ENFORCE'
 }
 /** JSON entre comillas simples: dotenv no deshace \" dentro de comillas dobles. */
 const billingEnv = () => Object.entries(BILLING).map(([key, value]) => `${key}='${value}'`).join('\n') + '\n'

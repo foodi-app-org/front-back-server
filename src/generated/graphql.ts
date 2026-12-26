@@ -3108,6 +3108,8 @@ export type LicenseStatus = {
   message?: Maybe<Scalars['String']['output']>;
   /** OFF | OBSERVE | ENFORCE (local switch). */
   mode: Scalars['String']['output'];
+  /** Without a plan, something was left open that the store may still finish (a tab, a parked order or a cash shift). */
+  openWork: Scalars['Boolean']['output'];
   /** Owner only. */
   ownerEmail?: Maybe<Scalars['String']['output']>;
   planCode?: Maybe<Scalars['String']['output']>;
@@ -15709,6 +15711,7 @@ export type LicenseStatusResolvers<ContextType = any, ParentType extends Resolve
   licensing?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
   message?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
   mode?: Resolver<ResolversTypes['String'], ParentType, ContextType>;
+  openWork?: Resolver<ResolversTypes['Boolean'], ParentType, ContextType>;
   ownerEmail?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
   planCode?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
   salesBlocked?: Resolver<ResolversTypes['Boolean'], ParentType, ContextType>;

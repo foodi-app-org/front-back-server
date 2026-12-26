@@ -228,10 +228,10 @@ export interface RegisterSaleDeps {
   }
   /**
    * Subscription verdicts evaluated by the caller before the transaction (absent = never restricts).
-   * `newSale` blocks a new sale. Charging an open tab or waitlist order goes through `openOrder(openedAt)`
-   * instead (opened before the cutoff, within the grace); consume/complete abort the sale unless it is open.
+   * `newSale` blocks a new sale. Charging an open tab or waitlist order goes through `settleOrder(openedAt)`
+   * instead (opened before the cutoff, within the grace; always without a permit); consume/complete abort the sale unless it is open.
    */
-  license?: { newSale: string | null; openOrder: (openedAt: Date) => string | null }
+  license?: { newSale: string | null; settleOrder: (openedAt: Date) => string | null }
   /** Absent when table sessions are not wired (tests, legacy callers): a session id is then rejected. */
   tableSessions?: TableSessionSettlement
   /**

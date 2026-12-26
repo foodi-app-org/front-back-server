@@ -26,7 +26,7 @@ describe('registerSalesStore · licencia', () => {
   })
 
   it('el veredicto de la licencia del comercio de la sesión llega al caso de uso', async () => {
-    const gate = { newSale: 'Tu suscripción venció', openOrder: () => null }
+    const gate = { newSale: 'Tu suscripción venció', openOrder: () => null, settleOrder: () => null }
     jest.mocked(LicensingServices.license.gate).mockResolvedValue(gate)
     await run()
     expect(LicensingServices.license.gate).toHaveBeenCalledWith('store-1')

@@ -488,6 +488,22 @@ describe('TableSessionService — unificar mesas y separar', () => {
     expect(db.state().items.filter(i => i.sessionId === busy.session.sessionId).sort((a, b) => a.orderNumber - b.orderNumber).map(i => [i.pId, i.orderNumber])).toEqual([['soda', 1], ['burger', 2]])
   })
 
+  it('venta nueva bloqueada: separar a una mesa libre se rechaza sin cambiar nada; a una con cuenta (propia o de grupo) se permite', async () => {
+    const { service, db } = setupGroup()
+    const blocked = 'Tu suscripción venció'
+    const tab = await openWith(service, 't1', [[{ pId: 'burger', quantity: 1 }, { pId: 'soda', quantity: 2 }]])
+    const host = await service.open({ tableId: 't2' }, actor)
+    const [first, second] = tab.items
+    const move = (itemId: string, toTableId: string) => service.moveItems({ sessionId: tab.session.sessionId, itemIds: [itemId], toTableId }, actor, blocked)
+    const snapshot = JSON.stringify(db.state())
+    await expect(move(first.itemId, 't4')).rejects.toMatchObject({ code: 'LICENSE_REQUIRED', message: blocked })
+    expect(JSON.stringify(db.state())).toBe(snapshot)
+    await move(first.itemId, 't2')
+    await service.joinTables({ sessionId: host.session.sessionId, tableIds: ['t4'] }, actor)
+    await move(second.itemId, 't4')
+    expect(db.state().items.filter(i => i.sessionId === host.session.sessionId)).toHaveLength(2)
+  })
+
   it('separar rechaza líneas no activas, la propia mesa o una inactiva', async () => {
     const { service } = setupGroup()
     const tab = await openWith(service, 't1', [[{ pId: 'burger', quantity: 1 }]])

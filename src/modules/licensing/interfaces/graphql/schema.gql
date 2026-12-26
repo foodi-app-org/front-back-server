@@ -9,6 +9,8 @@ type LicenseStatus {
   commercialAllowed: Boolean!
   "A new sale would be rejected right now."
   salesBlocked: Boolean!
+  "Without a plan, something was left open that the store may still finish (a tab, a parked order or a cash shift)."
+  openWork: Boolean!
   message: String
   trialEndsAt: String
   entitledUntil: String

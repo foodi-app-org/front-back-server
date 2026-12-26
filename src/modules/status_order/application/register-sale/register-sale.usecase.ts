@@ -152,10 +152,10 @@ export class RegisterSaleUseCase {
       const chargesOpenOrder = Boolean((tableSessionId && deps.tableSessions) ||
         (typeof command.pendingSaleId === 'string' && command.pendingSaleId.trim() && deps.pendingSales))
       if (deps.license?.newSale && !chargesOpenOrder) return licenseFailure(deps.license.newSale)
-      // Charging an open tab/order of a blocked store: only if it was opened before the cutoff, within the grace.
+      // Charging an open tab/order of a blocked store: see SaleGate.settleOrder. `openedAt` comes from its row.
       const assertOpenOrderLicense = (openedAt: string | null | undefined): void => {
         if (!deps.license?.newSale) return
-        const message = openedAt ? deps.license.openOrder(new Date(openedAt)) : deps.license.newSale
+        const message = openedAt ? deps.license.settleOrder(new Date(openedAt)) : deps.license.newSale
         if (message) throw new SaleAbort(licenseFailure(message))
       }
 

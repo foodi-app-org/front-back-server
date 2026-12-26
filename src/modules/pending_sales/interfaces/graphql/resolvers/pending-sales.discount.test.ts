@@ -11,7 +11,7 @@ const save = jest.fn(async (input: { id: string }) => ({ id: input.id, ticket: '
 const cap = { value: 10 }
 const factoryArgs: unknown[][] = []
 jest.mock('../../../main/factories/pending-sales.factory', () => ({ PendingSalesFactory: (...args: unknown[]) => { factoryArgs.push(args); return { save } } }))
-jest.mock('@modules/licensing/main/licensing.factory', () => ({ LicensingServices: { license: { gate: jest.fn(async () => ({ newSale: null, openOrder: () => null })) } } }))
+jest.mock('@modules/licensing/main/licensing.factory', () => ({ LicensingServices: { license: { gate: jest.fn(async () => ({ newSale: null, openOrder: () => null, settleOrder: () => null })) } } }))
 jest.mock('../../../infrastructure/realtime/pending-sales-activity', () => ({ publishPendingSalesActivity: jest.fn(async () => undefined) }))
 jest.mock('@modules/cash_management/infrastructure/validators/cash-access', () => ({ sessionActor: () => ({ id: 'waiter-1', storeId: 'store-1' }) }))
 jest.mock('@modules/status_order/infrastructure/max-discount-percent.reader', () => ({ loadMaxDiscountPercent: jest.fn(async () => cap.value) }))

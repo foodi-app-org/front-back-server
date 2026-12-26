@@ -66,12 +66,14 @@ const setup = (options: { mode?: LicensingMode, now?: number, billing?: Partial<
     owner: jest.fn(),
     ...options.billing
   } as unknown as jest.Mocked<BillingApi>
+  const hasOpenWork = jest.fn(async (_idStore: string, _userId: string | null) => false)
+  const hasOpenOrders = jest.fn(async (_idStore: string) => false)
   const service = new LicenseService({
-    billing, repo, identityFor: () => identity, storeName: async () => 'Remo comidas',
+    billing, repo, identityFor: () => identity, storeName: async () => 'Remo comidas', hasOpenWork, hasOpenOrders,
     config: { issuer: ISSUER, trustedJwks: jwks, allowRemoteJwks: false, mode: options.mode ?? 'ENFORCE' },
     now: () => new Date(now)
   })
-  return { service, repo, billing, advance: (ms: number) => { now += ms } }
+  return { service, repo, billing, hasOpenWork, hasOpenOrders, advance: (ms: number) => { now += ms } }
 }
 
 const decision = (over: Partial<LicenseDecision>): LicenseDecision =>
@@ -97,9 +99,39 @@ describe('LicenseService', () => {
 
   it('blocks new sales of a store that never activated the trial', async () => {
     const { service } = setup()
-    await expect(service.assertSale(STORE)).rejects.toMatchObject({ code: 'LICENSE_REQUIRED', message: expect.stringContaining('Activa tu prueba gratis') })
+    await expect(service.assertSale(STORE)).rejects.toMatchObject({ code: 'LICENSE_REQUIRED', message: expect.stringContaining('aún no tiene un plan') })
     const status = await service.status(STORE, { isOwner: true })
     expect(status).toMatchObject({ enrolled: false, state: 'BLOCKED_NO_LICENSE', salesBlocked: true })
+  })
+
+  it('a store without a plan may not create anything until the trial starts, and again once it ends', async () => {
+    const { service, billing, advance } = setup()
+    await expect(service.writeBlock(STORE, 'createClients')).resolves.toContain('aún no tiene un plan')
+    await service.completeEnrollment(STORE, assertion)
+    await expect(service.writeBlock(STORE, 'createClients')).resolves.toBeNull()
+    billing.entitlement.mockRejectedValue(new Error('offline'))
+    advance(5 * DAY)
+    await expect(service.writeBlock(STORE, 'createClients')).resolves.toContain('prueba gratis terminó')
+  })
+
+  it('changes stay open in OBSERVE, without billing, on our own failure and while the license is only unverified', async () => {
+    await expect(setup({ mode: 'OBSERVE' }).service.writeBlock(STORE, 'createClients')).resolves.toBeNull()
+    await expect(new LicenseService(null).writeBlock(STORE, 'createClients')).resolves.toBeNull()
+
+    const broken = setup()
+    jest.spyOn(broken.repo, 'find').mockRejectedValue(new Error('SQLITE_BUSY'))
+    const log = jest.spyOn(console, 'error').mockImplementation(() => undefined)
+    await expect(broken.service.writeBlock(STORE, 'createClients')).resolves.toBeNull()
+    expect(log).toHaveBeenCalled()
+    log.mockRestore()
+
+    const paid = permit({ status: 'ACTIVE', entitledUntil: new Date(T0 + 30 * DAY).toISOString(), coverageEndsAt: new Date(T0 + 30 * DAY).toISOString() })
+    const offline = setup({ billing: { activateTrial: jest.fn(async () => ({ permit: paid })), entitlement: jest.fn(async () => { throw new Error('offline') }) } as never })
+    await offline.service.completeEnrollment(STORE, assertion)
+    offline.advance(8 * DAY)
+    expect((await offline.service.status(STORE, { isOwner: true })).state).toBe('LICENSE_UNVERIFIED')
+    await expect(offline.service.writeBlock(STORE, 'createClients')).resolves.toBeNull()
+    await expect(offline.service.assertSale(STORE)).rejects.toMatchObject({ code: 'LICENSE_REQUIRED' })
   })
 
   it('OBSERVE only counts what it would have blocked', async () => {
@@ -229,7 +261,7 @@ describe('LicenseService · audit fixes', () => {
 
     // Restart: a new service over the same rows, with the device clock set back to day 1.
     const restarted = new LicenseService({
-      billing, repo, identityFor: () => identity, storeName: async () => 'Remo comidas',
+      billing, repo, identityFor: () => identity, storeName: async () => 'Remo comidas', hasOpenWork: async () => false, hasOpenOrders: async () => false,
       config: { issuer: ISSUER, trustedJwks: jwks, allowRemoteJwks: false, mode: 'ENFORCE' },
       now: () => new Date(T0 + DAY)
     })
@@ -266,6 +298,19 @@ describe('LicenseService · audit fixes', () => {
     const status = await service.completeEnrollment(STORE, assertion)
     expect(status).toMatchObject({ enrolled: true, lastError: 'Servicio de suscripciones ocupado' })
     expect(billing.entitlement).toHaveBeenCalledTimes(1)
+  })
+
+  it('charges what was open while the trial could not start (NO_TRIAL offline), past the grace too', async () => {
+    const noTrial = permit({ allowed: false, status: 'NONE', reason: 'NO_TRIAL', entitledUntil: null, trialEndsAt: null })
+    const offline = jest.fn(async () => { throw new Error('offline') })
+    const { service, billing, advance } = setup({ billing: { activateTrial: offline, entitlement: jest.fn(async () => ({ permit: noTrial })) } as never })
+    await service.completeEnrollment(STORE, assertion)
+    billing.entitlement.mockRejectedValue(new Error('offline'))
+    advance(3 * 3_600_000)
+    const gate = await service.gate(STORE)
+    expect((await service.status(STORE, { isOwner: true })).state).toBe('BLOCKED_NO_LICENSE')
+    expect(gate.settleOrder(new Date(T0 - DAY))).toBeNull()
+    expect(gate.openOrder(new Date(T0 - DAY))).toBe(gate.newSale)
   })
 
   it('starts the trial on refresh when the enrollment ended without it (NO_TRIAL)', async () => {
@@ -324,8 +369,105 @@ describe('LicenseService · audit round 2', () => {
     expect(gate.newSale).toMatch(/prueba gratis terminó/)
     expect(gate.openOrder(new Date(cutoff - DAY))).toBeNull()
     expect(gate.openOrder(new Date(cutoff + 10 * 60_000))).toBe(gate.newSale)
+    expect(gate.settleOrder(new Date(cutoff - DAY))).toBeNull()
+    expect(gate.settleOrder(new Date(cutoff + 10 * 60_000))).toBe(gate.newSale)
     advance(HOUR + 1000)
     expect((await service.gate(STORE)).openOrder(new Date(cutoff - DAY))).toBe(gate.newSale)
+    expect((await service.gate(STORE)).settleOrder(new Date(cutoff - DAY))).toBe(gate.newSale)
+  })
+
+  it('without a permit (never activated, or revoked) what was open may be charged, but nothing added', async () => {
+    const { service, billing } = setup()
+    const expectOnlyCharge = async () => {
+      const gate = await service.gate(STORE)
+      expect(gate.newSale).toMatch(/aún no tiene un plan/)
+      expect(gate.settleOrder(new Date(T0 - DAY))).toBeNull()
+      expect(gate.openOrder(new Date(T0 - DAY))).toBe(gate.newSale)
+    }
+    await expectOnlyCharge()
+    await service.completeEnrollment(STORE, assertion)
+    billing.entitlement.mockRejectedValue(new BillingHttpError(403, 'INSTALLATION_REVOKED', 'revocada'))
+    await expect(service.refresh(STORE)).rejects.toMatchObject({ code: 'LICENSE_REQUIRED' })
+    await expectOnlyCharge()
+  })
+
+  describe('a saved permit that does not verify', () => {
+    const stored = async () => {
+      const context = setup()
+      const forged = permit({}, generateKeyPairSync('ed25519').privateKey)
+      await context.repo.save(STORE, { installationId: INSTALLATION, billingStoreId: BILLING_STORE, permit: forged, permitSeq: 1 })
+      return context
+    }
+
+    it('is LICENSE_UNVERIFIED: no new sales, but changes and charging what was open; a valid permit recovers it', async () => {
+      const { service, billing, hasOpenWork } = await stored()
+      billing.entitlement.mockRejectedValueOnce(new Error('offline'))
+      expect(await service.status(STORE, { isOwner: true })).toMatchObject({ state: 'LICENSE_UNVERIFIED', enrolled: true, salesBlocked: true, openWork: false })
+      expect(hasOpenWork).not.toHaveBeenCalled()
+      await expect(service.writeBlock(STORE, 'createClients')).resolves.toBeNull()
+      const gate = await service.gate(STORE)
+      expect(gate.newSale).toMatch(/No pudimos verificar/)
+      expect(gate.openOrder(new Date(T0 - DAY))).toBe(gate.newSale)
+      expect(gate.settleOrder(new Date(T0 - DAY))).toBeNull()
+      await service.refresh(STORE)
+      await expect(service.assertSale(STORE)).resolves.toBeUndefined()
+      expect((await service.status(STORE, { isOwner: true })).state).toBe('TRIALING')
+    })
+
+    it('of another installation it counts as never activated here', async () => {
+      const { service, repo } = await stored()
+      await repo.save(STORE, { installationId: 'other-installation' })
+      expect(await service.status(STORE, { isOwner: true })).toMatchObject({ state: 'BLOCKED_NO_LICENSE', enrolled: false })
+    })
+
+    it('ends without a plan once the installation is revoked', async () => {
+      const { service, billing } = await stored()
+      billing.entitlement.mockRejectedValue(new BillingHttpError(403, 'INSTALLATION_REVOKED', 'revocada'))
+      await expect(service.refresh(STORE)).rejects.toMatchObject({ code: 'LICENSE_REQUIRED' })
+      expect((await service.status(STORE, { isOwner: true })).state).toBe('BLOCKED_NO_LICENSE')
+      await expect(service.writeBlock(STORE, 'createClients')).resolves.toMatch(/aún no tiene un plan/)
+    })
+  })
+
+  describe('openWork', () => {
+    const openWork = async (service: LicenseService) => (await service.status(STORE, { isOwner: false })).openWork
+
+    it('without a plan it tells whether the store left something open; a failed read counts as open', async () => {
+      const { service, hasOpenWork } = setup()
+      expect(await openWork(service)).toBe(false)
+      hasOpenWork.mockResolvedValueOnce(true)
+      expect(await openWork(service)).toBe(true)
+      expect(hasOpenWork).toHaveBeenCalledWith(STORE, null)
+      await service.status(STORE, { isOwner: false, userId: 'u-1' })
+      expect(hasOpenWork).toHaveBeenLastCalledWith(STORE, 'u-1')
+      const log = jest.spyOn(console, 'error').mockImplementation(() => undefined)
+      hasOpenWork.mockRejectedValueOnce(new Error('SQLITE_BUSY'))
+      expect(await openWork(service)).toBe(true)
+      expect(log).toHaveBeenCalledWith(expect.stringContaining('open work'), 'SQLITE_BUSY')
+      log.mockRestore()
+    })
+
+    it('without a plan a cash shift is opened only to charge the orders left open', async () => {
+      const { service, hasOpenOrders } = setup()
+      await expect(service.writeBlock(STORE, 'openCashSession')).resolves.toMatch(/aún no tiene un plan/)
+      hasOpenOrders.mockResolvedValue(true)
+      await expect(service.writeBlock(STORE, 'openCashSession')).resolves.toBeNull()
+      await expect(service.writeBlock(STORE, 'createClients')).resolves.toMatch(/aún no tiene un plan/)
+    })
+
+    it('is not read in OBSERVE, with a plan, nor once the plan ended', async () => {
+      const observed = setup({ mode: 'OBSERVE' })
+      const enforced = setup()
+      for (const { hasOpenWork } of [observed, enforced]) hasOpenWork.mockResolvedValue(true)
+      expect(await openWork(observed.service)).toBe(false)
+      await enforced.service.completeEnrollment(STORE, assertion)
+      expect(await openWork(enforced.service)).toBe(false)
+      enforced.billing.entitlement.mockRejectedValue(new Error('offline'))
+      enforced.advance(5 * DAY)
+      expect(await enforced.service.status(STORE, { isOwner: false })).toMatchObject({ state: 'BLOCKED_TRIAL_EXPIRED', salesBlocked: true, openWork: false })
+      expect(observed.hasOpenWork).not.toHaveBeenCalled()
+      expect(enforced.hasOpenWork).not.toHaveBeenCalled()
+    })
   })
 
   it('OBSERVE never blocks open orders nor new sales', async () => {

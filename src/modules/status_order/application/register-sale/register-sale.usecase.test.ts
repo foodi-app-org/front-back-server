@@ -679,7 +679,7 @@ describe('RegisterSaleUseCase · licencia (venta nueva bloqueada; orden abierta 
   const OPENED = '2027-03-01T10:00:00.000Z'
   const settle = async () => ({ version: 2 })
   /** Verdict of a blocked store; `withinGrace` decides orders opened before the cutoff. */
-  const gate = (withinGrace = true) => ({ newSale: blocked, openOrder: jest.fn((_openedAt: Date) => withinGrace ? null : blocked) })
+  const gate = (withinGrace = true) => ({ newSale: blocked, settleOrder: jest.fn((_openedAt: Date) => withinGrace ? null : blocked) })
 
   it('rechaza una venta nueva con LICENSE_REQUIRED sin abrir la transacción', async () => {
     const { useCase, calls } = harness({ license: gate() })
@@ -696,7 +696,7 @@ describe('RegisterSaleUseCase · licencia (venta nueva bloqueada; orden abierta 
     const result = await useCase.execute(command([line('prod-a', 1)], 10000, { tableId: 'table-1', tableSessionId: 'session-1' }), actor)
     expect(result.success).toBe(true)
     expect(consume).toHaveBeenCalledWith({ sessionId: 'session-1', tableId: 'table-1' }, 'tx')
-    expect(license.openOrder).toHaveBeenCalledWith(new Date(OPENED))
+    expect(license.settleOrder).toHaveBeenCalledWith(new Date(OPENED))
   })
 
   it('fuera de la gracia (o sin fecha de apertura) la cuenta de mesa no se cobra y todo se revierte', async () => {
@@ -721,7 +721,7 @@ describe('RegisterSaleUseCase · licencia (venta nueva bloqueada; orden abierta 
     const inside = gate(true)
     const ok = await harness({ license: inside, pendingSales: { complete } }).useCase.execute(command([line('prod-a', 1)], 10000, { pendingSaleId: 'pending-1' } as never), actor)
     expect(ok.success).toBe(true)
-    expect(inside.openOrder).toHaveBeenCalledWith(new Date(OPENED))
+    expect(inside.settleOrder).toHaveBeenCalledWith(new Date(OPENED))
     const late = harness({ license: gate(false), pendingSales: { complete } })
     const denied = await late.useCase.execute(command([line('prod-a', 1)], 10000, { pendingSaleId: 'pending-1' } as never), actor)
     expect(denied.errors).toEqual([expect.objectContaining({ type: 'LICENSE_REQUIRED' })])
