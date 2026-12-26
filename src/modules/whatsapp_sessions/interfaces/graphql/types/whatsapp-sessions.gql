@@ -137,6 +137,8 @@ type Mutation {
   linkWhatsappSession(scope: WhatsappSessionScope!): WhatsappSender!
   "Desvincula el dispositivo: elimina las credenciales de este equipo y, si está conectado, también en WhatsApp."
   disconnectWhatsappSession(id: ID!): WhatsappSender!
+  "Cancela una vinculación en curso (en cola, preparando el navegador o con el QR en pantalla). Si el teléfono ya la aceptó no cambia nada y lo dice en `notice`."
+  cancelWhatsappLink(id: ID!): WhatsappSender!
   "Reinicia la sesión (nuevo QR si no hay credenciales guardadas)."
   reconnectWhatsappSession(id: ID!): WhatsappSender!
   "Envía un mensaje desde el WhatsApp del comercio (requiere whatsapp:update). Con imagen (JPG, PNG o WebP, máx. 5 MB) el mensaje es su pie de foto: opcional y máx. 1024 caracteres."

@@ -60,6 +60,26 @@ describe('HttpWhatsappGateway', () => {
     await svc.close()
   })
 
+  it('cancelar vinculación: informa si se canceló o si el teléfono ya estaba vinculado', async () => {
+    const done = await serve((_req, res) => json(res, 200, { cancelled: true, session: { status: 'disconnected', qr: null, phone: null, phase: 'stopped', linked: false } }))
+    await expect(new HttpWhatsappGateway(done.url, 'k').cancelLink('vt_a')).resolves.toMatchObject({ ok: true, cancelled: true, state: { phase: 'stopped', linked: false } })
+    expect(done.hits).toEqual(['POST /api/v1/sessions/vt_a/cancel k'])
+    await done.close()
+
+    const late = await serve((_req, res) => json(res, 200, { cancelled: false, session: { status: 'authenticated', qr: null, phone: null, phase: 'authenticated', linked: true } }))
+    await expect(new HttpWhatsappGateway(late.url, 'k').cancelLink('vt_a')).resolves.toMatchObject({ ok: true, cancelled: false, state: { phase: 'authenticated' } })
+    await late.close()
+    await expect(new HttpWhatsappGateway(late.url, 'k').cancelLink('vt_a')).resolves.toMatchObject({ ok: false, message: expect.stringMatching(/no responde/) })
+  })
+
+  it('cancelar vinculación con un servicio antiguo, con error o con respuesta rara: nunca afirma que se canceló', async () => {
+    for (const [status, body, text] of [[404, {}, /versión/], [500, { error: 'x' }, /Inténtalo de nuevo/], [200, {}, /Inténtalo de nuevo/]] as const) {
+      const svc = await serve((_req, res) => json(res, status, body))
+      await expect(new HttpWhatsappGateway(svc.url, 'k').cancelLink('vt_a')).resolves.toMatchObject({ ok: false, message: expect.stringMatching(text) })
+      await svc.close()
+    }
+  })
+
   it('logout: refleja la respuesta real del servicio', async () => {
     const ok = await serve((_req, res) => json(res, 200, { success: true, remote: 'skipped', localRemoved: true }))
     await expect(new HttpWhatsappGateway(ok.url, 'k').logout('vt_a')).resolves.toEqual({ ok: true, remote: 'skipped' })

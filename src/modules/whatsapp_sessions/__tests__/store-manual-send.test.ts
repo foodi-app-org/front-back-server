@@ -22,6 +22,7 @@ const gateway = (state: Partial<RemoteSessionState>, send: SendResult = { ok: tr
     send: jest.fn(async (...args: unknown[]) => { calls.send.push(args); return send }),
     sendCampaign: jest.fn(async (...args: unknown[]) => { calls.campaign.push(args); return campaign }),
     listContacts: jest.fn(),
+    cancelLink: jest.fn(),
     logout: jest.fn()
   }
   return { port, calls }

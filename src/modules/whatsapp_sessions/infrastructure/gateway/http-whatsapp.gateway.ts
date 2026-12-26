@@ -6,6 +6,7 @@ import type {
   ContactsResult,
   OutgoingImage,
   CampaignResult,
+  CancelLinkResult,
   LogoutResult,
   RemoteLogoutResult,
   RemoteSessionState,
@@ -232,6 +233,27 @@ export class HttpWhatsappGateway implements WhatsappGatewayPort {
     if (status === 409) return { ok: false, reason: 'SESSION_NOT_READY', message: data?.error ?? 'El WhatsApp del comercio no está conectado.' }
     if (status === 503) return { ok: false, reason: 'SERVICE_UNAVAILABLE', message: 'El servicio de WhatsApp no está disponible.' }
     return { ok: false, reason: 'UNKNOWN', message: data?.error ?? 'No fue posible leer los contactos de WhatsApp.' }
+  }
+
+  async cancelLink (sessionId: string): Promise<CancelLinkResult> {
+    const result = await this.request<{ cancelled?: boolean, session?: Partial<RemoteSessionState> }>(
+      'POST',
+      `/api/v1/sessions/${encodeURIComponent(sessionId)}/cancel`,
+      TIMEOUTS.status
+    )
+    if (result.kind === 'unreachable') {
+      return { ok: false, message: 'El servicio de WhatsApp no responde: no hay ninguna vinculación en curso que cancelar.' }
+    }
+    if (result.kind === 'timeout') {
+      return { ok: false, message: 'El servicio de WhatsApp no confirmó la cancelación. Espera unos segundos y revisa el estado.' }
+    }
+    const { status, data } = result
+    if (status < 300 && typeof data?.cancelled === 'boolean') {
+      return { ok: true, cancelled: data.cancelled, state: this.toState(data.session ?? null) }
+    }
+    // A service from before this operation has no such route.
+    if (status === 404) return { ok: false, message: 'Esta versión del servicio de WhatsApp no permite cancelar. El código QR vence solo en unos minutos.' }
+    return { ok: false, message: 'No se pudo cancelar la vinculación. Inténtalo de nuevo.' }
   }
 
   async logout (sessionId: string): Promise<LogoutResult> {

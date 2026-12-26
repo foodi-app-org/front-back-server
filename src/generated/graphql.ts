@@ -3475,6 +3475,8 @@ export type Mutation = {
   disableProductWithInventory: DisableProductInventoryResult;
   discardProductImport: ProductImportJobPayload;
   disconnectMediaSource: MediaSourceConnectionResponse;
+  /** Cancela una vinculación en curso (en cola, preparando el navegador o con el QR en pantalla). Si el teléfono ya la aceptó no cambia nada y lo dice en `notice`. */
+  cancelWhatsappLink: WhatsappSender;
   /** Desvincula el dispositivo: elimina las credenciales de este equipo y, si está conectado, también en WhatsApp. */
   disconnectWhatsappSession: WhatsappSender;
   /** Stops the first-run redirect to /setup for the whole store. */
@@ -4240,6 +4242,11 @@ export type MutationDiscardProductImportArgs = {
 
 export type MutationDisconnectMediaSourceArgs = {
   provider: MediaProvider;
+};
+
+
+export type MutationCancelWhatsappLinkArgs = {
+  id: Scalars['ID']['input'];
 };
 
 
@@ -15928,6 +15935,7 @@ export type MutationResolvers<ContextType = any, ParentType extends ResolversPar
   disableProductWithInventory?: Resolver<ResolversTypes['DisableProductInventoryResult'], ParentType, ContextType, RequireFields<MutationDisableProductWithInventoryArgs, 'input'>>;
   discardProductImport?: Resolver<ResolversTypes['ProductImportJobPayload'], ParentType, ContextType, RequireFields<MutationDiscardProductImportArgs, 'jobId'>>;
   disconnectMediaSource?: Resolver<ResolversTypes['MediaSourceConnectionResponse'], ParentType, ContextType, RequireFields<MutationDisconnectMediaSourceArgs, 'provider'>>;
+  cancelWhatsappLink?: Resolver<ResolversTypes['WhatsappSender'], ParentType, ContextType, RequireFields<MutationCancelWhatsappLinkArgs, 'id'>>;
   disconnectWhatsappSession?: Resolver<ResolversTypes['WhatsappSender'], ParentType, ContextType, RequireFields<MutationDisconnectWhatsappSessionArgs, 'id'>>;
   dismissStoreSetup?: Resolver<ResolversTypes['StoreSetupDismissResponse'], ParentType, ContextType>;
   editAvailableProduct?: Resolver<Maybe<ResolversTypes['Boolean']>, ParentType, ContextType, Partial<MutationEditAvailableProductArgs>>;

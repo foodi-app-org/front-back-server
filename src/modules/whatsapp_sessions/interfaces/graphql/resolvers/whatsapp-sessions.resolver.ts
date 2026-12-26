@@ -38,6 +38,8 @@ export const whatsappSessionsResolvers = {
       await service(context).link(scope),
     disconnectWhatsappSession: async (_: unknown, { id }: { id: string }, context: GraphQLContext) =>
       await service(context).disconnect(id),
+    cancelWhatsappLink: async (_: unknown, { id }: { id: string }, context: GraphQLContext) =>
+      await service(context).cancelLink(id),
     reconnectWhatsappSession: async (_: unknown, { id }: { id: string }, context: GraphQLContext) =>
       await service(context).reconnect(id),
     sendStoreWhatsappMessage: async (_: unknown, { phone, message, image }: { phone: string, message: string, image?: unknown }, context: GraphQLContext) =>

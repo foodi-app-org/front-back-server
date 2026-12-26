@@ -287,6 +287,20 @@ export class WhatsappSessionsService {
     return await this.refresh(row, { status: 'disconnected', qr: null, phone: row.phone, phase: 'stopped', linked: false }, notice)
   }
 
+  /** Gives up linking (queued, preparing the browser or showing the QR). A phone already accepted stays linked. */
+  async cancelLink (id: string): Promise<WhatsappSessionView> {
+    const row = await this.findOwned(id)
+    if (!this.canManage(row)) return forbidden()
+
+    const result = await this.gateway.cancelLink(row.remoteSessionId)
+    if (!result.ok) {
+      throw new GraphQLError(result.message, { extensions: { code: 'WHATSAPP_CANCEL_FAILED' } })
+    }
+    return await this.refresh(row, result.state, result.cancelled
+      ? null
+      : 'No se canceló: el teléfono ya había quedado vinculado. Si no lo quieres, usa Desvincular.')
+  }
+
   async reconnect (id: string): Promise<WhatsappSessionView> {
     const row = await this.findOwned(id)
     if (!this.canManage(row)) return forbidden()

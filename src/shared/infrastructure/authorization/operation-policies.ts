@@ -558,7 +558,7 @@ export const MUTATION_POLICIES: Record<string, OperationPolicy> = {
   requestPasswordSetupLink: ACCOUNT,
 
   // whatsapp sessions (scope ownership is enforced in the use case)
-  ...fill(['linkWhatsappSession', 'disconnectWhatsappSession', 'reconnectWhatsappSession'], MEMBER),
+  ...fill(['linkWhatsappSession', 'disconnectWhatsappSession', 'cancelWhatsappLink', 'reconnectWhatsappSession'], MEMBER),
   // Manual sends from the store's number: whatsapp:update re-checked in the use case.
   ...fill(['sendStoreWhatsappMessage', 'sendStoreWhatsappCampaign', 'importStoreWhatsappContacts'], can(['whatsapp', 'update'] as const))
 }

@@ -31,7 +31,7 @@ export const OPEN_WITHOUT_PLAN: ReadonlySet<string> = new Set([
   // The merchant's own data, and withdrawing access.
   'requestReportExport', 'cancelReportJob', 'retryReportJob',
   'revokeEmployeeInvitation', 'suspendEmployees', 'removeEmployees', 'revokeEmployeeAccess', 'unlockEmployeeAccess',
-  'revokePairedDevice', 'disconnectWhatsappSession', 'disconnectMediaSource', 'revokeRewardsSyncInstallation',
+  'revokePairedDevice', 'disconnectWhatsappSession', 'cancelWhatsappLink', 'disconnectMediaSource', 'revokeRewardsSyncInstallation',
   'transferStoreOwnership', 'deleteStore'
 ])
 
