@@ -190,9 +190,8 @@ export class SequelizeThirdPartyRepository implements ThirdPartyRepository {
     return await this.unit.read(async (_tx, transaction) => await this.load(id, today, transaction))
   }
 
-  async create (data: ThirdPartyData, profile: TaxProfileInput, actorId: string, today: string): Promise<ThirdParty> {
+  async create (data: ThirdPartyData, profile: TaxProfileInput, actorId: string, today: string, id: string = randomUUID()): Promise<ThirdParty> {
     return await this.unit.transaction(async (_tx, transaction) => {
-      const id = randomUUID()
       const at = new Date()
       try {
         await this.parties.create({ ...data, id, idStore: this.storeId, status: 'ACTIVE', createdBy: actorId, updatedBy: actorId, createdAt: at, updatedAt: at }, { transaction })

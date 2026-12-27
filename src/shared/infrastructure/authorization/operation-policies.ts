@@ -173,6 +173,7 @@ export const QUERY_POLICIES: Record<string, OperationPolicy> = {
   ...fill(['productImportTemplate', 'productImport', 'productImportRows', 'productImports', 'productImportFailedRows', 'productImportReportFile'], can(...IMPORT_READ)),
   // Política de socket de la suscripción de progreso de una importación.
   productImportProgress: can(...IMPORT_READ),
+  ...fill(['supplierImportTemplate', 'supplierImport', 'supplierImportRows', 'supplierImports', 'supplierImportFailedRows', 'supplierImportReportFile', 'supplierImportProgress'], can(['suppliers', 'create'], ['suppliers', 'update'])),
   // Prepara un pago desde la caja: mismo permiso que pagar.
   supplierSettlementQuote: can(['finance', 'create']),
   ...fill(['supplierInvoices', 'supplierInvoice', 'supplierInvoiceSummary', 'pendingReceiptLines', 'supplierPayments', 'supplierPaymentSettlement', 'supplierPayables', 'supplierCreditNotes'], can(['purchases', 'read'], ['finance', 'read'])),
@@ -227,6 +228,11 @@ export const QUERY_POLICIES: Record<string, OperationPolicy> = {
   ...fill(['getSaleCancellation', 'getSaleCancellationLedger', 'getSaleCancellationFollowUps'], can(['refunds', 'read'], ORDERS_READ)),
   getSalesReconciliation: can(ORDERS_READ),
   ...fill(['getSaleRefundPreview', 'getSaleRefunds', 'getPendingSaleRefunds', 'getSaleRefundKardexAudit', 'quoteSaleRefundCash', 'quoteSaleRefund', 'getRefundCashOptions', 'getSaleRefundByKey'], can(['refunds', 'read'])),
+  // sales_corrections: quien puede devolver arma la corrección; autorizarla exige además la clave del propietario.
+  ...fill(['saleForCorrection', 'quoteSaleCorrection'], can(['refunds', 'create'])),
+  saleCorrections: can(['refunds', 'read']),
+  // El detalle del pedido enlaza la venta corregida con la vigente: lo ve quien ve pedidos.
+  saleVersionLinks: can(['refunds', 'read'], ORDERS_READ),
   ...fill(['getSaleRefundAccounting', 'getRefundSettlementLedger'], can(['refunds', 'read'], ['finance', 'read'])),
 
   // schedule_store (open/closed state is shown everywhere)
@@ -414,6 +420,8 @@ export const MUTATION_POLICIES: Record<string, OperationPolicy> = {
   saveProductRecipe: can(['products', 'update']),
   // product_imports: el borrador no escribe en el catálogo; compras e inventario se validan al confirmar.
   ...fill(['createProductImport', 'appendProductImportRows', 'validateProductImport', 'updateProductImportRows', 'bulkUpdateProductImportRows', 'setProductImportDocuments', 'discardProductImport', 'confirmProductImport', 'cancelProductImport', 'retryProductImport'], can(['products', 'create'], ['products', 'update'])),
+  // supplier_imports: el borrador no escribe en el directorio; al confirmar se exige crear o actualizar según las filas.
+  ...fill(['createSupplierImport', 'appendSupplierImportRows', 'validateSupplierImport', 'updateSupplierImportRows', 'bulkUpdateSupplierImportRows', 'discardSupplierImport', 'confirmSupplierImport', 'cancelSupplierImport', 'retrySupplierImport'], can(['suppliers', 'create'], ['suppliers', 'update'])),
   // Margen objetivo del comercio: configuración STORE (mismo criterio que app_configurations).
   setProductImportTargetMargin: can(['settings', 'update']),
   removeProductRecipe: can(['products', 'update']),
@@ -478,6 +486,8 @@ export const MUTATION_POLICIES: Record<string, OperationPolicy> = {
   ...fill(['requestCancellationManualReview', 'requestFullSaleCancellation'], can(['refunds', 'create'], ['orders', 'cancel'])),
   withdrawPendingSaleCancellation: can(['refunds', 'cancel']),
 
+  // sales_corrections
+  ...fill(['requestSaleCorrection', 'approveSaleCorrection', 'rejectSaleCorrection', 'applySaleCorrection'], can(['refunds', 'create'])),
   // sales_refunds
   requestSaleRefund: can(['refunds', 'create']),
   confirmExternalSaleRefund: can(['refunds', 'approve']),

@@ -8,9 +8,9 @@ import connect from '@shared/infrastructure/db/sequelize/sequelize.connect'
 import { getTenantName } from '@shared/utils/tenant.utils'
 
 import type {
-  CostCategoryTotals, CostKind, CostRange, CostSlotTotals, CostUnitTotals, ReturnCost, SaleCostStore, SoldCostLine, StagedSaleCost
+  CostCategoryTotals, CostKind, CostRange, CostSlotTotals, CostUnitTotals, OpenUnknownUnits, ReturnCost, SaleCostRow, SaleCostStore, SoldCostLine, StagedSaleCost
 } from '../../application/sale-cost-store'
-import { SLOT_MS } from '../../application/sale-cost-store'
+import { costRow, SLOT_MS } from '../../application/sale-cost-store'
 import type { UnitRef } from '../../application/inventory-valuation'
 import { SequelizeSaleCostLineModel } from '../db/sequelize/models/sequelize-cost-layer.model'
 
@@ -64,10 +64,16 @@ export class SingleTableSaleCostStore implements SaleCostStore {
 
   async linesOf (saleId: string, unit: UnitRef): Promise<SoldCostLine[]> {
     const rows = await this.lines.findAll({
-      attributes: ['saleRef', 'kind', 'qty', 'costMinor'], where: { saleId, unitType: unit.unitType, unitId: unit.unitId }, raw: true, transaction: this.transaction
+      attributes: ['saleRef', 'kind', 'qty', 'costMinor', 'costSource'], where: { saleId, unitType: unit.unitType, unitId: unit.unitId }, raw: true, transaction: this.transaction
     }) as unknown as Row[]
 
-    return rows.map(row => ({ saleRef: String(row.saleRef), kind: row.kind as CostKind, qty: Number(row.qty), costMinor: row.costMinor == null ? null : big(row.costMinor), categoryId: null }))
+    return rows.map(row => ({ saleRef: String(row.saleRef), kind: row.kind as CostKind, qty: Number(row.qty), costMinor: row.costMinor == null ? null : big(row.costMinor), costSource: String(row.costSource), categoryId: null }))
+  }
+
+  async rowsOf (saleId: string): Promise<SaleCostRow[]> {
+    const rows = await this.lines.findAll({ attributes: ['unitType', 'unitId', 'sourceUnitId', 'kind', 'qty', 'costMinor'], where: { saleId }, raw: true, transaction: this.transaction }) as unknown as Row[]
+
+    return rows.map(costRow)
   }
 
   async append (line: ReturnCost): Promise<void> {
@@ -115,6 +121,37 @@ export class SingleTableSaleCostStore implements SaleCostStore {
       const acc = out.get(key) ?? { unitType, unitId, kind, qty: 0, costMinor: 0n, unknownQty: 0 }
       acc.qty += Number(row.qty ?? 0); acc.costMinor += big(row.cost); acc.unknownQty += Number(row.unknownQty ?? 0)
       out.set(key, acc)
+    }
+
+    return [...out.values()]
+  }
+
+  async openUnknownUnits (range: CostRange): Promise<OpenUnknownUnits[]> {
+    const rows = await this.lines.findAll({
+      attributes: ['saleId', 'saleRef', 'unitType', 'unitId', 'sourceUnitId', [literal('SUM(CASE WHEN "kind" = \'RETURN\' THEN -"qty" ELSE "qty" END)'), 'net']],
+      where: { idStore: this.storeId, costMinor: null, createdAt: { [Op.gte]: new Date(range.fromMs), [Op.lt]: new Date(range.toMs) } },
+      group: ['saleId', 'saleRef', 'unitType', 'unitId', 'sourceUnitId'], raw: true, transaction: this.transaction
+    }) as unknown as Row[]
+    const bySale = new Map<string, OpenUnknownUnits>()
+
+    for (const row of rows) {
+      const unitType = row.sourceUnitId ? 'PRODUCT' : String(row.unitType)
+      const unitId = String(row.sourceUnitId ?? row.unitId)
+      const key = `${String(row.saleId ?? row.saleRef)}|${unitType}|${unitId}`
+      const acc = bySale.get(key) ?? { unitType, unitId, qty: 0 }
+
+      acc.qty += Number(row.net ?? 0)
+      bySale.set(key, acc)
+    }
+
+    const out = new Map<string, OpenUnknownUnits>()
+
+    for (const { unitType, unitId, qty } of bySale.values()) {
+      if (qty === 0) continue
+      const acc = out.get(`${unitType}|${unitId}`) ?? { unitType, unitId, qty: 0 }
+
+      acc.qty += Math.abs(qty)
+      out.set(`${unitType}|${unitId}`, acc)
     }
 
     return [...out.values()]

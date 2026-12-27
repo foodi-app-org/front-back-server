@@ -35,7 +35,12 @@ export async function reconcile (q: Query, tenant: string, store: string): Promi
   const projected: Record<string, string> = { orders_statuses: views.orders, sale_tax_lines: views.taxLines, shopping_carts: views.carts, product_models_sold: views.sold }
   const T = (name: string) => projected[name] ?? `"${tenant}.${name}"`
   const ids = async (sql: string): Promise<string[]> => (await q(sql, { store })).map(row => String(row.id)).sort()
+  // Un cobro corregido contra un turno cerrado va a la cuenta de su faltante o sobrante, no a la de efectivo.
+  const varianceAccounts = `(SELECT m."accountId" FROM ${T('accounting_mappings')} m WHERE m."idStore"=:store AND m."concept" IN ('CASH_OVER_SHORT','CASH_SURPLUS'))`
   const collectionAccounts = `(SELECT m."accountId" FROM ${T('accounting_mappings')} m WHERE m."idStore"=:store AND m."concept" LIKE 'COLLECTION_%')`
+  // Medio de pago corregido: el cobro anterior queda CANCELLED con su asiento, y el asiento SALE_CORRECTION lo compensa.
+  const corrected = `(p."status"='CANCELLED' AND EXISTS (SELECT 1 FROM ${T('journal_entry_lines')} k JOIN ${T('journal_entries')} x ON x."id"=k."entryId"
+    WHERE x."idStore"=:store AND x."sourceType"='SALE_CORRECTION' AND k."paymentId"=p."id" AND k."creditMinor"=p."settlementAmountMinor"))`
 
   return {
     // 1. Venta con cobro confirmado > 0 sin ninguna línea de asiento SALE_PAYMENT que la referencie.
@@ -49,7 +54,7 @@ export async function reconcile (q: Query, tenant: string, store: string): Promi
       SELECT e."id" AS id FROM ${T('journal_entries')} e
       WHERE e."idStore"=:store AND e."sourceType"='SALE_PAYMENT'
         AND (NOT EXISTS (SELECT 1 FROM ${T('sale_payments')} p WHERE p."id"=e."sourceId" AND p."idStore"=:store
-                         AND p."direction"='COLLECTION' AND p."status"='CONFIRMED')
+                         AND p."direction"='COLLECTION' AND (p."status"='CONFIRMED' OR ${corrected}))
           OR EXISTS (SELECT 1 FROM ${T('journal_entry_lines')} l WHERE l."entryId"=e."id"
                      AND (l."saleId" IS NULL OR NOT EXISTS (SELECT 1 FROM ${T('orders_statuses')} s WHERE s."stPId"=l."saleId" AND s."idStore"=:store))))`),
     // 3. Pago sin venta.
@@ -79,6 +84,7 @@ export async function reconcile (q: Query, tenant: string, store: string): Promi
       WHERE c."idStore"=:store AND c."paymentId" IS NULL AND c."type" NOT IN (${PAYMENT_LINKED.map(t => `'${t}'`).join(',')}) AND c."amountMinor" > 0
         AND NOT EXISTS (SELECT 1 FROM ${T('journal_entries')} e WHERE e."idStore"=:store
                         AND ((e."sourceType"='CASH_MOVEMENT' AND e."sourceId"=c."id") OR (e."sourceType"='REVERSAL' AND e."sourceId"=c."id")))
+        AND NOT (c."type"='REVERSAL' AND EXISTS (SELECT 1 FROM ${T('cash_movements')} o JOIN ${T('sale_payments')} p ON p."id"=o."paymentId" WHERE o."id"=c."originalMovementId" AND o."amountMinor"=c."amountMinor" AND ${corrected}))
       UNION
       SELECT 'orphan-payment:' || c."id" AS id FROM ${T('cash_movements')} c
       WHERE c."idStore"=:store AND c."paymentId" IS NOT NULL
@@ -121,7 +127,7 @@ export async function reconcile (q: Query, tenant: string, store: string): Promi
       SELECT p."id" AS id FROM ${T('sale_payments')} p
       WHERE p."idStore"=:store AND p."direction"='COLLECTION' AND p."status"='CONFIRMED' AND p."settlementAmountMinor" > 0
         AND (SELECT COALESCE(SUM(l."debitMinor"),0) FROM ${T('journal_entry_lines')} l JOIN ${T('journal_entries')} e ON e."id"=l."entryId"
-             WHERE e."idStore"=:store AND e."sourceType"='SALE_PAYMENT' AND l."paymentId"=p."id" AND l."accountId" IN ${collectionAccounts})
+             WHERE e."idStore"=:store AND e."sourceType" IN ('SALE_PAYMENT','SALE_CORRECTION') AND l."paymentId"=p."id" AND (l."accountId" IN ${collectionAccounts} OR (e."sourceType"='SALE_CORRECTION' AND l."accountId" IN ${varianceAccounts})))
             <> p."settlementAmountMinor"`)
   }
 }

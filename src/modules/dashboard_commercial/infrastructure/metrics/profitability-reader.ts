@@ -263,7 +263,7 @@ export async function readProfitability (deps: ProfitabilityDeps, range: { start
   if (salesTax !== 0n) notes.push('El periodo tiene impuestos recaudados: el resumen de ventas por producto/categoría no guarda el impuesto de cada línea, así que el ingreso sin impuestos por fila no es exacto y no se estima (ingreso, utilidad, margen y markup quedan vacíos). El costo sí se informa.')
   if (all.some(row => row.cost === null)) notes.push('Hay productos o categorías con unidades vendidas sin costo conocido: su costo neto, utilidad, margen y markup no se calculan (no se completan con ceros).')
   if (unattributedQty > 0) notes.push(`Hay costo de complementos (extras) por ${Math.round(unattributedQty)} unidades cuyo producto ya no está en el catálogo y no se atribuye a ninguno: la utilidad por producto puede estar sobrestimada en esa parte.`)
-  notes.push('Utilidad bruta = ingreso sin impuestos − costo de ventas neto (ventas menos devoluciones del periodo, cada una en su fecha de reconocimiento). No descuenta gastos operativos.')
+  notes.push('Utilidad bruta de los productos = ingreso sin impuestos − costo de ventas neto (ventas menos devoluciones del periodo, cada una en su fecha de reconocimiento). No incluye domicilios ni descuenta gastos operativos.')
   const coverage: MetricCoverage = {
     unitsPct: soldQty <= 0 ? null : Math.round(((soldQty - unknownQty) / soldQty) * 10000) / 100,
     amountPct: amountCoverage(all),

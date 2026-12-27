@@ -14,6 +14,7 @@ const FIELD_LABELS: Record<string, string> = {
   minStock: 'el stock mínimo',
   maxStock: 'el stock máximo',
   supplyType: 'el tipo de producto',
+  measureUnit: 'la unidad de medida',
   taxCode: 'el impuesto',
   priceIncludesTax: 'si el precio incluye impuesto',
   pState: 'el estado',
@@ -32,7 +33,7 @@ const describe = (field: string, value: unknown): string => {
   const label = FIELD_LABELS[field]
   if (!label) return 'otro dato'
   // Identificadores y códigos internos no le dicen nada a quien edita.
-  if (['taxCode', 'priceIncludesTax', 'supplyType', 'pState', 'carProId', 'ProDescription'].includes(field)) return label
+  if (['taxCode', 'priceIncludesTax', 'supplyType', 'measureUnit', 'pState', 'carProId', 'ProDescription'].includes(field)) return label
   if (canonical(field, value) === '') return `${label} (ahora vacío)`
   return `${label} (ahora ${MONEY_FIELDS.has(field) ? `$ ${Number(value).toLocaleString('es-CO')}` : `«${String(value)}»`})`
 }

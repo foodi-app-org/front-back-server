@@ -286,30 +286,35 @@ export class RegisterSaleUseCase {
         for (const [index, { item, quantity, isFree, sellableExtras }] of lines.entries()) {
           // Price always comes from the catalog inside the transaction, never from the client.
           const catalogProduct = await memo(products, String(item.pId), () => deps.catalog.getProduct(String(item.pId), tx))
-          const { unitPrice, name } = catalogProduct
+          // Corrección de una venta: lo que ya estaba conserva sus condiciones; el catálogo de hoy no las cambia.
+          const sold = deps.soldLine?.(index) ?? null
+          const { name } = catalogProduct
+          const unitPrice = sold?.unitPrice ?? catalogProduct.unitPrice
           // Resolved against the LOCKED product. Extras share their line's tax (the engine applies
           // it over the line net). Tabs charge this same catalog price, so the tax follows it.
           const productTax = { taxCode: catalogProduct.taxCode ?? null, priceIncludesTax: catalogProduct.priceIncludesTax ?? null, vat: catalogProduct.vat as never }
           // R5.09 (MON-14): with taxes enabled no line goes without snapshot; one without category
           // (own or store default) is NO_GRAVADO so it counts in taxBase.
-          const classified = deps.taxes && taxProfile
+          const classified = !sold && deps.taxes && taxProfile
             ? deps.taxes.resolveLineTax({ product: productTax, category: catalogProduct.category ?? null, store: taxProfile, at: taxAt })
             : null
           // D-13 (RT-03-04): the unclassified NO_GRAVADO fallback is marked UNCLASSIFIED in the snapshot.
-          const unclassified = !classified && deps.taxes && taxProfile?.taxEnabled
+          const unclassified = !sold && !classified && deps.taxes && taxProfile?.taxEnabled
             ? deps.taxes.resolveLineTax({ product: { ...productTax, taxCode: 'NO_GRAVADO' }, store: taxProfile, at: taxAt })
             : null
           const resolved = classified ?? (unclassified ? { ...unclassified, source: 'UNCLASSIFIED' as const } : null)
-          const lineTax = resolved ? toEngineTax(resolved) : null
-          if (deps.catalog.getOptionalRules) {
+          const lineTax = sold ? sold.tax : resolved ? toEngineTax(resolved) : null
+
+          if (deps.catalog.getOptionalRules && !sold) {
             const getRules = deps.catalog.getOptionalRules.bind(deps.catalog)
             const rules = await memo(optionalRules, String(item.pId), () => getRules(String(item.pId), tx)) as Awaited<ReturnType<typeof getRules>>
             const selectionError = findOptionalSelectionError(rules, item.dataOptional as never)
             if (selectionError) throw new SaleAbort(saleFailure(selectionError))
           }
           const effectivePrice = isFree ? 0 : unitPrice
-          const catalogExtras = await memo(extrasOf, `${String(item.pId)}|${JSON.stringify(sellableExtras ?? null)}`,
+          const currentExtras = await memo(extrasOf, `${String(item.pId)}|${JSON.stringify(sellableExtras ?? null)}`,
             () => deps.catalog.getExtras(String(item.pId), sellableExtras, tx))
+          const catalogExtras = sold ? currentExtras.map(extra => ({ ...extra, extraPrice: sold.extraPrices.get(extra.exPid) ?? extra.extraPrice })) : currentExtras
           // 2.4: la salida de inventario apunta a la venta que la originó (su referencia: el id aún no existe).
           const stockSource = { type: SALE_STOCK_SOURCE, id: String(command.pCodeRef) }
           await identifyShortfall(deps.stock.decrementProduct(item.pId, quantity, tx, origins[index] ? { ...stockSource, stockOrigin: origins[index] } : stockSource), 'PRODUCT', name)
@@ -330,6 +335,7 @@ export class RegisterSaleUseCase {
           const timestamp = new Date()
           const cart = await deps.cart.createLine({
             idStore, pId: item.pId, shoppingCartRefCode: command.shoppingCartRefCode, priceProduct: effectivePrice,
+            ...(sold ? { catalogPrice: sold.unitPrice } : {}),
             free: isFree, cantProducts: quantity, idUser: item.idUser, comments: item.comments, id: command.id,
             refCodePid: item.refCodePid, sState: LINE_ACTIVE, pCodeRef: command.pCodeRef, createdAt: timestamp, updatedAt: timestamp
           }, tx)
@@ -346,7 +352,7 @@ export class RegisterSaleUseCase {
             if (!extrasResult?.success) throw new SaleAbort(saleFailure(extrasResult?.message ?? 'Failed to create sold extras'))
           }
           if (!cart.data.shoppingCartId) throw new SaleAbort(saleFailure('Missing persisted shopping cart identifier'))
-          if (lineTax) lineTaxes.push({ soldPid: String(soldPid), shoppingCartId: String(cart.data.shoppingCartId), tax: lineTax, eaId: catalogProduct.category?.eaId ?? null, taxSource: resolved?.source ?? null, free: isFree })
+          if (lineTax) lineTaxes.push({ soldPid: String(soldPid), shoppingCartId: String(cart.data.shoppingCartId), tax: lineTax, eaId: sold ? sold.eaId : catalogProduct.category?.eaId ?? null, taxSource: sold ? sold.taxSource : resolved?.source ?? null, free: isFree })
           pricingRows.push({
             shoppingCartId: String(cart.data.shoppingCartId), idStore,
             priceProduct: effectivePrice, cantProducts: quantity, free: isFree,

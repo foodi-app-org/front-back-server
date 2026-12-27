@@ -25,6 +25,9 @@ export class SearchMunicipalitiesUseCase {
     return this.index
   }
 
+  /** Catálogo completo, para reconocer muchos municipios sin una consulta por cada uno. */
+  async all (): Promise<Municipality[]> { return await this.load() }
+
   async execute ({ search, code, limit }: { search?: string | null, code?: string | null, limit?: number | null }): Promise<Municipality[]> {
     const index = await this.load()
     if (code) {

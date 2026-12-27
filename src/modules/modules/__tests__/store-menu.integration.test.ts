@@ -34,7 +34,7 @@ describe('Menú de la tienda — integración SQLite', () => {
     const paths = subs.map(s => s.smPath)
     expect(new Set(paths).size).toBe(paths.length)
     expect(paths.filter(p => p === 'finance/accounting')).toHaveLength(1)
-    expect(paths).toEqual(expect.arrayContaining(['finance/refunds', 'finance/cancellations', 'finance/cash', 'configuration/notifications']))
+    expect(paths).toEqual(expect.arrayContaining(['finance/refunds', 'finance/cancellations', 'finance/corrections', 'finance/cash', 'configuration/notifications']))
     for (const p of paths) expect(p.length).toBeLessThanOrEqual(50)
   })
 

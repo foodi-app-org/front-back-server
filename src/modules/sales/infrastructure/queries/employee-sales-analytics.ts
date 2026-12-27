@@ -45,18 +45,21 @@ export async function employeeSalesAnalytics(input: {
     if (!concludedIds.length) return emptyFacts
     const keys = await salePartitionKeys(tx, { fromMs, toMs })
     const parts = await salePartitionTables(tx, keys)
+    // Una venta corregida cuenta una sola vez: por su versión vigente, y a nombre de quien la vendió, no de quien la corrigió.
+    const corrections = tx.table('sale_corrections')
     const cohortRows = unionPerPartition(parts, p => `
         SELECT o."saleId" AS "saleId", o."saleNo" AS "saleNo", '${p.key}' AS "partitionKey",
           ${saleTimestampSql('o."createdAtMs"')} AS "at", CAST(${ORIGINAL_MINOR_SQL} AS TEXT) AS "amountMinor"
         FROM ${p.index} i JOIN ${p.sale} o ON o."saleNo" = i."saleNo"
         WHERE i."idStatus" IN (:concludedIds) AND i."partitionKey" = '${p.key}'
           AND i."createdAtMs" >= :fromMs AND i."createdAtMs" < :toMs
-          AND (
+          AND NOT EXISTS (SELECT 1 FROM ${corrections} k WHERE k."saleId" = o."saleId" AND k."kind" = 'CONTENT' AND k."status" = 'APPLIED')
+          AND COALESCE((SELECT k."soldBy" FROM ${corrections} k WHERE k."resultSaleId" = o."saleId" AND k."status" = 'APPLIED'), (
             SELECT c."actorId" FROM ${tx.table('sale_payments')} c
             WHERE c."saleId" = o."saleId" AND c."idStore" = :storeId
               AND c."direction" = 'COLLECTION' AND c."status" = 'CONFIRMED' AND c."confirmedAt" IS NOT NULL
             ORDER BY c."confirmedAt", c."createdAt", c."id" LIMIT 1
-          ) = :actorId`,
+          )) = :actorId`,
     'SELECT NULL AS "saleId", NULL AS "saleNo", NULL AS "partitionKey", NULL AS "at", NULL AS "amountMinor" WHERE 1 = 0')
     // MATERIALIZED (SQLite ≥ 3.35, PostgreSQL ≥ 12): computed once, then joined by sale; inlined,
     // the planner starts from every confirmed payment of the store.

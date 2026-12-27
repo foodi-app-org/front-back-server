@@ -1,0 +1,307 @@
+"""
+Importación masiva de proveedores. El trabajo (job) es el borrador: el cliente sube filas por lotes, el servidor las
+clasifica sin escribir en el directorio, el usuario decide y solo `confirmSupplierImport` encola el guardado.
+"""
+enum SupplierImportStatus {
+  "Borrador: recibiendo filas y decisiones."
+  PENDING
+  VALIDATING
+  "Confirmado, en espera del procesador."
+  QUEUED
+  PROCESSING
+  COMPLETED
+  COMPLETED_WITH_ERRORS
+  CANCELLED
+  FAILED
+}
+
+enum SupplierImportRowKind {
+  NEW
+  "Ya es proveedor activo. Se omite salvo que se elija actualizar."
+  EXISTING
+  ARCHIVED
+  "Ya existe como cliente, no como proveedor."
+  CUSTOMER_ONLY
+  "El mismo documento está en otra fila del archivo."
+  DUPLICATE_IN_FILE
+}
+
+enum SupplierImportRowState {
+  READY
+  "Tiene errores que impiden guardarla."
+  BLOCKED
+  "Falta una decisión del usuario."
+  NEEDS_DECISION
+  SKIPPED
+  DONE
+  FAILED
+}
+
+enum SupplierImportAction {
+  CREATE
+  "Completa el proveedor con las celdas que traen dato. Archivado: también lo restaura. Cliente: también lo marca como proveedor."
+  UPDATE
+  SKIP
+}
+
+enum SupplierImportIssueLevel {
+  ERROR
+  WARNING
+}
+
+enum SupplierImportTemplateFormat {
+  XLSX
+  CSV
+}
+
+type SupplierImportIssue {
+  level: SupplierImportIssueLevel!
+  code: String!
+  "Campo de la fila al que aplica, si corresponde."
+  field: String
+  message: String!
+}
+
+type SupplierImportChange {
+  field: String!
+  from: String
+  to: String!
+}
+
+type SupplierImportMunicipality {
+  code: String!
+  name: String!
+  department: String!
+}
+
+type SupplierImportMatch {
+  id: ID!
+  name: String!
+}
+
+"Celdas del archivo tal como están en el borrador."
+type SupplierImportCells {
+  docType: String
+  docNumber: String
+  dv: String
+  name: String
+  tradeName: String
+  kind: String
+  email: String
+  phone: String
+  address: String
+  municipality: String
+  department: String
+  contactName: String
+  paymentTermDays: String
+  notes: String
+  vatResponsible: String
+  incResponsible: String
+  largeTaxpayer: String
+  selfWithholder: String
+  simpleRegime: String
+  invoicingObligation: String
+}
+
+type SupplierImportRow {
+  id: ID!
+  "Fila real del archivo."
+  rowNumber: Int!
+  cells: SupplierImportCells!
+  kind: SupplierImportRowKind!
+  state: SupplierImportRowState!
+  action: SupplierImportAction!
+  "Documento interpretado, con su dígito de verificación si es NIT."
+  document: String
+  "NATURAL | JURIDICA"
+  personKind: String
+  "Tercero que ya existe con el mismo documento."
+  match: SupplierImportMatch
+  "Lo que cambiaría en el proveedor que ya existe."
+  changes: [SupplierImportChange!]!
+  issues: [SupplierImportIssue!]!
+  municipalityLabel: String
+  "Municipio escrito que no se reconoció o que tiene varios candidatos."
+  municipalityPending: String
+  municipalityOptions: [SupplierImportMunicipality!]!
+  "Proveedor guardado por esta fila."
+  thirdPartyId: ID
+  "Motivo por el que no se guardó."
+  error: String
+}
+
+type SupplierImportNamedCount {
+  name: String!
+  rows: Int!
+}
+
+type SupplierImportSummary {
+  totalRows: Int!
+  newRows: Int!
+  existingRows: Int!
+  archivedRows: Int!
+  customerRows: Int!
+  duplicateRows: Int!
+  errorRows: Int!
+  decisionRows: Int!
+  skippedRows: Int!
+  toCreate: Int!
+  toUpdate: Int!
+  "Proveedores nuevos con NIT que no dicen si responden por IVA."
+  vatPendingRows: Int!
+  unresolvedMunicipalities: [SupplierImportNamedCount!]!
+}
+
+type SupplierImportReport {
+  created: Int!
+  updated: Int!
+  restored: Int!
+  skipped: Int!
+  failed: Int!
+  durationMs: Int
+}
+
+type SupplierImportJob {
+  id: ID!
+  status: SupplierImportStatus!
+  fileName: String!
+  totalRows: Int!
+  processedRows: Int!
+  failedRows: Int!
+  createdByName: String
+  createdAt: String!
+  confirmedAt: String
+  finishedAt: String
+  "null hasta validar."
+  summary: SupplierImportSummary
+  report: SupplierImportReport
+  error: String
+}
+
+type SupplierImportPayload {
+  success: Boolean!
+  message: String
+  code: String
+  job: SupplierImportJob
+}
+
+type SupplierImportRowsPage {
+  success: Boolean!
+  message: String
+  code: String
+  items: [SupplierImportRow!]!
+  total: Int!
+}
+
+type SupplierImportsPage {
+  success: Boolean!
+  message: String
+  code: String
+  items: [SupplierImportJob!]!
+  total: Int!
+}
+
+type SupplierImportFile {
+  success: Boolean!
+  message: String
+  code: String
+  fileName: String
+  mimeType: String
+  contentBase64: String
+}
+
+type SupplierImportProgress {
+  jobId: ID!
+  status: String!
+  totalRows: Int!
+  processedRows: Int!
+  failedRows: Int!
+}
+
+"Celdas de una fila, siempre como texto: el servidor las interpreta."
+input SupplierImportRowInput {
+  rowNumber: Int!
+  docType: String
+  docNumber: String
+  dv: String
+  name: String
+  tradeName: String
+  kind: String
+  email: String
+  phone: String
+  address: String
+  municipality: String
+  department: String
+  contactName: String
+  paymentTermDays: String
+  notes: String
+  vatResponsible: String
+  incResponsible: String
+  largeTaxpayer: String
+  selfWithholder: String
+  simpleRegime: String
+  invoicingObligation: String
+}
+
+input SupplierImportRowFilter {
+  kind: SupplierImportRowKind
+  state: SupplierImportRowState
+  issueLevel: SupplierImportIssueLevel
+  "Municipio pendiente, como aparece en `unresolvedMunicipalities`."
+  municipality: String
+  vatPending: Boolean
+  search: String
+}
+
+input SupplierImportCellInput {
+  field: String!
+  "Texto vacío o null deja la celda vacía."
+  value: String
+}
+
+input SupplierImportChangeInput {
+  action: SupplierImportAction
+  "Código DIVIPOLA elegido para el municipio de la fila."
+  municipalityCode: String
+  cells: [SupplierImportCellInput!]
+}
+
+input SupplierImportRowPatch {
+  id: ID!
+  action: SupplierImportAction
+  municipalityCode: String
+  cells: [SupplierImportCellInput!]
+}
+
+type Query {
+  supplierImportTemplate(format: SupplierImportTemplateFormat!): SupplierImportFile!
+  supplierImport(id: ID!): SupplierImportPayload!
+  supplierImportRows(jobId: ID!, filter: SupplierImportRowFilter, limit: Int, offset: Int): SupplierImportRowsPage!
+  supplierImports(limit: Int, offset: Int): SupplierImportsPage!
+  "CSV con las columnas de la plantilla y el motivo, listo para corregir y volver a importar."
+  supplierImportFailedRows(jobId: ID!): SupplierImportFile!
+  supplierImportReportFile(jobId: ID!): SupplierImportFile!
+}
+
+type Mutation {
+  "La misma clave devuelve el mismo trabajo."
+  createSupplierImport(idempotencyKey: String!, fileName: String!): SupplierImportPayload!
+  "Máximo 500 filas por lote y 5.000 por trabajo. Repetir un rowNumber lo reemplaza."
+  appendSupplierImportRows(jobId: ID!, rows: [SupplierImportRowInput!]!): SupplierImportPayload!
+  validateSupplierImport(jobId: ID!): SupplierImportPayload!
+  "Máximo 500 filas por llamada. CREATE en una fila con documento repetido omite las demás filas con ese documento."
+  updateSupplierImportRows(jobId: ID!, patches: [SupplierImportRowPatch!]!): SupplierImportPayload!
+  "El mismo cambio a todas las filas del filtro."
+  bulkUpdateSupplierImportRows(jobId: ID!, filter: SupplierImportRowFilter!, change: SupplierImportChangeInput!): SupplierImportPayload!
+  discardSupplierImport(jobId: ID!): SupplierImportPayload!
+  "Revalida todo y encola. onlyValid omite las filas con errores o sin decidir."
+  confirmSupplierImport(jobId: ID!, onlyValid: Boolean): SupplierImportPayload!
+  "Detiene lo que falta; lo ya guardado no se revierte."
+  cancelSupplierImport(jobId: ID!): SupplierImportPayload!
+  retrySupplierImport(jobId: ID!): SupplierImportPayload!
+}
+
+type Subscription {
+  "Avance de una importación; se recibe por la conexión en tiempo real."
+  supplierImportProgress(jobId: ID!): SupplierImportProgress!
+}

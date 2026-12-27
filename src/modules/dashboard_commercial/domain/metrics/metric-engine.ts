@@ -2,12 +2,14 @@ import { DateTime } from 'luxon'
 
 import { zonedWallToUtcMs } from '../../../../shared/domain/zoned-calendar'
 import { getBucketKey, type TrendGranularity } from '../../../../shared/utils/period-range.utils'
-import { percentOf } from './metric-registry'
-import type { BucketAssigner, MetricRange, MetricSources } from './metric-sources'
 import { toGraphqlFloat } from './metric-format'
+import { percentOf } from './metric-registry'
+import type {
+ BucketAssigner, MetricRange, MetricSources
+} from './metric-sources'
 import {
-  addAccumulators, emptyCost, emptyPurchases, emptySales,
-  type Accumulators, type CostAcc, type MetricDefinition, type MetricSourceId, type RawValue
+  type Accumulators, addAccumulators, type CostAcc, emptyCost, emptyCourier, emptyPurchases, emptySales,
+type MetricDefinition, type MetricSourceId, type RawValue
 } from './metric-types'
 
 /** Intervalo de la serie ya calculada por `bucketTrend` (misma clave, mismo estado). */
@@ -47,9 +49,11 @@ export function createBucketAssigner (range: MetricRange, granularity: TrendGran
     if (!exact) return pick(getBucketKey(new Date(ms), granularity, timezone))
     let low = 0
     let high = starts.length - 1
+
     if (!(high >= 0) || ms < starts[0].at) return null
     while (low < high) {
       const mid = (low + high + 1) >> 1
+
       if (starts[mid].at <= ms) low = mid; else high = mid - 1
     }
 
@@ -60,6 +64,7 @@ export function createBucketAssigner (range: MetricRange, granularity: TrendGran
     keyOfInstant: instant => keyOfMs(instant instanceof Date ? instant.getTime() : instant),
     keyOfAccountingDate: date => {
       const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date)
+
       if (!match) return null
 
       return pick(getBucketKey(new Date(zonedWallToUtcMs(Number(match[1]), Number(match[2]) - 1, Number(match[3]), timezone)), granularity, timezone))
@@ -68,11 +73,23 @@ export function createBucketAssigner (range: MetricRange, granularity: TrendGran
   }
 }
 
-const SOURCE_IDS: readonly MetricSourceId[] = ['sales', 'cost', 'purchases', 'writeOffs']
+const SOURCE_IDS: readonly MetricSourceId[] = ['sales', 'cost', 'purchases', 'writeOffs', 'delivery', 'courier']
 
 /** Fuentes que piden las métricas seleccionadas: solo esas se consultan. */
 export const requiredSources = (definitions: readonly MetricDefinition[]): Set<MetricSourceId> =>
   new Set(definitions.flatMap(definition => [...definition.requires]))
+
+/**
+ * El costo NETO del periodo se conoce si cada venta sin costo se devolvió, ella misma, sin costo: no queda nada por
+ * costear. Solo cambia el neto: el costo bruto, la cobertura y los intervalos siguen avisando las unidades sin costo.
+ */
+async function settleUnknown (total: Accumulators, sources: MetricSources, range: MetricRange): Promise<Accumulators> {
+  const cost = total.cost
+
+  if (!cost || cost.saleUnknownQty <= 0 || cost.returnUnknownQty <= 0 || !sources.cost?.netUnknownUnits) return total
+
+  return await sources.cost.netUnknownUnits(range) > 0 ? total : { ...total, cost: { ...cost, netKnown: true } }
+}
 
 type PeriodData = { range: MetricRange, keys: string[], statuses: Map<string, SeriesBucket['status']>, perBucket: Map<string, Accumulators>, total: Accumulators }
 
@@ -81,25 +98,32 @@ async function loadPeriod (
 ): Promise<PeriodData> {
   const keys = period.buckets.map(bucket => bucket.bucket)
   const assigner = createBucketAssigner(period.range, granularity, timezone, new Set(keys), keys)
-  const [sales, cost, purchases, writeOffs] = await Promise.all([
+  const [sales, cost, purchases, writeOffs, delivery, courier] = await Promise.all([
     needed.has('sales') ? sources.sales?.load(period.range, assigner) : undefined,
     needed.has('cost') ? sources.cost?.load(period.range, assigner) : undefined,
     needed.has('purchases') ? sources.purchases?.load(period.range, assigner) : undefined,
-    needed.has('writeOffs') ? sources.writeOffs?.load(period.range, assigner) : undefined
+    needed.has('writeOffs') ? sources.writeOffs?.load(period.range, assigner) : undefined,
+    needed.has('delivery') ? sources.delivery?.load(period.range, assigner) : undefined,
+    needed.has('courier') ? sources.courier?.load(period.range, assigner) : undefined
   ])
   const perBucket = new Map<string, Accumulators>()
   let total: Accumulators = {
     ...(sales ? { sales: emptySales() } : {}), ...(cost ? { cost: emptyCost() } : {}),
-    ...(purchases ? { purchases: emptyPurchases() } : {}), ...(writeOffs ? { writeOffs: 0n } : {})
+    ...(purchases ? { purchases: emptyPurchases() } : {}), ...(writeOffs ? { writeOffs: 0n } : {}), ...(delivery ? { delivery: 0n } : {}), ...(courier ? { courier: emptyCourier() } : {})
   }
+
   for (const key of keys) {
     const acc: Accumulators = {
       ...(sales ? { sales: sales.get(key) ?? emptySales() } : {}), ...(cost ? { cost: cost.get(key) ?? emptyCost() } : {}),
-      ...(purchases ? { purchases: purchases.get(key) ?? emptyPurchases() } : {}), ...(writeOffs ? { writeOffs: writeOffs.get(key) ?? 0n } : {})
+      ...(purchases ? { purchases: purchases.get(key) ?? emptyPurchases() } : {}), ...(writeOffs ? { writeOffs: writeOffs.get(key) ?? 0n } : {}),
+      ...(delivery ? { delivery: delivery.get(key) ?? 0n } : {}), ...(courier ? { courier: courier.get(key) ?? emptyCourier() } : {})
     }
+
     perBucket.set(key, acc)
     total = addAccumulators(total, acc)
   }
+
+  total = await settleUnknown(total, sources, period.range)
 
   return { range: period.range, keys, statuses: new Map(period.buckets.map(bucket => [bucket.bucket, bucket.status])), perBucket, total }
 }
@@ -140,8 +164,10 @@ function notesOf (
   const notes: string[] = []
   const ids = new Set(definitions.map(definition => definition.id))
   const cost = total.cost
+
   if (cost && cost.saleUnknownQty > 0) {
     const pct = cost.saleQty > 0 ? Math.round(((cost.saleQty - cost.saleUnknownQty) / cost.saleQty) * 10000) / 100 : 0
+
     notes.push(`Costo incompleto: ${Math.round(cost.saleUnknownQty)} de ${Math.round(cost.saleQty)} unidades vendidas no tienen costo conocido (cobertura ${pct} %). El costo de ventas, la utilidad, el margen y el markup no se calculan para los intervalos afectados; no se completan con ceros.`)
   } else if (cost && cost.returnUnknownQty > 0) {
     notes.push('Hay devoluciones de unidades sin costo conocido: el costo neto, la utilidad y el margen no se calculan para los intervalos afectados.')
@@ -150,7 +176,7 @@ function notesOf (
     notes.push('La cobertura por importe y la utilidad de lo que sí tiene costo no se ofrecen en la tendencia: el ingreso por línea no se guarda junto al costo y prorratearlo sería una estimación. Consulta la rentabilidad por producto o categoría.')
   }
   if ([...ids].some(id => ['gross_profit', 'gross_margin', 'markup', 'avg_profit_per_sale'].includes(id))) {
-    notes.push('Utilidad bruta = ingreso sin impuestos − costo de ventas neto. No descuenta gastos operativos, nómina, arriendo ni compras: no es utilidad neta.')
+    notes.push('Utilidad bruta = ingreso sin impuestos + domicilios del comercio − costo de ventas neto, como en el estado de resultados. No descuenta gastos operativos, nómina, arriendo ni compras: no es utilidad neta.')
   }
   if (needed.has('writeOffs')) {
     notes.push('Las mermas son los ajustes de inventario a la baja (asiento 519530). Vencimientos, deterioros y robo no se separan porque el motivo del ajuste es texto libre.')
@@ -180,6 +206,7 @@ export async function computeMetrics (input: {
 }): Promise<MetricsResult> {
   const { definitions, sources, granularity, timezone } = input
   const needed = requiredSources(definitions)
+
   for (const id of needed) if (!SOURCE_IDS.includes(id) || !sources[id]) throw new Error(`Fuente de métricas no configurada: ${id}`)
   const [current, previous] = await Promise.all([
     loadPeriod(input.current, needed, sources, granularity, timezone),
@@ -206,4 +233,3 @@ export async function computeMetrics (input: {
     notes: notesOf(definitions, needed, current.total, granularity)
   }
 }
-

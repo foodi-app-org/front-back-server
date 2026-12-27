@@ -17,22 +17,20 @@ export const PRODUCTS_SHEET_PATH = '/xl/worksheets/sheet1.xml'
 
 /**
  * Listas desplegables sin dependencia nueva: `xlsx` no escribe validaciones de datos, pero trae `XLSX.CFB`, que lee
- * y escribe el ZIP del libro. Se inserta `<dataValidations>` en el XML de la hoja «Productos» (la primera), en la
- * posición que exige el esquema, apuntando a los rangos de «Opciones». `showErrorMessage="0"`: se puede escribir un
- * valor nuevo. Si la hoja no tiene la forma esperada se devuelve el libro tal cual (sin listas, pero válido).
+ * y escribe el ZIP del libro. Se inserta `<dataValidations>` en el XML de la primera hoja, en la posición que exige
+ * el esquema. `showErrorMessage="0"`: se puede escribir un valor nuevo. Si la hoja no tiene la forma esperada se
+ * devuelve el libro tal cual (sin listas, pero válido).
  */
-function withDropdowns (file: Buffer, workbook: TemplateWorkbook): Buffer {
+export function addDropdowns (file: Buffer, lists: ReadonlyArray<{ column: number, lastRow: number, formula: string }>): Buffer {
   const zip = XLSX.CFB.read(file, { type: 'buffer' })
   const entry = XLSX.CFB.find(zip, PRODUCTS_SHEET_PATH)
   const xml = entry?.content ? Buffer.from(entry.content as Uint8Array).toString('utf8') : ''
   const body = xml.indexOf('</sheetData>')
   if (body < 0 || xml.includes('<dataValidations')) return file
-  const validations = LISTS.map(list => {
-    const column = XLSX.utils.encode_col(TEMPLATE_COLUMNS.findIndex(candidate => candidate.key === list.key))
-    const source = XLSX.utils.encode_col(list.options)
-    const last = 1 + Math.max(1, workbook.options.slice(1).filter(row => (row[list.options] ?? '') !== '').length)
-    const range = [TEMPLATE_SHEETS.options, '!$', source, '$2:$', source, '$', String(last)].join('')
-    return `<dataValidation type="list" allowBlank="1" showInputMessage="1" showErrorMessage="0" sqref="${column}2:${column}${BARCODE_TEXT_ROWS + 1}"><formula1>${range}</formula1></dataValidation>`
+  const validations = lists.map(({ column, lastRow, formula }) => {
+    const letter = XLSX.utils.encode_col(column)
+
+    return `<dataValidation type="list" allowBlank="1" showInputMessage="1" showErrorMessage="0" sqref="${letter}2:${letter}${lastRow}"><formula1>${formula}</formula1></dataValidation>`
   })
   const candidates = [...AFTER_VALIDATIONS.map(tag => xml.indexOf(`<${tag}`, body)), xml.indexOf('</worksheet>', body)].filter(index => index >= 0)
   if (candidates.length === 0) return file
@@ -40,6 +38,17 @@ function withDropdowns (file: Buffer, workbook: TemplateWorkbook): Buffer {
   XLSX.CFB.utils.cfb_add(zip, PRODUCTS_SHEET_PATH, Buffer.from(`${xml.slice(0, at)}<dataValidations count="${validations.length}">${validations.join('')}</dataValidations>${xml.slice(at)}`, 'utf8'))
   return XLSX.CFB.write(zip, { type: 'buffer', fileType: 'zip' }) as Buffer
 }
+
+/** Listas de «Productos», apuntando a los rangos de «Opciones». */
+const withDropdowns = (file: Buffer, workbook: TemplateWorkbook): Buffer => addDropdowns(file, LISTS.map(list => {
+  const source = XLSX.utils.encode_col(list.options)
+  const last = 1 + Math.max(1, workbook.options.slice(1).filter(row => (row[list.options] ?? '') !== '').length)
+
+  return {
+    column: TEMPLATE_COLUMNS.findIndex(candidate => candidate.key === list.key), lastRow: BARCODE_TEXT_ROWS + 1,
+    formula: [TEMPLATE_SHEETS.options, '!$', source, '$2:$', source, '$', String(last)].join('')
+  }
+}))
 
 /**
  * Plantilla .xlsx con `xlsx`: hoja «Productos» con listas desplegables de categoría, proveedor e impuesto (ver

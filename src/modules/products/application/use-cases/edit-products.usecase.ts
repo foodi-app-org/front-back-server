@@ -10,8 +10,8 @@ import { isTaxCode } from '@modules/taxes/domain/tax-catalog'
 import { diffProductTax } from '../../domain/services/product-tax-audit'
 
 /** Campos fiscales donde null significa "heredar de la tienda" (modules/taxes). */
-/** Admiten null explícito: heredar (impuesto, tipo) o quitar el máximo de existencias. */
-const NULLABLE_FIELDS = new Set(['taxCode', 'priceIncludesTax', 'itemType', 'maxStock'])
+/** Admiten null explícito: heredar (impuesto, tipo) o quitar el máximo de existencias o la unidad de medida. */
+const NULLABLE_FIELDS = new Set(['taxCode', 'priceIncludesTax', 'itemType', 'maxStock', 'measureUnit'])
 /** R5.07: tipo de ítem (solo dato; null = default por actividad). */
 const ITEM_TYPES: ReadonlySet<unknown> = new Set(['BIEN', 'SERVICIO'])
 

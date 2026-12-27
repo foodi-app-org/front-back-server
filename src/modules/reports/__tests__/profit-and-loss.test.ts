@@ -104,6 +104,13 @@ describe('financial.profit — P&G desde el diario (R3.04)', () => {
     expect(pl).toMatchObject({ operatingRevenueMinor: 1000000n, salesReturnsMinor: 120000n, netRevenueMinor: 880000n, operatingProfitMinor: 880000n, otherIncomeMinor: 30000n, netProfitMinor: 910000n })
   })
 
+  it('con más devoluciones que ventas no hay margen: pérdida ÷ ingreso negativo daría uno positivo', () => {
+    const pl = buildProfitAndLoss([...trial(refund), { code: '6135', type: 'COST', debit: '0.00', credit: '400.00' }])
+
+    expect(pl.netRevenueMinor).toBeLessThan(0n)
+    expect(pl).toMatchObject({ costRecorded: true, incompleteReasons: [], grossMarginBasisPoints: null })
+  })
+
   it('con costo registrado el margen bruto sale en puntos básicos con redondeo explícito', () => {
     // 6135 aún no tiene concepto de asiento (R7.04): se agrega su total como lo daría el balance.
     const pl = buildProfitAndLoss([...trial(sale), { code: '6135', type: 'COST', debit: '400.00', credit: '0.00' }])

@@ -1,3 +1,4 @@
+import { saleVersionLinks } from '@modules/sales_corrections/infrastructure/queries/sale-version-links'
 import { ClientServicesTenantFactory } from '@modules/clients/main/factories/roles-services.factory'
 import { saleReceiptDocument } from '@modules/electronic_invoicing/main/sale-receipt-document'
 import { EscposNetworkPrinterAdapter } from '@modules/pos_print_core/infrastructure/adapters/escpos-usb-printer.adapter'
@@ -209,11 +210,12 @@ const loadWhatsappReceipt = async (idStore: string, saleId: string): Promise<Wha
     return null
   }
   const { createdAt, store, client, safeShopping, totals, change } = snapshot
-  const [settings, payments, settlement, fiscal] = await Promise.all([
+  const [settings, payments, settlement, fiscal, versions] = await Promise.all([
     loadReceiptSettings(idStore),
     loadReceiptPayments(idStore, saleId),
     loadReceiptSettlement(idStore, saleId),
-    loadFiscalDocument(idStore, saleId)
+    loadFiscalDocument(idStore, saleId),
+    saleVersionLinks(idStore, saleId)
   ])
   const details = totals.lines
   const storeData = (store ?? {}) as Record<string, string | null | undefined>
@@ -233,6 +235,7 @@ const loadWhatsappReceipt = async (idStore: string, saleId: string): Promise<Wha
       website: storeData.siteWeb ?? null
     },
     code: saleId,
+    replacedBy: versions.replacedBy,
     date: createdAt,
     clientName: clientName || null,
     client: {

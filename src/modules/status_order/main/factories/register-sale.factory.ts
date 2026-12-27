@@ -64,6 +64,13 @@ export function RegisterSaleFactory (options: {
   /** Completes the charged POS waitlist order inside the sale transaction. */
   pendingSales?: () => NonNullable<RegisterSaleDeps['pendingSales']>
   pubsub?: PubSub
+  /**
+   * Corrección de una venta: la versión nueva se registra dentro de la transacción de quien llama. Los avisos salen
+   * cuando ESA transacción se confirma; si se revierte, no queda nada.
+   */
+  within?: { transaction: Transaction; soldLine: NonNullable<RegisterSaleDeps['soldLine']>
+    /** Costo con el que acaban de volver `quantity` unidades (o menos) de esta venta. */
+    frozenCost: (unit: { unitType: 'PRODUCT' | 'EXTRA'; unitId: string }, quantity: number) => { qty: number; costMinor: bigint; keptByOriginal?: boolean } | undefined }
 }): RegisterSaleUseCase {
   const { idStore } = options
   let fiscalPending = false
@@ -91,10 +98,15 @@ export function RegisterSaleFactory (options: {
         new SequelizeSessionPaymentPolicyRepository(idStore, cashRepository),
         new SequelizeFinancialMethodReader(idStore, cashRepository)
       )
+      const registration = new SalePaymentRegistration(cashRepository, actor, options.command, authorizer) as unknown as SalePaymentPort
 
-      return new SalePaymentRegistration(cashRepository, actor, options.command, authorizer) as unknown as SalePaymentPort
+      // Dentro de otra transacción no hay reintento que buscar: la corrección ya es idempotente por su propio registro.
+      return options.within
+        ? { findVerifiedReplay: async () => null, prepare: tx => registration.prepare(tx), record: (...args) => registration.record(...args) }
+        : registration
     },
-    runInTransaction: work => db.transaction(tx => work(tx)),
+    runInTransaction: async work => options.within ? await work(options.within.transaction) : await db.transaction(tx => work(tx)),
+    ...(options.within ? { soldLine: options.within.soldLine } : {}),
     storeExists: async () => Boolean(await StoreServicesPublic.findById.execute(idStore)),
     // D-12: sin leer el tope no se aplica un descuento sin permiso (rechazo definitivo, nada escrito).
     maxDiscountPercent: async () => await loadMaxDiscountPercent(idStore).catch(() => {
@@ -156,7 +168,7 @@ export function RegisterSaleFactory (options: {
       explode: async (productId, quantity, tx) => await new SequelizeRecipeRepository(idStore).explode(productId, quantity, asTx(tx))
     },
     costing: {
-      issue: async (unit, quantity, saleRef, tx, recipe) => { await new SaleCosting(idStore, asTx(tx)).issue(unit, quantity, saleRef, recipe) },
+      issue: async (unit, quantity, saleRef, tx, recipe) => { await new SaleCosting(idStore, asTx(tx)).issue(unit, quantity, saleRef, recipe, options.within?.frozenCost(unit, quantity)) },
       post: async (input, tx) => {
         await new SaleCosting(idStore, asTx(tx)).post(new SequelizeCashRepository(idStore).bind(asTx(tx)), { ...input, accountingDate: bogotaDate() })
       }
@@ -207,8 +219,13 @@ export function RegisterSaleFactory (options: {
     },
     recordFiscalIntent: async (sale, tx) => { fiscalPending = await recordFiscalIntent(idStore, asTx(tx), { kind: 'SALE', id: sale.saleId, reference: sale.reference }) },
     publishSale: async order => {
-      if (fiscalPending) scheduleFiscal(idStore)
-      await options.publish(order)
+      const announce = async (): Promise<void> => {
+        if (fiscalPending) scheduleFiscal(idStore)
+        await options.publish(order)
+      }
+
+      if (options.within) options.within.transaction.afterCommit(() => { void announce().catch(() => undefined) })
+      else await announce()
     },
     ...(options.publishTableSale ? { publishTableSale: options.publishTableSale } : {}),
     ...(options.notifySale ? { notifySale: options.notifySale } : {})

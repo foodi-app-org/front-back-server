@@ -50,6 +50,7 @@ const OWN_DOCUMENT: Record<string, ReadonlyArray<readonly [string, string]>> = {
   SUPPLIER_PAYMENT: [['supplier_payments', OWN_ID]],
   ADVANCE_APPLICATION: [['supplier_payment_applications', 'd."entrySourceId"=e."sourceId"']],
   PURCHASE_RETURN: [['purchase_returns', OWN_ID]],
+  SALE_CORRECTION: [['sale_corrections', `${OWN_ID} AND d."status"='APPLIED' AND d."kind"='PAYMENT'`]],
   EXPENSE_DOCUMENT: [['expenses', OWN_ID]],
   EXPENSE_PAYMENT: [['expense_payments', OWN_ID]],
   CASH_MOVEMENT: [['cash_movements', OWN_ID]],
@@ -84,7 +85,9 @@ export async function accountingIntegrityChecks (q: IntegrityQuery, T: (name: st
       AND (SELECT COUNT(e."id") FROM ${T('journal_entries')} e WHERE e."idStore"=:store AND e."sourceType"='SUPPLIER_PAYMENT' AND e."sourceId"=p."id") <> 1
     UNION SELECT 'credit-note:' || n."id" AS id FROM ${T('supplier_credit_notes')} n WHERE n."idStore"=:store
       AND (SELECT COUNT(e."id") FROM ${T('journal_entries')} e WHERE e."idStore"=:store AND e."sourceType"='SUPPLIER_CREDIT_NOTE' AND e."sourceId"=n."id") <> 1
-    UNION SELECT 'refund-payment:' || p."id" AS id FROM ${T('sale_payments')} p WHERE p."idStore"=:store AND p."direction"='REFUND' AND p."status"='CONFIRMED'
+    UNION SELECT 'correction:' || k."id" AS id FROM ${T('sale_corrections')} k WHERE k."idStore"=:store AND k."status"='APPLIED' AND k."kind"='PAYMENT'
+      AND (SELECT COUNT(e."id") FROM ${T('journal_entries')} e WHERE e."idStore"=:store AND e."sourceType"='SALE_CORRECTION' AND e."sourceId"=k."id") <> 1
+    UNION SELECT 'refund-payment:' || p."id" AS id FROM ${T('sale_payments')} p WHERE p."idStore"=:store AND p."direction"='REFUND' AND p."status"='CONFIRMED' AND (p."amountAppliedMinor" > 0 OR p."settlementAmountMinor" > 0)
       AND (SELECT COUNT(e."id") FROM ${T('journal_entries')} e WHERE e."idStore"=:store AND e."sourceType"='REFUND_PAYMENT' AND e."sourceId"=p."id") <> 1`)
 
   // 2. Dos asientos con el mismo tipo y exactamente las mismas líneas (cuenta, importes, venta, tercero): equilibrados pero duplicados.

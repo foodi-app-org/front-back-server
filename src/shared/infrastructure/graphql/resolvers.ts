@@ -20,6 +20,8 @@ import { orderNotesResolvers } from '../../../modules/order_notes/interfaces/gra
 import { expensesResolvers } from '../../../modules/expenses/interfaces/graphql/resolvers/expenses.resolver'
 import { purchasesResolvers } from '../../../modules/purchases/interfaces/graphql/resolvers/purchases.resolver'
 import { productImportsResolvers } from '../../../modules/product_imports/interfaces/graphql/resolvers/product-imports.resolver'
+import { saleCorrectionsResolvers } from '../../../modules/sales_corrections/interfaces/graphql/resolvers/sale-corrections.resolver'
+import { supplierImportsResolvers } from '../../../modules/supplier_imports/interfaces/graphql/resolvers/supplier-imports.resolver'
 import { recipesResolvers } from '../../../modules/recipes/interfaces/graphql/resolvers/recipes.resolver'
 import { thirdPartiesResolvers } from '../../../modules/third_parties/interfaces/graphql/resolvers/third-parties.resolver'
 import { electronicInvoicingResolvers } from '../../../modules/electronic_invoicing/interfaces/graphql/electronic-invoicing.resolver'
@@ -113,6 +115,7 @@ export default {
     },
     ExtProductFood: inventoryAvailabilityResolvers.ExtProductFood,
     SaleRefundView: saleRefundResolvers.SaleRefundView,
+    SaleCorrection: saleCorrectionsResolvers.SaleCorrection,
     StoreTaxProfile: taxesResolvers.StoreTaxProfile,
     StoreLegalProfileView: merchantLegalResolvers.StoreLegalProfileView,
     StoreTaxProfileVersion: merchantLegalResolvers.StoreTaxProfileVersion,
@@ -142,6 +145,8 @@ export default {
         ...purchasesResolvers.Query,
         ...expensesResolvers.Query,
         ...productImportsResolvers.Query,
+        ...supplierImportsResolvers.Query,
+        ...saleCorrectionsResolvers.Query,
         ...recipesResolvers.Query,
         ...tableSessionsResolvers.Query,
         ...pendingSalesResolvers.Query,
@@ -213,6 +218,8 @@ export default {
         ...purchasesResolvers.Mutation,
         ...expensesResolvers.Mutation,
         ...productImportsResolvers.Mutation,
+        ...supplierImportsResolvers.Mutation,
+        ...saleCorrectionsResolvers.Mutation,
         ...recipesResolvers.Mutation,
         ...tableSessionsResolvers.Mutation,
         ...pendingSalesResolvers.Mutation,
@@ -254,7 +261,8 @@ export default {
      numberIncremented: {
         subscribe: () => (pubsub as any).asyncIterator(['NUMBER_INCREMENTED'])
     },
-     ...productImportsResolvers.Subscription
+     ...productImportsResolvers.Subscription,
+     ...supplierImportsResolvers.Subscription
     },
     DateTime: dateTimeScalar,
     Money: moneyScalar,

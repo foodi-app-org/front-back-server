@@ -2671,6 +2671,7 @@ export type InputProductFood = {
   itemType?: InputMaybe<Scalars['String']['input']>;
   manageStock?: InputMaybe<Scalars['Boolean']['input']>;
   maxStock?: InputMaybe<Scalars['Int']['input']>;
+  measureUnit?: InputMaybe<Scalars['String']['input']>;
   minStock?: InputMaybe<Scalars['Int']['input']>;
   pCode?: InputMaybe<Scalars['String']['input']>;
   pId?: InputMaybe<Scalars['ID']['input']>;
@@ -6012,6 +6013,7 @@ export type ProductFood = {
   itemType?: Maybe<Scalars['String']['output']>;
   manageStock?: Maybe<Scalars['Boolean']['output']>;
   maxStock?: Maybe<Scalars['Int']['output']>;
+  measureUnit?: Maybe<Scalars['String']['output']>;
   minStock?: Maybe<Scalars['Int']['output']>;
   /** Units in open tabs and waitlist orders. Without stock control nothing is reserved: counted from the order lines. */
   openOrderUnits?: Maybe<Scalars['Int']['output']>;
@@ -16584,6 +16586,7 @@ export type ProductFoodResolvers<ContextType = any, ParentType extends Resolvers
   itemType?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
   manageStock?: Resolver<Maybe<ResolversTypes['Boolean']>, ParentType, ContextType>;
   maxStock?: Resolver<Maybe<ResolversTypes['Int']>, ParentType, ContextType>;
+  measureUnit?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;
   minStock?: Resolver<Maybe<ResolversTypes['Int']>, ParentType, ContextType>;
   openOrderUnits?: Resolver<Maybe<ResolversTypes['Int']>, ParentType, ContextType>;
   pCode?: Resolver<Maybe<ResolversTypes['String']>, ParentType, ContextType>;

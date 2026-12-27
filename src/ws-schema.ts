@@ -5,6 +5,7 @@ import { tableActivity } from '@modules/tables/interfaces/graphql/subscriptions/
 import { pendingSalesActivity } from '@modules/pending_sales/interfaces/graphql/subscriptions/pending-sales-activity.subscription'
 import { inventoryAvailability } from '@modules/stock/interfaces/graphql/subscriptions/inventory-availability.subscription'
 import { productImportProgress } from '@modules/product_imports/interfaces/graphql/subscriptions/product-import-progress.subscription'
+import { supplierImportProgress } from '@modules/supplier_imports/interfaces/graphql/subscriptions/supplier-import-progress.subscription'
 import { devicePaired } from '@modules/device_pairing/infrastructure/realtime/device-paired'
 import { employeeSignedIn } from '@modules/device_pairing/infrastructure/realtime/employee-sign-in'
 import { orderNotificationsChanged } from '@modules/order_notifications/interfaces/graphql/subscriptions/order-notifications-changed.subscription'
@@ -138,6 +139,7 @@ export const wsSchema = new GraphQLSchema({
       inventoryAvailability,
       // Progress of one product import job of the socket tenant (authorized per event).
       productImportProgress,
+      supplierImportProgress,
       // WhatsApp session status/QR invalidations per store (authorized per event, no QR in the payload).
       whatsappSessionChanged,
       // Order notices and their settings per store (invalidations, authorized per event).

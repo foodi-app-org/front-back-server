@@ -7,6 +7,7 @@ import { assertCancellation } from '../../domain/cancellation.policy'
 import { verifyRefundSettlement, type RefundSettlementSource } from '@modules/sales_refunds/domain/refund-settlement-ledger'
 import type { CancellationReadRepository } from '../../domain/repositories/cancellation.repository'
 import type { CancellationCashProof, CancellationSettlementVerification, SaleCancellationSnapshot, SalePaymentRead } from '../../domain/cancellation.types'
+import { correctionOf } from '@modules/payments/domain/services/payment-correction'
 import { saleViewsOf } from '../../../status_order/infrastructure/persistence/sale-history.views'
 
 type Header = {
@@ -16,6 +17,7 @@ type Header = {
 interface PaymentRow {
   id: string; paymentKind: string; direction: string; status: string
   amountAppliedMinor: string | number; settlementAmountMinor: string | number; sessionId: string
+  policySnapshot?: unknown
 }
 interface ProofRow {
   refundId: string; refundStatus: string; amountMinor: string | number
@@ -45,23 +47,26 @@ export class SequelizeCancellationReadRepository implements CancellationReadRepo
       assertCancellation(rows.length === 1, 'CANCELLATION_SALE_NOT_FOUND', 'Venta no encontrada o referencia ambigua')
       const header = rows[0]
       const payments = await tx.query<PaymentRow>(`SELECT "id","paymentKind","direction","status",
-        "amountAppliedMinor","settlementAmountMinor","sessionId" FROM ${tx.table('sale_payments')}
-        WHERE "idStore"=:store AND "saleId"=:saleId AND "direction"='COLLECTION' LIMIT 10`,
+        "amountAppliedMinor","settlementAmountMinor","sessionId","policySnapshot" FROM ${tx.table('sale_payments')}
+        WHERE "idStore"=:store AND "saleId"=:saleId AND "direction"='COLLECTION' LIMIT 50`,
         { store: this.storeId, saleId: header.saleId })
-      assertCancellation(payments.length < 10, 'CANCELLATION_PAYMENT_LIMIT', 'Demasiados cobros asociados; requiere revisión')
+
+      assertCancellation(payments.length < 50, 'CANCELLATION_PAYMENT_LIMIT', 'Demasiados cobros asociados; requiere revisión')
       type OriginalMovement = { paymentId: string; type: string; direction: string; amountMinor: string | number; sessionId: string }
       const movements = payments.length ? await tx.query<OriginalMovement>(`
         SELECT "paymentId","type","direction","amountMinor","sessionId"
         FROM ${tx.table('cash_movements')}
-        WHERE "idStore"=:store AND "paymentId" IN (:ids) LIMIT 51`,
+        WHERE "idStore"=:store AND "paymentId" IN (:ids) LIMIT 101`,
         { store: this.storeId, ids: payments.map(p => p.id) }) : []
-      assertCancellation(movements.length <= 50, 'CANCELLATION_ORIGINAL_MOVEMENT_LIMIT',
+
+      assertCancellation(movements.length <= 100, 'CANCELLATION_ORIGINAL_MOVEMENT_LIMIT',
         'Demasiados movimientos de cobro original')
       const out: SalePaymentRead[] = payments.map(p => {
         const linked = movements.filter(m => m.paymentId === p.id)
         const expected = BigInt(String(p.settlementAmountMinor))
         const cash = p.paymentKind === 'CASH'
-        const expectedMovements = cash && expected > 0n ? 1 : 0
+        // Cobro corregido a efectivo contra el sobrante de un turno cerrado: no tiene movimiento de caja, y está bien.
+        const expectedMovements = cash && expected > 0n && correctionOf(p)?.mode !== 'COUNT_VARIANCE' ? 1 : 0
         return {
           id: p.id, kind: p.paymentKind, direction: p.direction, status: p.status,
           amountAppliedMinor: String(p.amountAppliedMinor), settlementAmountMinor: String(p.settlementAmountMinor),

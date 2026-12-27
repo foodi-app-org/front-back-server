@@ -9,6 +9,14 @@ describe('third-party domain', () => {
     expect(validateThirdParty({ ...base, dv: '4' })).toMatchObject({ docNumber: '800197268', dv: '4' })
   })
 
+  it('separa el dígito pegado igual que la importación, y solo si de verdad es su dígito', () => {
+    expect(validateThirdParty({ ...base, docNumber: '8001972684' })).toMatchObject({ docNumber: '800197268', dv: '4' })
+    // Al editar uno ya guardado así, su documento no cambia.
+    expect(validateThirdParty({ ...base, docNumber: '8001972684' }, false).docNumber).toBe('8001972684')
+    expect(validateThirdParty({ ...base, docNumber: '8001972685' }).docNumber).toBe('8001972685')
+    expect(validateThirdParty({ ...base, kind: 'NATURAL', docType: 'CC', docNumber: '8001972684' }).docNumber).toBe('8001972684')
+  })
+
   it('rechaza DV incorrecto, documento con letras para NIT y jurídica con cédula', () => {
     expect(() => validateThirdParty({ ...base, dv: '5' })).toThrow(expect.objectContaining({ code: 'THIRD_PARTY_DV_INVALID' }))
     expect(() => validateThirdParty({ ...base, docNumber: '80019A' })).toThrow(expect.objectContaining({ code: 'THIRD_PARTY_DOCUMENT_INVALID' }))

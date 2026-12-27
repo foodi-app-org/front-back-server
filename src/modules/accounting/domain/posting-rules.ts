@@ -415,6 +415,51 @@ export function closingVarianceEntry (closing: ClosingFacts): EntryDraft | null 
   }
 }
 
+/** Un cobro visto por la corrección de su medio: lo aplicado a la venta y lo que de verdad se movió. */
+export interface CorrectedPaymentFacts { paymentId: string, paymentKind: string, amountAppliedMinor: string, settlementAmountMinor: string }
+
+export interface PaymentCorrectionFacts {
+  correctionId: string
+  saleId: string
+  saleReference: string
+  sessionId: string
+  registerId: string
+  actorId: string
+  at: string
+  previous: CorrectedPaymentFacts
+  next: CorrectedPaymentFacts
+  /** Turno ya cerrado: su diferencia de cierre y la fecha en que se reconoció. null = el turno sigue abierto. */
+  closed: { varianceMinor: bigint, closedAt: string } | null
+}
+
+/**
+ * Corrección del medio de pago. La venta, su ingreso y sus impuestos no cambian: solo dónde quedó el dinero.
+ *   Dr cuenta del medio correcto / Cr cuenta del medio anterior / Dr|Cr redondeo.
+ * Con el turno cerrado, la parte en efectivo va contra el faltante o sobrante que ese cierre ya reconoció: el efectivo de
+ * 1105 se contó y es real, así que no se vuelve a mover.
+ */
+export function paymentCorrectionEntry (facts: PaymentCorrectionFacts): EntryDraft {
+  const { previous, next, closed } = facts
+
+  if (previous.amountAppliedMinor !== next.amountAppliedMinor) throw new AccountingError('ACCOUNTING_CORRECTION_AMOUNT', 'La corrección del medio de pago no cambia el valor de la venta')
+  const concept = (kind: string): ReturnType<typeof collectionConcept> | ReturnType<typeof cashVarianceConcept> =>
+    kind === 'CASH' && closed ? cashVarianceConcept(closed.varianceMinor, businessDate(closed.closedAt)) : collectionConcept(kind)
+  const dims = { sessionId: facts.sessionId, registerId: facts.registerId, saleId: facts.saleId }
+
+  return {
+    sourceType: 'SALE_CORRECTION',
+    sourceId: facts.correctionId,
+    accountingDate: businessDate(facts.at),
+    description: `Corrección del medio de pago de la venta ${facts.saleReference}`,
+    createdBy: facts.actorId,
+    lines: [
+      debit(concept(next.paymentKind), big(next.settlementAmountMinor), { ...dims, paymentId: next.paymentId }),
+      credit(concept(previous.paymentKind), big(previous.settlementAmountMinor), { ...dims, paymentId: previous.paymentId }),
+      debit('CASH_ROUNDING', big(previous.settlementAmountMinor) - big(next.settlementAmountMinor), dims)
+    ]
+  }
+}
+
 /** R7.10: destinos válidos de un cargo legacy sin clasificar (2815). */
 export const UNCLASSIFIED_CHARGE_TARGETS = ['DELIVERY_REVENUE', 'THIRD_PARTY_PAYABLE', 'TIPS_PAYABLE'] as const
 export type UnclassifiedChargeTarget = typeof UNCLASSIFIED_CHARGE_TARGETS[number]

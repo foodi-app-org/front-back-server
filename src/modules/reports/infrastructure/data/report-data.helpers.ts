@@ -669,8 +669,9 @@ export const buildProfitAndLoss = (
     operatingProfitMinor: operatingProfit,
     otherIncomeMinor: otherIncome,
     netProfitMinor: operatingProfit + otherIncome,
-    // Un margen con costo parcial sería mayor que el real: solo se informa con el costo completo.
-    grossMarginBasisPoints: incompleteReasons.length === 0 && costRecorded && netRevenue !== 0n ? basisPoints(grossProfit, netRevenue) : null,
+    // Un margen con costo parcial sería mayor que el real: solo se informa con el costo completo. Con más devoluciones
+    // que ventas tampoco: pérdida ÷ ingreso negativo daría un margen positivo.
+    grossMarginBasisPoints: incompleteReasons.length === 0 && costRecorded && netRevenue > 0n ? basisPoints(grossProfit, netRevenue) : null,
     incompleteReasons
   }
 }

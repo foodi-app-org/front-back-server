@@ -43,6 +43,8 @@ export interface SaleLineInput {
   shoppingCartRefCode: string
   pCodeRef: string
   priceProduct: unknown
+  /** Precio de catálogo con el que se vendió (corrección de una venta); por defecto, el vigente. */
+  catalogPrice?: unknown
   free?: boolean
   cantProducts: unknown
   idUser?: string | null
@@ -142,7 +144,7 @@ export class SaleHistoryWriter {
       VALUES (:saleNo,:lineId,:refCodePid,:productId,:categoryId,:sellerId,:name,:code,:barcode,:itemType,:unitPrice,:catalogPrice,:quantity,:free,:comments)`, {
       saleNo: draft.saleNo, lineId, refCodePid: line.refCodePid ?? null, productId: String(line.pId), categoryId: product.carProId ?? null,
       sellerId: line.idUser ?? null, name: String(product.pName ?? ''), code: String(product.pCode ?? ''), barcode: product.ProBarCode ?? null,
-      itemType: product.itemType ?? null, unitPrice: money(line.priceProduct, 'line.priceProduct'), catalogPrice: money(product.ProPrice ?? 0, 'line.catalogPrice'),
+      itemType: product.itemType ?? null, unitPrice: money(line.priceProduct, 'line.priceProduct'), catalogPrice: money(line.catalogPrice ?? product.ProPrice ?? 0, 'line.catalogPrice'),
       quantity: positiveQuantity(line.cantProducts, 'line.quantity'), free: bool(line.free), comments: line.comments ?? null
     })
     // Fiscal fields are written only by recordLineTaxes (the snapshot the sale was charged with); a sale

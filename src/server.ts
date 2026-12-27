@@ -76,6 +76,7 @@ import { childEnv } from '@shared/utils/child-env'
 import { startOrderNotifications } from '@modules/order_notifications/infrastructure/dispatcher'
 import { startRewardsSync } from '@modules/rewards/infrastructure/sync/sync-worker'
 import { productImportProgressSubscriber, startProductImportProcessor } from '@modules/product_imports/infrastructure/processing/product-import-runner'
+import { startSupplierImportProcessor, supplierImportProgressSubscriber } from '@modules/supplier_imports/infrastructure/processing/supplier-import-runner'
 import { startRewardsAchievements } from '@modules/rewards/infrastructure/achievements-worker'
 import { startRewardsCampaigns } from '@modules/rewards/infrastructure/campaigns-worker'
 import { startSaleMaintenance, type SaleMaintenance } from '@modules/sales/infrastructure/sale-maintenance-worker'
@@ -101,6 +102,7 @@ const SQLITE_BLOCKING_BACKUP_MAX_BYTES = 256 * 1024 * 1024
 let stopRewardsReconciliation: (() => void) | undefined
 let stopRewardsSync: (() => void) | undefined
 let stopProductImports: (() => void) | undefined
+let stopSupplierImports: (() => void) | undefined
 let stopOrderNotifications: (() => Promise<void>) | undefined
 let stopFiscal: (() => Promise<void>) | undefined
 let stopRewardsAchievements: (() => void) | undefined
@@ -122,6 +124,7 @@ const shutdown = createShutdown({
     stopRewardsReconciliation?.()
     stopRewardsSync?.()
     stopProductImports?.()
+    stopSupplierImports?.()
     stopRewardsAchievements?.()
     stopRewardsCampaigns?.()
     stopSqliteBackups?.()
@@ -205,6 +208,7 @@ const server = new ApolloServer({
   eventBus.subscribe(devicePairedSubscriber(pubsub))
   eventBus.subscribe(inventoryAvailabilitySubscriber(pubsub))
   eventBus.subscribe(productImportProgressSubscriber(pubsub))
+  eventBus.subscribe(supplierImportProgressSubscriber(pubsub))
   // Ensure the `public.*` tables and their seed data exist before serving
   // requests. Idempotent: only pending migrations are applied. A failure here
   // is logged but does not prevent the server from starting.
@@ -572,6 +576,8 @@ const server = new ApolloServer({
   stopRewardsSync = startRewardsSync()
   // Product imports: resumes confirmed jobs left QUEUED or PROCESSING and processes new ones, one per store.
   stopProductImports = startProductImportProcessor()
+  // Supplier imports: same durable queue, one job at a time per store.
+  stopSupplierImports = startSupplierImportProcessor()
   // Order notices left pending by the previous run, then each one at its own time.
   stopOrderNotifications = startOrderNotifications(pubsub)
   // Electronic invoicing: issues and transmits what earlier runs left pending. Idle until a store enables it.

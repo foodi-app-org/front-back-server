@@ -36,7 +36,7 @@ const REFUND_ITEM_TAX_COLUMNS = ['taxCode', 'taxRate', 'taxBaseMinor', 'taxAmoun
 function active(raw: unknown): boolean { return raw === true || raw === 1 || raw === '1' }
 function minorAmount(raw: unknown): bigint { return decimalMinor(String(raw ?? '')) }
 
-class SqlRefundUnit implements RefundWork {
+export class SqlRefundUnit implements RefundWork {
   /** Esta transacción reintegró existencias: al confirmarse hay disponibilidad encolada por publicar. */
   stockChanged = false
   /** Se anotó una nota fiscal: tras el commit se despierta la cola. */
@@ -314,7 +314,7 @@ class SqlRefundUnit implements RefundWork {
   }
 
   private async increaseInventory(table: 'product_models' | 'products_extras', pk: 'pId' | 'exPid',
-    catalogId: string, amount: number, refund: SaleRefund, refundItem: SaleRefundItem, kind: 'PRODUCT' | 'EXTRA'): Promise<void> {
+    catalogId: string, amount: number, refund: SaleRefund, origin: { docRef: string, meta: Record<string, unknown> }, kind: 'PRODUCT' | 'EXTRA'): Promise<void> {
     if (!amount) return
     await this.tx.exec(`UPDATE ${this.tx.table(table)} SET "stock"="stock" WHERE "${pk}"=:id AND "idStore"=:store`,
       { id: catalogId, store: this.store })
@@ -322,7 +322,7 @@ class SqlRefundUnit implements RefundWork {
       FROM ${this.tx.table(table)} WHERE "${pk}"=:id AND "idStore"=:store LIMIT 1`,
       { id: catalogId, store: this.store }))[0]
     ensure(record, 'REFUND_STOCK_MISSING', 'El producto de inventario original ya no existe')
-    const meta = { reason: 'SALE_REFUND', refundId: refund.id, refundItemId: refundItem.id, saleId: refund.saleId, kind }
+    const meta = { ...origin.meta, saleId: refund.saleId, kind }
     if (!active(record.manageStock)) {
       // Producto o complemento sin control de inventario (la línea trae otra unidad que sí: `blockOf`): no mueve existencias ni costo. Queda la fila en 0 (como en la venta,
       // StockService) para que la conciliación de la devolución sepa que no se esperaba reintegro.
@@ -356,7 +356,7 @@ class SqlRefundUnit implements RefundWork {
       // Carga diferida: los modelos de valoración solo se cargan cuando hay transacción real (no en pruebas unitarias).
       const { SaleCosting } = require('@modules/inventory_valuation/application/sale-costing') as typeof import('@modules/inventory_valuation/application/sale-costing')
       await new SaleCosting(this.store, this.tx.transaction as Transaction).restore(this.tx, {
-        saleId: refund.saleId, unit: { unitType: kind, unitId: catalogId }, qty: amount, docRef: `${refund.id}:${refundItem.id}`,
+        saleId: refund.saleId, unit: { unitType: kind, unitId: catalogId }, qty: amount, docRef: origin.docRef,
         actorId: refund.confirmedBy ?? refund.requestedBy, accountingDate: bogotaDate()
       })
       // Procedencia: las unidades vuelven a los lotes de los que salió esta venta.
@@ -399,8 +399,9 @@ class SqlRefundUnit implements RefundWork {
 
   async restoreStock(refund: SaleRefund, sold: SoldRefundLine,
     item: SaleRefundItem, previouslyReservedQty: number): Promise<void> {
+    const origin = { docRef: `${refund.id}:${item.id}`, meta: { reason: 'SALE_REFUND', refundId: refund.id, refundItemId: item.id } }
     await this.increaseInventory('product_models', 'pId', sold.catalogProductId,
-      item.quantity, refund, item, 'PRODUCT')
+      item.quantity, refund, origin, 'PRODUCT')
     // Sold extra quantities are ABSOLUTE across the sold line; cumulative floors preserve conservation.
     const aggregated = new Map<string, number>()
     for (const extra of sold.extras) {
@@ -409,7 +410,16 @@ class SqlRefundUnit implements RefundWork {
       aggregated.set(extra.catalogExtraId, (aggregated.get(extra.catalogExtraId) ?? 0) + qty)
     }
     for (const [exPid, quantity] of aggregated) await this.increaseInventory('products_extras', 'exPid',
-      exPid, quantity, refund, item, 'EXTRA')
+      exPid, quantity, refund, origin, 'EXTRA')
+  }
+
+  /**
+   * Lo que vuelve al corregir una venta y la devolución no reintegra por sí sola: insumos del plato que sigue y complementos
+   * que el reparto por unidades dejó fuera. En el kardex es una devolución, no una reposición.
+   */
+  async restoreForCorrection(refund: SaleRefund, input: { kind: 'PRODUCT' | 'EXTRA'; catalogId: string; quantity: number; reference: string }): Promise<void> {
+    await this.increaseInventory(input.kind === 'PRODUCT' ? 'product_models' : 'products_extras', input.kind === 'PRODUCT' ? 'pId' : 'exPid', input.catalogId, input.quantity, refund,
+      { docRef: input.reference, meta: { reason: 'SALE_REFUND', correction: input.reference } }, input.kind)
   }
 }
 

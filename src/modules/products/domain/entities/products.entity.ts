@@ -33,6 +33,8 @@ export interface IProduct {
   itemType?: string | null
   /** PREPARED | PURCHASED; null = aún no se ha indicado. */
   supplyType?: string | null
+  /** Unidad de medida (domain/measure-unit); null = sin indicar. */
+  measureUnit?: string | null
   minStock?: number
   maxStock?: number | null
   ProDescuento?: number
@@ -88,6 +90,8 @@ export class Product {
   public priceIncludesTax?: boolean | null
   public itemType?: string | null
   public supplyType?: string | null
+
+  public measureUnit?: string | null
   public minStock?: number
   public maxStock?: number | null
   public ProDescuento?: number

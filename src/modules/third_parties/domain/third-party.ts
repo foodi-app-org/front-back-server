@@ -39,6 +39,18 @@ export function nitCheckDigit (nit: string): string {
   return String(residue > 1 ? 11 - residue : residue)
 }
 
+/**
+ * NIT con su dígito de verificación pegado: uno de empresa tiene 9 dígitos (empieza por 8 o 9) y uno de persona, hasta 10. El
+ * que sobra se separa solo si de verdad es su dígito; si no, es un número mal escrito. null: no trae dígito pegado.
+ */
+export function splitJoinedNit (docNumber: string): { base: string, dv: string } | null {
+  if (!/^(?:[89]\d{9}|\d{11})$/.test(docNumber)) return null
+  const base = docNumber.slice(0, -1)
+  const dv = docNumber.slice(-1)
+
+  return nitCheckDigit(base) === dv ? { base, dv } : null
+}
+
 export interface ThirdPartyInput {
   kind: PersonKind
   docType: DocumentType
@@ -77,10 +89,13 @@ const optional = (value: string | null | undefined, max: number, field: string):
 }
 
 /** Normaliza y valida un tercero. Lanza ThirdPartyError con el primer problema encontrado. */
-export function validateThirdParty (input: ThirdPartyInput): ThirdPartyData {
+export function validateThirdParty (input: ThirdPartyInput, splitDigit = true): ThirdPartyData {
   if (!PERSON_KINDS.includes(input.kind)) fail('THIRD_PARTY_KIND_INVALID', 'Indica si es persona natural o jurídica')
   if (!DOCUMENT_TYPES.includes(input.docType)) fail('THIRD_PARTY_DOCUMENT_TYPE_INVALID', 'Tipo de documento no admitido')
-  const docNumber = String(input.docNumber ?? '').replace(/[\s.]/g, '').toUpperCase()
+  const written = String(input.docNumber ?? '').replace(/[\s.]/g, '').toUpperCase()
+  // La misma regla que la importación: guardado con el dígito pegado, el proveedor del Excel no lo encontraría y se duplicaría.
+  const joined = splitDigit && input.docType === 'NIT' ? splitJoinedNit(written) : null
+  const docNumber = joined?.base ?? written
   if (NUMERIC_DOCUMENTS.has(input.docType)) {
     if (!/^\d{3,15}$/.test(docNumber)) fail('THIRD_PARTY_DOCUMENT_INVALID', 'El número de documento solo admite de 3 a 15 dígitos')
   } else if (!/^[A-Z0-9-]{3,20}$/.test(docNumber)) {
@@ -93,7 +108,8 @@ export function validateThirdParty (input: ThirdPartyInput): ThirdPartyData {
   if (input.docType === 'NIT') {
     dv = nitCheckDigit(docNumber)
     const given = (input.dv ?? '').trim()
-    if (given && given !== dv) fail('THIRD_PARTY_DV_INVALID', `El dígito de verificación no corresponde al NIT (es ${dv})`)
+
+    if (given && given !== dv && !(joined && given === nitCheckDigit(written))) fail('THIRD_PARTY_DV_INVALID', `El dígito de verificación no corresponde al NIT (es ${dv})`)
   }
   const name = (input.name ?? '').trim()
   if (name.length < 2 || name.length > 200) fail('THIRD_PARTY_NAME_INVALID', 'El nombre o razón social debe tener entre 2 y 200 caracteres')
@@ -266,7 +282,7 @@ export function validateThirdPartySearch (filter: ThirdPartySearch): ThirdPartyS
 export interface ThirdPartyRepository {
   search: (filter: ThirdPartySearch, today: string) => Promise<ThirdPartyPage>
   findById: (id: string, today: string) => Promise<ThirdParty | null>
-  create: (data: ThirdPartyData, profile: TaxProfileInput, actorId: string, today: string) => Promise<ThirdParty>
+  create: (data: ThirdPartyData, profile: TaxProfileInput, actorId: string, today: string, id?: string) => Promise<ThirdParty>
   update: (id: string, data: ThirdPartyData, actorId: string, today: string, expectedUpdatedAt?: string | null) => Promise<ThirdParty>
   setStatus: (id: string, status: ThirdPartyStatus, actorId: string, today: string, confirmPending?: boolean) => Promise<ThirdParty>
   scheduleProfile: (id: string, profile: TaxProfileInput, actorId: string) => Promise<TaxProfileVersion[]>

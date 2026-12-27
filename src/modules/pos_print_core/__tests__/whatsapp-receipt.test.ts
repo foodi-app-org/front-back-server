@@ -237,6 +237,12 @@ describe('estado financiero en el comprobante', () => {
     expect(text).toContain('*Mercancía vigente: $0*')
   })
 
+  it('corregida: remite al comprobante vigente y no le dice al cliente que le devolvieron todo', () => {
+    const text = buildWhatsappReceiptText({ ...sale, replacedBy: 'T-123-V2', settlement: { ...base, state: 'FULLY_REFUNDED', refunded: 15000, net: 0 } })
+
+    expect(text).toContain('*Estado: CORREGIDA*'); expect(text).toContain('El vigente es el #T-123-V2'); expect(text).not.toMatch(/Reembolsado|DEVUELTA/)
+  })
+
   it('devuelta parcialmente con reembolso pendiente', () => {
     const text = buildWhatsappReceiptText({ ...sale, settlement: { ...base, state: 'PARTIALLY_REFUNDED', refundPending: true, refunded: 5000.5, pendingRefund: 2000, net: 9999.5 } })
     expect(text).toContain('*Estado: DEVUELTA PARCIALMENTE*')

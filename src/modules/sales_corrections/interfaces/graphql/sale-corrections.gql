@@ -1,0 +1,171 @@
+enum SaleCorrectionKind { PAYMENT CONTENT }
+enum SaleCorrectionStatus { REQUESTED APPROVED APPLIED REJECTED }
+enum SaleCorrectionReason { WRONG_METHOD WRONG_PRODUCT MISSING_DISCOUNT CUSTOMER_REQUEST OTHER }
+enum SaleCorrectionDisposition { RESTOCK DAMAGED NO_STOCK }
+enum SaleCorrectionRounding { DOWN UP }
+"ORIGINAL_OPEN: en la misma caja. COUNT: contra el arqueo ya cerrado, sin mover cajas. CURRENT: en la caja abierta de quien corrige. NON_CASH: ninguna caja."
+enum SaleCorrectionSettlement { ORIGINAL_OPEN COUNT CURRENT NON_CASH }
+
+input SaleCorrectionExtraInput { extraId: ID! quantity: Int! }
+input SaleCorrectionKeptLineInput {
+  lineId: ID!
+  "Unidades que siguen en la venta (nunca más de las vendidas)"
+  quantity: Int!
+  free: Boolean!
+  extras: [SaleCorrectionExtraInput!]!
+  "Qué pasó con las unidades quitadas"
+  removed: SaleCorrectionDisposition
+}
+input SaleCorrectionRemovedLineInput { lineId: ID! removed: SaleCorrectionDisposition! }
+input SaleCorrectionAddedLineInput { productId: ID! quantity: Int! free: Boolean! extras: [SaleCorrectionExtraInput!]! }
+input SaleCorrectionDiscountInput { type: String! value: Int! }
+"Una venta corregida se describe completa: cada línea original va en `kept` o en `removed`."
+input SaleCorrectionDraftInput {
+  kind: SaleCorrectionKind!
+  "PAYMENT: medio correcto"
+  methodId: ID
+  kept: [SaleCorrectionKeptLineInput!]
+  removed: [SaleCorrectionRemovedLineInput!]
+  added: [SaleCorrectionAddedLineInput!]
+  discount: SaleCorrectionDiscountInput
+  rounding: SaleCorrectionRounding
+  "Comprobante del pago sin efectivo que sí entró, o de la diferencia devuelta"
+  externalReference: String
+}
+input SaleCorrectionQuoteInput { saleReference: String! cashSessionId: ID! draft: SaleCorrectionDraftInput! }
+input RequestSaleCorrectionInput {
+  saleReference: String!
+  cashSessionId: ID!
+  draft: SaleCorrectionDraftInput!
+  reasonCode: SaleCorrectionReason!
+  reason: String!
+  "Huella de la vista previa que vio el operador"
+  quoteHash: String!
+  idempotencyKey: String!
+}
+input ApproveSaleCorrectionInput {
+  id: ID!
+  quoteHash: String!
+  "Correo del propietario; se omite si la sesión abierta es la suya"
+  login: String
+  password: String!
+}
+
+type SaleCorrectionNotice { code: String! message: String! }
+type SaleCorrectionSideLine { name: String! quantity: Int! free: Boolean! extras: [String!]! amountMinor: String! }
+type SaleCorrectionSide {
+  methodName: String!
+  paymentKind: String!
+  netMinor: String!
+  taxMinor: String!
+  discountMinor: String!
+  settledMinor: String!
+  lines: [SaleCorrectionSideLine!]!
+}
+type SaleCorrectionInventoryDelta { name: String! delta: Int! }
+type SaleCorrectionRoundingOptions { lowerMinor: String! upperMinor: String! }
+type SaleCorrectionQuote {
+  kind: SaleCorrectionKind!
+  saleReference: String!
+  soldAt: String!
+  registerName: String!
+  originalSessionStatus: String!
+  "Caja de quien corrige"
+  drawerName: String!
+  "Qué cambia, línea por línea, con el destino de lo que se quita"
+  changes: [String!]!
+  settlement: SaleCorrectionSettlement!
+  before: SaleCorrectionSide!
+  after: SaleCorrectionSide!
+  differenceMinor: String!
+  "Efecto en la caja: positivo entra, negativo sale"
+  cashDeltaMinor: String!
+  "Positivo: el cliente paga. Negativo: se le devuelve"
+  customerDeltaMinor: String!
+  inventory: [SaleCorrectionInventoryDelta!]!
+  profitDeltaMinor: String
+  fiscal: SaleCorrectionNotice
+  roundingOptions: SaleCorrectionRoundingOptions
+  warnings: [SaleCorrectionNotice!]!
+  "Con alguno, la corrección no se puede pedir"
+  blockers: [SaleCorrectionNotice!]!
+}
+type SaleCorrectionPreview { quote: SaleCorrectionQuote! hash: String! }
+type SaleCorrection {
+  id: ID!
+  saleReference: String!
+  kind: SaleCorrectionKind!
+  status: SaleCorrectionStatus!
+  quote: SaleCorrectionQuote!
+  quoteHash: String!
+  reasonCode: SaleCorrectionReason!
+  reason: String!
+  requestedBy: String!
+  requestedByName: String
+  requestedAt: String!
+  approvedByName: String
+  approvedAt: String
+  approvalExpiresAt: String
+  rejectedByName: String
+  rejectedAt: String
+  rejectReason: String
+  appliedByName: String
+  appliedAt: String
+  "Versión nueva de la venta (solo correcciones de contenido)"
+  resultReference: String
+  "Lo pidió quien consulta: puede aplicarla o descartarla"
+  mine: Boolean!
+  "Sin resolver después de 24 horas: ya no se puede autorizar"
+  expired: Boolean!
+}
+type SaleCorrectionSoldExtra { extraId: ID! name: String! quantity: Int! unitPrice: Float! }
+type SaleCorrectionSoldLine { lineId: ID! productId: ID! name: String! quantity: Int! free: Boolean! unitPrice: Float! extras: [SaleCorrectionSoldExtra!]! }
+type SaleCorrectionMethod {
+  payId: ID!
+  name: String!
+  kind: String!
+  "Por qué ese turno no lo aceptaba; null si se puede usar"
+  rejection: String
+}
+type SaleCorrectionDrawer { id: ID! registerName: String! }
+type SaleCorrectionSale {
+  saleReference: String!
+  soldAt: String!
+  netMinor: String!
+  discountMinor: String!
+  discountType: String
+  discountValue: Int
+  lines: [SaleCorrectionSoldLine!]!
+  paymentMethodId: ID
+  paymentMethodName: String
+  paymentKind: String
+  settledMinor: String
+  registerName: String
+  sessionId: ID
+  sessionStatus: String
+  sessionMine: Boolean!
+  "Cajas abiertas por quien consulta: la corrección se hace desde una de ellas"
+  ownSessions: [SaleCorrectionDrawer!]!
+  methods: [SaleCorrectionMethod!]!
+  open: SaleCorrection
+  versions: [SaleCorrection!]!
+}
+
+"replacedBy: la versión vigente de una venta corregida. replaces: la venta que esta reemplazó."
+type SaleVersionLinks { replacedBy: String replaces: String }
+
+type Query {
+  saleVersionLinks(saleReference: String!): SaleVersionLinks!
+  "Venta lista para corregir: líneas, cobro, caja, medios y versiones"
+  saleForCorrection(saleReference: String!): SaleCorrectionSale!
+  "Ensaya la corrección completa y la revierte: no deja nada escrito"
+  quoteSaleCorrection(input: SaleCorrectionQuoteInput!): SaleCorrectionPreview!
+  saleCorrections(saleReference: String, status: SaleCorrectionStatus, "true: solo las que faltan por resolver; false: solo las resueltas" open: Boolean, limit: Int): [SaleCorrection!]!
+}
+type Mutation {
+  requestSaleCorrection(input: RequestSaleCorrectionInput!): SaleCorrection!
+  "Solo el propietario, con su clave"
+  approveSaleCorrection(input: ApproveSaleCorrectionInput!): SaleCorrection!
+  rejectSaleCorrection(id: ID!, reason: String!): SaleCorrection!
+  applySaleCorrection(id: ID!, moneyConfirmed: Boolean!): SaleCorrection!
+}

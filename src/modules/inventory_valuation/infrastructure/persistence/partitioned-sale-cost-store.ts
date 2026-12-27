@@ -8,11 +8,12 @@ import { LogWarning } from '@shared/utils/logger.utils'
 
 import type { UnitRef } from '../../application/inventory-valuation'
 import type {
-  CostCategoryTotals, CostKind, CostRange, CostSlotTotals, CostUnitTotals, ReturnCost, SaleCostStore, SoldCostLine, StagedSaleCost
+  CostCategoryTotals, CostKind, CostRange, CostSlotTotals, CostUnitTotals, OpenUnknownUnits, ReturnCost, SaleCostRow, SaleCostStore, SoldCostLine, StagedSaleCost
 } from '../../application/sale-cost-store'
+import { costRow } from '../../application/sale-cost-store'
 import { SALE_COST_LINE } from './sale-cost-line.partition'
 import { costTableFor, insertCostLines } from './sale-cost-line.writer'
-import { rollupCostByCategory, rollupCostByUnit, rollupCostSlots } from './sale-cost-rollup'
+import { liveOpenUnknown, rollupCostByCategory, rollupCostByUnit, rollupCostSlots } from './sale-cost-rollup'
 
 const big = (value: unknown): bigint => BigInt(String(value ?? '0').split('.')[0])
 
@@ -101,11 +102,23 @@ export class PartitionedSaleCostStore implements SaleCostStore {
     const out: SoldCostLine[] = []
     for (const table of await this.tablesOfSale(saleId)) {
       const rows = await this.sql.query<Record<string, unknown>>(
-        `SELECT "saleRef", "kind", "qty", CAST("costMinor" AS TEXT) AS "costMinor", "categoryId" FROM ${table}
+        `SELECT "saleRef", "kind", "qty", CAST("costMinor" AS TEXT) AS "costMinor", "costSource", "categoryId" FROM ${table}
           WHERE "saleId" = :saleId AND "unitType" = :unitType AND "unitId" = :unitId ORDER BY "costNo"`, { saleId, unitType: unit.unitType, unitId: unit.unitId })
       for (const row of rows) {
-        out.push({ saleRef: String(row.saleRef), kind: row.kind as CostKind, qty: Number(row.qty), costMinor: row.costMinor == null ? null : big(row.costMinor), categoryId: row.categoryId == null ? null : String(row.categoryId) })
+        out.push({ saleRef: String(row.saleRef), kind: row.kind as CostKind, qty: Number(row.qty), costMinor: row.costMinor == null ? null : big(row.costMinor), costSource: String(row.costSource), categoryId: row.categoryId == null ? null : String(row.categoryId) })
       }
+    }
+
+    return out
+  }
+
+  async rowsOf (saleId: string): Promise<SaleCostRow[]> {
+    const out: SaleCostRow[] = []
+
+    for (const table of await this.tablesOfSale(saleId)) {
+      const rows = await this.sql.query<Record<string, unknown>>(`SELECT "unitType", "unitId", "sourceUnitId", "kind", "qty", CAST("costMinor" AS TEXT) AS "costMinor" FROM ${table} WHERE "saleId" = :saleId ORDER BY "costNo"`, { saleId })
+
+      out.push(...rows.map(costRow))
     }
 
     return out
@@ -124,6 +137,8 @@ export class PartitionedSaleCostStore implements SaleCostStore {
   async slotTotals (range: CostRange): Promise<CostSlotTotals[]> { return await rollupCostSlots(this.sql, range) }
 
   async unitTotals (range: CostRange): Promise<CostUnitTotals[]> { return await rollupCostByUnit(this.sql, range) }
+
+  async openUnknownUnits (range: CostRange): Promise<OpenUnknownUnits[]> { return await liveOpenUnknown(this.sql, range) }
 
   async categoryTotals (range: CostRange): Promise<CostCategoryTotals[]> { return await rollupCostByCategory(this.sql, range) }
 }

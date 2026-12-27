@@ -294,6 +294,8 @@ sqliteOnly('Costo de ventas particionado (Parte A) — integración SQLite', () 
         entries: [await entry('SALE_COST', `CT-${label}`), await entry('REFUND_COST', `refund-cost:r1-${label}:${known}`), await entry('REFUND_COST', `refund-cost:r2-${label}:${known}`), await entry('REFUND_COST', `refund-cost:r3-${label}:${unknown}`)],
         units: (await store.unitTotals(range)).filter(mine).map((row: { unitId: string, kind: string, qty: number, costMinor: bigint, unknownQty: number }) => ({ ...row, unitId: name(row.unitId) })).sort((a: { unitId: string, kind: string }, b: { unitId: string, kind: string }) => `${a.unitId}${a.kind}`.localeCompare(`${b.unitId}${b.kind}`)),
         slots: (await store.slotTotals(range)).filter((row: { slot: number }) => [Math.floor(SALE_AT / SLOT), Math.floor(RETURN_AT / SLOT)].includes(row.slot)),
+        open: (await store.openUnknownUnits(range)).filter(mine).map((row: { unitId: string, qty: number }) => [name(row.unitId), row.qty]),
+        openReturnOnly: (await store.openUnknownUnits({ fromMs: SALE_AT + 1, toMs: range.toMs })).filter(mine).map((row: { unitId: string, qty: number }) => [name(row.unitId), row.qty]),
         unitCosts: [...(await require('../application/unit-costs').loadUnitCosts(STORE, new Date(range.fromMs), new Date(range.toMs), store)).entries()].filter(([key]: [string]) => key.endsWith(known) || key.endsWith(unknown)).map(([key, value]: [string, unknown]) => [key.replace(known, 'known').replace(unknown, 'unknown'), value]).sort((a: unknown[], b: unknown[]) => String(a[0]).localeCompare(String(b[0])))
       }
     }
@@ -309,6 +311,9 @@ sqliteOnly('Costo de ventas particionado (Parte A) — integración SQLite', () 
         { unitType: 'PRODUCT', unitId: 'unknown', kind: 'RETURN', qty: 1, costMinor: 0n, unknownQty: 1 },
         { unitType: 'PRODUCT', unitId: 'unknown', kind: 'SALE', qty: 3, costMinor: 0n, unknownQty: 3 }
       ])
+      // 3 vendidas y 1 devuelta sin costo de la misma venta: faltan 2; si solo se mira la devolución, falta 1.
+      expect(partitioned.open).toEqual([['unknown', 2]])
+      expect(partitioned.openReturnOnly).toEqual([['unknown', 1]])
       expect(partitioned.entries[1]).toEqual([{ account: '1435', debit: 4000, credit: 0 }, { account: '6135', debit: 0, credit: 4000 }])
       expect(partitioned.entries[2]).toEqual([{ account: '1435', debit: 2000, credit: 0 }, { account: '6135', debit: 0, credit: 2000 }])
       expect(single).toEqual(partitioned)

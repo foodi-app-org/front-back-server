@@ -132,3 +132,6 @@ config/desktop.env
 
 # Generado por scripts/desktop-pkg-config.cjs
 desktop.config.json
+
+# Marca local de src/server.ts para no reabrir el sandbox de Apollo
+src/.url_opened

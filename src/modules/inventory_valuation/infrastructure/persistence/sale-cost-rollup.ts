@@ -3,7 +3,7 @@ import type { Sequelize } from 'sequelize'
 import { partitionRouter } from '@modules/partitioning/main/partition-catalog'
 import { type PhysicalTable, sequelizeSqlPort, type SqlPort } from '@shared/infrastructure/persistence/partitioning'
 
-import type { CostCategoryTotals, CostKind, CostRange, CostSlotTotals, CostTotals, CostUnitTotals } from '../../application/sale-cost-store'
+import type { CostCategoryTotals, CostKind, CostRange, CostSlotTotals, CostTotals, CostUnitTotals, OpenUnknownUnits } from '../../application/sale-cost-store'
 import { SLOT_MS } from '../../application/sale-cost-store'
 import { SALE_COST_DIRTY, SALE_COST_LINE } from './sale-cost-line.partition'
 
@@ -124,6 +124,30 @@ export async function liveCost (port: ReadPort, windows: readonly Window[], grou
       const key = keyOf(row, grouping)
       const acc = out.get(key)
       if (acc) { acc.qty += row.qty; acc.costMinor += row.costMinor; acc.unknownQty += row.unknownQty } else out.set(key, row)
+    }
+  }
+
+  return [...out.values()]
+}
+
+/**
+ * Unidades sin costo del rango que no se compensan dentro de su propia venta. Una venta y sus devoluciones viven en la
+ * misma partición, así que agrupar por venta en cada una es exacto. En vivo: el resumen no guarda la venta.
+ */
+export async function liveOpenUnknown (port: ReadPort, range: CostRange): Promise<OpenUnknownUnits[]> {
+  const out = new Map<string, OpenUnknownUnits>()
+  const statements = (await partitionsFor(port, [range])).map(part => `SELECT "unitType", "unitId", SUM(ABS("net")) AS "qty" FROM (
+      SELECT ${EXPRESSIONS.unitType} AS "unitType", ${EXPRESSIONS.unitId} AS "unitId", SUM(CASE WHEN "kind" = 'RETURN' THEN -"qty" ELSE "qty" END) AS "net"
+      FROM ${part.table} WHERE (${windowsSql([range])}) AND "costMinor" IS NULL ${part.withSales ? '' : 'AND "kind" = \'RETURN\''}
+      GROUP BY COALESCE("saleId", "saleRef"), 1, 2) WHERE "net" <> 0 GROUP BY 1, 2`)
+
+  for (let start = 0; start < statements.length; start += 100) {
+    for (const row of await port.query<Record<string, unknown>>(statements.slice(start, start + 100).join('\nUNION ALL\n'))) {
+      const key = `${String(row.unitType)}|${String(row.unitId)}`
+      const acc = out.get(key) ?? { unitType: String(row.unitType), unitId: String(row.unitId), qty: 0 }
+
+      acc.qty += Number(row.qty ?? 0)
+      out.set(key, acc)
     }
   }
 

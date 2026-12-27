@@ -64,7 +64,7 @@ function quantitiesIn(refunds: readonly StoredRefund[], status: StoredRefund['st
   return summarize(refunds.filter(r => r.status === status))
 }
 export type SaleRefundLineBlockReason = 'NO_REMAINING' | 'PENDING_REFUND'
-function validateSale(snapshot: RefundSaleSnapshot): void {
+export function validateSale(snapshot: RefundSaleSnapshot): void {
   ensure(snapshot.lines.length > 0 && snapshot.lines.length <= MAX_SALE_LINES,
     'REFUND_SALE_INVALID', 'La venta no tiene detalles verificables')
   const gross = snapshot.lines.reduce((sum, l) => sum + l.grossMinor, 0n)
@@ -97,7 +97,7 @@ function physicalNet(snapshot: RefundSaleSnapshot): bigint {
   return value > 0n ? value : 0n
 }
 /** Venta registrada por el motor fiscal: su devolución reparte base/impuesto con el snapshot. */
-function taxVersioned(snapshot: RefundSaleSnapshot): boolean {
+export function taxVersioned(snapshot: RefundSaleSnapshot): boolean {
   return snapshot.taxEngineVersion != null && snapshot.taxEngineVersion >= 1
 }
 /** Impuesto excluido (sumado al precio) persistido en las líneas; 0 en ventas antiguas. */
@@ -185,7 +185,7 @@ function taxPortions(splits: ReadonlyArray<LineTaxSplit | null>): RefundTaxPorti
  * Líneas e importe comercial de una devolución. Única fuente para request y quoteCash:
  * lo que se cotiza es exactamente lo que se registra.
  */
-function planRefund(input: RequestSaleRefundInput, sale: RefundSaleSnapshot, existing: readonly StoredRefund[]) {
+export function planRefund(input: RequestSaleRefundInput, sale: RefundSaleSnapshot, existing: readonly StoredRefund[]) {
   const used = summarize(existing)
   const selected = resolveItems(input, sale, used)
   ensure(selected.length > 0, 'REFUND_NOTHING_LEFT', 'No quedan unidades por devolver')
@@ -235,7 +235,7 @@ function restockUnits(entry: RestockEntry): RestockUnit[] {
  * controla inventario. Lo segundo mira la línea completa, igual que la vista previa: devolver una parte que aún no
  * alcanza una unidad del complemento controlado también es válido.
  */
-function blockOf(entry: RestockEntry, blocks: readonly RestockBlock[]): RestockBlock | undefined {
+export function blockOf(entry: RestockEntry, blocks: readonly RestockBlock[]): RestockBlock | undefined {
   const blocksOf = (units: readonly RestockUnit[]) => units.flatMap(unit => blocks.find(b => b.kind === unit.kind && b.id === unit.id) ?? [])
   const found = blocksOf(restockUnits(entry))
   const line = restockUnits({ sold: entry.sold })
@@ -248,7 +248,7 @@ function restockReason(block: RestockBlock | undefined): SaleRefundRestockBlockR
  * Valida TODAS las líneas a reintegrar antes de mover stock y las reporta juntas, con el motivo de cada una.
  * Mismos códigos que restoreStock (REFUND_STOCK_MISSING / REFUND_STOCK_UNMANAGED); la transacción revierte todo.
  */
-async function assertRestockable(work: RefundWork, entries: readonly RestockEntry[]): Promise<void> {
+export async function assertRestockable(work: RefundWork, entries: readonly RestockEntry[]): Promise<void> {
   if (!entries.length) return
   const blocks = await work.restockBlocks(entries.flatMap(({ sold }) => restockUnits({ sold })))
   const lines = entries.flatMap(entry => {
@@ -267,7 +267,7 @@ async function assertRestockable(work: RefundWork, entries: readonly RestockEntr
   ensure(false, 'REFUND_STOCK_UNMANAGED', message, { lines })
 }
 /** Efectivo a entregar según la unidad del turno; undefined = el importe (venta sin redondeo). */
-function physicalCash(sale: RefundSaleSnapshot, existing: readonly StoredRefund[], total: bigint): ((unit: bigint) => bigint) | undefined {
+export function physicalCash(sale: RefundSaleSnapshot, existing: readonly StoredRefund[], total: bigint): ((unit: bigint) => bigint) | undefined {
   if (!cashRounded(sale)) return undefined
   const before = existing.filter(r => r.status !== 'CANCELLED').reduce((sum, r) => sum + BigInt(r.amountMinor), 0n)
   return (unit: bigint) => roundedCashRefund({ netMinor: sale.netMinor, physicalNetMinor: physicalNet(sale), unitMinor: unit,

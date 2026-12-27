@@ -157,6 +157,36 @@ describe('Entradas de inventario por origen — integración SQLite', () => {
     await expect(migration.up(db().getQueryInterface(), sandbox.db.tenant)).resolves.toBeUndefined()
   })
 
+  it('la unidad de medida es opcional y se puede quitar; se guarda al crear y editar sin mover precio ni existencias, y rechaza valores ajenos', async () => {
+    const products = require('@modules/products/interfaces/graphql/resolvers/products.resolver')
+    const resolver = Object.values(products as Record<string, any>).find(value => value?.Mutation?.editProductFoods)
+    const row = async (id: string) => (await sql(`SELECT "measureUnit", "stock", "ProPrice" FROM "${sandbox.db.tenant}.product_models" WHERE "pId"='${id}'`))[0]
+    const id = await product('Lomo', 7, { measureUnit: 'KILOGRAM' })
+    const before = await row(id) as any
+
+    expect(before).toMatchObject({ measureUnit: 'KILOGRAM', stock: 7 })
+    const edit = async (measureUnit: string | null) => await resolver.Mutation.editProductFoods(undefined, { input: { pId: id, measureUnit } }, context())
+
+    expect(await edit('POUND')).toMatchObject({ success: true })
+    expect(await row(id)).toEqual({ ...before, measureUnit: 'POUND' })
+    expect(await edit(null)).toMatchObject({ success: true })
+    expect(await row(id)).toEqual({ ...before, measureUnit: null })
+    expect(await row(await product('Pan', 1))).toMatchObject({ measureUnit: null })
+    expect(await edit('PIEDRA')).toMatchObject({ success: false, message: 'El tipo de unidad de medida no es válido.' })
+    // La línea vendida no lo guarda: escribirlo fallaría, porque la migración no crea esa columna.
+    const { columnsProductSold } = require('@modules/products/infrastructure/db/sequelize/models/sequelize-product-sold.model')
+
+    expect(columnsProductSold).not.toHaveProperty('measureUnit')
+    expect(columnsProductSold).not.toHaveProperty('supplyType')
+    // Existencias lee una lista cerrada de columnas.
+    const { MANAGED_PRODUCT_ATTRIBUTES } = require('../infrastructure/repositories/managed-units-hydration')
+
+    expect(MANAGED_PRODUCT_ATTRIBUTES).toContain('measureUnit')
+    const migration = require('@modules/products/infrastructure/db/sequelize/migrations/ddl/20261226130000-add-measure-unit-to-products')
+
+    await expect(migration.up(db().getQueryInterface(), sandbox.db.tenant)).resolves.toBeUndefined()
+  })
+
   it('la migración es repetible', async () => {
     const migration = require('../infrastructure/db/sequelize/migrations/ddl/20261221100000-inventory-entries')
     await expect(migration.up(db().getQueryInterface(), sandbox.db.tenant)).resolves.toBeUndefined()

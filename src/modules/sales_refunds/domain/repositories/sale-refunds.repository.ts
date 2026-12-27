@@ -75,6 +75,11 @@ export interface RefundWork {
   settleExternal(refund: SaleRefund, original: RefundOriginalPayment, actorId: string, externalReference: string | null): Promise<string>
   /** Refund-specific RESTOCK transaction with refund IDs in stock_history meta. */
   restoreStock(refund: SaleRefund, line: SoldRefundLine, refundItem: SaleRefundItem, previouslyReservedQty: number): Promise<void>
+  /**
+   * Corrección de una venta: vuelve lo que sigue en la venta nueva (que lo descontará otra vez) y la devolución no reintegra
+   * por sí sola: los insumos de un plato y los complementos que el reparto por unidades deja fuera.
+   */
+  restoreForCorrection(refund: SaleRefund, input: { kind: 'PRODUCT' | 'EXTRA'; catalogId: string; quantity: number; reference: string }): Promise<void>
   /** Bloquea antes de reintegrar las filas de producto y complemento de estas líneas en orden fijo (id): sin interbloqueos. */
   lockInventory(lines: readonly SoldRefundLine[]): Promise<void>
   /** Solo lectura: unidades de catálogo que no admiten reintegro en este comercio (misma regla que restoreStock). */

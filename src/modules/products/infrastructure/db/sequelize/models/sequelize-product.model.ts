@@ -58,6 +58,8 @@ export interface IProductAttributes {
   /** R5.07: BIEN | SERVICIO (solo dato; null = default por actividad). */
   itemType?: string | null
   supplyType?: string | null
+  /** Unidad de medida (domain/measure-unit); null = sin indicar. */
+  measureUnit?: string | null
   ProDescuento?: number
   ProUniDisponibles?: number
   ProDescription?: string
@@ -124,6 +126,8 @@ export class SequelizeProductModel
   declare priceIncludesTax?: boolean | null
   declare itemType?: string | null
   declare supplyType?: string | null
+
+  declare measureUnit?: string | null
   declare ProDescuento?: number
   declare ProUniDisponibles?: number
   declare ProDescription?: string
@@ -299,6 +303,11 @@ export const columnsProduct = {
   // PREPARED | PURCHASED (migración 20261221110000). Dato del catálogo: no se copia a product_models_sold.
   supplyType: {
     type: STRING(10),
+    allowNull: true
+  },
+  // Unidad de medida (migración 20261226130000); null = sin indicar. Dato del catálogo: no se copia a product_models_sold.
+  measureUnit: {
+    type: STRING(12),
     allowNull: true
   },
   ProDescuento: {

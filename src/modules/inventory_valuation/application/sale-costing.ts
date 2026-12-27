@@ -12,6 +12,7 @@ import { getTenantName } from '@shared/utils/tenant.utils'
 import { averageCost, divHalfUp, ValuationError } from '../domain/valuation'
 import { createSaleCostStore } from '../infrastructure/persistence/create-sale-cost-store'
 import { InventoryValuation, type UnitRef } from './inventory-valuation'
+import { KEPT_BY_ORIGINAL } from './sale-cost-store'
 import type { SaleCostStore } from './sale-cost-store'
 
 type Row = Record<string, unknown>
@@ -63,17 +64,28 @@ export class SaleCosting {
   /**
    * Salida por venta de `qty` unidades ya descontadas del stock. Toda unidad vendida deja su línea: sin control de
    * inventario no hay capa que mover y el costo queda desconocido (null), nunca ausente ni en cero.
+   * `frozen`: unidades que acaban de volver por la corrección de su venta; salen al mismo costo con el que se vendieron.
    */
-  async issue (unit: UnitRef, qty: number, saleRef: string, recipe?: { productId: string, recipeId: string }): Promise<void> {
+  async issue (unit: UnitRef, qty: number, saleRef: string, recipe?: { productId: string, recipeId: string }, frozen?: { qty: number, costMinor: bigint, keptByOriginal?: boolean }): Promise<void> {
     if (!Number.isInteger(qty) || qty <= 0 || !await valuationReady(this.schema, this.transaction, this.store)) return
     const row = await this.stockRow(unit)
     if (!row) return
     let costMinor: bigint | null = null
     let costSource = 'UNKNOWN'
+
+    // Apagaron su control después de vender: no volvió al inventario y su costo sigue en la venta original.
+    if (!row.managed && frozen?.keptByOriginal && frozen.qty >= qty) { costMinor = 0n; costSource = KEPT_BY_ORIGINAL }
+    if (frozen?.keptByOriginal) frozen = undefined
     if (row.managed) {
       const valuation = new InventoryValuation(this.storeId, this.transaction)
       const layer = await valuation.lock(unit, row.stock + qty)
-      if (layer.qtyOnHand >= qty) costMinor = (await valuation.issue(layer, qty)).costMinor
+
+      if (frozen && frozen.qty > 0 && frozen.qty <= qty && layer.qtyOnHand >= qty && layer.valueMinor !== null && frozen.costMinor <= layer.valueMinor && frozen.qty < layer.qtyOnHand) {
+        const rest = await valuation.remove(layer, frozen.qty, frozen.costMinor)
+        const added = qty > frozen.qty ? (await valuation.issue(rest, qty - frozen.qty)).costMinor : 0n
+
+        costMinor = added === null ? null : frozen.costMinor + added
+      } else if (layer.qtyOnHand >= qty) costMinor = (await valuation.issue(layer, qty)).costMinor
       if (costMinor !== null) costSource = layer.costSource
     }
     // The sale has no id yet (nor a partition): the line waits in the store until `post` (see PartitionedSaleCostStore).
@@ -115,7 +127,8 @@ export class SaleCosting {
     }
     const valuation = new InventoryValuation(this.storeId, this.transaction)
     const layer = await valuation.lock(input.unit, row.stock - input.qty)
-    const known = sales.length > 0 && sales.every(line => line.costMinor !== null) && soldQty > 0
+    // Un 0 cuyo costo se quedó en la venta original no es lo que costó: vuelve al promedio, como lo que se vendió sin costo.
+    const known = sales.length > 0 && sales.every(line => line.costMinor !== null && line.costSource !== KEPT_BY_ORIGINAL) && soldQty > 0
     let costMinor: bigint | null = null
     const average = averageCost(layer)
     // Sin costo congelado y con la capa vacía no hay costo que devolver: nunca se inventa uno en cero.

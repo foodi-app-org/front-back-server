@@ -107,6 +107,8 @@ export interface WhatsappReceiptData {
   totals: WhatsappReceiptTotals
   /** Estado financiero actual: devoluciones y cancelación se avisan en el comprobante. */
   settlement?: WhatsappReceiptSettlement | null
+  /** Versión vigente si la venta se corrigió: la devolución total que la reemplaza no es una devolución al cliente. */
+  replacedBy?: string | null
   /** Documento electrónico de la venta; sin él el comprobante es no fiscal. */
   fiscal?: ReceiptFiscalDocument | null
   /** Encabezado y pie configurados por el dueño para el ticket. */
@@ -175,7 +177,7 @@ export const buildWhatsappReceiptText = (data: WhatsappReceiptData): string => {
   const date = formatDate(data.date, data.timezone ?? undefined)
   if (date) lines.push(`Fecha: ${date}`)
   // El estado financiero va arriba: quien recibe el comprobante debe verlo antes que los importes.
-  const notice = settlementNotice(data.settlement)
+  const notice = data.replacedBy ? { label: 'CORREGIDA', description: `Este comprobante ya no es el vigente. El vigente es el #${clean(data.replacedBy)}.` } : settlementNotice(data.settlement)
   if (notice) {
     lines.push(`*Estado: ${notice.label}*`)
     lines.push(`_${notice.description}_`)
@@ -242,7 +244,8 @@ export const buildWhatsappReceiptText = (data: WhatsappReceiptData): string => {
   }
 
   const settlement = data.settlement
-  if (notice && settlement && settlement.state !== 'CANCELLED') {
+
+  if (notice && !data.replacedBy && settlement && settlement.state !== 'CANCELLED') {
     lines.push('')
     lines.push(`*Estado financiero: ${notice.label}*`)
     if (settlement.refunded > 0) {

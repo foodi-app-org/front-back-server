@@ -36,6 +36,7 @@ const lazy = () => ({
   cash: require('../../cash_management/main/factories/cash-services.factory').CashServicesTenantFactory(actor),
   refunds: require('../../sales_refunds/main/factories/sale-refunds.factory').SaleRefundServicesTenantFactory(actor).refunds,
   supervisor: require('../../sales_refunds/main/factories/sale-refunds.factory').SaleRefundServicesTenantFactory({ id: 'supervisor-sim', storeId: STORE }).refunds,
+  corrections: require('../../sales_corrections/main/factories/sale-corrections.factory').SaleCorrectionsFactory(actor, async () => 'owner-sim'),
   cancellations: require('../../sales_cancellations/main/factories/sale-cancellations.factory').SaleCancellationsFactory(actor),
   orders: require('../../status_order/interfaces/graphql/resolvers/order.resolver').orderResolvers,
   purchases: require('../../purchases/interfaces/graphql/resolvers/purchases.resolver').purchasesResolvers,
@@ -75,7 +76,7 @@ interface Item extends Unit { type: 'PRODUCT', price: bigint, extra: Unit, extra
 /** Salida de una unidad por una línea vendida. `cost` null: se vendió sin control de inventario. */
 interface Part { unit: Unit, qty: number, extra: boolean, cost: bigint | null, restocked: number, costReturned: bigint }
 interface SoldLine { item: Item, qty: number, extras: number, returned: number, net: bigint, tax: bigint, parts: Part[] }
-interface Sale { ref: string, day: string, cash: boolean, net: bigint, lines: SoldLine[], refunded: bigint, extraCharges: boolean, closed: boolean }
+interface Sale { ref: string, day: string, at: number, cash: boolean, due: bigint, net: bigint, lines: SoldLine[], refunded: bigint, extraCharges: boolean, closed: boolean, /** Versión corregida: lo que no lleva costo ya se contó como desconocido el día de la original. */ corrected?: boolean }
 
 describe(`Simulación del POS, semilla ${SEED}`, () => {
   const seed = SEED
@@ -91,10 +92,14 @@ describe(`Simulación del POS, semilla ${SEED}`, () => {
   const margin = (id: string) => { const m = margins.get(id) ?? { cost: 0n, unknown: false }; margins.set(id, m); return m }
   const sales: Sale[] = []
   const invoices: Array<{ id: string, lineId: string, item: Unit, qty: number, unit: bigint, pending: bigint, untouched: boolean }> = []
+  const unbilled: Array<{ lineId: string, item: Unit, qty: number, provisional: bigint, unit: bigint }> = []
+  let lateSold = 0n
+  let profitDays = 0
+  const couriers = {} as Record<'own' | 'third', { id: string, revision: number }>
   const log: string[] = []
   const rejected: string[] = []
   const problems: string[] = []
-  const model = { revenue: 0n, returns: 0n, vat: 0n, inc: 0n, cost: 0n, cash: FLOAT, transfer: 0n, tips: 0n, delivery: 0n, gross: 0n, refunds: 0n, discounts: 0n, losses: 0n, saleCount: 0, bank: 0n }
+  const model = { revenue: 0n, returns: 0n, vat: 0n, inc: 0n, cost: 0n, cash: FLOAT, transfer: 0n, tips: 0n, delivery: 0n, thirdParty: 0n, gross: 0n, refunds: 0n, discounts: 0n, losses: 0n, saleCount: 0, bank: 0n }
   let clock = new Date('2026-02-27T09:00:00-05:00').getTime()
   let supplierId = '', cashId = '', transferId = '', sessionId = '', n = 0, parked = 0
 
@@ -134,6 +139,33 @@ describe(`Simulación del POS, semilla ${SEED}`, () => {
     item.stock += qty; item.value += cost
     invoices.push({ id: r.invoice.id, lineId: r.invoice.lines[0].id, item, qty, unit, pending: total, untouched: true })
     if (deductible) check(`IVA de compra ${item.name}`, total - base, halfUp(base * item.rate, 100n))
+  }
+  /** Mercancía recibida con un costo provisional: la factura llega después, con el mismo precio o con otro. */
+  const receiveOnly = async () => {
+    const item = [...units().filter(i => i.managed)].sort((a, b) => a.stock - b.stock)[int(0, 1)]; const qty = int(2, 20); const unit = BigInt(int(300, 9000)) * 100n
+    const r = await lazy().purchases.Mutation.receiveGoods(null, { idempotencyKey: `sim-rec-${seed}-${++n}`, input: { thirdPartyId: supplierId, lines: [{ unitType: item.type, unitId: item.id, qty, unitCost: money(unit) }] } }, context)
+
+    if (!r.success) { rejected.push(`recepción ${item.name}: ${r.code} ${r.message}`); return }
+    item.stock += qty; item.value += unit * BigInt(qty)
+    unbilled.push({ lineId: r.receipt.lines[0].id, item, qty, provisional: unit * BigInt(qty), unit })
+  }
+  const billLate = async () => {
+    if (!unbilled.length) return
+    // Prefiere la recepción cuya mercancía ya se vendió más: es la que mueve el costo del día.
+    const index = unbilled.reduce((best, r, i) => r.item.stock / r.qty < unbilled[best].item.stock / unbilled[best].qty ? i : best, 0); const receipt = unbilled[index]
+    const { item, qty } = receipt; const unit = receipt.unit * BigInt(pick([70, 90, 100, 115, 160])) / 100n; const deductible = item.family === 'IVA'
+    const r = await lazy().purchases.Mutation.registerSupplierInvoice(null, { idempotencyKey: `sim-late-${seed}-${++n}`, input: { thirdPartyId: supplierId, docKind: 'ELECTRONIC_INVOICE', docPrefix: 'FT', docNumber: String(1000 + n), issueDate: day(), dueDate: '2026-12-30',
+      lines: [{ receiptLineId: receipt.lineId, qty, unitPrice: money(unit), taxCode: item.tax, destination: deductible ? 'TAXED' : 'EXCLUDED' }] } }, context)
+
+    if (!r.success) { rejected.push(`factura tardía ${item.name}: ${r.code} ${r.message}`); return }
+    unbilled.splice(index, 1)
+    const total = cents(r.invoice.total); const delta = (deductible ? unit * BigInt(qty) : total) - receipt.provisional
+    // Lo que sigue en existencia ajusta el inventario (sin dejarlo negativo); lo ya vendido va al costo de hoy.
+    const abs = delta < 0n ? -delta : delta; const share = halfUp(abs * BigInt(Math.min(qty, item.stock)), BigInt(qty)); let kept = delta < 0n ? -share : share
+
+    if (item.value + kept < 0n) kept = -item.value
+    item.value += kept; model.cost += delta - kept; lateSold += delta - kept
+    invoices.push({ id: r.invoice.id, lineId: r.invoice.lines[0].id, item, qty, unit, pending: total, untouched: false })
   }
   const entry = async () => {
     const item = pick(items.filter(i => i.managed)); const units = int(1, 12); const origin = pick(['COUNT', 'PRODUCTION'])
@@ -177,13 +209,15 @@ describe(`Simulación del POS, semilla ${SEED}`, () => {
     const net = gross - off
     const shares = allocate(off, lines.map(l => l.gross))
     const tip = rnd() < 0.2 ? BigInt(int(1, 9)) * 100000n : 0n
-    const due = net + tip
+    // Domicilio: del comercio (ingreso) o recaudado para un tercero (deuda).
+    const own = rnd() < 0.5; const fee = rnd() < 0.3 ? BigInt(int(3, 12)) * 100000n : 0n; const method = own ? couriers.own : couriers.third
+    const due = net + tip + fee
     const cash = rnd() < 0.55 && due % 5000n === 0n
     const tendered = cash ? due + BigInt(pick([0, 5000, 100000, 2000000])) : due
     const input = {
       input: lines.map((l, i) => ({ pId: l.item.id, shoppingCartRefCode: `C-${ref}`, refCodePid: `R-${ref}-${i}`, cantProducts: l.qty, comments: '', dataOptional: [], ...(l.free ? { free: true } : {}),
         dataExtra: l.extras && !l.free ? [{ pId: l.item.id, exPid: l.item.extra.id, exState: 1, extraName: 'Extra', extraPrice: Number(l.item.extraPrice) / 100, quantity: l.extras, newExtraPrice: Number(l.item.extraPrice) / 100 * l.extras }] : [] })),
-      pCodeRef: ref, shoppingCartRefCode: `C-${ref}`, payId: cash ? cashId : transferId, cashSessionId: sessionId, change: Number(tendered - due) / 100, tip: Number(tip) / 100, valueDelivery: 0,
+      pCodeRef: ref, shoppingCartRefCode: `C-${ref}`, payId: cash ? cashId : transferId, cashSessionId: sessionId, change: Number(tendered - due) / 100, tip: Number(tip) / 100, valueDelivery: Number(fee) / 100, ...(fee > 0n ? { delivery: { methodId: method.id, customerFee: money(fee), ...(own ? {} : { providerName: 'Moto' }), expectedRevision: method.revision }, expectedCheckoutTotal: money(due) } : {}),
       totalProductsPrice: Number(net) / 100, ...(discount ? { discount } : {}),
       paymentInput: { methodId: cash ? cashId : transferId, amountApplied: money(due), idempotencyKey: `pay-${ref}`, confirmed: true, ...(cash ? { cashTendered: money(tendered), expectedChange: money(tendered - due) } : { authorizationReference: `T-${ref}` }) }
     }
@@ -192,7 +226,7 @@ describe(`Simulación del POS, semilla ${SEED}`, () => {
     // Un cobro rechazado no toca la orden en espera: sigue apartando hasta cancelarla.
     if (!r.success && 'pendingSaleId' in input) await lazy().pending().setStatus(input.pendingSaleId, 'CANCELLED', actor.id)
     if (!r.success) { rejected.push(`venta ${ref} bruto ${money(gross)} desc ${JSON.stringify(discount)} neto ${money(net)} cortesía ${lines.some(l => l.free)}: ${r.message} ${JSON.stringify(r.errors ?? '').slice(0, 200)}`); return }
-    const sale: Sale = { ref, day: day(), cash, net, refunded: 0n, extraCharges: tip > 0n, closed: false, lines: lines.map((l, i) => {
+    const sale: Sale = { ref, day: day(), at: clock, cash, due, net, refunded: 0n, extraCharges: tip > 0n || fee > 0n, closed: false, lines: lines.map((l, i) => {
       const lineNet = l.gross - shares[i]; const tax = lineNet - halfUp(lineNet * 100n, 100n + l.item.rate)
       l.item.unitsSold += l.qty
       const parts = needs(l.item, l.qty, l.extras).map(x => ({ ...x, cost: x.unit.managed ? issue(x.unit, x.qty) : null, restocked: 0, costReturned: 0n }))
@@ -200,7 +234,7 @@ describe(`Simulación del POS, semilla ${SEED}`, () => {
       return { item: l.item, qty: l.qty, extras: l.extras, returned: 0, net: lineNet, tax, parts }
     }) }
     sales.push(sale); model.saleCount++
-    model.gross += net; model.discounts += off; model.tips += tip
+    model.gross += net; model.discounts += off; model.tips += tip; if (own) model.delivery += fee; else model.thirdParty += fee
     for (const l of sale.lines) { model.revenue += l.net - l.tax; model.cost += l.parts.reduce((a, p) => a + (p.cost ?? 0n), 0n); if (l.item.family === 'IVA') model.vat += l.tax; else model.inc += l.tax }
     if (cash) model.cash += due; else model.transfer += due
     if (rnd() < 0.15) { // Reintento del mismo cobro: nada puede cambiar.
@@ -241,8 +275,10 @@ describe(`Simulación del POS, semilla ${SEED}`, () => {
     for (const { line, qty } of lines) {
       if (restock) for (const { part, back: units } of restockable(line, qty)) {
         if (!part.unit.managed || units === 0) continue
-        // Costo congelado, proporcional a lo pendiente de reintegrar; la última unidad se lleva el residuo.
-        const back = halfUp((part.cost! - part.costReturned) * BigInt(units), BigInt(part.qty - part.restocked))
+        // Costo congelado, proporcional a lo pendiente de reintegrar de esa unidad en TODA la venta (el arroz suelto y el
+        // de un plato del mismo carrito son un solo costo); la última unidad se lleva el residuo.
+        const pool = sale.lines.flatMap(l => l.parts).filter(p => p.unit === part.unit && p.cost !== null)
+        const back = halfUp(pool.reduce((a, p) => a + p.cost! - p.costReturned, 0n) * BigInt(units), BigInt(pool.reduce((a, p) => a + p.qty - p.restocked, 0)))
         part.restocked += units; part.costReturned += back; part.unit.stock += units; part.unit.value += back; model.cost -= back
         margin(part.extra ? part.unit.id : line.item.id).cost -= back
       }
@@ -283,12 +319,61 @@ describe(`Simulación del POS, semilla ${SEED}`, () => {
     try {
       const view = await lazy().cancellations.request({ saleReference: sale.ref, reason: 'Simulada', idempotencyKey: `can-${sale.ref}`, disposition: 'RESTOCK', ...(sale.cash ? { cashSessionId: sessionId } : {}), lineDispositions: [] })
       if (!sale.cash) {
-        const pending = (await q(`SELECT r."id" AS id FROM "${t()}.sale_refunds" r WHERE r."status"<>'COMPLETED' AND r."status"<>'CANCELLED' ORDER BY r."requestedAt" DESC LIMIT 1`))[0]
+        const pending = (await q(`SELECT r."id" AS id FROM "${t()}.sale_refunds" r WHERE r."saleReference"=:ref AND r."status"<>'COMPLETED' AND r."status"<>'CANCELLED' LIMIT 1`, { ref: sale.ref }))[0]
         if (!pending) { problems.push(`cancelación ${sale.ref} sin devolución pendiente: ${JSON.stringify(view).slice(0, 200)}`); return }
         await lazy().supervisor.confirmExternal({ refundId: pending.id, externalReference: `XC-${sale.ref}`, externallyVerified: true, idempotencyKey: `can-${sale.ref}-ok` })
       }
     } catch (e) { rejected.push(`cancelación ${sale.ref}: ${(e as Error).message}`); return }
     settleRefund(sale, sale.net, sale.lines.map(line => ({ line, qty: line.qty })), true)
+  }
+  /** Pide, autoriza y aplica una corrección; en modo de ensayo no puede quedar nada escrito. */
+  const correct = async (sale: Sale, draft: Record<string, unknown>) => {
+    const { corrections } = lazy(); const input = { saleReference: sale.ref, cashSessionId: sessionId, draft }
+    const before = show(await balances()); const { quote, hash } = await corrections.quote(input); check(`ensayo de ${sale.ref} movió el libro`, show(await balances()), before)
+    if (quote.blockers.length) { rejected.push(`corrección ${sale.ref}: ${quote.blockers.map((b: { code: string }) => b.code).join()}`); return null }
+    const asked = await corrections.request({ ...input, reasonCode: 'OTHER', reason: 'Simulada', quoteHash: hash, idempotencyKey: `cor-${sale.ref}-${++n}` })
+
+    await corrections.approve({ id: asked.id, quoteHash: hash, login: 'x', password: 'x' }); const done = await corrections.apply({ id: asked.id, moneyConfirmed: true })
+
+    return { ...quote, reference: done.resultReference as string }
+  }
+  const recent = (sale: Sale) => !sale.closed && sale.refunded === 0n && sale.net > 0n && clock - sale.at < 29 * 24 * 3600_000
+  const fixMethod = async () => {
+    const sale = pick(sales.filter(s => recent(s) && (s.cash || s.due % 5000n === 0n))); if (!sale) return
+    const quote = await correct(sale, { kind: 'PAYMENT', methodId: sale.cash ? transferId : cashId }); if (!quote) return
+    const sign = sale.cash ? -1n : 1n; model.cash += sign * sale.due; model.transfer -= sign * sale.due; sale.cash = !sale.cash
+  }
+  /** Quita unidades de una línea o cambia el descuento: la original queda devuelta y nace otra venta con los mismos costos. */
+  const fixContent = async () => {
+    const sale = pick(sales.filter(s => { const used = s.lines.flatMap(l => l.parts.map(p => p.unit.id)); return recent(s) && new Set(used).size === used.length && s.lines.every(l => l.parts.every(p => p.unit.managed === (p.cost !== null))) })); if (!sale) return
+    const view = await lazy().corrections.open(sale.ref); const target = rnd() < 0.7 ? pick(sale.lines.filter(l => l.item.recipe.length === 0 && l.qty > 1)) : undefined
+    const kept = sale.lines.map(line => ({ line, view: view.sale.lines.find((l: { name: string }) => l.name === line.item.name), qty: line === target ? int(1, line.qty - 1) : line.qty }))
+    const lines = kept.map(k => ({ ...k, gross: k.view.free ? 0n : k.line.item.price * BigInt(k.qty) + k.line.item.extraPrice * BigInt(k.line.extras) }))
+    const gross = lines.reduce((a, l) => a + l.gross, 0n); const percent = pick([0, 5, 10, 20]); const off = halfUp(gross * BigInt(percent), 100n); const net = gross - off
+
+    if (net <= 0n || (sale.cash && net % 5000n !== 0n)) return
+    const quote = await correct(sale, { kind: 'CONTENT', kept: lines.map(l => ({ lineId: l.view.lineId, quantity: l.qty, free: l.view.free, extras: l.view.extras.map((e: { extraId: string, quantity: number }) => ({ extraId: e.extraId, quantity: e.quantity })) })), removed: [], added: [], discount: percent ? { type: 'PERCENT', value: percent } : null }); if (!quote) return
+    check(`corrección ${sale.ref}: total nuevo`, BigInt(quote.after.netMinor), net); check(`corrección ${sale.ref}: efectivo`, BigInt(quote.cashDeltaMinor), sale.cash ? net - sale.net : 0n)
+    const shares = allocate(off, lines.map(l => l.gross))
+    const next: Sale = { ...sale, corrected: true, ref: quote.reference, at: clock, day: day(), due: net, net, extraCharges: false, closed: false, lines: lines.map((l, i) => {
+      const lineNet = l.gross - shares[i]; const tax = lineNet - halfUp(lineNet * 100n, 100n + l.line.item.rate); const { item } = l.line
+
+      item.unitsSold += l.qty - l.line.qty
+      const parts = l.line.parts.map(p => {
+        const qty = p.extra || l.qty === l.line.qty ? p.qty : l.qty; const cost = p.cost === null ? null : halfUp(p.cost * BigInt(qty), BigInt(p.qty)); const back = p.cost === null ? 0n : p.cost - cost!
+
+        if (p.cost !== null) { p.unit.stock += p.qty - qty; p.unit.value += back; model.cost -= back; margin(p.extra ? p.unit.id : item.id).cost -= back }
+
+        return { ...p, qty, cost, restocked: 0, costReturned: 0n }
+      })
+
+      model.revenue += lineNet - tax; if (item.family === 'IVA') model.vat += tax; else model.inc += tax
+
+      return { item, qty: l.qty, extras: l.line.extras, returned: 0, net: lineNet, tax, parts }
+    }) }
+
+    sale.closed = true; sale.refunded = sale.net; model.refunds += sale.net; model.gross += net; model.discounts += off; model.saleCount++; sales.push(next)
+    if (sale.cash) model.cash += net - sale.net; else model.transfer += net - sale.net
   }
   const pay = async () => {
     const invoice = pick(invoices.filter(i => i.pending > 0n)); if (!invoice) return
@@ -342,10 +427,29 @@ describe(`Simulación del POS, semilla ${SEED}`, () => {
     check('2205 proveedores', -at('2205'), invoices.reduce((a, i) => a + i.pending, 0n))
     check('4135 ingreso', -at('4135'), model.revenue)
     check('28150501 propinas', -at('28150501'), model.tips)
+    check('41359501 domicilios del comercio', -at('41359501'), model.delivery)
+    check('28150502 domicilios de terceros', -at('28150502'), model.thirdParty)
     check('1105 caja', at('1105'), model.cash)
     check('Saldo esperado de caja', BigInt((await lazy().cash.operations.getSession(sessionId)).expectedBalanceMinor), model.cash)
     check('138095 por liquidar', at('138095'), model.transfer)
     check('Devoluciones sin impuesto + impuesto devuelto = devuelto', at('4175') + (at('2408') + model.vat) + (at('2495') + model.inc), model.refunds)
+
+    // Cada día por separado, que es lo que ve «Ganancia del día»: ingreso, costo y utilidad = libro de ese día.
+    const daily = Object.values(lazy().dashboard as Record<string, any>).find(v => v?.Query?.getDashboardSalesTrend)
+    const days = await daily.Query.getDashboardSalesTrend(null, { filter: { preset: 'custom', from: '2026-02-27', to: day(), timezone: 'America/Bogota', granularity: 'day' }, metrics: ['revenue_ex_tax', 'net_cogs', 'gross_profit', 'delivery_income'] }, context)
+
+    for (const point of days.points as Array<{ bucket: string, status: string, metrics: Array<{ id: string, value: number | null }> }>) {
+      if (point.status === 'future') continue
+      const date = point.bucket.slice(0, 10); const f = await balances(date, date); const flow = (code: string) => f[code] ?? 0n
+      const [revenue, cost, profit] = ['revenue_ex_tax', 'net_cogs', 'gross_profit'].map(id => point.metrics.find(m => m.id === id)?.value ?? null)
+      const unknown = sales.some(s => s.day === date && !s.corrected && s.lines.some(l => l.parts.some(p => p.cost === null)))
+
+      check(`día ${date} ingreso`, cents(revenue), -(flow('4135') + flow('4175')))
+      check(`día ${date} costo`, cost === null ? null : cents(cost), unknown ? null : flow('6135'))
+      check(`día ${date} domicilios`, cents(point.metrics.find(m => m.id === 'delivery_income')?.value), -flow('41359501'))
+      check(`día ${date} ganancia`, profit === null ? null : cents(profit), unknown ? null : -(flow('4135') + flow('4175') + flow('41359501')) - flow('6135'))
+      if (!unknown && (flow('4135') !== 0n || flow('4175') !== 0n || flow('6135') !== 0n)) profitDays++
+    }
 
     // Reportes del periodo completo y de tres ventanas al azar: todos contra el libro y sumables por día.
     const windows: Array<[string, string]> = [['2026-02-27', day()], ['2026-02-27', '2026-03-31'], ['2026-04-01', day()], ['2026-03-01', '2026-03-31']]
@@ -364,7 +468,7 @@ describe(`Simulación del POS, semilla ${SEED}`, () => {
       check(`${w} Σ sales.detail = neto`, sum(detail.rows, 'total'), netLedger)
       check(`${w} Σ sales.byDay = neto`, sum(byDay.rows, 'total'), netLedger)
       check(`${w} Σ sales.byProduct = neto`, sum(byProduct.rows, 'total'), netLedger)
-      check(`${w} Σ sales.byPaymentMethod = neto + propinas + domicilio`, sum(byMethod.rows, 'total'), netLedger - flow('28150501') - flow('2815') - flow('4145') - flow('2895'))
+      check(`${w} Σ sales.byPaymentMethod = neto + propinas + domicilio`, sum(byMethod.rows, 'total'), netLedger - flow('28150501') - flow('28150502') - flow('41359501') - flow('2815') - flow('4145') - flow('2895'))
       const tr = await dash.Query.getDashboardSalesTrend(null, { filter: { preset: 'custom', from, to, timezone: 'America/Bogota' }, metrics: ['gross_sales', 'net_sales', 'revenue_ex_tax', 'refunds', 'tax_collected', 'cogs', 'net_cogs', 'gross_profit', 'orders', 'discounts', 'units_sold'] }, context)
       const m = Object.fromEntries((tr.metrics as Array<{ id: string, value: number | null }>).map(x => [x.id, x.value]))
       check(`${w} tablero neto`, cents(m.net_sales), netLedger)
@@ -373,14 +477,17 @@ describe(`Simulación del POS, semilla ${SEED}`, () => {
       // Lo vendido sin control de inventario no tiene costo conocido: el tablero no puede dar costo ni utilidad.
       const unknownCost = sales.some(s => s.day >= from && s.day <= to && s.lines.some(l => l.parts.some(p => p.cost === null)))
       check(`${w} tablero costo neto`, m.net_cogs === null ? null : cents(m.net_cogs), unknownCost ? null : flow('6135'))
-      check(`${w} tablero utilidad = ingreso − costo`, m.gross_profit === null ? null : cents(m.gross_profit), unknownCost ? null : -(flow('4135') + flow('4175')) - flow('6135'))
+      check(`${w} tablero utilidad = ingreso + domicilios − costo`, m.gross_profit === null ? null : cents(m.gross_profit), unknownCost ? null : -(flow('4135') + flow('4175') + flow('41359501')) - flow('6135'))
       check(`${w} tablero devoluciones = resumen`, cents(m.refunds), metric('Devoluciones del periodo'))
       check(`${w} Σ puntos del tablero = total`, (tr.points as Array<Record<string, unknown>> ?? []).reduce((a, p) => a + cents(p.revenue), 0n), cents(tr.totalRevenue))
       const line = (label: RegExp) => cents(profit.rows.find((r: { line: string }) => label.test(r.line))?.amount)
-      check(`${w} financial.profit ingreso`, line(/^Ingresos operacionales/), -flow('4135'))
+
+      check(`${w} financial.profit ingreso`, line(/^Ingresos operacionales/), -(flow('4135') + flow('41359501')))
       check(`${w} financial.profit costo`, -line(/^Costo de ventas/), flow('6135'))
       const pl = await lazy().reports.Query.profitAndLoss(null, { from, to }, context)
-      check(`${w} P&G GraphQL`, [cents(pl.operatingRevenue), cents(pl.salesReturns), cents(pl.costOfSales)], [-flow('4135'), flow('4175'), flow('6135')])
+
+      check(`${w} P&G GraphQL`, [cents(pl.operatingRevenue), cents(pl.salesReturns), cents(pl.costOfSales)], [-(flow('4135') + flow('41359501')), flow('4175'), flow('6135')])
+      if (m.gross_profit !== null) check(`${w} utilidad del tablero = P&G`, cents(m.gross_profit), cents(pl.grossProfit))
       check(`${w} financial.taxes = 2408 + 2495`, cents(taxes.summary.find((x: { label: string }) => x.label === 'Impuesto neto')?.value), -(flow('2408') + flow('2495')))
       check(`${w} productMargin ingreso`, cents(marginReport.summary.find((x: { label: string }) => x.label === 'Ingreso neto')?.value), -(flow('4135') + flow('4175')))
       if (from === '2026-02-27' && to === day()) {
@@ -421,14 +528,18 @@ describe(`Simulación del POS, semilla ${SEED}`, () => {
       items.push({ id, type: 'PRODUCT', name, price: BigInt(price) * 100n, ...fiscal, managed, stock: 0, value: 0n, extraPrice: 77700n, unitsSold: 0, recipe: [], toggles: name === 'Gaseosa',
         extra: { id: String(extra.get('exPid')), type: 'EXTRA', name: `Extra de ${name}`, ...fiscal, managed: name === 'Arroz' || name === 'Almuerzo', stock: 0, value: 0n } })
     }
+    const { createMethod } = require('../../delivery/main/factories/delivery-services.factory').DeliveryServicesTenantFactory(STORE)
+
+    couriers.own = await createMethod.execute({ code: 'PROPIO', name: 'Propio', mode: 'MERCHANT', defaultFeeMinor: null, allowFeeOverride: true, active: true }, actor.id)
+    couriers.third = await createMethod.execute({ code: 'TERCERO', name: 'Tercero', mode: 'THIRD_PARTY_COLLECTED', defaultFeeMinor: null, allowFeeOverride: true, active: true }, actor.id)
     const named = (name: string) => items.find(i => i.name === name)!
     named('Bandeja').recipe = [{ unit: named('Arroz'), qty: 2 }, { unit: named('Pan'), qty: 1 }]
     await lazy().recipes().save(named('Bandeja').id, named('Bandeja').recipe.map(r => ({ ingredientId: r.unit.id, qty: r.qty })), actor.id)
     for (let i = 0; i < 4; i++) { tick(); await buy() }
-    const actions: Array<[string, number, () => Promise<void>]> = [['venta', 50, sell], ['devolución', 18, refund], ['compra', 10, buy], ['entrada', 7, entry], ['merma', 5, waste], ['cancelación', 5, cancel], ['pago', 5, pay], ['nota crédito', 5, creditNote], ['control', 4, toggle]]
+    const actions: Array<[string, number, () => Promise<void>]> = [['venta', 50, sell], ['devolución', 18, refund], ['compra', 10, buy], ['entrada', 7, entry], ['merma', 5, waste], ['cancelación', 5, cancel], ['pago', 5, pay], ['nota crédito', 5, creditNote], ['control', 4, toggle], ['recepción', 8, receiveOnly], ['factura tardía', 7, billLate], ['corregir medio', 6, fixMethod], ['corregir venta', 10, fixContent]]
     for (let i = 0; i < STEPS; i++) {
       tick()
-      let roll = rnd() * 109; const [name, , run] = actions.find(([, weight]) => (roll -= weight) < 0) ?? actions[0]
+      let roll = rnd() * 140; const [name, , run] = actions.find(([, weight]) => (roll -= weight) < 0) ?? actions[0]
       log.push(name)
       try { await run(); await trace(`${i} ${name}`) } catch (e) { problems.push(`paso ${i} ${name}: excepción ${(e as Error).message}`) }
     }
@@ -438,7 +549,8 @@ describe(`Simulación del POS, semilla ${SEED}`, () => {
       for (const pair of dup.slice(0, 3)) for (const id of pair.split('=')) problems.push(`TRAZA duplicado ${JSON.stringify(await q(`SELECT e."sourceType",e."sourceId",e."accountingDate",a."code",l."debitMinor",l."creditMinor" FROM "${t()}.journal_entries" e JOIN "${t()}.journal_entry_lines" l ON l."entryId"=e."id" JOIN "${t()}.accounting_accounts" a ON a."id"=l."accountId" WHERE e."id"=:id`, { id }))}`)
     }
     const counts = log.reduce<Record<string, number>>((a, x) => ({ ...a, [x]: (a[x] ?? 0) + 1 }), {})
-    process.stdout.write(`\nSIM ${seed} ${JSON.stringify(counts)} ventas=${model.saleCount} en espera=${parked} hasta=${day()} rechazos=${rejected.length} diferencias=${problems.length}\n${[...rejected.slice(0, 12).map(x => `  R ${x}`), ...problems.slice(0, 40).map(x => `  D ${x}`)].join('\n')}\n`)
+
+    process.stdout.write(`\nSIM ${seed} ${JSON.stringify(counts)} ventas=${model.saleCount} en espera=${parked} ajuste de costo por factura=${money(lateSold)} domicilios=${money(model.delivery)}/${money(model.thirdParty)} días con ganancia verificada=${profitDays} hasta=${day()} rechazos=${rejected.length} diferencias=${problems.length}\n${[...rejected.slice(0, 12).map(x => `  R ${x}`), ...problems.slice(0, 40).map(x => `  D ${x}`)].join('\n')}\n`)
     expect(problems).toEqual([])
   })
 })

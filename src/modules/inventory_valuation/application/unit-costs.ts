@@ -12,16 +12,32 @@ export interface UnitCostTotals { costMinor: bigint, unknownQty: number, soldQty
  */
 export async function loadUnitCosts (storeId: string, from: Date, to: Date, store: SaleCostStore = createSaleCostStore(storeId, null)): Promise<Map<string, UnitCostTotals>> {
   if (!await store.ready()) return new Map()
+  const range = { fromMs: from.getTime(), toMs: to.getTime() }
   const totals = new Map<string, UnitCostTotals>()
-  for (const row of await store.unitTotals({ fromMs: from.getTime(), toMs: to.getTime() })) {
+  let returnedUnknown = 0
+
+  for (const row of await store.unitTotals(range)) {
     const key = `${row.unitType}:${row.unitId}`
     const current = totals.get(key) ?? { costMinor: 0n, unknownQty: 0, soldQty: 0 }
-    const sign = row.kind === 'RETURN' ? -1n : 1n
-    // Una devolución sin costo de una venta sin costo no deja pendiente: solo cuentan las ventas sin costo netas.
-    const unknown = row.kind === 'RETURN' ? -row.unknownQty : row.unknownQty
-    totals.set(key, { costMinor: current.costMinor + sign * row.costMinor, unknownQty: current.unknownQty + unknown, soldQty: current.soldQty + (row.kind === 'SALE' ? row.qty : 0) })
+    const isReturn = row.kind === 'RETURN'
+
+    if (isReturn) returnedUnknown += row.unknownQty
+    totals.set(key, {
+      costMinor: current.costMinor + (isReturn ? -row.costMinor : row.costMinor),
+      unknownQty: current.unknownQty + row.unknownQty,
+      soldQty: current.soldQty + (isReturn ? 0 : row.qty)
+    })
   }
-  for (const total of totals.values()) total.unknownQty = Math.max(0, total.unknownQty)
+  // Sin devoluciones sin costo no hay nada que compensar. Con ellas se compara venta por venta: solo se anulan una venta
+  // sin costo y su propia devolución; si la venta es de otro periodo, o de otra unidad, sigue faltando su costo.
+  if (returnedUnknown > 0) {
+    for (const total of totals.values()) total.unknownQty = 0
+    for (const open of await store.openUnknownUnits(range)) {
+      const total = totals.get(`${open.unitType}:${open.unitId}`)
+
+      if (total) total.unknownQty = open.qty
+    }
+  }
 
   return totals
 }

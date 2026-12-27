@@ -1,4 +1,4 @@
-import type { TaxSummaryRow } from 'exact-cart-totals'
+import type { LineTax, TaxSummaryRow } from 'exact-cart-totals'
 import type { CategoryTaxInput, ProductTaxInput, ResolvedLineTax } from '@modules/taxes/domain/resolve-line-tax'
 import type { SoldTaxSnapshot } from '@modules/taxes/domain/sale-tax-snapshot'
 import type { TaxProfile } from '@modules/taxes/domain/tax-profile'
@@ -156,6 +156,16 @@ export interface SalePaymentPort {
   record(prepared: PreparedPayment, saleId: string, checkoutTotal: unknown, change: unknown, settlement: SaleSettlement): Promise<void>
 }
 
+/** Condiciones con las que se cobró una línea, leídas de la venta guardada. */
+export interface SoldLineTerms {
+  unitPrice: number
+  tax: LineTax | null
+  taxSource: string | null
+  eaId: string | null
+  /** Precio cobrado de cada complemento que ya traía la línea. */
+  extraPrices: ReadonlyMap<string, number>
+}
+
 export interface RegisterSaleDeps {
   storeId: string
   financialEnabled: boolean
@@ -210,6 +220,11 @@ export interface RegisterSaleDeps {
     issue(unit: { unitType: 'PRODUCT' | 'EXTRA'; unitId: string }, quantity: number, saleRef: string, tx: Tx, recipe?: { productId: string; recipeId: string }): Promise<void>
     post(input: { saleRef: string; saleId: string; actorId: string }, tx: Tx): Promise<void>
   }
+  /**
+   * Corrección de una venta: la línea que viene de la versión anterior conserva el precio, el impuesto y los complementos
+   * con los que se cobró. Solo la arma el servidor (nunca el cliente). null = línea nueva, al precio del catálogo.
+   */
+  soldLine?(index: number): SoldLineTerms | null
   stock: {
     /** `source`: documento de origen para el kardex (2.4): la referencia de la venta. */
     decrementProduct(pId: string, quantity: number, tx: Tx, source?: { type: string; id: string; stockOrigin?: string | null }): Promise<void>

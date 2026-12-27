@@ -1,5 +1,6 @@
 import { asMinor, nonnegative, signedMinor, ZERO, requireRule } from '../../../cash_management/domain/services/cash-money'
 import type { SalePayment } from '../entities/sale-payment.entity'
+import { correctionOf } from './payment-correction'
 import type { CashMovement } from '../../../cash_management/domain/entities/cash.entity'
 
 /**
@@ -32,8 +33,12 @@ export function verifyPayments(
       requireRule(!ids.has(p.id), 'DUPLICATE_PAYMENT', 'Duplicate')
       ids.add(p.id)
       const items = linked.get(p.id) ?? []
+      const correction = correctionOf(p)
       if (p.status !== 'CONFIRMED') {
-        if (items.length) postingIssues.push('UNCONFIRMED_PAYMENT_POSTED')
+        // Cobro reemplazado al corregir su medio de pago: conserva su movimiento original (y su inverso, si el turno estaba abierto).
+        const kept = p.status === 'CANCELLED' && correction && p.paymentKind === 'CASH' && items.length === 1 && items[0].type === 'SALE_CASH'
+
+        if (items.length && !kept) postingIssues.push('UNCONFIRMED_PAYMENT_POSTED')
         continue
       }
       confirmed++
@@ -56,7 +61,11 @@ export function verifyPayments(
       if (p.paymentKind === 'CASH') {
         requireRule(nonnegative(p.cashTenderedMinor) - nonnegative(p.cashChangeMinor) === s,
           'CHANGE_MISMATCH', 'Cash arithmetic')
-        if (s > ZERO) {
+        if (s > ZERO && correction?.mode === 'COUNT_VARIANCE' && p.direction === 'COLLECTION') {
+          // Se explicó con el sobrante de un turno ya cerrado: su arqueo no recibe movimientos nuevos.
+          cash++
+          if (items.length) postingIssues.push('CASH_MOVEMENT_COUNT')
+        } else if (s > ZERO) {
           cash++
           if (items.length !== 1) postingIssues.push('CASH_MOVEMENT_COUNT')
           else {

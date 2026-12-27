@@ -10,6 +10,8 @@ export const SOURCE_TYPES = [
   'REVERSAL',
   // R7.10: asiento de ajuste manual (reclasificación); nunca edita el asiento original.
   'ADJUSTMENT',
+  // Cambio del medio de pago de una venta ya cobrada: mueve el valor entre cuentas de recaudo.
+  'SALE_CORRECTION',
   'PURCHASE_RECEIPT',
   'SUPPLIER_INVOICE',
   'SUPPLIER_CREDIT_NOTE',

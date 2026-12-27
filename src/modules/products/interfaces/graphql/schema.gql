@@ -62,6 +62,8 @@ type ProductFood {
   itemType: String
   # PREPARED (lo prepara el negocio) | PURCHASED (se compra a un proveedor); null = sin indicar
   supplyType: String
+  # En qué se mide cada unidad (UNIT, GRAM, KILOGRAM, POUND…); null = sin indicar. No cambia cantidades ni existencias.
+  measureUnit: String
   # Vista previa base/impuesto del ProPrice; null si la tienda no tiene impuestos activos
   taxPreview: ProductTaxPreview
   # color: Color
@@ -160,6 +162,8 @@ input InputProductFood {
   itemType: String
   # PREPARED (lo prepara el negocio) | PURCHASED (se compra a un proveedor); null = sin indicar
   supplyType: String
+  # En qué se mide cada unidad (UNIT, GRAM, KILOGRAM, POUND…); null = sin indicar. No cambia cantidades ni existencias.
+  measureUnit: String
   ProBarCode: String
   pState: Int
   sTateLogistic: Int

@@ -6,5 +6,6 @@ import type { MetricUnit, RawValue } from './metric-types'
  */
 export const toGraphqlFloat = (unit: MetricUnit, raw: RawValue): number | null => {
   if (raw === null) return null
+
   return unit === 'MONEY' ? Number(raw) / 100 : Number(raw)
 }

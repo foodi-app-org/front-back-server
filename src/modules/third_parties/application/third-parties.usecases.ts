@@ -29,18 +29,20 @@ export class ThirdPartiesService {
     return await this.repository.findById(id, this.today())
   }
 
-  /** Alta con su perfil tributario inicial (por defecto: sin responsabilidades, vigente desde hoy). */
-  async create (input: ThirdPartyInput, profile: Partial<TaxProfileFlags> & { validFrom?: string | null } | null, actorId: string): Promise<ThirdParty> {
+  /** Alta con su perfil tributario inicial (por defecto: sin responsabilidades, vigente desde hoy). `id` fijo: la importación masiva repite un alta sin duplicarla. */
+  async create (input: ThirdPartyInput, profile: Partial<TaxProfileFlags> & { validFrom?: string | null } | null, actorId: string, id?: string): Promise<ThirdParty> {
     const data = validateThirdParty(input)
     const initial = validateTaxProfile({
       ...NO_RESPONSIBILITIES, ...(profile ?? {}), validFrom: profile?.validFrom ?? this.today(), reason: 'Registro del tercero'
     })
     assertProfileDateReasonable(initial.validFrom, this.today())
-    return await this.repository.create(data, initial, actorId, this.today())
+
+    return await this.repository.create(data, initial, actorId, this.today(), id)
   }
 
+  /** El documento ya guardado se respeta tal cual: separar aquí su dígito cambiaría la identidad de un proveedor con facturas. */
   async update (id: string, input: ThirdPartyInput, actorId: string, expectedUpdatedAt?: string | null): Promise<ThirdParty> {
-    return await this.repository.update(id, validateThirdParty(input), actorId, this.today(), expectedUpdatedAt)
+    return await this.repository.update(id, validateThirdParty(input, false), actorId, this.today(), expectedUpdatedAt)
   }
 
   /** Con deuda, anticipos, órdenes o mercancía sin factura exige confirmarlo (`confirmPending`). */

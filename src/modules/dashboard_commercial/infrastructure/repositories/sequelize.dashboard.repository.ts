@@ -30,6 +30,8 @@ import { computeMetrics } from '../../domain/metrics/metric-engine'
 import { resolveMetrics } from '../../domain/metrics/metric-registry'
 import type { MetricSources } from '../../domain/metrics/metric-sources'
 import { createCostMetricSource } from '../metrics/cost-metric-source'
+import { createCourierCostSource } from '../metrics/courier-cost-source'
+import { createDeliveryIncomeSource } from '../metrics/delivery-income-source'
 import { createPurchaseMetricSource } from '../metrics/purchase-metric-source'
 import { StoreImportSettings } from '../../../product_imports/infrastructure/repositories/sequelize-import-catalog.reader'
 import { readProductOriginProfitability } from '../metrics/product-origin-profitability'
@@ -806,7 +808,9 @@ implements IDashboardCommercialRepository {
       sales: createSalesMetricSource(async range => eventsOf(range)),
       cost: createCostMetricSource(storeId, range => eventsOf(range).sales.map(sale => ({ slot: Math.floor(new Date(sale.createdAt).getTime() / SALE_SLOT_MS), units: sale.units }))),
       purchases: createPurchaseMetricSource(storeId),
-      writeOffs: createWriteOffMetricSource(storeId)
+      writeOffs: createWriteOffMetricSource(storeId),
+      delivery: createDeliveryIncomeSource(storeId),
+      courier: createCourierCostSource(storeId)
     }
   }
 

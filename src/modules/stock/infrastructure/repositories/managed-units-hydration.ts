@@ -13,7 +13,7 @@ import type { ManagedUnitRow } from '../../domain/types'
  */
 export const MANAGED_PRODUCT_ATTRIBUTES = [
   'pId', 'idStore', 'pName', 'pCode', 'ProBarCode', 'ProImage', 'ProPrice', 'ProDescuento', 'ProDescription',
-  'ProOutstanding', 'ProDelivery', 'valueDelivery', 'tgId', 'vat', 'taxCode', 'priceIncludesTax', 'itemType',
+  'ProOutstanding', 'ProDelivery', 'valueDelivery', 'tgId', 'vat', 'taxCode', 'priceIncludesTax', 'itemType', 'measureUnit',
   'stock', 'manageStock', 'minStock', 'maxStock', 'carProId', 'pState', 'createdAt', 'updatedAt'
 ] as const
 

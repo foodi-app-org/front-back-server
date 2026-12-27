@@ -1,4 +1,6 @@
-import type { CostAcc, PurchaseAcc, SalesAcc } from './metric-types'
+import type {
+ CostAcc, CourierAcc, PurchaseAcc, SalesAcc
+} from './metric-types'
 
 /**
  * Puertos de las fuentes de métricas. Cada uno entrega ACUMULADOS en centavos por intervalo del
@@ -19,6 +21,8 @@ export interface SalesMetricSource {
 }
 export interface CostMetricSource {
   load: (range: MetricRange, buckets: BucketAssigner) => Promise<Map<string, CostAcc>>
+  /** Unidades sin costo del rango que no se compensan: una venta sin costo y su propia devolución sin costo se anulan (0 = el costo del periodo sí se conoce). */
+  netUnknownUnits?: (range: MetricRange) => Promise<number>
 }
 export interface PurchaseMetricSource {
   load: (range: MetricRange, buckets: BucketAssigner) => Promise<Map<string, PurchaseAcc>>
@@ -26,10 +30,18 @@ export interface PurchaseMetricSource {
 export interface WriteOffMetricSource {
   load: (range: MetricRange, buckets: BucketAssigner) => Promise<Map<string, bigint>>
 }
+export interface DeliveryIncomeSource {
+  load: (range: MetricRange, buckets: BucketAssigner) => Promise<Map<string, bigint>>
+}
+export interface CourierCostSource {
+  load: (range: MetricRange, buckets: BucketAssigner) => Promise<Map<string, CourierAcc>>
+}
 
 export interface MetricSources {
   sales?: SalesMetricSource
   cost?: CostMetricSource
   purchases?: PurchaseMetricSource
   writeOffs?: WriteOffMetricSource
+  delivery?: DeliveryIncomeSource
+  courier?: CourierCostSource
 }

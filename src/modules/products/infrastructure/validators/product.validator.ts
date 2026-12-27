@@ -2,6 +2,7 @@ import Joi from 'joi'
 
 import { TAX_CODES } from '@modules/taxes/domain/tax-catalog'
 
+import { MEASURE_UNITS } from '../../domain/measure-unit'
 import { SUPPLY_TYPES } from '../../domain/supply-type'
 
 /** Tope de los montos del producto (igual al `validate.max` del modelo para ProPrice). */
@@ -53,6 +54,7 @@ export const productSchema = Joi.object({
   priceIncludesTax: Joi.boolean().allow(null).optional(),
   itemType: Joi.string().valid('BIEN', 'SERVICIO').allow(null).optional(),
   supplyType: Joi.string().valid(...SUPPLY_TYPES).allow(null).optional(),
+  measureUnit: Joi.string().valid(...MEASURE_UNITS).allow(null).optional(),
   ProDescuento: Joi.number().precision(2).min(0).max(PRODUCT_MONEY_MAX).allow(null, ''),
   ProUniDisponibles: Joi.number().integer().allow(null, ''),
   ProDescription: Joi.string().allow(null, '').optional(),
@@ -91,6 +93,7 @@ export const productEditSchema = Joi.object({
   minStock: productSchema.extract('minStock'),
   maxStock: productSchema.extract('maxStock'),
   supplyType: productSchema.extract('supplyType'),
+  measureUnit: productSchema.extract('measureUnit'),
   vat: productSchema.extract('vat'),
   pState: productSchema.extract('pState'),
   // Nunca editables desde el cliente: la tienda sale de la sesión y las fechas las pone el servidor.
@@ -109,6 +112,7 @@ const FIELD_LABELS: Record<string, string> = {
   minStock: 'El stock mínimo',
   maxStock: 'El stock máximo',
   supplyType: 'El tipo de producto',
+  measureUnit: 'El tipo de unidad de medida',
   vat: 'El impuesto',
   pState: 'El estado'
 }
