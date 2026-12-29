@@ -21,7 +21,8 @@ const serve = async (handler: Handler): Promise<{ url: string, close: () => Prom
 }
 
 const json = (res: ServerResponse, status: number, body: unknown): void => {
-  res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body))
+  // Do not reuse a socket after the test server closes: that would produce an ambiguous reset.
+  res.writeHead(status, { 'content-type': 'application/json', connection: 'close' }).end(JSON.stringify(body))
 }
 
 describe('HttpWhatsappGateway', () => {

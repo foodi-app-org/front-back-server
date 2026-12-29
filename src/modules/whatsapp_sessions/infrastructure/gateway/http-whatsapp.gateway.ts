@@ -124,7 +124,11 @@ export class HttpWhatsappGateway implements WhatsappGatewayPort {
         finish(delivered ? { kind: 'timeout' } : { kind: 'unreachable' })
       }, timeoutMs)
 
-      outgoing.on('error', () => { finish(delivered ? { kind: 'timeout' } : { kind: 'unreachable' }) })
+      outgoing.on('error', (error: NodeJS.ErrnoException) => {
+        // A refused connection never reached the service, even if end() already flushed its local buffer.
+        const refused = ['ECONNREFUSED', 'ENOTFOUND', 'EHOSTUNREACH', 'ENETUNREACH'].includes(error.code ?? '')
+        finish(refused || !delivered ? { kind: 'unreachable' } : { kind: 'timeout' })
+      })
       outgoing.end(body === undefined ? undefined : JSON.stringify(body), () => { delivered = true })
     })
   }
