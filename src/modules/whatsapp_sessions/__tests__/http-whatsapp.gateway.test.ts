@@ -70,7 +70,7 @@ describe('HttpWhatsappGateway', () => {
     const late = await serve((_req, res) => json(res, 200, { cancelled: false, session: { status: 'authenticated', qr: null, phone: null, phase: 'authenticated', linked: true } }))
     await expect(new HttpWhatsappGateway(late.url, 'k').cancelLink('vt_a')).resolves.toMatchObject({ ok: true, cancelled: false, state: { phase: 'authenticated' } })
     await late.close()
-    await expect(new HttpWhatsappGateway(late.url, 'k').cancelLink('vt_a')).resolves.toMatchObject({ ok: false, message: expect.stringMatching(/no responde/) })
+    await expect(new HttpWhatsappGateway('', 'k').cancelLink('vt_a')).resolves.toMatchObject({ ok: false, message: expect.stringMatching(/no responde/) })
   })
 
   it('cancelar vinculación con un servicio antiguo, con error o con respuesta rara: nunca afirma que se canceló', async () => {
@@ -94,8 +94,7 @@ describe('HttpWhatsappGateway', () => {
     expect(partial.ok ? '' : partial.message).toMatch(/Dispositivos vinculados/)
     await failed.close()
 
-    const { url: down } = failed
-    await expect(new HttpWhatsappGateway(down, 'k').logout('vt_a')).resolves.toMatchObject({ ok: false, message: expect.stringMatching(/no se modificó/) })
+    await expect(new HttpWhatsappGateway('', 'k').logout('vt_a')).resolves.toMatchObject({ ok: false, message: expect.stringMatching(/no se modificó/) })
 
     const legacy = await serve((_req, res) => json(res, 200, { success: true }))
     await expect(new HttpWhatsappGateway(legacy.url, 'k').logout('vt_a')).resolves.toEqual({ ok: true, remote: 'confirmed' })
