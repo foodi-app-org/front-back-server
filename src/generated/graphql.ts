@@ -245,6 +245,8 @@ export type CashManagementContext = {
   canCollect: Scalars['Boolean']['output'];
   canManage: Scalars['Boolean']['output'];
   canMove: Scalars['Boolean']['output'];
+  /** Capacidad efectiva de registrar salidas manuales; usa el permiso move vigente. */
+  canSpend: Scalars['Boolean']['output'];
   canOpen: Scalars['Boolean']['output'];
   canRead: Scalars['Boolean']['output'];
   enabled: Scalars['Boolean']['output'];
@@ -14165,6 +14167,7 @@ export type CashManagementContextResolvers<ContextType = any, ParentType extends
   canCollect?: Resolver<ResolversTypes['Boolean'], ParentType, ContextType>;
   canManage?: Resolver<ResolversTypes['Boolean'], ParentType, ContextType>;
   canMove?: Resolver<ResolversTypes['Boolean'], ParentType, ContextType>;
+  canSpend?: Resolver<ResolversTypes['Boolean'], ParentType, ContextType>;
   canOpen?: Resolver<ResolversTypes['Boolean'], ParentType, ContextType>;
   canRead?: Resolver<ResolversTypes['Boolean'], ParentType, ContextType>;
   enabled?: Resolver<ResolversTypes['Boolean'], ParentType, ContextType>;

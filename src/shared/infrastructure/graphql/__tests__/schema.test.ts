@@ -9,6 +9,8 @@ describe('GraphQL schema', () => {
     const schema = makeExecutableSchema({ typeDefs, resolvers: resolvers as never })
     const query = schema.getQueryType()!.getFields()
     expect(Object.keys(query)).toEqual(expect.arrayContaining(['getTodaySales', 'getSalesIndicators', 'getFinancialActivity']))
+    const cashContext = schema.getType('CashManagementContext') as unknown as { getFields(): Record<string, unknown> }
+    expect(cashContext.getFields()).toHaveProperty('canSpend')
     const storeOrders = schema.getType('StoreOrders') as unknown as { getFields(): Record<string, unknown> }
     expect(Object.keys(storeOrders.getFields())).toEqual(expect.arrayContaining(['settlement', 'cancellationSummary', 'refundSummary', 'saleAttendant']))
     const evidence = schema.getType('SalePaymentEvidence') as unknown as { getFields(): Record<string, { resolve?: unknown }> }
