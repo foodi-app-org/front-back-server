@@ -43,6 +43,7 @@ export const calculateEAN13Checksum = (baseCode: string): number => {
   const digits = baseCode.split('').map(Number)
   const sum = digits.reduce((acc, digit, idx) => acc + digit * (idx % 2 === 0 ? 1 : 3), 0)
   const modulo = sum % 10
+
   return modulo === 0 ? 0 : 10 - modulo
 }
 
@@ -54,6 +55,7 @@ export const generateEAN13Barcode = (): string => {
   const randomBody = Array.from({ length: 11 }, () => Math.floor(Math.random() * 10)).join('')
   const base = `${INTERNAL_USE_PREFIX}${randomBody}`
   const checksum = calculateEAN13Checksum(base)
+
   return `${base}${checksum}`
 }
 
@@ -74,6 +76,7 @@ export const generateUniqueEAN13Barcode = async (
 
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
     const alreadyExists = await exists(barcode)
+
     if (!alreadyExists) {
       return barcode
     }
@@ -117,6 +120,7 @@ export const MAX_BARCODE_LENGTH = 50
  */
 export const normalizeBarcode = (raw: string | number | null | undefined): string => {
   if (raw === null || raw === undefined) return ''
+
   // Importante: usar String() preserva ceros a la izquierda y no pierde
   // precisión; nunca se hace parseInt/Number sobre el código.
   return `${raw}`.replace(/[\r\n\t]/g, '').trim()
@@ -129,9 +133,9 @@ const hasValidEanUpcChecksum = (value: string): boolean => {
   const body = digits.slice(0, -1).reverse()
   const sum = body.reduce((acc, digit, index) => acc + digit * (index % 2 === 0 ? 3 : 1), 0)
   const calculated = (10 - (sum % 10)) % 10
+
   return calculated === checkDigit
 }
-
 const isValidEAN13 = (v: string): boolean => /^\d{13}$/.test(v) && hasValidEanUpcChecksum(v)
 const isValidEAN8 = (v: string): boolean => /^\d{8}$/.test(v) && hasValidEanUpcChecksum(v)
 const isValidUPCA = (v: string): boolean => /^\d{12}$/.test(v) && hasValidEanUpcChecksum(v)
@@ -147,6 +151,7 @@ const isValidCODE128 = (v: string): boolean => /^[\x20-\x7E]+$/.test(v) && v.len
  */
 export const detectBarcodeFormat = (value: string): BarcodeFormat | null => {
   const v = normalizeBarcode(value)
+
   if (!v || v.length > MAX_BARCODE_LENGTH) return null
 
   if (/^\d+$/.test(v)) {
@@ -155,12 +160,14 @@ export const detectBarcodeFormat = (value: string): BarcodeFormat | null => {
     if (v.length === 8 && isValidEAN8(v)) return 'EAN8'
     if (v.length === 8 && isValidUPCE(v)) return 'UPC_E'
     if (isValidITF(v)) return 'ITF'
+
     // Numérico sin checksum/longitud estándar: representable como CODE128.
     return 'CODE128'
   }
 
   if (isValidCODE39(v)) return 'CODE39'
   if (isValidCODE128(v)) return 'CODE128'
+
   return null
 }
 
@@ -190,6 +197,4 @@ export const gs1EquivalentBarcode = (value: string): string | null => {
  * soportado. Es la validación de formato que el backend aplica ANTES de
  * consultar la base de datos, para evitar consultas inútiles con basura.
  */
-export const isValidBarcode = (value: string): boolean => {
-  return detectBarcodeFormat(value) !== null
-}
+export const isValidBarcode = (value: string): boolean => detectBarcodeFormat(value) !== null

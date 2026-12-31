@@ -42,7 +42,9 @@ function harness () {
     storeExists: async () => true,
     orders: {
       findByReference: async () => null,
-      create: async (sale: Record<string, unknown>) => { created.push(sale); return { success: true, data: { ...sale, stPId: 'sale-1', id: 'client-1' } } }
+      create: async (sale: Record<string, unknown>) => { created.push(sale)
+
+ return { success: true, data: { ...sale, stPId: 'sale-1', id: 'client-1' } } }
     },
     lookups: { concludedStatusId: async () => 'status-concluded', defaultClientId: async () => 'client-1' },
     catalog: {
@@ -58,7 +60,9 @@ function harness () {
     cart: {
       createLine: async (line: Record<string, unknown>) => {
         const shoppingCartId = `cart-${lines.length + 1}`
+
         lines.push({ ...line, shoppingCartId })
+
         return { success: true, data: { pId: `sold-${String(line.pId)}`, shoppingCartId } }
       },
       createSoldExtras: async () => ({ success: true }),
@@ -76,12 +80,16 @@ function harness () {
     publishTableSale: jest.fn(async () => undefined),
     taxes
   } as unknown as RegisterSaleDeps
+
   // La fila vendida repite la regla resuelta (lo que persiste recordLineTaxes); una resolución por línea, en orden.
   taxes.resolveLineTax.mockImplementation(input => {
     const resolved = resolveLineTax(input)
+
     if (resolved) soldTaxes.push({ code: resolved.code, kind: resolved.kind, rate: resolved.rate, included: resolved.included })
+
     return resolved
   })
+
   return { useCase: new RegisterSaleUseCase(deps), taxes, created }
 }
 
@@ -94,10 +102,12 @@ describe('R5.02/R5.04 venta mixta supermercado + restaurante (caso 6)', () => {
   it('INC 10.800 → 10.000 / 800; IVA19 11.900 → 10.000 / 1.900; IVA5 500; impuestos 3.200 sobre 50.000; eaId por línea y por tarifa', async () => {
     const { useCase, taxes, created } = harness()
     const result = await useCase.execute(command, { userId: 'cashier-1' })
+
     expect(result.success).toBe(true)
     expect(created[0]).toMatchObject({ taxIncludedTotal: '3200.00' })
 
     const [{ rows }] = taxes.recordSaleTaxLines.mock.calls[0] as unknown as [{ rows: Array<Record<string, unknown>> }]
+
     expect(rows).toHaveLength(5)
     expect(rows).toEqual(expect.arrayContaining([
       expect.objectContaining({ code: 'INC_8', base: 10000, tax: 800, eaId: 'ea-5611' }),
@@ -110,6 +120,7 @@ describe('R5.02/R5.04 venta mixta supermercado + restaurante (caso 6)', () => {
     expect(rows.reduce((sum, row) => sum + Number(row.tax), 0)).toBe(3200)
 
     const [snapshots] = taxes.recordLineTaxes.mock.calls[0] as unknown as [Array<{ soldPid: string, snapshot: Record<string, unknown> }>]
+
     expect(snapshots).toHaveLength(5)
     expect(snapshots).toEqual(expect.arrayContaining([
       expect.objectContaining({ soldPid: 'sold-rest-1', snapshot: expect.objectContaining({ taxCode: 'INC_8', taxBase: 10000, taxAmount: 800, eaId: 'ea-5611', taxFamily: 'INC', taxDianCode: '04' }) }),

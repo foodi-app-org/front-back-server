@@ -19,6 +19,7 @@ const actionsOf = (permissions: unknown, view: ScopedView): readonly unknown[] =
   if (permissions === null || typeof permissions !== 'object') return []
   if (!Object.prototype.hasOwnProperty.call(permissions, view)) return []
   const actions = (permissions as Record<string, unknown>)[view]
+
   return Array.isArray(actions) ? actions : []
 }
 
@@ -31,6 +32,7 @@ const actionsOf = (permissions: unknown, view: ScopedView): readonly unknown[] =
 export const visibilityScope = (access: ScopeAccess | null | undefined, storeId: string, view: ScopedView): VisibilityScope => {
   if (!access || access.idStore !== storeId) return 'OWN'
   if (access.isOwner) return 'ALL'
+
   return actionsOf(access.permissions, view).includes('read_all') ? 'ALL' : 'OWN'
 }
 
@@ -40,6 +42,7 @@ export const visibilityScope = (access: ScopeAccess | null | undefined, storeId:
  */
 export const canApproveDiscount = (access: ScopeAccess | null | undefined, storeId: string): boolean => {
   if (!access || access.idStore !== storeId) return false
+
   return access.isOwner === true || actionsOf(access.permissions, 'orders').includes('approve')
 }
 
@@ -57,11 +60,14 @@ export const visibilityScopes = (access: ScopeAccess | null | undefined, storeId
 export const releaseAnomaliesAccess = (access: ScopeAccess | null | undefined, storeId: string): boolean => {
   if (!access || access.idStore !== storeId) return false
   const scopes = visibilityScopes(access, storeId)
+
   if (scopes.tables !== 'ALL' || scopes.orders !== 'ALL') return false
   if (access.isOwner) return true
   const permissions = access.permissions
+
   if (permissions === null || typeof permissions !== 'object' || !Object.prototype.hasOwnProperty.call(permissions, 'inventory')) return false
   const actions = (permissions as Record<string, unknown>).inventory
+
   return Array.isArray(actions) && actions.includes('approve')
 }
 
@@ -72,17 +78,20 @@ export const NON_PERSON_IDS = ['system', 'migration', 'null', 'undefined', 'unkn
 export const isPersonId = (value: string | null | undefined): value is string => {
   if (typeof value !== 'string') return false
   const id = value.trim()
+
   return id !== '' && !(NON_PERSON_IDS as readonly string[]).includes(id.toLowerCase())
 }
 
 /** OWN rule for a table tab: the assigned handler (falls back to who opened it). */
 export const handlesTab = (tab: { assignedTo?: string | null; openedBy?: string | null }, userId: string): boolean => {
   const handler = isPersonId(tab.assignedTo) ? tab.assignedTo : tab.openedBy
+
   return isPersonId(handler) && handler.trim() === userId.trim()
 }
 
 /** OWN rule for a waitlist order: who parked it or who has it taken. */
 export const handlesWaitlistOrder = (order: { createdBy?: string | null; claimedBy?: string | null }, userId: string): boolean => {
   const me = userId.trim()
+
   return [order.createdBy, order.claimedBy].some(id => isPersonId(id) && id.trim() === me)
 }

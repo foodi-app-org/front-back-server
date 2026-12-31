@@ -1,6 +1,8 @@
-import { Clients, CLIENT_STATUS } from '../../domain/entities/clients.entity'
+import { CLIENT_STATUS,Clients } from '../../domain/entities/clients.entity'
 import { ClientsRepository } from '../../domain/repositories/clients.repository'
-import { ClientResult, fail, ok } from './client-result'
+import {
+ ClientResult, fail, ok
+} from './client-result'
 
 /**
  * Obtiene un cliente en cualquier estado (activo o inactivo) para ficha y edición.
@@ -13,9 +15,11 @@ export class GetClientByIdUseCase {
     if (!cliId) return fail('VALIDATION', 'Identificador de cliente requerido')
 
     const client = await this.clientsRepository.findAnyById(cliId)
+
     if (!client || client.clState === CLIENT_STATUS.DELETED) {
       return fail('NOT_FOUND', 'Cliente no encontrado')
     }
+
     return ok('Cliente obtenido', client)
   }
 }

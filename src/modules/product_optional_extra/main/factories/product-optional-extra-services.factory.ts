@@ -1,5 +1,3 @@
-
-
 import { MigrationFolder } from '../../../../shared/infrastructure/db/sequelize/migrations/umzug.config'
 import { getTenantName } from '../../../../shared/utils/tenant.utils'
 import { DeleteExtProductFoodsOptionalUseCase } from '../../application/use-cases/delete-product-optional-extra.usecase'
@@ -19,7 +17,7 @@ export const ProductOptionalServicesTenantFactory = (tenant: string) => {
     return {
         create: new UpdateProductOptionalUseCase(productRepository),
         delete: new DeleteExtProductFoodsOptionalUseCase(productRepository),
-        getAllProductOptionalByProductId: new GetAllProductSubOptionalByProductIdUseCase(productRepository),
+        getAllProductOptionalByProductId: new GetAllProductSubOptionalByProductIdUseCase(productRepository)
         // SOLD
     }
 }

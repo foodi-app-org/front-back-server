@@ -1,6 +1,5 @@
 import { PaymentMethod } from '../entities/payment-method.entity'
 
-
 /**
  * Interface for the Module repository.
  */

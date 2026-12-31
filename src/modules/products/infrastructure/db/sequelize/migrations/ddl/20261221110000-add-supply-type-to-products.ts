@@ -9,7 +9,6 @@ import { PRODUCT_MODEL } from '../../models/sequelize-product.model'
  */
 const missingTable = (error: unknown): boolean =>
   /no description found|no such table|does not exist|unknown table/i.test(error instanceof Error ? error.message : String(error))
-
 const describe = async (qi: QueryInterface, table: { tableName: string, schema: string }): Promise<Record<string, unknown> | null> => {
   try {
     return await qi.describeTable(table)
@@ -24,6 +23,7 @@ export async function up (qi: QueryInterface, schema: string): Promise<void> {
   if (schema === 'public') return
   const table = { tableName: PRODUCT_MODEL, schema }
   const columns = await describe(qi, table)
+
   if (columns && !('supplyType' in columns)) await qi.addColumn(table, 'supplyType', { type: DataTypes.STRING(10), allowNull: true })
 }
 
@@ -31,5 +31,6 @@ export async function down (qi: QueryInterface, schema: string): Promise<void> {
   if (schema === 'public') return
   const table = { tableName: PRODUCT_MODEL, schema }
   const columns = await describe(qi, table)
+
   if (columns && 'supplyType' in columns) await qi.removeColumn(table, 'supplyType')
 }

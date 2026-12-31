@@ -2,7 +2,6 @@ import { QueryInterface } from 'sequelize'
 
 import { columnsProductExtra, EXTRA_PRODUCT_MODEL } from '../../models/sequelize-product-extra.model/sequelize-product-extra.model'
 
-
 /**
  * Creates the `products_extras` table in the provided schema.
  *

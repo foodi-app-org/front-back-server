@@ -25,6 +25,7 @@ export class SequelizePaymentMethodRepository implements PaymentMethodRepository
         createdAt: new Date(),
         updatedAt: new Date()
       }, { transaction })
+
       return created
     } catch (e) {
       if (e instanceof Error) {
@@ -33,6 +34,7 @@ export class SequelizePaymentMethodRepository implements PaymentMethodRepository
       throw new Error(String(e))
     }
   }
+
   async getAll(): Promise<PaymentMethod[]> {
     try {
       const paymentMethods = await models.PaymentMethod.schema(this.tenant).findAll({
@@ -42,6 +44,7 @@ export class SequelizePaymentMethodRepository implements PaymentMethodRepository
         },
         order: [['paymentPriority', 'ASC']]
       })
+
       return paymentMethods
     } catch (e) {
       if (e instanceof Error) {
@@ -61,6 +64,7 @@ export class SequelizePaymentMethodRepository implements PaymentMethodRepository
         },
         raw: true
       })
+
       return paymentMethod
     } catch (e) {
       if (e instanceof Error) {

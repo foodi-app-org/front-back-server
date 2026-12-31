@@ -1,11 +1,14 @@
-import { FONT_A_DOTS, PosPrinter } from '@modules/pos_print_manager/main/client'
 import { readFileSync } from 'node:fs'
-import { activePrintManager } from '@modules/pos_print_manager/main/runtime'
-import { loadConfig } from '@modules/pos_print_manager/main/config'
-import { parseConfig, type Role } from '@modules/pos_print_manager/infrastructure/config-store'
+
 import { PrinterPort } from '@modules/pos_print_core/domain/ports/printer.port'
+import { parseConfig, type Role } from '@modules/pos_print_manager/infrastructure/config-store'
+import { FONT_A_DOTS, PosPrinter } from '@modules/pos_print_manager/main/client'
+import { loadConfig } from '@modules/pos_print_manager/main/config'
+import { activePrintManager } from '@modules/pos_print_manager/main/runtime'
+
+import { type PrintFailure,printFailureOf } from '../../domain/print-failure'
 import { MAX_RECEIPT_COPIES } from '../../domain/receipt-settings'
-import { ReceiptPrinter, type ReceiptLayout } from './helpers/receipt-printer'
+import { type ReceiptLayout,ReceiptPrinter } from './helpers/receipt-printer'
 
 export interface PrintOptions extends ReceiptLayout {
   /** Identical copies, each one cut (1–5). */
@@ -14,6 +17,8 @@ export interface PrintOptions extends ReceiptLayout {
   printer?: string
   /** Document type: uses the printer assigned to this role in the printer settings, if any. */
   role?: 'receipt' | 'kitchen'
+  /** Told why, when `print` is about to answer false. */
+  onFailure?: (failure: PrintFailure) => void
 }
 
 /**
@@ -22,12 +27,15 @@ export interface PrintOptions extends ReceiptLayout {
  */
 function assignedPrinter(role: Role): string | undefined {
   const store = activePrintManager()?.store
+
   if (store) return store.get().roles[role]
   let text: string
+
   try { text = readFileSync(loadConfig().configFile, 'utf8') } catch (e) {
     if ((e as NodeJS.ErrnoException).code === 'ENOENT') return undefined
     throw e
   }
+
   return parseConfig(JSON.parse(text)).roles[role]
 }
 
@@ -39,7 +47,9 @@ export async function columnsFor(target: string, requested: number | undefined):
   const device = (await activePrintManager()?.manager.resolve(target).catch(() => undefined))?.device
   const columns = device && Math.floor(device.profile.widthDots / FONT_A_DOTS)
   const source = device?.provenance?.widthDots
+
   if (columns && source && KNOWN_WIDTH.includes(source)) return columns
+
   return Math.min(requested ?? SAFE_COLUMNS, columns ?? SAFE_COLUMNS, SAFE_COLUMNS)
 }
 
@@ -52,8 +62,11 @@ export class EscposNetworkPrinterAdapter implements PrinterPort {
       // The print manager orders the list deterministically (configured default first) and never lists the virtual printer implicitly.
       const assigned = options.role ? assignedPrinter(options.role) : undefined
       const target = options.printer ?? assigned ?? printerList[0]
+
       if (!target || !printerList.includes(target)) {
         console.error(`Error printing receipt: ${printerList.length ? 'configured printer not available' : 'no printers available'}`)
+        options.onFailure?.(printerList.length || options.printer || assigned ? 'PRINTER_UNAVAILABLE' : 'NO_PRINTER')
+
         return false
       }
       printer.setPrinterName(target)
@@ -69,12 +82,18 @@ export class EscposNetworkPrinterAdapter implements PrinterPort {
 
       printer.close()
       const { success } = await printer.print()
+
       if (!success) {
+        options.onFailure?.('UNKNOWN')
+
         return false
       }
+
       return success
     } catch (error) {
       console.error('Error printing receipt:', error)
+      options.onFailure?.(printFailureOf(error))
+
       return false
     }
   }

@@ -17,7 +17,9 @@ export const RATE_LIMIT_HIT_TABLE = 'rate_limit_hits'
 
 export class SequelizeRateLimitHitModel extends Model {
   declare id: number
+
   declare key: string
+
   declare at: Date
 }
 

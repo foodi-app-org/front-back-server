@@ -1,4 +1,3 @@
-
 import { getTenantName } from '../../../../shared/utils/tenant.utils'
 import { CreateTagsUseCase } from '../../application/use-cases/create_tags.usecase'
 import { DeleteTagUseCase } from '../../application/use-cases/delete-tag.usecase'
@@ -15,12 +14,12 @@ export const ShoppingTypesServices = {
 
 export const TagsServicesTenantFactory = (tenant: string) => {
     const tagsRepository = new SequelizeTagsRepository(getTenantName(tenant))
-
     const createTagsUseCase = new CreateTagsUseCase(tagsRepository)
     const registerMultipleTagsUseCase = new RegisterMultipleTagsUseCase(tagsRepository)
     const getAllTagsUseCase = new GetAllTagsUseCase(tagsRepository)
     const getOneTagUseCase = new GetOneTagUseCase(tagsRepository)
     const deleteTagsUseCase = new DeleteTagUseCase(tagsRepository)
+
     return {
         create: createTagsUseCase,
         registerMultiple: registerMultipleTagsUseCase,

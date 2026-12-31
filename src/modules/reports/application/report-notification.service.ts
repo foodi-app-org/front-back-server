@@ -1,5 +1,5 @@
-import { SocketEvents } from '@shared/constants/socket-events'
 import { PubSub } from 'graphql-subscriptions'
+import { SocketEvents } from '@shared/constants/socket-events'
 
 import { ReportJob } from '../domain/types'
 
@@ -45,6 +45,7 @@ export class ReportNotificationService {
       errorMessage: job.errorMessage,
       event
     }
+
     await this.pubsub.publish(SocketEvents.REPORT_JOB_UPDATED, {
       [SocketEvents.REPORT_JOB_UPDATED]: payload
     })

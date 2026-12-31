@@ -1,5 +1,5 @@
-import { SequelizeTemporarySessionRepository } from '../repositories/sequelize-temporary-session.repository'
 import type { TemporarySessionRecord } from '../../domain/repositories/temporary-session.repository'
+import { SequelizeTemporarySessionRepository } from '../repositories/sequelize-temporary-session.repository'
 
 /**
  * Validates temporary-session tokens on every request against the store:
@@ -22,10 +22,12 @@ export const checkTemporarySession = async (
   now: Date = new Date()
 ): Promise<TemporarySessionCheck> => {
   const id = typeof claims.sid === 'string' ? claims.sid : ''
+
   if (!id) return { ok: false, reason: 'NOT_FOUND' }
 
   const cached = cache.get(id)
   let record = cached && now.getTime() - cached.at < CACHE_MS ? cached.record : undefined
+
   if (record === undefined) {
     record = await repository.findById(id)
     cache.set(id, { at: now.getTime(), record })
@@ -36,6 +38,7 @@ export const checkTemporarySession = async (
   if (record.userId !== claims.sub || record.idStore !== claims.tid) return { ok: false, reason: 'MISMATCH' }
   if (record.revokedAt) return { ok: false, reason: 'REVOKED' }
   if (record.expiresAt.getTime() <= now.getTime()) return { ok: false, reason: 'EXPIRED' }
+
   return { ok: true, session: record }
 }
 

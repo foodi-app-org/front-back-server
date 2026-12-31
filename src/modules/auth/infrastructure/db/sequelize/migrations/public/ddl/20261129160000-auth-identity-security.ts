@@ -12,6 +12,7 @@ import {
 const exists = async (queryInterface: QueryInterface, tableName: string, schema: string): Promise<boolean> => {
   try {
     await queryInterface.describeTable({ tableName, schema })
+
     return true
   } catch {
     return false
@@ -30,6 +31,7 @@ export const up = async (queryInterface: QueryInterface, schemaName = 'public'):
 
   if (!(await exists(queryInterface, USER_IDENTITY_TABLE, schemaName))) {
     const table = { tableName: USER_IDENTITY_TABLE, schema: schemaName }
+
     await queryInterface.createTable(table, userIdentityColumns)
     await queryInterface.addIndex(table, ['provider', 'subject'], { unique: true, name: 'user_identities_provider_subject_unique' })
     await queryInterface.addIndex(table, ['userId'], { name: 'user_identities_user_idx' })
@@ -37,6 +39,7 @@ export const up = async (queryInterface: QueryInterface, schemaName = 'public'):
 
   if (!(await exists(queryInterface, PASSWORD_RESET_TABLE, schemaName))) {
     const table = { tableName: PASSWORD_RESET_TABLE, schema: schemaName }
+
     await queryInterface.createTable(table, passwordResetColumns)
     await queryInterface.addIndex(table, ['userId'], { name: 'password_reset_tokens_user_idx' })
   }

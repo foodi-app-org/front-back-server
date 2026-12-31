@@ -13,16 +13,27 @@ export const SECURITY_EVENT_TABLE = 'security_events'
  */
 export class SequelizeTemporarySessionModel extends Model {
   declare id: string
+
   declare userId: string
+
   declare employeeId: string | null
+
   declare idStore: string
+
   declare purpose: string
+
   declare method: string
+
   declare sourceId: string | null
+
   declare expiresAt: Date
+
   declare revokedAt: Date | null
+
   declare revokedReason: string | null
+
   declare createdAt: Date
+
   declare updatedAt: Date
 }
 
@@ -53,12 +64,19 @@ SequelizeTemporarySessionModel.init(temporarySessionColumns, {
 /** Append-only security audit trail (never stores tokens or secrets). */
 export class SequelizeSecurityEventModel extends Model {
   declare id: string
+
   declare type: string
+
   declare userId: string | null
+
   declare actorId: string | null
+
   declare idStore: string | null
+
   declare ip: string | null
+
   declare metadata: Record<string, unknown> | null
+
   declare createdAt: Date
 }
 

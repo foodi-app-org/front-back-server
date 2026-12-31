@@ -1,10 +1,14 @@
 /** @jest-environment node */
 import { find } from '../../cash_management/application/use-cases/cash-operations'
 import type { CashRepository, TransactionPort } from '../../cash_management/domain/repositories/cash.repository'
-import { assertSaleReplay, preparePayment, recordPayment, recordSplitPayments } from '../../payments/application/use-cases/register-sale-payment'
 import { CashError } from '../../cash_management/domain/services/cash-money'
 import { PaymentPolicyError } from '../../cash_management/domain/session-payment-policy'
-import { SalePaymentRegistration, SPLIT_PAYMENTS, type FinancialSaleRequest, type SessionPaymentAuthorizer } from './sale-payment-registration'
+import {
+ assertSaleReplay, preparePayment, recordPayment, recordSplitPayments
+} from '../../payments/application/use-cases/register-sale-payment'
+import {
+ type FinancialSaleRequest, SalePaymentRegistration, type SessionPaymentAuthorizer,SPLIT_PAYMENTS
+} from './sale-payment-registration'
 
 jest.mock('../../cash_management/application/use-cases/cash-operations', () => ({ find: jest.fn() }))
 jest.mock('../../payments/application/use-cases/register-sale-payment', () => ({
@@ -30,6 +34,7 @@ function fixture() {
     sales: {
       headerByReference: async (_tx: unknown, store: string, reference: string) => {
         const row = await (find as jest.Mock)(_tx, 'sale_index', store, 'pCodeRef', reference) as { stPId: string, pCodeRef: string } | null
+
         return row ? { stPId: row.stPId, pCodeRef: row.pCodeRef, netTotal: null, totalProductsPrice: null, shoppingCartRefCode: '' } : null
       }
     } as never
@@ -42,6 +47,7 @@ function fixture() {
     transaction: async fn => fn(tx)
   }
   const authorizer: SessionPaymentAuthorizer = { execute: jest.fn(async () => undefined) }
+
   return { tx, transaction, repository, authorizer, flow: new SalePaymentRegistration(repository, actor, request, authorizer) }
 }
 
@@ -54,15 +60,16 @@ describe('SalePaymentRegistration', () => {
     const split = { ...request, payId: 'cash', paymentInput: null, paymentInputs: [cash, card] }
     const enabled = { splitPayments: true }
 
-    it('N22: the production value is frozen and disabled', () => {
+    it('N22: the production value is frozen and enabled', () => {
       expect(Object.isFrozen(SPLIT_PAYMENTS)).toBe(true)
-      expect(SPLIT_PAYMENTS.enabled).toBe(false)
-      expect(() => { (SPLIT_PAYMENTS as { enabled: boolean }).enabled = true }).toThrow(TypeError)
+      expect(SPLIT_PAYMENTS.enabled).toBe(true)
+      expect(() => { (SPLIT_PAYMENTS as { enabled: boolean }).enabled = false }).toThrow(TypeError)
     })
 
-    it('H6: rejects a split while mixed payments are not enabled (refunds do not support them)', () => {
+    it('H6: with the gate closed a split is rejected before touching any payment', () => {
       const { repository, authorizer } = fixture()
-      expect(() => new SalePaymentRegistration(repository, actor, split, authorizer))
+
+      expect(() => new SalePaymentRegistration(repository, actor, split, authorizer, { splitPayments: false }))
         .toThrow(expect.objectContaining({ code: 'PAYMENT_SPLIT_NOT_ENABLED' }))
       expect(preparePayment).not.toHaveBeenCalled()
     })
@@ -72,6 +79,7 @@ describe('SalePaymentRegistration', () => {
       const flow = new SalePaymentRegistration(repository, actor, split, authorizer, enabled)
       const first = { session: { id: 'session-1' }, method: { payId: 'cash' } }
       const second = { session: { id: 'session-1' }, method: { payId: 'mastercard' } }
+
       ;(preparePayment as jest.Mock).mockResolvedValueOnce(first).mockResolvedValueOnce(second)
       await flow.record(await flow.prepare(transaction), 'sale-1', '5000.00', 0, settlement)
       expect(preparePayment).toHaveBeenNthCalledWith(1, tx, actor, 'session-1', 'cash', cash, split)
@@ -83,17 +91,20 @@ describe('SalePaymentRegistration', () => {
 
     it.each([[[cash]], [[]], [[cash, card, card, card, card]]])('rejects a split that is not 2–4 methods', inputs => {
       const { repository, authorizer } = fixture()
+
       expect(() => new SalePaymentRegistration(repository, actor, { ...split, paymentInputs: inputs }, authorizer, enabled)).toThrow('pago mixto')
     })
 
     it('rejects a split whose first payment differs from paymentInput', () => {
       const { repository, authorizer } = fixture()
+
       expect(() => new SalePaymentRegistration(repository, actor, { ...split, paymentInput: card }, authorizer, enabled)).toThrow('pago mixto')
     })
 
     it('verifies the evidence of every payment on replay', async () => {
       const { repository, authorizer } = fixture()
       const flow = new SalePaymentRegistration(repository, actor, split, authorizer, enabled)
+
       ;(find as jest.Mock).mockResolvedValue(identity)
       ;(assertSaleReplay as jest.Mock).mockResolvedValueOnce({ ...evidence, payId: 'cash' }).mockResolvedValueOnce({ ...evidence, payId: 'other' })
       await expect(flow.findVerifiedReplay()).rejects.toThrow('evidencia de pago no coincide')
@@ -103,12 +114,14 @@ describe('SalePaymentRegistration', () => {
 
   it('rejects a controlled checkout without explicit payment evidence', () => {
     const { repository, authorizer } = fixture()
+
     expect(() => new SalePaymentRegistration(repository, actor, { ...request, paymentInput: undefined }, authorizer))
       .toThrow('Confirma el pago')
   })
 
   it('rejects a repository and actor belonging to different tenants', () => {
     const { repository, authorizer } = fixture()
+
     expect(() => new SalePaymentRegistration(repository, { ...actor, storeId: 'other' }, request, authorizer))
       .toThrow('Comercio inválido')
   })
@@ -116,6 +129,7 @@ describe('SalePaymentRegistration', () => {
   it('prepares and records payment using the caller transaction and entire original request', async () => {
     const { flow, repository, transaction, tx } = fixture()
     const payment = { ...prepared, token: 'prepared' }
+
     ;(preparePayment as jest.Mock).mockResolvedValue(payment)
     await flow.record(await flow.prepare(transaction), 'sale-1', '5000.00', 0, settlement)
     expect(repository.bind).toHaveBeenCalledWith(transaction)
@@ -125,6 +139,7 @@ describe('SalePaymentRegistration', () => {
 
   it('propagates persistence failure so the outer transaction can roll back', async () => {
     const { flow, transaction } = fixture()
+
     ;(preparePayment as jest.Mock).mockResolvedValue(prepared)
     ;(recordPayment as jest.Mock).mockRejectedValue(new Error('insert failed'))
     await expect(flow.record(await flow.prepare(transaction), 'sale-1', '5000.00', 0, settlement)).rejects.toThrow('insert failed')
@@ -132,6 +147,7 @@ describe('SalePaymentRegistration', () => {
 
   it('does not persist payment before the sale has an identifier', async () => {
     const { flow, transaction } = fixture()
+
     ;(preparePayment as jest.Mock).mockResolvedValue(prepared)
     await expect(flow.record(await flow.prepare(transaction), undefined, '5000.00', 0, settlement)).rejects.toThrow('identificador')
     expect(recordPayment).not.toHaveBeenCalled()
@@ -139,6 +155,7 @@ describe('SalePaymentRegistration', () => {
 
   it('returns null only when the sale is not found', async () => {
     const { flow } = fixture()
+
     ;(find as jest.Mock).mockResolvedValue(null)
     await expect(flow.findVerifiedReplay()).resolves.toBeNull()
     expect(assertSaleReplay).not.toHaveBeenCalled()
@@ -146,6 +163,7 @@ describe('SalePaymentRegistration', () => {
 
   it('returns existing sale only after verifying payment evidence and original request fingerprint', async () => {
     const { flow, tx } = fixture()
+
     ;(find as jest.Mock).mockResolvedValue(identity)
     ;(assertSaleReplay as jest.Mock).mockResolvedValue(evidence)
     await expect(flow.findVerifiedReplay()).resolves.toEqual(identity)
@@ -156,6 +174,7 @@ describe('SalePaymentRegistration', () => {
 
   it('never verifies a historical sale missing payment evidence', async () => {
     const { flow } = fixture()
+
     ;(find as jest.Mock).mockResolvedValue(identity)
     ;(assertSaleReplay as jest.Mock).mockRejectedValue(new Error('PAYMENT_EVIDENCE_REQUIRED'))
     await expect(flow.findVerifiedReplay()).rejects.toThrow('PAYMENT_EVIDENCE_REQUIRED')
@@ -165,6 +184,7 @@ describe('SalePaymentRegistration', () => {
   it.each([{ sessionId: 'different' }, { actorId: 'different' }, { payId: 'different' }, { direction: 'REFUND' }])(
     'rejects incompatible replay evidence %j', async changed => {
       const { flow } = fixture()
+
       ;(find as jest.Mock).mockResolvedValue(identity)
       ;(assertSaleReplay as jest.Mock).mockResolvedValue({ ...evidence, ...changed })
       await expect(flow.findVerifiedReplay()).rejects.toThrow('evidencia de pago no coincide')
@@ -173,18 +193,21 @@ describe('SalePaymentRegistration', () => {
 
   it('does not turn database read failure into a missing sale', async () => {
     const { flow } = fixture()
+
     ;(find as jest.Mock).mockRejectedValue(new Error('database unavailable'))
     await expect(flow.findVerifiedReplay()).rejects.toThrow('database unavailable')
   })
 
   it('rejects construction without a payment authorizer', () => {
     const { repository } = fixture()
+
     expect(() => new SalePaymentRegistration(repository, actor, request, undefined as unknown as SessionPaymentAuthorizer))
       .toThrow('autorización del medio de pago')
   })
 
   it('authorizes the method against the session inside the caller transaction', async () => {
     const { flow, authorizer, transaction, tx } = fixture()
+
     ;(preparePayment as jest.Mock).mockResolvedValue(prepared)
     await flow.prepare(transaction)
     expect(authorizer.execute).toHaveBeenCalledWith({ storeId: actor.storeId, sessionId: 'session-1', payId: 'mastercard', transaction: tx })
@@ -192,18 +215,22 @@ describe('SalePaymentRegistration', () => {
 
   it('translates a policy denial into PAYMENT_METHOD_NOT_ALLOWED', async () => {
     const { flow, authorizer, transaction } = fixture()
+
     ;(preparePayment as jest.Mock).mockResolvedValue(prepared)
     ;(authorizer.execute as jest.Mock).mockRejectedValue(new PaymentPolicyError('Medio no permitido en esta sesión'))
     const error = await flow.prepare(transaction).catch(e => e)
+
     expect(error).toBeInstanceOf(CashError)
     expect(error).toMatchObject({ code: 'PAYMENT_METHOD_NOT_ALLOWED', message: 'Medio no permitido en esta sesión' })
   })
 
   it('does not present a storage failure as a payment rejection', async () => {
     const { flow, authorizer, transaction } = fixture()
+
     ;(preparePayment as jest.Mock).mockResolvedValue(prepared)
     ;(authorizer.execute as jest.Mock).mockRejectedValue(new Error('database unavailable'))
     const error = await flow.prepare(transaction).catch(e => e)
+
     expect(error).not.toBeInstanceOf(CashError)
     expect(error.message).toBe('database unavailable')
   })

@@ -1,4 +1,3 @@
-
 import { MigrationFolder } from '../../../../shared/infrastructure/db/sequelize/migrations/umzug.config'
 import { getTenantName } from '../../../../shared/utils/tenant.utils'
 import { CreateModuleUseCase } from '../../application/use-cases/create-modules.usecase'
@@ -21,7 +20,6 @@ export const ModuleServicesPublic = {
 export const SubmoduleServicesPublic = {
     create: new CreateSubmoduleUseCase(submoduleRepository)
 }
-
 
 export const ModuleServicesFactory = (tenant: string) => {
   const moduleRepository = new SequelizeModuleOrderRepository(getTenantName(tenant))

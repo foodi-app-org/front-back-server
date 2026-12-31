@@ -6,12 +6,14 @@ type DbError = { parent?: { code?: string }, original?: { code?: string }, code?
 /** SQLSTATE del error (Sequelize lo deja en `parent`/`original`; el driver, en `code`). */
 export const dbErrorCode = (error: unknown): string | undefined => {
   const e = error as DbError
+
   return e?.parent?.code ?? e?.original?.code ?? e?.code
 }
 
 /** `55P03` lock_not_available (vence lock_timeout) o cancelación por statement_timeout (`57014`). */
 export const isLockTimeout = (error: unknown): boolean => {
   const code = dbErrorCode(error)
+
   return code === '55P03' || code === '57014' || /lock timeout|canceling statement due to (lock|statement) timeout/i.test(String((error as DbError)?.message ?? ''))
 }
 
@@ -24,6 +26,7 @@ export const isLockTimeout = (error: unknown): boolean => {
  */
 export const isExpectedDdlConflict = (error: unknown, extra: readonly string[] = []): boolean => {
   const code = dbErrorCode(error)
+
   return isLockTimeout(error) || code === '23505' || code === 'SQLITE_CONSTRAINT' ||
     (error as DbError)?.name === 'SequelizeUniqueConstraintError' || (code !== undefined && extra.includes(code))
 }

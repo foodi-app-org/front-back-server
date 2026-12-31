@@ -1,8 +1,7 @@
-import { QueryTypes, type QueryInterface, type Transaction } from 'sequelize'
-
 import { partitionRouter } from '@modules/partitioning/main/partition-catalog'
 import { sequelizeSqlPort } from '@shared/infrastructure/persistence/partitioning'
 import { removeTenantPrefix } from '@shared/utils/tenant.utils'
+import { type QueryInterface, QueryTypes, type Transaction } from 'sequelize'
 
 import { SALE_HISTORY_GROUP } from '../../../../persistence/sale-history.partitions'
 
@@ -39,11 +38,9 @@ const OLD = {
   tax: 'sale_tax_lines',
   board: 'order_board_status_history'
 } as const
-
 /** Former columns are UTC text ('2026-12-07 20:44:36.563 +00:00' or ISO 'T…Z'): to epoch milliseconds. */
 const MS = (column: string): string =>
   `CAST(round((julianday(replace(substr(${column}, 1, 23), 'T', ' ')) - 2440587.5) * 86400000) AS INTEGER)`
-
 const quote = (name: string): string => `"${name.replace(/"/g, '""')}"`
 
 export async function up (qi: QueryInterface, schemaName: string): Promise<void> {
@@ -51,9 +48,10 @@ export async function up (qi: QueryInterface, schemaName: string): Promise<void>
   const db = qi.sequelize
   const t = (name: string): string => quote(`${schemaName}.${name}`)
   const exists = async (name: string, transaction?: Transaction): Promise<boolean> =>
-    (await db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = :name", { type: QueryTypes.SELECT, replacements: { name: `${schemaName}.${name}` }, transaction })).length > 0
+    (await db.query('SELECT 1 FROM sqlite_master WHERE type = \'table\' AND name = :name', { type: QueryTypes.SELECT, replacements: { name: `${schemaName}.${name}` }, transaction })).length > 0
+
   if (db.getDialect() !== 'sqlite') {
-    if (await db.query(`SELECT 1 FROM information_schema.tables WHERE table_schema = :schema AND table_name = :table`,
+    if (await db.query('SELECT 1 FROM information_schema.tables WHERE table_schema = :schema AND table_name = :table',
       { type: QueryTypes.SELECT, replacements: { schema: schemaName, table: OLD.header } }).then(rows => rows.length === 0)) return
     throw new Error(`[sale-history-cutover] ${schemaName}: la migración al historial ligero solo está implementada para SQLite`)
   }
@@ -63,6 +61,7 @@ export async function up (qi: QueryInterface, schemaName: string): Promise<void>
     const q = <T = Record<string, unknown>>(sql: string, replacements: Record<string, unknown> = {}): Promise<T[]> =>
       db.query(sql, { type: QueryTypes.SELECT, replacements, transaction }) as Promise<T[]>
     const run = async (sql: string, replacements: Record<string, unknown> = {}): Promise<void> => { await db.query(sql, { replacements, transaction }) }
+
     await run('PRAGMA defer_foreign_keys = ON')
 
     const sql = sequelizeSqlPort(removeTenantPrefix(schemaName), transaction, db)
@@ -128,10 +127,12 @@ export async function up (qi: QueryInterface, schemaName: string): Promise<void>
       ['opcionales', `SELECT count(*) FROM ${parts.sale_line} l JOIN ${t(OLD.cart)} c ON c."shoppingCartId" = l."lineId" JOIN ${t(OLD.optional)} q ON q."pId" = c."pId"`, `SELECT count(*) FROM ${parts.sale_line_optional}`],
       ['subopcionales', `SELECT count(*) FROM ${parts.sale_line_optional} n JOIN ${t(OLD.optional)} q ON q.rowid = n."optionalNo" JOIN ${t(OLD.sub)} s ON s."opExPid" = q."opExPid"`, `SELECT count(*) FROM ${parts.sale_line_sub_optional}`]
     ]
+
     if (has.tax) pairs.push(['desglose fiscal', `SELECT count(*), total("base"), total("tax") FROM ${t(OLD.tax)} x WHERE x."saleId" IN (SELECT "stPId" FROM ${t(OLD.header)})`, `SELECT count(*), total("base"), total("tax") FROM ${parts.sale_tax}`])
     for (const [label, source, target] of pairs) {
       const [a, b] = await Promise.all([q(source), q(target)])
       const left = JSON.stringify(Object.values(a[0] ?? {}).map(String)); const right = JSON.stringify(Object.values(b[0] ?? {}).map(String))
+
       if (left !== right) throw new Error(`[sale-history-cutover] ${schemaName}: ${label} no cuadra (${left} → ${right})`)
     }
 
@@ -139,8 +140,9 @@ export async function up (qi: QueryInterface, schemaName: string): Promise<void>
     for (const name of ['sale_payments', 'sale_deliveries']) {
       if (!(await exists(name, transaction))) continue
       const physical = `${schemaName}.${name}`
-      const [table] = await q<{ sql: string }>("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = :name", { name: physical })
+      const [table] = await q<{ sql: string }>('SELECT sql FROM sqlite_master WHERE type = \'table\' AND name = :name', { name: physical })
       const reference = /REFERENCES\s+[`"]?[^`"(]*orders_statuses[`"]?\s*\(\s*[`"]?stPId[`"]?\s*\)/gi
+
       if (!reference.test(table.sql)) continue
       // Only the target of one REFERENCES clause changes: the rows and their on-disk format do not.
       // Rebuilding the table is not possible here (cash_movements references it and foreign keys
@@ -149,8 +151,9 @@ export async function up (qi: QueryInterface, schemaName: string): Promise<void>
       // Schema Changes", sqlite.org/lang_altertable.html): writable_schema + schema_version bump.
       const rebuilt = table.sql.replace(reference, `REFERENCES ${quote(`${schemaName}.sale_index`)}("saleId")`)
       const [{ schema_version: version }] = await q<{ schema_version: number }>('PRAGMA schema_version')
+
       await run('PRAGMA writable_schema = ON')
-      await run("UPDATE sqlite_master SET sql = :sql WHERE type = 'table' AND name = :name", { sql: rebuilt, name: physical })
+      await run('UPDATE sqlite_master SET sql = :sql WHERE type = \'table\' AND name = :name', { sql: rebuilt, name: physical })
       await run(`PRAGMA schema_version = ${Number(version) + 1}`)
       await run('PRAGMA writable_schema = OFF')
     }
@@ -159,6 +162,7 @@ export async function up (qi: QueryInterface, schemaName: string): Promise<void>
     }
     const violations = await q('PRAGMA foreign_key_check')
     const mine = violations.filter(row => String(row.table ?? '').startsWith(`${schemaName}.`))
+
     if (mine.length) throw new Error(`[sale-history-cutover] ${schemaName}: ${mine.length} referencias rotas tras el cambio`)
   })
 }

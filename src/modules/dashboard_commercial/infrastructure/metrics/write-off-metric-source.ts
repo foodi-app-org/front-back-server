@@ -1,7 +1,9 @@
 import { sequelizeSqlPort, type SqlPort } from '@shared/infrastructure/persistence/partitioning'
 import { getTenantName } from '@shared/utils/tenant.utils'
 
-import type { BucketAssigner, MetricRange, WriteOffMetricSource } from '../../domain/metrics/metric-sources'
+import type {
+ BucketAssigner, MetricRange, WriteOffMetricSource
+} from '../../domain/metrics/metric-sources'
 
 /** Cuenta de pérdidas de inventario (mermas y vencidos): Dr 519530 / Cr 1435 al ajustar a la baja. */
 export const INVENTORY_LOSSES_ACCOUNT = '519530'
@@ -16,6 +18,7 @@ async function ensureLedgerIndexes (storeId: string, sql: SqlPort): Promise<void
   if (ensured.has(storeId)) return
   const schema = getTenantName(storeId)
   const name = (suffix: string): string => sql.dialect === 'postgres' ? suffix : `${schema}.${suffix}`
+
   try {
     await sql.exec(`CREATE INDEX IF NOT EXISTS "${name('journal_entries_date')}" ON ${sql.table('journal_entries')}("idStore","accountingDate","number")`)
     await sql.exec(`CREATE INDEX IF NOT EXISTS "${name('journal_lines_account')}" ON ${sql.table('journal_entry_lines')}("accountId","entryId")`)
@@ -33,10 +36,12 @@ export function createWriteOffMetricSource (storeId: string, sql: SqlPort = sequ
     async load (_range: MetricRange, buckets: BucketAssigner): Promise<Map<string, bigint>> {
       await ensureLedgerIndexes(storeId, sql)
       let rows: Array<{ date: string, net: string | number }> = []
+
       try {
         // La cuenta primero: sus líneas son pocas y se leen por (cuenta, asiento); partir de la fecha recorrería todos los asientos del periodo.
         const [account] = await sql.query<{ id: string }>(
           `SELECT "id" FROM ${sql.table('accounting_accounts')} WHERE "idStore" = :store AND "code" = :code`, { store: storeId, code: INVENTORY_LOSSES_ACCOUNT })
+
         if (!account) return new Map()
         rows = await sql.query<{ date: string, net: string | number }>(
           `SELECT e."accountingDate" AS "date", CAST(SUM(l."debitMinor" - l."creditMinor") AS TEXT) AS "net"
@@ -47,8 +52,10 @@ export function createWriteOffMetricSource (storeId: string, sql: SqlPort = sequ
           { store: storeId, accountId: account.id, from: buckets.accountingDates.from, to: buckets.accountingDates.to })
       } catch { return new Map() }
       const out = new Map<string, bigint>()
+
       for (const row of rows) {
         const key = buckets.keyOfAccountingDate(String(row.date))
+
         if (key !== null) out.set(key, (out.get(key) ?? 0n) + BigInt(String(row.net ?? '0').split('.')[0]))
       }
 

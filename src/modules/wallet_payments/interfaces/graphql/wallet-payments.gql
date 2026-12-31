@@ -1,0 +1,61 @@
+enum WalletEnvironment { QA PRODUCTION }
+"VERIFIED: QR por venta, lo confirma el proveedor. MANUAL: QR fijo del comercio, lo confirma una persona."
+enum WalletMode { VERIFIED MANUAL }
+enum WalletConfirmPolicy { COLLECT APPROVE }
+enum WalletAttemptStatus { REQUESTING PENDING RELEASED APPROVED CANCELLED FAILED REVERSAL_REQUIRED REVERSING REVERSED REVIEW }
+enum WalletCheckoutStatus { OPEN COMPLETED CANCELLED REVIEW }
+enum WalletReceiptStatus { HELD APPLIED REVIEW REVERSED RESOLVED }
+
+"Lo que la caja necesita saber del cobro con QR verificado. Nunca incluye credenciales."
+type WalletPaymentSetup { enabled: Boolean! environment: WalletEnvironment payId: ID merchantCode: String clientHint: String verifiedAt: String version: Int vaultAvailable: Boolean! manual: WalletManualAccount settings: WalletSettings! canConfirm: Boolean! }
+"QR fijo del comercio. `qrValue` es el contenido exacto del código original."
+type WalletManualAccount { active: Boolean! payId: ID! qrValue: String! qrName: String holderName: String! businessName: String phone: String businessKey: String verifiedAt: String version: Int! }
+type WalletSettings { allowPartial: Boolean! requireReference: Boolean! showOnDisplay: Boolean! voice: Boolean! confirmBy: WalletConfirmPolicy! holdMinutes: Int! advancePosting: Boolean! }
+"Lo que dice el código sobre sí mismo. `standard` nulo: no es un QR de cobro reconocido."
+type WalletQrReading { valid: Boolean! standard: String merchantName: String city: String problem: String }
+type WalletAttempt { id: ID! amountMinor: String! status: WalletAttemptStatus! qrValue: String reference: String! transactionId: String unconfirmed: Boolean! lastCode: String createdAt: String! }
+type WalletReceipt { id: ID! externalId: String! amountMinor: String! status: WalletReceiptStatus! confirmedAt: String! "PROVIDER o MANUAL: quién respalda el pago." verification: String! confirmedBy: ID sessionId: ID }
+type WalletCheckout {
+  id: ID! saleReference: String! mode: WalletMode! status: WalletCheckoutStatus! saleTotalMinor: String! walletTotalMinor: String! receivedMinor: String! outstandingMinor: String!
+  saleId: ID problem: String environment: WalletEnvironment createdAt: String! attempt: WalletAttempt attempts: [WalletAttempt!]! receipts: [WalletReceipt!]!
+}
+type WalletIncident { id: ID! checkoutId: ID attemptId: ID kind: String! detail: String at: String! }
+type WalletConnectionTest { ok: Boolean! code: String! }
+
+input WalletAccountInput { payId: ID merchantCode: String! clientId: String! clientSecret: String! apiKey: String! }
+
+"Sin `payId` se usa el medio «Nequi» del comercio."
+input WalletManualAccountInput { payId: ID qrValue: String! holderName: String! businessName: String phone: String businessKey: String beneficiaryVerified: Boolean! }
+input WalletSettingsInput { allowPartial: Boolean requireReference: Boolean showOnDisplay: Boolean voice: Boolean confirmBy: WalletConfirmPolicy holdMinutes: Int advancePosting: Boolean }
+input WalletManualConfirmationInput { confirmationId: ID! "Pesos exactos que llegaron." received: String! reference: String cashSessionId: ID! }
+
+extend type Query {
+  walletPaymentSetup: WalletPaymentSetup!
+  "Por id o por la referencia de la venta (recuperación tras recargar la caja)."
+  walletCheckout(id: ID, saleReference: String): WalletCheckout
+  walletPendingCheckouts(limit: Int): [WalletCheckout!]!
+  walletIncidents(limit: Int): [WalletIncident!]!
+  inspectWalletQr(value: String!): WalletQrReading!
+}
+extend type Mutation {
+  saveWalletAccount(input: WalletAccountInput!): WalletPaymentSetup!
+  retireWalletAccount: WalletPaymentSetup!
+  testWalletAccount: WalletConnectionTest!
+  saveWalletManualAccount(input: WalletManualAccountInput!): WalletPaymentSetup!
+  setWalletManualActive(active: Boolean!): WalletPaymentSetup!
+  retireWalletManualAccount: WalletPaymentSetup!
+  saveWalletSettings(input: WalletSettingsInput!): WalletPaymentSetup!
+  "Solo en cobros MANUAL: el cajero comprobó el ingreso en la cuenta del comercio."
+  confirmWalletManualPayment(id: ID!, input: WalletManualConfirmationInput!): WalletCheckout!
+  """
+  sale: las mismas variables de registerSalesStore, sin cambios. amount: pesos exactos; vacío cobra todo el saldo.
+  """
+  startWalletCheckout(sale: JSON!, amount: String, mode: WalletMode): WalletCheckout!
+  "Otro QR por el saldo, con la venta ya guardada en el servidor."
+  nextWalletQr(id: ID!, amount: String): WalletCheckout!
+  refreshWalletCheckout(id: ID!): WalletCheckout!
+  releaseWalletCheckout(id: ID!, reason: String): WalletCheckout!
+  retryWalletSettlement(id: ID!, cashSessionId: ID!): WalletCheckout!
+  requestWalletReversal(attemptId: ID!, phone: String!): WalletCheckout!
+  resolveWalletIncident(id: ID!, resolution: String!): Boolean!
+}

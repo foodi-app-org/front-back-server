@@ -23,6 +23,7 @@ const lazy = () => {
   const factories = require('../main/factories/sale-cancellations.factory')
   const { SequelizeCashRepository } = require('../../cash_management/infrastructure/repositories/sequelize-cash.repository')
   const { SequelizeCancellationOperationRepository } = require('../infrastructure/repositories/sequelize-cancellation-operation.repository')
+
   return {
     cash: require('../../cash_management/main/factories/cash-services.factory').CashServicesTenantFactory(cashier),
     orders: require('../../status_order/interfaces/graphql/resolvers/order.resolver').orderResolvers,
@@ -53,6 +54,7 @@ describe('Ciclo de vida de cancelaciones — integración', () => {
       closingTolerance: '0.00', blindCountRequired: false, active: true
     })
     const methods = await cash.financialMethodReader.findAll(STORE)
+
     cashId = methods.find((m: { financialKind: string }) => m.financialKind === 'CASH').payId
     cardId = methods.find((m: { financialKind: string }) => m.financialKind === 'CARD').payId
     sessionId = (await cash.operations.open({
@@ -78,6 +80,7 @@ describe('Ciclo de vida de cancelaciones — integración', () => {
       change: 0, tip: 0, valueDelivery: 0, totalProductsPrice: PRICE,
       paymentInput: { methodId, amountApplied: total, ...(cash ? { cashTendered: total, expectedChange: '0.00' } : { authorizationReference: `AUT-${ref}` }), idempotencyKey: `pay-${ref}`, confirmed: true }
     }, context)
+
     expect(result).toMatchObject({ success: true })
   }
   const cancel = (ref: string, cash: boolean) => lazy().cancellations().request({
@@ -89,6 +92,7 @@ describe('Ciclo de vida de cancelaciones — integración', () => {
     .filter((row: { payload: string }) => JSON.parse(row.payload).operationId === operationId)
   const books = async () => {
     const balance = await read(tx => lazy().accounting.trialBalance(tx, STORE))
+
     expect(balance.balanced).toBe(true)
     expect(balance.totalDebit).toBe(balance.totalCredit)
   }
@@ -99,14 +103,17 @@ describe('Ciclo de vida de cancelaciones — integración', () => {
     await sell('CARD-OWNER', cardId)
     const pending = await lazy().cancellations(owner).request({ saleReference: 'CARD-OWNER', reason: 'Cliente desiste', idempotencyKey: 'cancel-CARD-OWNER', disposition: 'RESTOCK' })
     const refundId = pending.latestCancellationRefund.id
+
     expect(await lazy().cancellations(owner).confirmExternal({ refundId, externalReference: null, externallyVerified: true, idempotencyKey: 'card-owner-ok' }))
       .toMatchObject({ operationPhase: 'OPERATOR_CONFIRMED' })
     const evidence = { operationId: pending.operationId, providerReference: 'EXTRACTO-OWNER', settledAmountMinor: '1000000', settledAt: yesterday() }
+
     expect(await lazy().cancellations(owner).verifyProviderSettlement(evidence)).toMatchObject({ operationPhase: 'PROVIDER_VERIFIED', providerVerified: true })
 
     // Sin rol de dueño la regla sigue: quien solicitó no confirma.
     await sell('CARD-SUP', cardId)
     const other = await lazy().cancellations(supervisor).request({ saleReference: 'CARD-SUP', reason: 'Cliente desiste', idempotencyKey: 'cancel-CARD-SUP', disposition: 'RESTOCK' })
+
     await expect(lazy().cancellations(supervisor).confirmExternal({ refundId: other.latestCancellationRefund.id, externalReference: null, externallyVerified: true, idempotencyKey: 'card-sup-ok' }))
       .rejects.toMatchObject({ code: expect.stringMatching(/SECOND_APPROVER/) })
   })
@@ -120,16 +127,20 @@ describe('Ciclo de vida de cancelaciones — integración', () => {
       const refundId = pending.latestCancellationRefund.id
       const input = { refundId, externalReference: '   ', externallyVerified: true, idempotencyKey: key }
       const confirmed = await lazy().cancellations(supervisor).confirmExternal(input)
+
       expect(confirmed).toMatchObject({ operationPhase: 'OPERATOR_CONFIRMED', cancellationStatus: 'RECONCILIATION_REQUIRED' })
       expect(await refundRef(refundId)).toMatchObject({ externalReference: null, status: 'COMPLETED' })
       // Mismo idempotencyKey y referencia nula: devuelve la misma confirmación, sin otro desembolso.
       const returnsAfter = await returns()
+
       expect(await lazy().cancellations(supervisor).confirmExternal({ ...input, externalReference: null }))
         .toMatchObject({ operationPhase: 'OPERATOR_CONFIRMED' })
       expect(await returns()).toBe(returnsAfter)
+
       return pending.operationId
     }
     const operationId = await confirmWithout('CARD-NOREF-1', 'card-noref-1-ok')
+
     // Varios reembolsos sin comprobante conviven (UNIQUE admite varios NULL).
     await confirmWithout('CARD-NOREF-2', 'card-noref-2-ok')
     await books()
@@ -142,14 +153,17 @@ describe('Ciclo de vida de cancelaciones — integración', () => {
     await sell('CARD-1', cardId)
     const returnsBefore = await returns()
     const pending = await cancel('CARD-1', false)
+
     expect(pending).toMatchObject({ operationPhase: 'PENDING_EXTERNAL', cancellationStatus: 'PENDING_EXTERNAL', fiscalStatus: 'NOT_EVALUATED' })
     const refundId = pending.latestCancellationRefund.id
     const operationId = pending.operationId
+
     expect(await returns()).toBe(returnsBefore)
 
     const confirmed = await lazy().cancellations(supervisor).confirmExternal({
       refundId, externalReference: 'BANK-1', externallyVerified: true, idempotencyKey: 'card-1-ok'
     })
+
     expect(confirmed).toMatchObject({ operationPhase: 'OPERATOR_CONFIRMED', cancellationStatus: 'RECONCILIATION_REQUIRED', providerVerified: false })
     expect(confirmed.issues).toContain('PROVIDER_SETTLEMENT_UNVERIFIED')
     expect(await returns()).toBe(returnsBefore + 1000000n)
@@ -159,6 +173,7 @@ describe('Ciclo de vida de cancelaciones — integración', () => {
       .toMatchObject({ nextAction: 'VERIFY_PROVIDER' })
 
     const evidence = { operationId, providerReference: 'EXTRACTO-0912', settledAmountMinor: '1000000', settledAt: yesterday() }
+
     // Quien confirmó no concilia su propia confirmación.
     await expect(lazy().cancellations(supervisor).verifyProviderSettlement(evidence)).rejects.toMatchObject({ code: 'CANCELLATION_PROVIDER_SAME_ACTOR' })
     await expect(lazy().cancellations(auditor).verifyProviderSettlement({ ...evidence, settledAmountMinor: '999999' }))
@@ -167,6 +182,7 @@ describe('Ciclo de vida de cancelaciones — integración', () => {
       .rejects.toMatchObject({ code: 'CANCELLATION_INVALID_INPUT' })
 
     const verified = await lazy().cancellations(auditor).verifyProviderSettlement(evidence)
+
     expect(verified).toMatchObject({
       operationPhase: 'PROVIDER_VERIFIED', cancellationStatus: 'FINANCIALLY_CANCELLED', providerVerified: true,
       providerReference: 'EXTRACTO-0912', providerAmountMinor: '1000000', fiscalStatus: 'CREDIT_NOTE_PENDING'
@@ -186,6 +202,7 @@ describe('Ciclo de vida de cancelaciones — integración', () => {
 
     const credit = { operationId, documentReference: 'NC-0001', issuedAt: yesterday() }
     const issued = await lazy().cancellations(supervisor).registerCreditNote(credit)
+
     expect(issued).toMatchObject({ fiscalStatus: 'CREDIT_NOTE_ISSUED', fiscalDocumentReference: 'NC-0001' })
     await expect(lazy().cancellations(supervisor).registerCreditNote(credit)).resolves.toMatchObject({ fiscalStatus: 'CREDIT_NOTE_ISSUED' })
     await expect(lazy().cancellations(supervisor).registerCreditNote({ ...credit, documentReference: 'NC-0002' }))
@@ -202,16 +219,18 @@ describe('Ciclo de vida de cancelaciones — integración', () => {
       change: 0, tip: TIP, valueDelivery: 0, totalProductsPrice: PRICE,
       paymentInput: { methodId: cashId, amountApplied: (PRICE + TIP).toFixed(2), cashTendered: (PRICE + TIP).toFixed(2), expectedChange: '0.00', idempotencyKey: `pay-${ref}`, confirmed: true }
     }, context)
+
     expect(result).toMatchObject({ success: true })
     const tipsBefore = await read(tx => lazy().accounting.conceptBalanceMinor(tx, STORE, 'TIPS_PAYABLE'))
     const returnsBefore = await returns()
-
     const view = await lazy().cancellations().get(ref)
+
     // La propina no bloquea ni se oculta: se informa como cargo conservado.
     expect(view).toMatchObject({ canRequest: true, paymentKind: 'CASH', originalCollectedMinor: '1500000', excludedChargesMinor: '500000', blockers: [] })
     expect(view.charges).toMatchObject({ tipMinor: '500000', appliedMinor: '1500000', settledMinor: '1500000', unexplainedMinor: '0' })
 
     const request = { saleReference: ref, reason: 'Cliente desiste', disposition: 'RESTOCK' as const, cashSessionId: sessionId }
+
     await expect(lazy().cancellations().request({ ...request, idempotencyKey: 'cancel-tip-0' }))
       .rejects.toMatchObject({ code: 'CANCELLATION_RETAINED_CHARGES_NOT_ACKNOWLEDGED' })
     await expect(lazy().cancellations().request({ ...request, idempotencyKey: 'cancel-tip-1', retainedChargesMinor: '400000' }))
@@ -219,6 +238,7 @@ describe('Ciclo de vida de cancelaciones — integración', () => {
     expect(await returns()).toBe(returnsBefore)
 
     const done = await lazy().cancellations().request({ ...request, idempotencyKey: 'cancel-tip-2', retainedChargesMinor: '500000' })
+
     expect(done).toMatchObject({ operationPhase: 'RECORDED_CASH', cancellationStatus: 'FINANCIALLY_CANCELLED' })
     // Se devuelve exactamente la mercancía; la propina sigue en Propinas por pagar.
     expect(done.latestCancellationRefund.amountMinor).toBe('1000000')
@@ -230,6 +250,7 @@ describe('Ciclo de vida de cancelaciones — integración', () => {
   it('efectivo: el cierre crea la obligación fiscal y su evento; el relay de inventario no lo consume', async () => {
     await sell('CASH-1', cashId)
     const view = await cancel('CASH-1', true)
+
     expect(view).toMatchObject({ operationPhase: 'RECORDED_CASH', cancellationStatus: 'FINANCIALLY_CANCELLED', fiscalStatus: 'CREDIT_NOTE_PENDING' })
     expect(await outbox(view.operationId)).toHaveLength(1)
     await lazy().relay.flushInventoryOutbox(STORE)
@@ -237,6 +258,7 @@ describe('Ciclo de vida de cancelaciones — integración', () => {
     // Antes de cerrar no hay nota crédito que registrar.
     await sell('CASH-2', cardId)
     const pending = await cancel('CASH-2', false)
+
     await expect(lazy().cancellations(supervisor).registerCreditNote({ operationId: pending.operationId, documentReference: 'NC-X', issuedAt: yesterday() }))
       .rejects.toMatchObject({ code: 'CANCELLATION_CREDIT_NOTE_NOT_DUE' })
     // Reintento de la misma cancelación en efectivo: misma operación, sin segundo evento.
@@ -249,6 +271,7 @@ describe('Ciclo de vida de cancelaciones — integración', () => {
     const pending = await cancel('CARD-2', false)
     const refundId = pending.latestCancellationRefund.id
     const withdrawn = await lazy().cancellations().withdraw({ refundId, reason: 'El banco rechazó', idempotencyKey: 'card-2-no' })
+
     expect(withdrawn).toMatchObject({ operationPhase: 'WITHDRAWN', fiscalStatus: 'NOT_REQUIRED' })
     await expect(lazy().cancellations(supervisor).confirmExternal({ refundId, externalReference: 'BANK-2', externallyVerified: true, idempotencyKey: 'card-2-ok' }))
       .rejects.toMatchObject({ code: 'CANCELLATION_REFUND_NOT_REGISTERED' })
@@ -260,6 +283,7 @@ describe('Ciclo de vida de cancelaciones — integración', () => {
     const refundId = pending.latestCancellationRefund.id
     const { saleRefundResolvers } = require('../../sales_refunds/interfaces/graphql/resolvers/sale-refunds.resolver')
     const as = (actor: { id: string }) => ({ ...context, User: { id: actor.id, restaurant: { idStore: STORE } } })
+
     await expect(saleRefundResolvers.Mutation.confirmExternalSaleRefund(null, {
       input: { refundId, externalReference: 'BANK-3', externallyVerified: true, idempotencyKey: 'card-3-direct' }
     }, as(supervisor))).rejects.toMatchObject({ extensions: { code: 'REFUND_MANAGED_BY_CANCELLATION' } })
@@ -275,6 +299,7 @@ describe('Ciclo de vida de cancelaciones — integración', () => {
     await sell('CAS-1', cashId)
     const view = await cancel('CAS-1', true)
     const ops = lazy().operations
+
     await expect(ops.advance(view.operationId, ['PENDING_EXTERNAL'], 'WITHDRAWN', supervisor.id, 'x'))
       .rejects.toMatchObject({ code: 'CANCELLATION_PHASE_CONFLICT' })
     await expect(ops.attachRefund(view.operationId, view.latestCancellationRefund.id, 'PENDING_EXTERNAL', cashier.id))
@@ -288,9 +313,11 @@ describe('Ciclo de vida de cancelaciones — integración', () => {
   describe('garantías de la base de datos (escrituras directas que saltan el código)', () => {
     let operationId: string
     let saleId: string
+
     beforeAll(async () => {
       await sell('DB-1', cashId)
       const view = await cancel('DB-1', true)
+
       operationId = view.operationId
       saleId = view.saleId
     })
@@ -300,6 +327,7 @@ describe('Ciclo de vida de cancelaciones — integración', () => {
     const failure = async (promise: Promise<unknown>): Promise<string> => {
       try { await promise } catch (error) {
         const e = error as { message: string; original?: { message?: string }; parent?: { message?: string } }
+
         return [e.message, e.original?.message, e.parent?.message].filter(Boolean).join(' | ')
       }
       throw new Error('La escritura directa debía fallar')
@@ -326,6 +354,7 @@ describe('Ciclo de vida de cancelaciones — integración', () => {
          "requestedBy","requestedAt","updatedAt","fiscalStatus","providerVerified")
         VALUES (:id,:store,:sale,'DB-1','MANUAL_REVIEW',:phase,:id,'h',NULL,NULL,'x','x',:at,:at,'NOT_EVALUATED',false)`,
       { id, store: STORE, sale: saleId, phase, at: new Date().toISOString() })
+
       expect(await failure(insert('dup-active', 'NEEDS_REVIEW'))).toMatch(/UNIQUE|unique|duplicate/)
       // Las retiradas no cuentan como activas.
       await expect(insert('dup-withdrawn', 'WITHDRAWN')).resolves.toBeUndefined()

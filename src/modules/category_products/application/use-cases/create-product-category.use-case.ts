@@ -1,6 +1,8 @@
 import { Logger } from '../../../../shared/domain/logger'
 import { ProductCategory, ProductCategoryProps } from '../../domain/entities/category_products.entity'
-import { CategoryProductRepository, DuplicateCategoryError } from '../../domain/repositories/category_products.repository'
+import {
+ CategoryProductRepository, DuplicateCategoryError, duplicateCategoryMessage
+} from '../../domain/repositories/category_products.repository'
 
 export interface CreateProductCategoryResponse {
   success: boolean
@@ -38,7 +40,8 @@ export class CreateProductCategoryUseCase {
     try {
       // Mensaje temprano; la carrera la resuelve el repositorio al crear.
       const duplicate = await this.categoryProductRepository.getByName(pName)
-      if (duplicate) return { success: false, message: 'Ya existe una categoría con este nombre.' }
+
+      if (duplicate) return { success: false, message: duplicateCategoryMessage(duplicate.pState) }
 
       const category = new ProductCategory({
         idStore,
@@ -48,13 +51,16 @@ export class CreateProductCategoryUseCase {
         pState: 1
       })
       const created = await this.categoryProductRepository.create(category)
+
       this.logger.success(`${this.name}: Category created: ${created.carProId ?? pName}`)
+
       return { success: true, message: 'Categoría creada exitosamente.', category: created }
     } catch (error) {
       this.logger.error(`${this.name}: Error creating category: ${String(error)}`)
       if (error instanceof DuplicateCategoryError) {
-        return { success: false, message: 'Ya existe una categoría con este nombre.' }
+        return { success: false, message: error.message }
       }
+
       return { success: false, message: 'No fue posible crear la categoría.' }
     }
   }

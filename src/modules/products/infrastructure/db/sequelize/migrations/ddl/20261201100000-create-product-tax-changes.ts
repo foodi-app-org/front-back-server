@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+
 import { DataTypes, type QueryInterface } from 'sequelize'
 
 /**
@@ -11,6 +12,7 @@ export const PRODUCT_TAX_CHANGES_TABLE = 'product_tax_changes'
 const exists = async (qi: QueryInterface, table: { tableName: string, schema: string }): Promise<boolean> => {
   try {
     await qi.describeTable(table)
+
     return true
   } catch {
     return false
@@ -21,6 +23,7 @@ export async function up (qi: QueryInterface, schemaName: string): Promise<void>
   if (schemaName === 'public') return
   const table = { tableName: PRODUCT_TAX_CHANGES_TABLE, schema: schemaName }
   const ix = `ptc_${createHash('sha256').update(schemaName).digest('hex').slice(0, 12)}_by_product`
+
   if (!(await exists(qi, table))) {
     await qi.createTable(table, {
       id: { type: DataTypes.STRING(36), primaryKey: true, allowNull: false },
@@ -35,6 +38,7 @@ export async function up (qi: QueryInterface, schemaName: string): Promise<void>
   }
   // Repara una ejecución caída entre createTable y addIndex: el índice se crea si falta.
   const indexes = await qi.showIndex(table) as Array<{ name?: string }>
+
   if (!indexes.some(index => index?.name === ix)) {
     await qi.addIndex(table, ['pId', 'createdAt'], { name: ix })
   }

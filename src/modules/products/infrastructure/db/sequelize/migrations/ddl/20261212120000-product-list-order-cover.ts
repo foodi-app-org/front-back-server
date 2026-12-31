@@ -1,6 +1,5 @@
-import type { QueryInterface } from 'sequelize'
-
 import { addPerformanceIndexes, type PerformanceIndex, removePerformanceIndexes } from '@shared/infrastructure/db/sequelize/migrations/performance-index'
+import type { QueryInterface } from 'sequelize'
 
 import { INDEXES as ORDER_ONLY } from './20261212100000-product-catalog-search'
 
@@ -12,6 +11,7 @@ import { INDEXES as ORDER_ONLY } from './20261212100000-product-catalog-search'
  * Incremental e idempotente; medido en el vault (ADR-P14).
  */
 const TAG = 'pcs'
+
 export const INDEXES: readonly PerformanceIndex[] = [
   { table: 'product_models', fields: ['createdAt', 'pId', 'pState'], name: 'created_state' }
 ]

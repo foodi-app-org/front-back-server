@@ -20,7 +20,7 @@ describe('índices de consulta por comercio — integración SQLite', () => {
   const plan = async (sql: string): Promise<string> =>
     (await rows<{ detail: string }>(`EXPLAIN QUERY PLAN ${sql}`)).map(row => row.detail).join(' ; ')
   const indexNames = async (): Promise<string[]> =>
-    (await rows<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name LIKE :prefix", { prefix: `${sandbox.db.tenant}.%` })).map(row => row.name)
+    (await rows<{ name: string }>('SELECT name FROM sqlite_master WHERE type = \'index\' AND tbl_name LIKE :prefix', { prefix: `${sandbox.db.tenant}.%` })).map(row => row.name)
   const ix = (tag: string, name: string): string => performanceIndexName(sandbox.db.tenant, tag, name)
 
   beforeAll(() => sandbox.setup())
@@ -39,6 +39,7 @@ describe('índices de consulta por comercio — integración SQLite', () => {
     ['kardex por rango de fechas', () => `SELECT "type", SUM("delta") FROM ${table('stock_history')} WHERE "createdAt" >= '2027-01-01' AND "createdAt" < '2027-04-01' GROUP BY "type"`, ['shx', 'date_cover']]
   ] as Array<[string, () => string, [string, string]]>)('%s usa su índice', async (_label, sql, [tag, name]) => {
     const detail = await plan(sql())
+
     expect(detail).toMatch(new RegExp(`USING (COVERING )?INDEX ${ix(tag, name)}\\b`))
     expect(detail).not.toMatch(/\bSCAN\b/)
   })
@@ -54,11 +55,13 @@ describe('índices de consulta por comercio — integración SQLite', () => {
       require('@modules/stock/infrastructure/db/sequelize/migrations/ddl/20261208110000-stock-history-date-cover')
     ]
     const before = (await indexNames()).sort()
+
     for (const migration of migrations) await migration.up(qi, sandbox.db.tenant)
     expect((await indexNames()).sort()).toEqual(before)
 
     // The covering kardex index replaces the date-only one: one index fewer than the sum.
     const added = migrations.reduce((total, migration) => total + migration.INDEXES.length, 0) - 1
+
     for (const migration of [...migrations].reverse()) await migration.down(qi, sandbox.db.tenant)
     expect(await indexNames()).toHaveLength(before.length - added)
     for (const migration of migrations) await migration.up(qi, sandbox.db.tenant)
@@ -68,8 +71,10 @@ describe('índices de consulta por comercio — integración SQLite', () => {
   it('no indexa las copias heredadas de public y los nombres no chocan entre comercios', async () => {
     const qi = sandbox.db.connect().getQueryInterface()
     const migration = require('@modules/products/infrastructure/db/sequelize/migrations/ddl/20261207170100-product-lookup-indexes')
+
     await migration.up(qi, 'public')
-    const publicIndexes = await rows<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'public.product_models' AND name LIKE 'prx_%'")
+    const publicIndexes = await rows<{ name: string }>('SELECT name FROM sqlite_master WHERE type = \'index\' AND tbl_name = \'public.product_models\' AND name LIKE \'prx_%\'')
+
     expect(publicIndexes).toHaveLength(0)
     expect(performanceIndexName('tenant_a', 'prx', 'code')).not.toBe(performanceIndexName('tenant_b', 'prx', 'code'))
   })

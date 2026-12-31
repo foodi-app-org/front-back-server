@@ -38,11 +38,9 @@ export interface CategoryLookupPort {
 
 /** `cState` of a category that can be chosen. */
 const ACTIVE_CATEGORY = 1
-
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/
 const PHONE = /^\+?[\d\s()-]{7,20}$/
 const URL_LIKE = /^(https?:\/\/)?[\w-]+(\.[\w-]+)+([/?#][^\s]*)?$/i
-
 const text = (value: unknown): string => String(value ?? '').trim()
 
 /**
@@ -75,32 +73,38 @@ export class UpdateStoreInfoUseCase {
 
     if (has('storeName')) {
       const value = text(input.storeName)
+
       if (value.length < 2 || value.length > 80) errors.push({ path: ['storeName'], message: 'El nombre debe tener entre 2 y 80 caracteres.' })
       else data.storeName = value
     }
     if (has('emailStore')) {
       const value = text(input.emailStore).toLowerCase()
+
       if (!EMAIL.test(value) || value.length > 120) errors.push({ path: ['emailStore'], message: 'Ingresa un correo válido.' })
       else data.emailStore = value
     }
     if (has('storePhone')) {
       const value = text(input.storePhone)
+
       if (!PHONE.test(value)) errors.push({ path: ['storePhone'], message: 'Ingresa un teléfono válido (7 a 20 dígitos).' })
       else data.storePhone = value
     }
     if (has('siteWeb')) {
       const value = text(input.siteWeb)
+
       if (value && (!URL_LIKE.test(value) || value.length > 200)) errors.push({ path: ['siteWeb'], message: 'Ingresa una dirección web válida.' })
       else data.siteWeb = value || null
     }
     for (const [key, label] of [['description', 'La descripción'], ['addressStore', 'La dirección'], ['neighborhoodStore', 'El barrio']] as const) {
       if (!has(key)) continue
       const value = text(input[key])
+
       if (value.length > 255) errors.push({ path: [key], message: `${label} admite máximo 255 caracteres.` })
       else data[key] = value || null
     }
     if (has('deliveryTimeMinutes') && input.deliveryTimeMinutes !== null && input.deliveryTimeMinutes !== undefined) {
       const minutes = Number(input.deliveryTimeMinutes)
+
       if (!Number.isInteger(minutes) || minutes < 1 || minutes > 60) errors.push({ path: ['deliveryTimeMinutes'], message: 'El tiempo de entrega debe estar entre 1 y 60 minutos.' })
       else data.deliveryTimeMinutes = minutes
     }
@@ -108,6 +112,7 @@ export class UpdateStoreInfoUseCase {
     if (has('catStore')) {
       const catStore = text(input.catStore)
       const category = catStore ? await this.categories.execute(catStore) : null
+
       if (Number(category?.cState) !== ACTIVE_CATEGORY) errors.push({ path: ['catStore'], message: 'Selecciona una categoría válida.' })
       else data.catStore = catStore
     }
@@ -116,6 +121,7 @@ export class UpdateStoreInfoUseCase {
       const cId = text(input.cId)
       const dId = text(input.dId)
       const ctId = text(input.ctId)
+
       if (!cId || !dId || !ctId) {
         errors.push({ path: ['ctId'], message: 'Selecciona país, departamento y ciudad.' })
       } else {
@@ -124,6 +130,7 @@ export class UpdateStoreInfoUseCase {
           this.locations.department(dId),
           this.locations.city(ctId)
         ])
+
         if (!country || !department || !city || String(department.cId) !== cId || ![String(department.code_dId ?? ''), String(department.dId ?? '')].includes(String(city.dId))) {
           errors.push({ path: ['ctId'], message: 'La ubicación seleccionada no es válida.' })
         } else {
@@ -145,9 +152,11 @@ export class UpdateStoreInfoUseCase {
         this.storeRepository.update(storeId, data),
         this.publicStoreRepository.update(storeId, data)
       ])
+
       if (!tenant && !publicCopy) {
         return { success: false, message: 'No se encontró el comercio.' }
       }
+
       return { success: true, message: 'Información de la tienda actualizada.' }
     } catch {
       return { success: false, message: 'No se pudo actualizar la información de la tienda.' }

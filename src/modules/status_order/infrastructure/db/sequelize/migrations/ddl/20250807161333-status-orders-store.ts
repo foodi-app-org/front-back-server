@@ -2,7 +2,6 @@ import { QueryInterface } from 'sequelize'
 
 import { columnsStatusOrdersStore, STATUS_ORDER_MODEL } from '../../models/sequelize-status_orders.model'
 
-
 /**
  * Creates the `status_order_stores` table in the provided schema.
  *

@@ -40,13 +40,21 @@ export class SequelizeModuleModel
   extends Model<IModuleAttributes, IModuleCreationAttributes>
   implements IModuleAttributes {
   declare mId: string
+
   declare mName: string
+
   declare view: string
+
   declare mPath: string
+
   declare mPriority: number
+
   declare mIcon: number
+
   declare mState: number
+
   declare createdAt?: Date
+
   declare updatedAt?: Date
 }
 

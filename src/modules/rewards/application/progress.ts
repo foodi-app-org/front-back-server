@@ -1,10 +1,13 @@
 import { randomUUID } from 'node:crypto'
+
 import type { CashRepository, TransactionPort } from '../../cash_management/domain/repositories/cash.repository'
 import type { SaleFacts } from '../../sales/domain/sale-settlement'
-import { rewardsMonth } from '../domain/monthly-period'
 import { validateXp } from '../domain/experience'
+import { rewardsMonth } from '../domain/monthly-period'
 import { evaluateRewardRule } from '../domain/rule-engine'
-import { readSalesMetric, SALES_METRICS, salesMetricSnapshot } from '../domain/sales-metrics'
+import {
+ readSalesMetric, SALES_METRICS, salesMetricSnapshot
+} from '../domain/sales-metrics'
 
 type ProgressKey = { store: string; challenge: string; start: string }
 export type RewardsProgress = {
@@ -37,6 +40,7 @@ export interface RewardsProgressFacts {
 
 function view(row: ProgressRow): RewardsProgress {
   const { ledgerRevision: _, ...fields } = row
+
   return { ...fields, matched: Boolean(row.matched) }
 }
 
@@ -45,6 +49,7 @@ export async function readRewardsXpBalance(tx: TransactionPort, store: string): 
     SELECT CAST(COALESCE(SUM("delta"),0) AS TEXT) AS "total"
     FROM ${tx.table('rewards_xp_ledger')} WHERE "idStore"=:store
   `, { store })
+
   return row.total
 }
 
@@ -62,12 +67,15 @@ export async function readRewardsStanding(tx: TransactionPort, store: string): P
     `SELECT "code","unbackedSince" FROM ${tx.table('rewards_achievements')} WHERE "idStore"=:store AND "status"='EARNED'`, { store })
   const paused = medals.filter(m => m.unbackedSince).map(m => `ach:${m.code}`.slice(0, 36))
   let pausedXp = 0n
+
   if (paused.length) {
     const [row] = await tx.query<{ total: string }>(`SELECT CAST(COALESCE(SUM("delta"),0) AS TEXT) AS "total" FROM ${tx.table('rewards_xp_ledger')}
       WHERE "idStore"=:store AND "challengeId" IN (:paused)`, { store, paused })
+
     pausedXp = BigInt(row.total)
   }
   const xp = historicalXp - pausedXp
+
   return {
     xp: (xp < 0n ? 0n : xp).toString(), historicalXp: historicalXp.toString(), pausedXp: pausedXp.toString(),
     backed: new Set(medals.filter(m => !m.unbackedSince).map(m => m.code))
@@ -86,6 +94,7 @@ export class RewardsProgressService {
     if (typeof challengeId !== 'string' || !challengeId.trim() || challengeId.length > 36) {
       throw new Error('REWARDS_INVALID_INPUT')
     }
+
     return { store: this.repository.idStore, challenge: challengeId, start: periodStart }
   }
 
@@ -95,26 +104,31 @@ export class RewardsProgressService {
       FROM ${tx.table('rewards_challenge_progress')}
       WHERE "idStore"=:store AND "challengeId"=:challenge AND "periodStart"=:start
     `, key)
+
     return rows[0] ?? null
   }
 
   async get(challengeId: string, monthKey: string): Promise<RewardsProgress | null> {
     const key = this.key(challengeId, rewardsMonth(monthKey).periodStart)
     const read = this.repository.read?.bind(this.repository) ?? this.repository.transaction.bind(this.repository)
+
     return read(async tx => {
       const row = await this.load(tx, key)
+
       return row?.evaluatedAt ? view(row) : null
     })
   }
 
   async xpBalance(): Promise<string> {
     const read = this.repository.read?.bind(this.repository) ?? this.repository.transaction.bind(this.repository)
+
     return read(tx => readRewardsXpBalance(tx, this.repository.idStore))
   }
 
   async xpHistory(limit: number = 50): Promise<RewardsXpEntry[]> {
     if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new Error('REWARDS_INVALID_INPUT')
     const read = this.repository.read?.bind(this.repository) ?? this.repository.transaction.bind(this.repository)
+
     return read(tx => tx.query<RewardsXpEntry>(`
       SELECT "id","challengeId","challengeVersion","periodStart","revision","delta","actorId","createdAt"
       FROM ${tx.table('rewards_xp_ledger')} WHERE "idStore"=:store
@@ -126,6 +140,7 @@ export class RewardsProgressService {
   async reconcile(challengeId: string, monthKey: string, actorId: string): Promise<RewardsProgress> {
     const period = rewardsMonth(monthKey)
     const key = this.key(challengeId, period.periodStart)
+
     if (!actorId || actorId.length > 100) throw new Error('REWARDS_INVALID_INPUT')
     if (this.clock().toISOString() < period.endAt) throw new Error('REWARDS_PERIOD_NOT_CLOSED')
 
@@ -139,6 +154,7 @@ export class RewardsProgressService {
       `, key)
 
       const previous = await this.load(tx, key)
+
       if (!previous) throw new Error('REWARDS_PROGRESS_MISSING')
       const versionFilter = previous.challengeVersion == null ? '"publishedAt" <= :start' : '"version" = :pinned'
       const [version] = await tx.query<{ version: number; rule: string; xp: number }>(`
@@ -147,6 +163,7 @@ export class RewardsProgressService {
           AND ${versionFilter}
         ORDER BY "version" DESC LIMIT 1
       `, { ...key, pinned: previous.challengeVersion })
+
       if (!version) throw new Error('REWARDS_VERSION_NOT_FOUND')
       validateXp(version.xp)
 
@@ -154,6 +171,7 @@ export class RewardsProgressService {
       const cohort = await this.facts.cohort({ startAt: period.periodStart, endAt: period.endAt }, tx)
       const snapshot = salesMetricSnapshot(cohort, period.periodStart, period.endAt, evaluatedAt)
       const result = evaluateRewardRule(JSON.parse(version.rule), SALES_METRICS, condition => readSalesMetric(snapshot, condition))
+
       if (result.matched === null) throw new Error('REWARDS_METRICS_UNAVAILABLE')
 
       const xp = result.matched ? version.xp : 0
@@ -164,6 +182,7 @@ export class RewardsProgressService {
         evaluatedAt, matched: result.matched, explanation: JSON.stringify(result.explanation), xp
       }
       const params = { ...key, ...progress, revision, delta, actorId }
+
       if (delta !== 0) {
         await tx.exec(`
           INSERT INTO ${tx.table('rewards_xp_ledger')}
@@ -178,6 +197,7 @@ export class RewardsProgressService {
             "explanation"=:explanation,"xp"=:xp,"ledgerRevision"=:revision
         WHERE "idStore"=:store AND "challengeId"=:challenge AND "periodStart"=:start
       `, params)
+
       return progress
     })
   }

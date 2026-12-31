@@ -1,8 +1,7 @@
+import { PRODUCT_MODEL } from '@modules/products/infrastructure/db/sequelize/models/sequelize-product.model'
 import { DataTypes, QueryInterface } from 'sequelize'
 
 import { columnsProductOptionalExtra, PRODUCT_OPTIONAL_EXTRA_MODEL } from '../../models/sequelize-product-optional-extra.model'
-import { PRODUCT_MODEL } from '@modules/products/infrastructure/db/sequelize/models/sequelize-product.model'
-
 
 /**
  * Creates the `productsoptionalextras` table in the provided schema.

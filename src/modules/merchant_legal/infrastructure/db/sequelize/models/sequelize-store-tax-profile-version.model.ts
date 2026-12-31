@@ -1,4 +1,6 @@
-import { DataTypes, Model, Optional, STRING, UUIDV4 } from 'sequelize'
+import {
+ DataTypes, Model, Optional, STRING, UUIDV4
+} from 'sequelize'
 
 import connect from '../../../../../../shared/infrastructure/db/sequelize/sequelize.connect'
 import { StoreFiscalSnapshot, StoreTaxProfileVersion } from '../../../../domain/entities/store-legal-profile.entity'
@@ -14,14 +16,23 @@ export class SequelizeStoreTaxProfileVersionModel
   extends Model<StoreTaxProfileVersion, VersionCreation>
   implements StoreTaxProfileVersion {
   declare stpvId: string
+
   declare idStore: string
+
   declare effectiveFrom: Date
+
   declare actorId: string
+
   declare reason: string
+
   declare snapshot: StoreFiscalSnapshot
+
   declare previousSnapshot: StoreFiscalSnapshot | null
+
   declare supersededAt: Date | null
+
   declare supersededBy: string | null
+
   declare createdAt: Date
 }
 

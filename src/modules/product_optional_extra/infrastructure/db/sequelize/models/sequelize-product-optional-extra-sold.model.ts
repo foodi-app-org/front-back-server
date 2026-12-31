@@ -1,5 +1,7 @@
 // models/productOptionalExtraSold.model.ts
 
+import { ASSOCIATION_PRODUCTS_NAME } from '@modules/products/infrastructure/db/sequelize/models/sequelize-product.model'
+import { PRODUCT_MODEL_SOLD, SequelizeProductSold } from '@modules/products/infrastructure/db/sequelize/models/sequelize-product-sold.model'
 import { DataTypes, STRING, UUIDV4 } from 'sequelize'
 
 import connect from '../../../../../../shared/infrastructure/db/sequelize/sequelize.connect'
@@ -7,8 +9,6 @@ import {
   columnsProductOptionalExtra,
   SequelizeProductOptionalExtra
 } from './sequelize-product-optional-extra.model'
-import { PRODUCT_MODEL_SOLD, SequelizeProductSold } from '@modules/products/infrastructure/db/sequelize/models/sequelize-product-sold.model'
-import { ASSOCIATION_PRODUCTS_NAME } from '@modules/products/infrastructure/db/sequelize/models/sequelize-product.model'
 
 const sequelize = connect()
 
@@ -40,9 +40,9 @@ export const columnsProductOptionalExtraSold = {
     allowNull: false,
     references: {
       model: PRODUCT_MODEL_SOLD,
-      key: 'pId',
+      key: 'pId'
     }
-  },
+  }
 }
 /**
  * Init model with same columns but different table
@@ -66,6 +66,5 @@ SequelizeProductOptionalExtraSold.belongsTo(SequelizeProductSold, {
   foreignKey: 'pId',
   targetKey: 'pId'
 })
-
 
 export default SequelizeProductOptionalExtraSold

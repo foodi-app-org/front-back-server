@@ -5,6 +5,7 @@ import { DateTime } from 'luxon'
  */
 export class DateRange {
   private readonly offset: number
+
   private readonly localDate: DateTime
 
   /**
@@ -49,7 +50,6 @@ export class DateRange {
    */
   parseToDayEdge(input: Date | string | number, isEnd = false): Date {
     const date = input instanceof Date ? input : new Date(input)
-
     const localDate = DateTime.fromJSDate(date, {
       zone: `UTC${this.offset >= 0 ? '+' : ''}${this.offset}`
     })
@@ -72,7 +72,6 @@ export class DateRange {
     const startDate = params?.start
       ? this.parseToDayEdge(params.start, false)
       : this.getStartOfDay()
-
     const endDate = params?.end
       ? this.parseToDayEdge(params.end, true)
       : this.getEndOfDay()
@@ -82,6 +81,7 @@ export class DateRange {
       end: this.formatUTC(endDate)
     }
   }
+
   /**
    * Format a UTC Date as string.
    * Example: "YYYY-MM-DD HH:mm:ss.SSS +00:00"
@@ -90,6 +90,7 @@ export class DateRange {
    */
   private formatUTC(date: Date): string {
     const pad = (n: number, digits = 2) => String(n).padStart(digits, '0')
+
     return (
       `${date.getUTCFullYear()}-` +
       `${pad(date.getUTCMonth() + 1)}-` +

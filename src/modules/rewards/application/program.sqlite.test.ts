@@ -2,25 +2,27 @@
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+
 import { QueryTypes, Sequelize } from 'sequelize'
-import { getTenantName } from '@shared/utils/tenant.utils'
 import { enforceFeatureGate, registerFeatureAccessChecker } from '@shared/infrastructure/authorization/feature-gates'
+import { getTenantName } from '@shared/utils/tenant.utils'
+
+import { insertSales, saleHistorySchema } from '../../status_order/__tests__/support/sale-history-fixture'
+import { DEFAULT_PROGRAM_V1 } from '../domain/program-seed-v1'
 import { up as migrateChallenges } from '../infrastructure/db/sequelize/migrations/ddl/20261204130000-rewards-challenges'
 import { up as migrateProgress } from '../infrastructure/db/sequelize/migrations/ddl/20261204140000-rewards-progress'
 import { up as migrateJobs } from '../infrastructure/db/sequelize/migrations/ddl/20261204150000-rewards-reconcile-jobs'
 import { up as migrateSync } from '../infrastructure/db/sequelize/migrations/ddl/20261205150000-rewards-sync'
-import { up as migrateProgram, down as dropProgram } from '../infrastructure/db/sequelize/migrations/ddl/20261205170000-rewards-program'
+import { down as dropProgram,up as migrateProgram } from '../infrastructure/db/sequelize/migrations/ddl/20261205170000-rewards-program'
 import { up as migrateEligibility } from '../infrastructure/db/sequelize/migrations/ddl/20261205210000-rewards-eligibility'
 import { up as bootstrapMigration } from '../infrastructure/db/sequelize/migrations/dml/20261205170100-rewards-bootstrap'
 import { up as instagramMigration } from '../infrastructure/db/sequelize/migrations/dml/20261224110000-rewards-instagram-feature'
-import { createRewardsRepository } from '../infrastructure/sqlite-repository'
-import { createRewardsAchievementsRunner } from '../infrastructure/program.factory'
 import { LifetimeMetricsReader } from '../infrastructure/lifetime-metrics.reader'
-import { DEFAULT_PROGRAM_V1 } from '../domain/program-seed-v1'
+import { createRewardsAchievementsRunner } from '../infrastructure/program.factory'
+import { createRewardsRepository } from '../infrastructure/sqlite-repository'
+import { profileView } from './profile-view'
 import { RewardsProgramService } from './program-service'
 import { auditRewards } from './rewards-audit'
-import { profileView } from './profile-view'
-import { insertSales, saleHistorySchema } from '../../status_order/__tests__/support/sale-history-fixture'
 
 jest.mock('@shared/infrastructure/db/sequelize/sequelize.connect', () => ({ __esModule: true, default: jest.fn() }))
 
@@ -32,6 +34,7 @@ const NOT_LINKED = { status: 'NOT_LINKED' as const, pending: 0, quarantined: 0, 
 async function tenant(db: Sequelize, store: string): Promise<void> {
   const qi = db.getQueryInterface()
   const schema = getTenantName(store)
+
   for (const statement of [
     `CREATE TABLE ${T(store, 'order_status_types')} ("idStatus" TEXT, "state" INTEGER)`,
     `CREATE TABLE ${T(store, 'sale_refunds')} ("id" TEXT, "saleId" TEXT, "idStore" TEXT, "status" TEXT, "amountMinor" INTEGER, "confirmedAt" TEXT, "cancelledAt" TEXT, "requestedAt" TEXT)`,
@@ -59,7 +62,11 @@ describe('Rewards default program on SQLite', () => {
   const clock = () => now
   const service = (store = A) => new RewardsProgramService(createRewardsRepository(store, db), clock)
   const evaluate = (store = A) => createRewardsAchievementsRunner(store, createRewardsRepository(store, db), false).run(true)
-  const view = async (store = A) => { const s = service(store); await s.ready(); return profileView(store, await s.read(tx => s.snapshot(tx)), NOT_LINKED) }
+  const view = async (store = A) => { const s = service(store)
+
+ await s.ready()
+
+ return profileView(store, await s.read(tx => s.snapshot(tx)), NOT_LINKED) }
 
   beforeEach(async () => {
     db = new Sequelize({ dialect: 'sqlite', storage: ':memory:', logging: false })
@@ -67,7 +74,7 @@ describe('Rewards default program on SQLite', () => {
     jest.mocked(require('@shared/infrastructure/db/sequelize/sequelize.connect').default).mockReturnValue(db)
     await db.query('CREATE TABLE "public.stores" ("idStore" TEXT, "createdAt" TEXT, "id" TEXT)')
     await db.query('CREATE TABLE "public.whatsapp_sessions" ("id" TEXT, "idStore" TEXT, "status" TEXT)')
-    await db.query(`INSERT INTO "public.stores" VALUES ('store-a','2026-12-01 05:00:00.000 +00:00','owner-a'),('store-b','2026-01-01 05:00:00.000 +00:00','owner-b')`)
+    await db.query('INSERT INTO "public.stores" VALUES (\'store-a\',\'2026-12-01 05:00:00.000 +00:00\',\'owner-a\'),(\'store-b\',\'2026-01-01 05:00:00.000 +00:00\',\'owner-b\')')
     await tenant(db, A)
     await tenant(db, B)
     now = new Date('2026-12-05T15:00:00.000Z')
@@ -79,12 +86,14 @@ describe('Rewards default program on SQLite', () => {
     await bootstrapMigration(db.getQueryInterface(), getTenantName(A))
     await bootstrapMigration(db.getQueryInterface(), getTenantName(A)) // retry is a no-op
     const profile = await view()
+
     expect(profile).toMatchObject({ programVersion: 1, xp: '0', level: { code: 'beginner', state: 'CURRENT' }, next: { code: 'iron' }, remainingXp: '100', missingRequirements: ['Primera venta'] })
     expect(profile.levels.map(l => [l.name, l.minXp])).toEqual(DEFAULT_PROGRAM_V1.levels.map(l => [l.name, l.minXp]))
     expect(profile.features.map(f => [f.key, f.state])).toEqual([['whatsapp.access', 'LOCKED'], ['employees.invite', 'LOCKED']])
     expect(profile.achievements.find(a => a.code === 'visionary')?.state).toBe('DRAFT')
     expect(profile.achievements.find(a => a.code === 'connected')?.state).toBe('LOCKED')
     const rows = await db.query(`SELECT COUNT(*) AS n FROM ${T(A, 'rewards_profiles')}`, { type: QueryTypes.SELECT }) as Array<{ n: number }>
+
     expect(rows[0].n).toBe(1)
   })
 
@@ -99,11 +108,14 @@ describe('Rewards default program on SQLite', () => {
 
     await sale(db, A, 'paid-1', 'concluded', '2026-12-05 11:00:00.000 +00:00')
     const result = await evaluate()
+
     expect(result).toMatchObject({ earned: ['first_sale'], level: 'iron', levelChanged: true })
     const again = await evaluate()
+
     expect(again).toMatchObject({ earned: [], levelChanged: false })
 
     const profile = await view()
+
     expect(profile).toMatchObject({ xp: '100', level: { code: 'iron' }, highest: { code: 'iron' }, next: { code: 'bronze' }, remainingXp: '400' })
     // A benefit unlocked by one sale is usable but provisional until it consolidates (eligibility policy).
     expect(profile.features.map(f => [f.key, f.state, f.source])).toEqual([['whatsapp.access', 'PROVISIONAL', 'ACHIEVEMENT'], ['employees.invite', 'PROVISIONAL', 'ACHIEVEMENT']])
@@ -114,6 +126,7 @@ describe('Rewards default program on SQLite', () => {
     expect(profile.notifications.map(n => n.kind).sort()).toEqual(['ACHIEVEMENT_EARNED', 'LEVEL_REACHED'])
     expect(profile.history).toEqual([expect.objectContaining({ fromLevel: 'beginner', toLevel: 'iron', direction: 'UP', fromXp: '0', toXp: '100', reason: 'ACHIEVEMENT_EARNED' })])
     const ledger = await db.query(`SELECT "challengeId","delta" FROM ${T(A, 'rewards_xp_ledger')}`, { type: QueryTypes.SELECT })
+
     expect(ledger).toEqual([{ challengeId: 'ach:first_sale', delta: 100 }])
 
     // Persistent celebration deduplication: once acknowledged it is never listed again.
@@ -135,6 +148,7 @@ describe('Rewards default program on SQLite', () => {
     await evaluate()
     await evaluate() // replay: no second transition
     let profile = await view()
+
     // Current level follows current standing; the medal, its XP (as history) and the highest level stay.
     expect(profile).toMatchObject({ xp: '0', historicalXp: '100', pausedXp: '100', level: { code: 'beginner' }, highest: { code: 'iron' }, next: { code: 'iron' } })
     expect(profile.missingRequirements).toEqual(['Primera venta'])
@@ -143,9 +157,11 @@ describe('Rewards default program on SQLite', () => {
     expect(profile.features.map(f => f.state)).toEqual(['GRACE_PERIOD', 'GRACE_PERIOD'])
     expect(profile.features[0].graceEndsAt).toBe('2026-12-07T15:00:00.000Z')
     const context = { access: { idStore: A } } as never
+
     registerFeatureAccessChecker(async (store, key) => {
       const s = service(store)
       const access = await s.read(tx => s.featureAccess(tx, key))
+
       return ['UNLOCKED', 'PROVISIONAL', 'GRACE_PERIOD'].includes(access.state) ? { allowed: true } : { allowed: false, state: access.state }
     })
     await expect(enforceFeatureGate('inviteEmployee', context)).resolves.toBeUndefined()
@@ -164,10 +180,13 @@ describe('Rewards default program on SQLite', () => {
     expect(profile).toMatchObject({ xp: '100', historicalXp: '100', pausedXp: '0', level: { code: 'iron' }, highest: { code: 'iron' } })
     expect(profile.history[0]).toMatchObject({ fromLevel: 'beginner', toLevel: 'iron', direction: 'UP', reason: 'BACKING_CHANGED' })
     const ledger = await db.query(`SELECT "delta" FROM ${T(A, 'rewards_xp_ledger')} WHERE "challengeId"='ach:first_sale'`, { type: QueryTypes.SELECT })
+
     expect(ledger).toEqual([{ delta: 100 }]) // XP granted once, never again
     const celebrations = await db.query(`SELECT "kind" FROM ${T(A, 'rewards_notifications')} WHERE "kind" IN ('ACHIEVEMENT_EARNED','LEVEL_REACHED')`, { type: QueryTypes.SELECT })
+
     expect(celebrations).toHaveLength(2) // the medal and Iron, once each: recovering Iron is not celebrated again
     const events = await db.query(`SELECT "kind","fromState","toState" FROM ${T(A, 'rewards_entitlement_events')} WHERE "featureKey"='whatsapp.access' ORDER BY "seq"`, { type: QueryTypes.SELECT })
+
     expect(events).toEqual([
       { kind: 'GRANTED', fromState: 'LOCKED', toState: 'PROVISIONAL' },
       { kind: 'BACKING_LOST', fromState: 'PROVISIONAL', toState: 'GRACE_PERIOD' },
@@ -189,6 +208,7 @@ describe('Rewards default program on SQLite', () => {
     }
     await evaluate()
     const profile = await view()
+
     expect(profile.features.every(f => f.state === 'UNLOCKED')).toBe(true)
     expect(profile.achievements.find(a => a.code === 'first_sale')?.backed).toBe(false) // history, flagged
   })
@@ -198,6 +218,7 @@ describe('Rewards default program on SQLite', () => {
     await sale(db, A, 'free-1', 'concluded', '2026-12-05 11:00:00.000 +00:00', 0)
     await evaluate()
     let profile = await view()
+
     expect(profile.achievements.find(a => a.code === 'first_sale')?.state).toBe('EARNED')
     expect(profile.achievements.find(a => a.code === 'millionaire')?.progress).toBe('0') // no monetary progress
     expect(profile.features.every(f => f.state === 'PROVISIONAL')).toBe(true)
@@ -225,6 +246,7 @@ describe('Rewards default program on SQLite', () => {
     const s = service()
     const before = await db.query(`SELECT * FROM ${T(A, 'rewards_entitlements')}`, { type: QueryTypes.SELECT })
     const findings = await s.read(async tx => auditRewards(tx, { store: A, program: (await s.latestProgram(tx))!.definition, now, hasUsage: true, wallet: false }))
+
     expect(findings.map(f => [f.code, f.ref]).sort()).toEqual([
       ['LEGACY_BENEFIT_UNBACKED', 'employees.invite'], ['LEGACY_BENEFIT_UNBACKED', 'whatsapp.access'],
       ['LEVEL_DRIFT', 'level'], ['MEDAL_UNBACKED', 'first_sale']
@@ -234,6 +256,7 @@ describe('Rewards default program on SQLite', () => {
     await db.query(`INSERT INTO ${T(A, 'rewards_challenge_versions')} ("id","idStore","challengeId","version","name","rule","xp","idempotencyKey","expectedRevision","publishedBy","publishedAt")
       VALUES ('v1',:store,'c1',1,'Reto propio','{}',5000,'k1',1,'owner','2026-12-01T05:00:00.000Z')`, { replacements: { store: A } })
     const withOperator = await s.read(async tx => auditRewards(tx, { store: A, program: (await s.latestProgram(tx))!.definition, now, hasUsage: true, wallet: false, isOperator: id => id === 'ops' }))
+
     expect(withOperator.filter(f => f.code === 'MERCHANT_AUTHORED_XP').map(f => f.ref)).toEqual(['c1:v1'])
     expect((await view()).features.every(f => f.state === 'UNLOCKED')).toBe(true) // not revoked by the audit
   })
@@ -250,6 +273,7 @@ describe('Rewards default program on SQLite', () => {
     await db.query(`INSERT INTO ${T(A, 'rewards_xp_ledger')} VALUES ('x1',:store,'challenge-1','2026-11-01T05:00:00.000Z',1,1,600,'system','2026-12-01T05:00:00.000Z')`, { replacements: { store: A } })
     await service().write(tx => service().recordTransition(tx, { reason: 'CHALLENGE_XP', causeRef: 'challenge-1', actorId: 'system' }))
     const profile = await view()
+
     expect(profile).toMatchObject({ xp: '600', level: { code: 'beginner' }, next: { code: 'iron' }, remainingXp: '0', missingRequirements: ['Primera venta'] })
     expect(profile.history).toEqual([])
   })
@@ -258,10 +282,12 @@ describe('Rewards default program on SQLite', () => {
     await db.query(`INSERT INTO ${T(A, 'employees')} VALUES ('owner',:store,'ACTIVE',1,'2026-12-01','owner-a')`, { replacements: { store: A } })
     await bootstrapMigration(db.getQueryInterface(), getTenantName(A))
     const profile = await view()
+
     expect(profile.features.map(f => [f.key, f.state])).toEqual([['whatsapp.access', 'LOCKED'], ['employees.invite', 'LOCKED']])
     await db.query(`INSERT INTO ${T(A, 'employees')} VALUES ('e2',:store,'ACTIVE',1,'2026-12-02','user-e2')`, { replacements: { store: A } })
     const repo = createRewardsRepository(A, db)
     const readings = await repo.transaction(tx => new LifetimeMetricsReader(A, { cohort: async () => [], firstSaleAt: async () => null, version: async () => '' }).read(tx, now))
+
     expect(readings.readings.get('employees.active.count')?.value).toBe('1')
   })
 
@@ -271,6 +297,7 @@ describe('Rewards default program on SQLite', () => {
     expect((await view(B)).features.every(f => f.state === 'LOCKED')).toBe(true)
     await bootstrapMigration(db.getQueryInterface(), getTenantName(B))
     const profile = await view(B)
+
     expect(profile.features.map(f => [f.state, f.source, f.confirmation])).toEqual([['UNLOCKED', 'GRANDFATHERED', 'GRANDFATHERED'], ['UNLOCKED', 'GRANDFATHERED', 'GRANDFATHERED']])
     expect(profile.level.code).toBe('beginner')
     // Store A has no history and stays locked: tenants are isolated.
@@ -282,6 +309,7 @@ describe('Rewards default program on SQLite', () => {
     const dir = await mkdtemp(join(tmpdir(), 'rewards-program-'))
     const file = new Sequelize({ dialect: 'sqlite', storage: join(dir, 'db.sqlite'), logging: false })
     const other = new Sequelize({ dialect: 'sqlite', storage: join(dir, 'db.sqlite'), logging: false, retry: { max: 50 } })
+
     try {
       await file.query('PRAGMA journal_mode=WAL')
       await file.query('CREATE TABLE "public.stores" ("idStore" TEXT, "createdAt" TEXT, "id" TEXT)')
@@ -291,10 +319,13 @@ describe('Rewards default program on SQLite', () => {
       await sale(file, A, 'paid-1', 'concluded', '2026-12-05 11:00:00.000 +00:00')
       for (const c of [file, other]) await c.query('PRAGMA busy_timeout=5000')
       const results = await Promise.all([file, other].map(c => createRewardsAchievementsRunner(A, createRewardsRepository(A, c), false).run(true)))
+
       expect(results.flatMap(r => r?.earned ?? [])).toEqual(['first_sale'])
       const [{ total }] = await file.query(`SELECT SUM("delta") AS total FROM ${T(A, 'rewards_xp_ledger')}`, { type: QueryTypes.SELECT }) as Array<{ total: number }>
+
       expect(total).toBe(100)
       const [{ n }] = await file.query(`SELECT COUNT(*) AS n FROM ${T(A, 'rewards_level_history')}`, { type: QueryTypes.SELECT }) as Array<{ n: number }>
+
       expect(n).toBe(1)
     } finally {
       await other.close()
@@ -308,6 +339,7 @@ describe('Rewards default program on SQLite', () => {
     await sale(db, A, 'paid-1', 'concluded', '2026-12-05 11:00:00.000 +00:00')
     await evaluate()
     const v2 = JSON.parse(JSON.stringify(DEFAULT_PROGRAM_V1))
+
     v2.levels.find((l: { code: string }) => l.code === 'iron').minXp = '200'
     v2.achievements.find((a: { code: string }) => a.code === 'first_steps').rule.value = '20'
     expect(await service().preview(v2)).toMatchObject({ currentLevel: 'iron', projectedLevel: 'beginner' })
@@ -316,8 +348,10 @@ describe('Rewards default program on SQLite', () => {
     expect(await service().publish(v2, 1, 'p-2', 'operator')).toBe(2) // idempotent retry
     await expect(service().publish(DEFAULT_PROGRAM_V1, 2, 'p-2', 'operator')).rejects.toThrow('REWARDS_IDEMPOTENCY_CONFLICT')
     const bad = { ...v2, achievements: [...v2.achievements, { ...v2.achievements[0], code: 'fake', rule: { metric: 'season.completed', op: 'gte', value: '1', unit: 'count', window: { kind: 'lifetime' } } }] }
+
     await expect(service().publish(bad, 2, 'p-3', 'operator')).rejects.toThrow('REWARDS_PROGRAM_INVALID:ACHIEVEMENT_RULE:fake')
     const profile = await view()
+
     expect(profile).toMatchObject({ programVersion: 2, level: { code: 'beginner' }, highest: { code: 'iron' } })
     expect(profile.history[0]).toMatchObject({ fromLevel: 'iron', toLevel: 'beginner', direction: 'DOWN', reason: 'PROGRAM_VERSION', programVersion: 2 })
     expect(profile.achievements.find(a => a.code === 'first_steps')?.target).toBe('10') // started under v1
@@ -327,8 +361,10 @@ describe('Rewards default program on SQLite', () => {
   it('enforces revocation policies and gates operations in the backend', async () => {
     await bootstrapMigration(db.getQueryInterface(), getTenantName(A))
     const { rewardsFeatureAccessChecker } = await import('../infrastructure/feature-access')
+
     registerFeatureAccessChecker(rewardsFeatureAccessChecker)
     const context = { access: { idStore: A } } as never
+
     await expect(enforceFeatureGate('linkWhatsappSession', context)).rejects.toMatchObject({ extensions: { code: 'FEATURE_LOCKED', feature: 'whatsapp.access', title: 'Conecta con tus clientes', actionHref: '/sales' } })
     await expect(enforceFeatureGate('inviteEmployee', context)).rejects.toMatchObject({ extensions: { feature: 'employees.invite' } })
     await expect(enforceFeatureGate('disconnectWhatsappSession', context)).resolves.toBeUndefined()
@@ -350,11 +386,14 @@ describe('Rewards default program on SQLite', () => {
     await sale(db, A, 'paid-1', 'concluded', '2026-12-05 11:00:00.000 +00:00')
     await evaluate()
     const v2 = JSON.parse(JSON.stringify(DEFAULT_PROGRAM_V1))
+
     v2.name = 'Programa 2027'
     const status = { program: { version: 7, definitionJson: JSON.stringify(v2) }, confirmed: ['first_sale', 'unknown'] }
+
     expect(await service().applyCentral(status)).toEqual({ programVersion: 2, confirmed: 1, level: null })
     expect(await service().applyCentral(status)).toEqual({ programVersion: null, confirmed: 0, level: null })
     const profile = await view()
+
     expect(profile).toMatchObject({ programName: 'Programa 2027', programVersion: 2 })
     expect(profile.achievements.find(a => a.code === 'first_sale')?.confirmation).toBe('CENTRAL')
     expect(profile.features.every(f => f.confirmation === 'CENTRAL')).toBe(true)
@@ -365,8 +404,10 @@ describe('Rewards default program on SQLite', () => {
     await instagramMigration(db.getQueryInterface(), getTenantName(A))
     await instagramMigration(db.getQueryInterface(), getTenantName(A)) // retry is a no-op
     const { rewardsFeatureAccessChecker } = await import('../infrastructure/feature-access')
+
     registerFeatureAccessChecker(rewardsFeatureAccessChecker)
     const context = { access: { idStore: A } } as never
+
     for (const operation of ['startMediaSourceConnection', 'completeMediaSourceConnection', 'mediaSourceItems']) {
       await expect(enforceFeatureGate(operation, context)).rejects.toMatchObject({ extensions: { code: 'FEATURE_LOCKED', feature: 'media.instagram', requirement: 'first_sale' } })
     }
@@ -377,6 +418,7 @@ describe('Rewards default program on SQLite', () => {
     await evaluate()
     await expect(enforceFeatureGate('mediaSourceItems', context)).resolves.toBeUndefined()
     const profile = await view()
+
     expect(profile.features.map(f => [f.key, f.state])).toEqual([['whatsapp.access', 'PROVISIONAL'], ['employees.invite', 'PROVISIONAL'], ['media.instagram', 'PROVISIONAL']])
     expect(JSON.parse(profile.notifications.find(n => n.kind === 'ACHIEVEMENT_EARNED')?.payload ?? '{}').unlocked).toContain('media.instagram')
   })
@@ -387,12 +429,15 @@ describe('Rewards default program on SQLite', () => {
     await sale(db, A, 'paid-1', 'concluded', '2026-12-05 11:00:00.000 +00:00')
     await evaluate()
     const own = JSON.parse(JSON.stringify(DEFAULT_PROGRAM_V1))
+
     own.name = 'Programa propio'
     await service().publish(own, 1, 'own', 'operator')
     const before = await view()
+
     await instagramMigration(db.getQueryInterface(), getTenantName(A))
     await instagramMigration(db.getQueryInterface(), getTenantName(B))
     const after = await view()
+
     expect(after).toMatchObject({ programName: 'Programa propio', programVersion: 3, xp: before.xp, level: { code: before.level.code } })
     expect(after.notifications).toEqual(before.notifications)
     expect(after.features.find(f => f.key === 'media.instagram')).toMatchObject({ state: 'PROVISIONAL', source: 'ACHIEVEMENT' })
@@ -405,15 +450,18 @@ describe('Rewards default program on SQLite', () => {
     await bootstrapMigration(db.getQueryInterface(), getTenantName(A))
     await instagramMigration(db.getQueryInterface(), getTenantName(A))
     const previous = { program: { version: 1, definitionJson: JSON.stringify(DEFAULT_PROGRAM_V1) }, confirmed: [] }
+
     expect((await service().applyCentral(previous)).programVersion).toBeNull()
     expect((await view()).features.map(f => f.key)).toContain('media.instagram')
     const newer = { program: { version: 2, definitionJson: JSON.stringify({ ...DEFAULT_PROGRAM_V1, name: 'Programa 2027' }) }, confirmed: [] }
+
     expect((await service().applyCentral(newer)).programVersion).toBe(3)
   })
 
   it('drops its tables on rollback', async () => {
     await dropProgram(db.getQueryInterface(), getTenantName(A))
     const tables = await db.query(`SELECT name FROM sqlite_master WHERE name LIKE '${getTenantName(A)}.rewards_pro%'`, { type: QueryTypes.SELECT })
+
     expect(tables).toEqual([])
   })
 })

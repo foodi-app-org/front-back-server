@@ -9,6 +9,7 @@ export class SequelizeSecurityAudit implements SecurityAuditPort {
       const metadata = Object.fromEntries(
         Object.entries(event.metadata ?? {}).filter(([key]) => !SENSITIVE_KEY.test(key))
       )
+
       await SequelizeSecurityEventModel.schema('public').create({
         type: event.type,
         userId: event.userId ?? null,

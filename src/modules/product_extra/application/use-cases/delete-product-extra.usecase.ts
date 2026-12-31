@@ -1,7 +1,6 @@
 import { StateProductExtra } from '../../domain/entities/product-optional-extra.entity'
 import { ExtraInOpenAccountsError, IProductExtraRepo } from '../../domain/repositories/product-optional-extra.repository'
 
-
 interface DeleteProductExtraInput {
     id: string
     state: StateProductExtra
@@ -17,7 +16,6 @@ interface DeleteProductUseCaseResponse<T = any> {
     data?: T | null
     errors?: { message: string; path?: string | string[]; type?: string }[]
 }
-
 
 /**
  * Use case for creating or updating optional product extras
@@ -35,16 +33,16 @@ export class DeleteProductExtraUseCase {
             }
 
             const existing = await this.repo.findById(String(input.id))
+
             if (!existing) {
                 return {
-                    success: false, 
-                    message: 'No existe el producto', 
+                    success: false,
+                    message: 'No existe el producto',
                     data: null
                 }
             }
 
             const active = StateProductExtra.ACTIVE
-
             const updated = input.state === active
                 ? await this.repo.deactivateIfEmpty(String(existing.exPid), input.canApprove === true && input.confirmOpenAccounts === true)
                 : await this.repo.update(String(existing.exPid), { updatedAt: new Date(), exState: active })
@@ -78,8 +76,10 @@ export class DeleteProductExtraUseCase {
                 const message = input.canApprove
                     ? `Está en ${err.message}. Si lo eliminas, no se podrán cobrar hasta restaurarlo o anular la línea.`
                     : `Está en ${err.message}. Cóbralos o quítalo de la cuenta antes de eliminarlo, o pide a un responsable que lo autorice.`
+
                 return { success: false, message, data: null, errors: [{ type: input.canApprove ? 'EXTRA_CONFIRM_OPEN_ACCOUNTS' : 'EXTRA_IN_OPEN_ACCOUNTS', message, path: ['id'] }] }
             }
+
             return {
                 success: false,
                 message: err instanceof Error ? err.message : 'Unexpected error',

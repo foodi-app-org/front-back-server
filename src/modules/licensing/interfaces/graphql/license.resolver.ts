@@ -1,6 +1,5 @@
-import { GraphQLError } from 'graphql'
-
 import { GraphQLContext } from '@shared/types/context'
+import { GraphQLError } from 'graphql'
 
 import { LicensingError } from '../../domain/license'
 import { LicensingServices } from '../../main/licensing.factory'
@@ -14,7 +13,6 @@ const CODES: Record<LicensingError['code'], string> = {
   NOT_FOUND: 'NOT_FOUND',
   RATE_LIMITED: 'RATE_LIMITED'
 }
-
 /** Licensing errors keep their message (customer-facing); anything else is logged and hidden. */
 const run = async <T>(label: string, fn: () => Promise<T>): Promise<T> => {
   try {
@@ -25,13 +23,13 @@ const run = async <T>(label: string, fn: () => Promise<T>): Promise<T> => {
     throw new GraphQLError('No fue posible consultar la suscripción', { extensions: { code: 'INTERNAL_SERVER_ERROR' } })
   }
 }
-
 const storeOf = (context: GraphQLContext): string => {
   const idStore = context?.restaurant ?? ''
+
   if (!idStore) throw new GraphQLError('Comercio no encontrado', { extensions: { code: 'FORBIDDEN' } })
+
   return idStore
 }
-
 const license = () => LicensingServices.license
 
 export const licenseResolvers = {
@@ -45,15 +43,21 @@ export const licenseResolvers = {
       savingsCents: p.savingsCents ?? null, features: Array.isArray(p.features) ? p.features : []
     }))),
     licenseCheckoutAttempt: async (_: unknown, args: { attemptId: string }, context: GraphQLContext) =>
-      await run('licenseCheckoutAttempt', async () => await license().attempt(storeOf(context), String(args.attemptId)))
+      await run('licenseCheckoutAttempt', async () => await license().attempt(storeOf(context), String(args.attemptId))),
+    licenseRenewal: async (_: unknown, __: unknown, context: GraphQLContext) =>
+      await run('licenseRenewal', async () => await license().renewal(storeOf(context)))
   },
   Mutation: {
     startLicenseCheckout: async (_: unknown, args: { priceId: string, idempotencyKey: string }, context: GraphQLContext) =>
       await run('startLicenseCheckout', async () => await license().checkout(storeOf(context), String(args.priceId), String(args.idempotencyKey))),
+    setLicenseRenewal: async (_: unknown, args: { renew: boolean, idempotencyKey: string }, context: GraphQLContext) =>
+      await run('setLicenseRenewal', async () => await license().setRenewal(storeOf(context), args.renew === true, String(args.idempotencyKey))),
     refreshLicense: async (_: unknown, __: unknown, context: GraphQLContext) =>
       await run('refreshLicense', async () => {
         const idStore = storeOf(context)
+
         await license().refresh(idStore)
+
         return await license().status(idStore, { isOwner: true })
       })
   }

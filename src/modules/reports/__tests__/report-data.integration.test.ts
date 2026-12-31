@@ -19,18 +19,17 @@
 
 import { QueryTypes, Sequelize } from 'sequelize'
 
+import { insertSales, saleHistorySchema } from '../../status_order/__tests__/support/sale-history-fixture'
+import { REPORT_DEFINITIONS } from '../domain/catalog/report-catalog'
 import {
   combineSalesByProductRows,
   reportSql,
   ReportSqlModels
 } from '../infrastructure/data/report-data.helpers'
-import { REPORT_DEFINITIONS } from '../domain/catalog/report-catalog'
-import { insertSales, saleHistorySchema } from '../../status_order/__tests__/support/sale-history-fixture'
 
 const T = 'tenant_reports'
 /** Sales live in the light history (ADR-P10): every partition of the tenant is passed to the builders. */
 let MODELS: ReportSqlModels
-
 const ACTIVE = 1
 const INACTIVE = 0
 const THRESHOLD = 5
@@ -38,9 +37,7 @@ const CONCLUDED = 4
 const RANGE = { startAt: '2026-01-01 00:00:00.000 +00:00', endAt: '2027-01-01 00:00:00.000 +00:00' }
 // sale_refunds.confirmedAt is ISO text: the refund window is bound in that format.
 const REFUND_RANGE = { refundStart: '2026-01-01T00:00:00.000Z', refundEnd: '2027-01-01T00:00:00.000Z' }
-
 let db: Sequelize
-
 const run = async (sql: string, replacements: Record<string, unknown> = {}): Promise<any[]> =>
   db.query(sql, { type: QueryTypes.SELECT, replacements }) as Promise<any[]>
 
@@ -100,6 +97,7 @@ beforeAll(async () => {
   const { salePartitionKeys, salePartitionTables } = require('../../status_order/infrastructure/persistence/sale-history.views') as typeof import('../../status_order/infrastructure/persistence/sale-history.views')
   const port = { query: async (sql: string, params?: Record<string, unknown>) => await db.query(sql, { type: QueryTypes.SELECT, replacements: params ?? {} }) as never[], table: (name: string) => `"${T}.${name}"` }
   const parts = await salePartitionTables(port, await salePartitionKeys(port, { all: true }))
+
   MODELS = { PRODUCT_MODEL: 'product_models', EXTRA_PRODUCT_MODEL: 'products_extras', ORDER_STATUS_TYPE_MODEL: 'orders_statuses_types', PAYMENT_METHOD_MODEL: 'payment_methods', parts, refundParts: parts }
 })
 
@@ -111,6 +109,7 @@ describe('inventory.current (REAL SQL): only active + manageStock=true', () => {
   it('products: includes active burger, excludes inactive soda', async () => {
     const rows = await run(reportSql.inventoryCurrentProducts(T, MODELS), { active: ACTIVE })
     const names = rows.map((r) => r.name)
+
     expect(names).toContain('Hamburguesa')
     expect(names).not.toContain('Gaseosa inactiva')
   })
@@ -118,6 +117,7 @@ describe('inventory.current (REAL SQL): only active + manageStock=true', () => {
   it('extras: includes active stock-managed, excludes manageStock=false and inactive', async () => {
     const rows = await run(reportSql.inventoryCurrentExtras(T, MODELS), { active: ACTIVE })
     const names = rows.map((r) => r.name)
+
     expect(names).toEqual(expect.arrayContaining(['Queso', 'Tocineta']))
     expect(names).not.toContain('Salsa') // manageStock=false
     expect(names).not.toContain('Aros inactivos') // inactive
@@ -129,14 +129,17 @@ describe('products.catalog (REAL SQL): all items, active flag preserved', () => 
   it('includes inactive products and ALL extras (incl. manageStock=false)', async () => {
     const products = await run(reportSql.catalogProducts(T, MODELS))
     const extras = await run(reportSql.catalogExtras(T, MODELS))
+
     expect(products.map((r) => r.name)).toEqual(expect.arrayContaining(['Hamburguesa', 'Gaseosa inactiva']))
     expect(extras.map((r) => r.name)).toEqual(
       expect.arrayContaining(['Queso', 'Tocineta', 'Salsa', 'Aros inactivos'])
     )
     // Active flag is derived correctly from state.
     const soda = products.find((r) => r.name === 'Gaseosa inactiva')
+
     expect(Number(soda.pState)).toBe(INACTIVE)
     const aros = extras.find((r) => r.name === 'Aros inactivos')
+
     expect(Number(aros.exState)).toBe(INACTIVE)
   })
 })
@@ -144,22 +147,26 @@ describe('products.catalog (REAL SQL): all items, active flag preserved', () => 
 describe('products.lowStock (REAL SQL): active + manageStock=true + stock<=threshold', () => {
   it('products: burger (8, no own minimum) is not low with the store threshold (5)', async () => {
     const rows = await run(reportSql.lowStockProducts(T, MODELS), { active: ACTIVE, threshold: THRESHOLD })
+
     expect(rows.map((r) => r.name)).not.toContain('Hamburguesa')
   })
 
   it('products: the store threshold from settings applies (threshold 10 flags the burger)', async () => {
     const rows = await run(reportSql.lowStockProducts(T, MODELS), { active: ACTIVE, threshold: 10 })
+
     expect(rows.map((r) => r.name)).toContain('Hamburguesa')
   })
 
-  it("products: a product's own minStock wins over the store threshold", async () => {
+  it('products: a product\'s own minStock wins over the store threshold', async () => {
     const rows = await run(reportSql.lowStockProducts(T, MODELS), { active: ACTIVE, threshold: THRESHOLD })
+
     expect(rows.map((r) => r.name)).toContain('Pan artesanal')
   })
 
   it('extras: Queso (3) is low; Tocineta (20) is not; Salsa/Aros excluded', async () => {
     const rows = await run(reportSql.lowStockExtras(T, MODELS), { active: ACTIVE, threshold: THRESHOLD })
     const names = rows.map((r) => r.name)
+
     expect(names).toContain('Queso')
     expect(names).not.toContain('Tocineta')
     expect(names).not.toContain('Salsa') // manageStock=false
@@ -171,6 +178,7 @@ describe('products.lowStock (REAL SQL): active + manageStock=true + stock<=thres
 describe('sales.byProduct (REAL SQL): base + extras, no double counting', () => {
   it('base product counts units and base revenue only (no extras folded in)', async () => {
     const base = await run(reportSql.salesByProductBase(T, MODELS), { concluded: CONCLUDED, ...RANGE, ...REFUND_RANGE })
+
     expect(base).toHaveLength(1)
     expect(base[0].product).toBe('Hamburguesa')
     expect(Number(base[0].units)).toBe(2)
@@ -181,6 +189,7 @@ describe('sales.byProduct (REAL SQL): base + extras, no double counting', () => 
     const extras = await run(reportSql.salesByProductExtras(T, MODELS), { concluded: CONCLUDED, ...RANGE, ...REFUND_RANGE })
     const queso = extras.find((r) => r.product === 'Queso')
     const tocineta = extras.find((r) => r.product === 'Tocineta')
+
     expect(Number(queso.units)).toBe(2)
     expect(Number(queso.total)).toBe(6000) // 2 * 3000
     expect(queso.parent).toBe('Hamburguesa')
@@ -194,6 +203,7 @@ describe('sales.byProduct (REAL SQL): base + extras, no double counting', () => 
     const extras = await run(reportSql.salesByProductExtras(T, MODELS), { concluded: CONCLUDED, ...RANGE, ...REFUND_RANGE })
     const rows = combineSalesByProductRows(base as any, extras as any)
     const grand = rows.reduce((acc, r) => acc + r.total, 0)
+
     // Breakdown: 20000 (burger base) + 6000 (queso) + 2000 (tocineta) = 28000,
     // which equals the order header totalProductsPrice (28000). The breakdown
     // sums each component exactly once: base once, each extra once. No value is
@@ -201,6 +211,7 @@ describe('sales.byProduct (REAL SQL): base + extras, no double counting', () => 
     expect(grand).toBe(28000)
     // No duplication: the burger row total is exactly its base revenue.
     const burger = rows.find((r) => r.type === 'Producto')
+
     expect(burger?.total).toBe(20000)
     expect(rows.filter((r) => r.type === 'Complemento')).toHaveLength(2)
   })
@@ -209,6 +220,7 @@ describe('sales.byProduct (REAL SQL): base + extras, no double counting', () => 
     const base = await run(reportSql.salesByProductBase(T, MODELS), { concluded: CONCLUDED, ...RANGE, ...REFUND_RANGE })
     const extras = await run(reportSql.salesByProductExtras(T, MODELS), { concluded: CONCLUDED, ...RANGE, ...REFUND_RANGE })
     const top = combineSalesByProductRows(base as any, extras as any, 2)
+
     expect(top).toHaveLength(2)
     // Burger(2 units) and Queso(2 units) tie at the top; both are units=2.
     expect(top.every((r) => r.units === 2)).toBe(true)
@@ -218,17 +230,20 @@ describe('sales.byProduct (REAL SQL): base + extras, no double counting', () => 
 describe('catalog columns match the produced row keys (exporter consistency)', () => {
   const catalogKeys = (id: string): Set<string> => {
     const def = REPORT_DEFINITIONS.find((d) => d.id === id)
+
     if (!def) throw new Error(id)
+
     return new Set(def.availableFields.map((f) => f.key))
   }
-
   // Every column declared in the catalog must be a key the row produces, and
   // every row key must be a declared column. The XLSX/CSV exporter maps by
   // column.key, so any mismatch would silently drop data or emit blanks.
   const assertColumnsMatchRows = (id: string, rows: any[]) => {
     const cols = catalogKeys(id)
+
     expect(rows.length).toBeGreaterThan(0)
     const rowKeys = new Set(Object.keys(rows[0]))
+
     for (const c of cols) expect(rowKeys.has(c)).toBe(true)
     for (const k of rowKeys) expect(cols.has(k)).toBe(true)
   }
@@ -238,6 +253,7 @@ describe('catalog columns match the produced row keys (exporter consistency)', (
     const rows = products.map((r) => ({
       type: 'Producto', code: r.code, name: r.name, stock: r.stock, status: 'Disponible', price: r.price, value: 0
     }))
+
     assertColumnsMatchRows('inventory.current', rows)
   })
 
@@ -247,12 +263,14 @@ describe('catalog columns match the produced row keys (exporter consistency)', (
       type: 'Producto', code: r.code, name: r.name, price: r.price,
       vat: r.vat, stock: r.stock, manageStock: Boolean(r.manageStock), status: 'Disponible', active: true
     }))
+
     assertColumnsMatchRows('products.catalog', rows)
   })
 
   it('products.lowStock rows expose exactly the catalog columns', async () => {
     const extras = await run(reportSql.lowStockExtras(T, MODELS), { active: ACTIVE, threshold: THRESHOLD })
     const rows = extras.map((r) => ({ type: 'Complemento', code: r.code, name: r.name, stock: r.stock, minimum: THRESHOLD, status: 'Stock bajo' }))
+
     assertColumnsMatchRows('products.lowStock', rows)
   })
 
@@ -260,6 +278,7 @@ describe('catalog columns match the produced row keys (exporter consistency)', (
     const base = await run(reportSql.salesByProductBase(T, MODELS), { concluded: CONCLUDED, ...RANGE, ...REFUND_RANGE })
     const extras = await run(reportSql.salesByProductExtras(T, MODELS), { concluded: CONCLUDED, ...RANGE, ...REFUND_RANGE })
     const rows = combineSalesByProductRows(base as any, extras as any)
+
     assertColumnsMatchRows('sales.byProduct', rows)
     assertColumnsMatchRows('sales.topProducts', rows)
   })
@@ -283,6 +302,7 @@ describe('sales.byProduct (REAL SQL): refunded lines are subtracted in the perio
 
   it('base: units and revenue net of the completed refund confirmed in the period', async () => {
     const base = await run(reportSql.salesByProductBase(T, MODELS), { concluded: CONCLUDED, ...RANGE, ...REFUND_RANGE })
+
     expect(Number(base[0].units)).toBe(1)
     expect(Number(base[0].total)).toBe(10000)
   })
@@ -291,6 +311,7 @@ describe('sales.byProduct (REAL SQL): refunded lines are subtracted in the perio
     const extras = await run(reportSql.salesByProductExtras(T, MODELS), { concluded: CONCLUDED, ...RANGE, ...REFUND_RANGE })
     const queso = extras.find((r) => r.product === 'Queso')
     const tocineta = extras.find((r) => r.product === 'Tocineta')
+
     expect(Number(queso.units)).toBe(1)
     expect(Number(queso.total)).toBe(3000)
     expect(Number(tocineta.units)).toBe(0.5)

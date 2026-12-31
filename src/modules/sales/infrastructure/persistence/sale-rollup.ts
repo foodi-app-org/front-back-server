@@ -1,9 +1,8 @@
 import type { Sequelize } from 'sequelize'
-
 import { sequelizeSqlPort, type SqlPort } from '@shared/infrastructure/persistence/partitioning'
 
 import {
-  SALE_SLOT_MS, perPartitionSql, salePartitionKeys, type SalePartitionTables
+perPartitionSql, SALE_SLOT_MS, salePartitionKeys, type SalePartitionTables
 } from '../../../status_order/infrastructure/persistence/sale-history.views'
 import { allocateMinor } from '../../domain/allocate-minor'
 import { ORIGINAL_MINOR_SQL } from './sale-amounts.sql'
@@ -51,12 +50,12 @@ const MEASURES = {
   discountRawMinor: minorSql('discountAmount'),
   headerNetMinor: 'CAST(ROUND(100 * COALESCE(o."netTotal", o."totalProductsPrice", 0)) AS INTEGER)'
 } as const
+
 type Measure = keyof typeof MEASURES
 const MEASURE_NAMES = Object.keys(MEASURES) as Measure[]
 
 export type SaleTotals = { idStatus: string, sales: number, units: number } & Record<Measure, bigint>
 export type SlotTotals = SaleTotals & { slot: number }
-
 
 export interface CategoryTotals {
   slot: number
@@ -86,6 +85,7 @@ interface Window { fromMs: number, toMs: number }
 
 const big = (value: unknown): bigint => BigInt(String(value ?? 0).split('.')[0])
 const minorOf = (column: string): string => minorSql(column)
+
 /**
  * Join order (CROSS JOIN = INNER JOIN whose left side SQLite keeps as the outer loop): the window's sales
  * from the index, then each sale by primary key, its lines by `saleNo`, their extras by `lineNo`. Fixed on
@@ -106,10 +106,12 @@ const triggerPrefix = (table: string): string => `srl_${table.replace(/[^a-zA-Z0
  */
 function windowsSql (windows: readonly Window[]): string {
   const range = (w: Window): string => `(i."createdAtMs" >= ${Math.trunc(w.fromMs)} AND i."createdAtMs" < ${Math.trunc(w.toMs)})`
+
   if (windows.length <= 16) return windows.map(range).join(' OR ')
   const aligned = windows.filter(w => w.fromMs % SALE_SLOT_MS === 0 && w.toMs % SALE_SLOT_MS === 0)
   const partial = windows.filter(w => !aligned.includes(w))
   const slots: number[] = []
+
   for (const w of aligned) for (let s = w.fromMs / SALE_SLOT_MS; s < w.toMs / SALE_SLOT_MS; s++) slots.push(s)
   const bounds = { fromMs: Math.min(...aligned.map(w => w.fromMs)), toMs: Math.max(...aligned.map(w => w.toMs)) }
   const whole = `(${range(bounds)} AND ${slotOf('i."createdAtMs"')} IN (${slots.join(',')}))`
@@ -121,8 +123,10 @@ function windowsSql (windows: readonly Window[]): string {
 function slotWindows (slots: readonly number[]): Window[] {
   const sorted = [...slots].sort((a, b) => a - b)
   const out: Window[] = []
+
   for (const slot of sorted) {
     const last = out[out.length - 1]
+
     if (last && last.toMs === slot * SALE_SLOT_MS) last.toMs += SALE_SLOT_MS
     else out.push({ fromMs: slot * SALE_SLOT_MS, toMs: (slot + 1) * SALE_SLOT_MS })
   }
@@ -132,6 +136,7 @@ function slotWindows (slots: readonly number[]): Window[] {
 
 async function partitionsOf (port: ReadPort, windows: readonly Window[]): Promise<string[]> {
   if (!windows.length) return []
+
   return await salePartitionKeys(port, {
     fromMs: Math.min(...windows.map(w => w.fromMs)),
     toMs: Math.max(...windows.map(w => w.toMs))
@@ -144,6 +149,7 @@ const statusSql = (statusIds?: readonly string[]): string => statusIds ? 'AND i.
 async function liveSlots (port: ReadPort, windows: readonly Window[], statusIds?: readonly string[]): Promise<SlotTotals[]> {
   if (!windows.length || (statusIds && !statusIds.length)) return []
   const keys = await partitionsOf(port, windows)
+
   if (!keys.length) return []
   const sql = await perPartitionSql(port, keys, (p: SalePartitionTables) => `
       SELECT ${slotOf('i."createdAtMs"')} AS "slot", i."idStatus" AS "idStatus", COUNT(*) AS "sales",
@@ -165,7 +171,9 @@ async function liveSlots (port: ReadPort, windows: readonly Window[], statusIds?
 
 function toTotals (row: Record<string, unknown>): SaleTotals {
   const out = { idStatus: String(row.idStatus), sales: Number(row.sales ?? 0), units: Number(row.units ?? 0) } as SaleTotals
+
   for (const name of MEASURE_NAMES) out[name] = big(row[name])
+
   return out
 }
 
@@ -181,9 +189,11 @@ function addTotals<T extends SaleTotals> (acc: T, row: SaleTotals): void {
 
 function mergeSlots (rows: readonly SlotTotals[]): SlotTotals[] {
   const out = new Map<string, SlotTotals>()
+
   for (const row of rows) {
     const key = `${row.slot}|${row.idStatus}`
     const acc = out.get(key)
+
     if (!acc) { out.set(key, { ...row }); continue }
     addTotals(acc, row)
   }
@@ -200,6 +210,7 @@ function mergeSlots (rows: readonly SlotTotals[]): SlotTotals[] {
 async function liveCategories (port: ReadPort, windows: readonly Window[], statusIds?: readonly string[]): Promise<CategoryTotals[]> {
   if (!windows.length || (statusIds && !statusIds.length)) return []
   const keys = await partitionsOf(port, windows)
+
   if (!keys.length) return []
   const sql = await perPartitionSql(port, keys, (p: SalePartitionTables) => `
       SELECT * FROM (
@@ -230,19 +241,22 @@ async function liveCategories (port: ReadPort, windows: readonly Window[], statu
       )`,
   'SELECT \'\' AS "partitionKey", 0 AS "saleNo", 0 AS "slot", \'\' AS "idStatus", NULL AS "netCents", 0 AS "discountCents", \'\' AS "categoryId", 0 AS "gross", 0 AS "units" WHERE 1 = 0')
   const rows = await port.query<Record<string, unknown>>(sql, statusIds ? { statusIds: [...statusIds] } : {})
-
   const bySale = new Map<string, Array<Record<string, unknown>>>()
+
   for (const row of rows) {
     const key = `${String(row.partitionKey)}|${String(row.saleNo)}`
     const list = bySale.get(key) ?? []
+
     list.push(row)
     bySale.set(key, list)
   }
   const out = new Map<string, CategoryTotals>()
+
   for (const parts of bySale.values()) {
     const weights = parts.map(part => big(part.gross))
     const gross = weights.reduce((a, b) => a + b, 0n)
     let shares: bigint[]
+
     if (gross <= 0n) shares = weights
     else {
       const head = parts[0]
@@ -250,12 +264,16 @@ async function liveCategories (port: ReadPort, windows: readonly Window[], statu
         ? gross - (big(head.discountCents) > 0n ? big(head.discountCents) : 0n)
         : big(head.netCents)
       const target = raw < 0n ? 0n : (raw > gross ? gross : raw)
+
       shares = target === gross ? weights : allocateMinor(target, weights)
     }
     parts.forEach((part, index) => {
       const key = `${Number(part.slot)}|${String(part.idStatus)}|${String(part.categoryId)}`
       const acc = out.get(key)
-      if (acc) { acc.netMinor += shares[index]; acc.units += Number(part.units ?? 0); return }
+
+      if (acc) { acc.netMinor += shares[index]; acc.units += Number(part.units ?? 0)
+
+ return }
       out.set(key, {
         slot: Number(part.slot), idStatus: String(part.idStatus), categoryId: String(part.categoryId),
         netMinor: shares[index], units: Number(part.units ?? 0)
@@ -275,6 +293,7 @@ async function liveCategories (port: ReadPort, windows: readonly Window[], statu
 async function liveProducts (port: ReadPort, windows: readonly Window[], statusIds?: readonly string[], productId?: string): Promise<ProductSlotTotals[]> {
   if (!windows.length || (statusIds && !statusIds.length)) return []
   const keys = await partitionsOf(port, windows)
+
   if (!keys.length) return []
   const only = productId ? 'AND l."productId" = :productId' : 'AND l."productId" IS NOT NULL'
   const sql = await perPartitionSql(port, keys, (p: SalePartitionTables) => `
@@ -314,12 +333,15 @@ async function liveProducts (port: ReadPort, windows: readonly Window[], statusI
       ) x`,
   'SELECT 0 AS "slot", \'\' AS "idStatus", \'\' AS "productId", 0 AS "units", 0 AS "grossMinor", 0 AS "netMinor" WHERE 1 = 0')
   const params: Record<string, unknown> = {}
+
   if (statusIds) params.statusIds = [...statusIds]
   if (productId) params.productId = productId
   const out = new Map<string, ProductSlotTotals>()
+
   for (const row of await port.query<Record<string, unknown>>(sql, params)) {
     const key = `${Number(row.slot)}|${String(row.idStatus)}|${String(row.productId)}`
     const acc = out.get(key)
+
     if (acc) { acc.units += Number(row.units ?? 0); acc.grossMinor += big(row.grossMinor); acc.netMinor += big(row.netMinor); continue }
     out.set(key, { slot: Number(row.slot), idStatus: String(row.idStatus), productId: String(row.productId), units: Number(row.units ?? 0), grossMinor: big(row.grossMinor), netMinor: big(row.netMinor) })
   }
@@ -332,12 +354,15 @@ const installed = new Map<string, boolean>()
 /** Whether the rollup tables exist for the port's tenant (cached once found). */
 export async function hasRollup (port: ReadPort, table: string = SALE_ROLLUP.dirty): Promise<boolean> {
   const name = port.table(table)
+
   if (installed.get(name)) return true
   try {
     const rows = await port.query<{ n: number }>('SELECT COUNT(*) AS "n" FROM sqlite_master WHERE "type" = \'table\' AND "name" = :name',
       { name: name.replace(/^"|"$/g, '') })
     const found = Number(rows[0]?.n ?? 0) > 0
+
     if (found) installed.set(name, true)
+
     return found
   } catch {
     return false
@@ -353,10 +378,12 @@ async function plan (port: ReadPort, range: Window, table: string = SALE_ROLLUP.
   if (!await hasRollup(port) || !await hasRollup(port, table)) return { stored: null, live: [range] }
   const from = Math.ceil(range.fromMs / SALE_SLOT_MS)
   const to = Math.floor(range.toMs / SALE_SLOT_MS)
+
   if (from >= to) return { stored: null, live: [range] }
   const dirty = (await port.query<{ slot: number | string }>(
     `SELECT "slot" FROM ${port.table(SALE_ROLLUP.dirty)} WHERE "slot" >= :from AND "slot" < :to`, { from, to })).map(row => Number(row.slot))
   const live: Window[] = []
+
   if (range.fromMs < from * SALE_SLOT_MS) live.push({ fromMs: range.fromMs, toMs: from * SALE_SLOT_MS })
   if (to * SALE_SLOT_MS < range.toMs) live.push({ fromMs: to * SALE_SLOT_MS, toMs: range.toMs })
   live.push(...slotWindows(dirty))
@@ -371,6 +398,7 @@ export async function rollupSlots (port: ReadPort, range: Window & { statusIds: 
   if (!range.statusIds.length) return []
   const { stored, live } = await plan(port, range)
   const out = await liveSlots(port, live, range.statusIds)
+
   if (!stored) return out
   const rows = await port.query<Record<string, unknown>>(
     `SELECT * FROM ${port.table(SALE_ROLLUP.slot)}
@@ -387,8 +415,10 @@ export async function rollupCategories (port: ReadPort, range: Window & { status
   const totals = new Map<string, { categoryId: string, netMinor: bigint, units: number }>()
   const add = (categoryId: string, netMinor: bigint, units: number): void => {
     const acc = totals.get(categoryId)
+
     if (acc) { acc.netMinor += netMinor; acc.units += units } else totals.set(categoryId, { categoryId, netMinor, units })
   }
+
   for (const row of await liveCategories(port, live, range.statusIds)) add(row.categoryId, row.netMinor, row.units)
   if (stored) {
     const rows = await port.query<{ categoryId: string, netMinor: number | string, units: number | string }>(
@@ -396,6 +426,7 @@ export async function rollupCategories (port: ReadPort, range: Window & { status
         WHERE "slot" >= :from AND "slot" < :to AND "idStatus" IN (:statusIds) ${exclude(stored.dirty)}
         GROUP BY "categoryId"`,
       { from: stored.from, to: stored.to, statusIds: [...range.statusIds] })
+
     for (const row of rows) add(String(row.categoryId), big(row.netMinor), Number(row.units ?? 0))
   }
 
@@ -409,8 +440,10 @@ export async function rollupProducts (port: ReadPort, range: Window & { statusId
   const totals = new Map<string, { productId: string, netMinor: bigint, units: number }>()
   const add = (productId: string, netMinor: bigint, units: number): void => {
     const acc = totals.get(productId)
+
     if (acc) { acc.netMinor += netMinor; acc.units += units } else totals.set(productId, { productId, netMinor, units })
   }
+
   for (const row of await liveProducts(port, live, range.statusIds, range.productId)) add(row.productId, row.netMinor, row.units)
   if (stored) {
     const only = range.productId ? 'AND "productId" = :productId' : ''
@@ -419,6 +452,7 @@ export async function rollupProducts (port: ReadPort, range: Window & { statusId
         WHERE "slot" >= :from AND "slot" < :to AND "idStatus" IN (:statusIds) ${only} ${exclude(stored.dirty)}
         GROUP BY "productId"`,
       { from: stored.from, to: stored.to, statusIds: [...range.statusIds], ...(range.productId ? { productId: range.productId } : {}) })
+
     for (const row of rows) add(String(row.productId), big(row.netMinor), Number(row.units ?? 0))
   }
 
@@ -439,10 +473,13 @@ export async function rollupProductBuckets (
   const add = (bucket: number | null, units: number, gross: bigint, net: bigint): void => {
     if (bucket === null) return
     const acc = out.get(bucket)
+
     if (acc) { acc.units += units; acc.grossMinor += gross; acc.netMinor += net } else out.set(bucket, { units, grossMinor: gross, netMinor: net })
   }
+
   if (!range.statusIds.length) return out
   const { stored, live } = await plan(port, range, SALE_ROLLUP.product)
+
   for (const row of await liveProducts(port, live, range.statusIds, range.productId)) add(range.bucketOfSlot(row.slot), row.units, row.grossMinor, row.netMinor)
   if (stored) {
     const rows = await port.query<Record<string, unknown>>(
@@ -451,6 +488,7 @@ export async function rollupProductBuckets (
         WHERE "productId" = :productId AND "slot" >= :from AND "slot" < :to AND "idStatus" IN (:statusIds) ${exclude(stored.dirty)}
         GROUP BY 1`,
       { productId: range.productId, from: stored.from, to: stored.to, statusIds: [...range.statusIds] })
+
     for (const row of rows) add(row.bucket === null ? null : Number(row.bucket), Number(row.units ?? 0), big(row.grossMinor), big(row.netMinor))
   }
 
@@ -464,15 +502,18 @@ export async function rollupProductBuckets (
 export async function rollupProductUnits (port: ReadPort, input: { productIds: readonly string[], statusIds: readonly string[] }): Promise<Map<string, number>> {
   const out = new Map<string, number>()
   const ids = [...new Set(input.productIds)]
+
   if (!ids.length || !input.statusIds.length) return out
   const add = (productId: string, units: number): void => { out.set(productId, (out.get(productId) ?? 0) + units) }
   const { stored, live } = await plan(port, { fromMs: 0, toMs: END_OF_TIME_MS }, SALE_ROLLUP.product)
   const wanted = new Set(ids)
+
   if (!stored) {
     // No rollup (Postgres, tenant not migrated): each product's lines, live.
     for (const productId of ids) {
       for (const row of await liveProducts(port, live, input.statusIds, productId)) add(row.productId, row.units)
     }
+
     return out
   }
   for (const row of await liveProducts(port, live, input.statusIds)) if (wanted.has(row.productId)) add(row.productId, row.units)
@@ -481,6 +522,7 @@ export async function rollupProductUnits (port: ReadPort, input: { productIds: r
       WHERE "productId" IN (:ids) AND "idStatus" IN (:statusIds) ${exclude(stored.dirty)}
       GROUP BY "productId"`,
     { ids, statusIds: [...input.statusIds] })
+
   for (const row of rows) add(String(row.productId), Number(row.units ?? 0))
 
   return out
@@ -497,13 +539,16 @@ const END_OF_TIME_MS = Date.UTC(9999, 11, 31)
 export async function rollupStatusCounts (port: ReadPort, range: Window): Promise<Map<string, number> | null> {
   if (!await hasRollup(port)) return null
   const out = new Map<string, number>()
+
   if (range.toMs <= range.fromMs) return out
   const add = (idStatus: string, sales: number): void => { out.set(idStatus, (out.get(idStatus) ?? 0) + sales) }
   const { stored, live } = await plan(port, range)
+
   if (stored) {
     const rows = await port.query<{ idStatus: string, sales: number | string }>(
       `SELECT "idStatus", SUM("sales") AS "sales" FROM ${port.table(SALE_ROLLUP.slot)}
         WHERE "slot" >= :from AND "slot" < :to ${exclude(stored.dirty)} GROUP BY "idStatus"`, { from: stored.from, to: stored.to })
+
     for (const row of rows) add(String(row.idStatus), Number(row.sales ?? 0))
   }
   for (const row of await liveSlots(port, live)) add(row.idStatus, row.sales)
@@ -519,19 +564,23 @@ export async function rollupStatusCounts (port: ReadPort, range: Window): Promis
 export async function rollupStatusSlots (port: ReadPort, range: Window, idStatus: string): Promise<Map<number, number> | null> {
   if (!await hasRollup(port)) return null
   const out = new Map<number, number>()
+
   if (range.toMs <= range.fromMs) return out
   const add = (slot: number, sales: number): void => { if (sales) out.set(slot, (out.get(slot) ?? 0) + sales) }
   const { stored, live } = await plan(port, range)
+
   if (stored) {
     const rows = await port.query<{ slot: number | string, sales: number | string }>(
       `SELECT "slot", "sales" FROM ${port.table(SALE_ROLLUP.slot)}
         WHERE "idStatus" = :idStatus AND "slot" >= :from AND "slot" < :to ${exclude(stored.dirty)}`, { idStatus, from: stored.from, to: stored.to })
+
     for (const row of rows) add(Number(row.slot), Number(row.sales ?? 0))
   }
   if (live.length) {
     const rows = await port.query<{ slot: number | string, sales: number | string }>(
       `SELECT ${slotOf('i."createdAtMs"')} AS "slot", COUNT(*) AS "sales" FROM ${port.table('sale_index')} i
         WHERE i."idStatus" = :idStatus AND (${windowsSql(live)}) GROUP BY 1`, { idStatus })
+
     for (const row of rows) add(Number(row.slot), Number(row.sales ?? 0))
   }
 
@@ -549,10 +598,13 @@ export async function rollupGrandTotals (port: ReadPort, statusIds: readonly str
   const byStatus = new Map<string, SaleTotals>()
   const add = (row: SaleTotals): void => {
     const acc = byStatus.get(row.idStatus)
+
     if (acc) addTotals(acc, row); else byStatus.set(row.idStatus, { ...row })
   }
+
   if (!await hasRollup(port, SALE_ROLLUP.total)) {
     for (const row of await liveSlots(port, [{ fromMs: 0, toMs: END_OF_TIME_MS }], statusIds)) add(row)
+
     return [...byStatus.values()]
   }
   const dirty = (await port.query<{ slot: number | string }>(`SELECT "slot" FROM ${port.table(SALE_ROLLUP.dirty)}`)).map(row => Number(row.slot))
@@ -562,6 +614,7 @@ export async function rollupGrandTotals (port: ReadPort, statusIds: readonly str
      ${dirty.length ? `UNION ALL SELECT "idStatus", ${columns.map(c => `-"${c}"`).join(', ')} FROM ${port.table(SALE_ROLLUP.slot)}
        WHERE "idStatus" IN (:statusIds) AND "slot" IN (${dirty.map(Math.trunc).join(',')})` : ''}`,
     { statusIds: [...statusIds] })
+
   for (const row of rows) add(toTotals(row))
   for (const row of await liveSlots(port, slotWindows(dirty), statusIds)) add(row)
 
@@ -600,22 +653,26 @@ export async function installSaleRollup (sql: SqlPort): Promise<void> {
   ]
   // v1 (first install) had no revision column and marked with INSERT OR IGNORE: add the column and
   // replace the triggers. Idempotent: the triggers are always recreated with the current body.
-  const hadProducts = (await sql.query(`SELECT 1 AS "x" FROM sqlite_master WHERE "type" = 'table' AND "name" = :name`,
+  const hadProducts = (await sql.query('SELECT 1 AS "x" FROM sqlite_master WHERE "type" = \'table\' AND "name" = :name',
     { name: sql.table(SALE_ROLLUP.product).replace(/^"|"$/g, '') })).length > 0
+
   for (const statement of statements.slice(0, 5)) await sql.exec(statement)
-  const columns = await sql.query<{ name: string }>(`SELECT "name" FROM pragma_table_info(:table)`, { table: dirty.replace(/^"|"$/g, '') })
+  const columns = await sql.query<{ name: string }>('SELECT "name" FROM pragma_table_info(:table)', { table: dirty.replace(/^"|"$/g, '') })
+
   if (!columns.some(column => column.name === 'rev')) await sql.exec(`ALTER TABLE ${dirty} ADD COLUMN "rev" INTEGER NOT NULL DEFAULT 1`)
   for (const suffix of ['ins', 'upd', 'del']) await sql.exec(`DROP TRIGGER IF EXISTS "${prefix}_${suffix}"`)
   for (const statement of statements.slice(5)) await sql.exec(statement)
   // Measures added after v1 (stored as 0 until the slots are rebuilt: the migration rebuilds all).
   const slotTable = sql.table(SALE_ROLLUP.slot)
-  const slotColumns = new Set((await sql.query<{ name: string }>(`SELECT "name" FROM pragma_table_info(:table)`,
+  const slotColumns = new Set((await sql.query<{ name: string }>('SELECT "name" FROM pragma_table_info(:table)',
     { table: slotTable.replace(/^"|"$/g, '') })).map(column => column.name))
   const missing = MEASURE_NAMES.filter(name => !slotColumns.has(name))
+
   for (const name of missing) await sql.exec(`ALTER TABLE ${slotTable} ADD COLUMN "${name}" INTEGER NOT NULL DEFAULT 0`)
   // Running totals per status (all time): kept by difference when slots are rebuilt.
-  const hadTotals = (await sql.query(`SELECT 1 AS "x" FROM sqlite_master WHERE "type" = 'table' AND "name" = :name`,
+  const hadTotals = (await sql.query('SELECT 1 AS "x" FROM sqlite_master WHERE "type" = \'table\' AND "name" = :name',
     { name: sql.table(SALE_ROLLUP.total).replace(/^"|"$/g, '') })).length > 0
+
   await sql.exec(`CREATE TABLE IF NOT EXISTS ${sql.table(SALE_ROLLUP.total)} (
     "idStatus" TEXT NOT NULL PRIMARY KEY, "sales" INTEGER NOT NULL DEFAULT 0, ${measureColumns}, "units" INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID`)
   // An upgraded install has slots without the new measures and no running totals: rebuild it all
@@ -643,9 +700,12 @@ async function insertRows (sql: SqlPort, table: string, columns: readonly string
     const params: Record<string, unknown> = {}
     const values = chunk.map((row, r) => `(${row.map((value, c) => {
       const name = `v${r}_${c}`
+
       params[name] = typeof value === 'bigint' ? value.toString() : value
+
       return typeof value === 'bigint' ? `CAST(:${name} AS INTEGER)` : `:${name}`
     }).join(',')})`)
+
     await sql.exec(`INSERT INTO ${table} (${columns.map(c => `"${c}"`).join(',')}) VALUES ${values.join(',')}`, params)
   }
 }
@@ -664,6 +724,7 @@ async function computeSlots (sql: ReadPort, slots: readonly number[]): Promise<C
   const windows = slotWindows(slots)
   // Products only once their table exists (installed by its migration); until then they are read live.
   const products = await hasRollup(sql, SALE_ROLLUP.product) ? await liveProducts(sql, windows) : []
+
   return { totals: await liveSlots(sql, windows), categories: await liveCategories(sql, windows), products }
 }
 
@@ -678,6 +739,7 @@ async function applySlots (sql: SqlPort, pending: readonly Pending[], computed: 
     `SELECT "slot", "rev" FROM ${sql.table(SALE_ROLLUP.dirty)} WHERE "slot" IN (${pending.map(p => p.slot).join(',')})`))
     .map(row => [Number(row.slot), Number(row.rev)]))
   const kept = new Set(pending.filter(p => current.get(p.slot) === p.rev).map(p => p.slot))
+
   if (!kept.size) return 0
   const list = [...kept].join(',')
   const columns = ['sales', ...MEASURE_NAMES, 'units']
@@ -688,10 +750,12 @@ async function applySlots (sql: SqlPort, pending: readonly Pending[], computed: 
       WHERE "slot" IN (${list}) GROUP BY "idStatus"
       ON CONFLICT ("idStatus") DO UPDATE SET ${columns.map(c => `"${c}" = "${c}" + excluded."${c}"`).join(', ')}`)
   }
+
   await shiftTotals('-')
   await sql.exec(`DELETE FROM ${sql.table(SALE_ROLLUP.slot)} WHERE "slot" IN (${list})`)
   await sql.exec(`DELETE FROM ${sql.table(SALE_ROLLUP.category)} WHERE "slot" IN (${list})`)
   const withProducts = await hasRollup(sql, SALE_ROLLUP.product)
+
   if (withProducts) await sql.exec(`DELETE FROM ${sql.table(SALE_ROLLUP.product)} WHERE "slot" IN (${list})`)
   await insertRows(sql, sql.table(SALE_ROLLUP.slot), ['slot', 'idStatus', ...columns],
     computed.totals.filter(t => kept.has(t.slot))
@@ -709,6 +773,7 @@ async function applySlots (sql: SqlPort, pending: readonly Pending[], computed: 
 /** Recomputes up to `maxSlots` dirty slots inside the caller's write transaction (migrations). */
 export async function refreshSaleRollup (sql: SqlPort, maxSlots = 50_000): Promise<number> {
   const pending = await pendingSlots(sql, maxSlots)
+
   if (!pending.length) return 0
 
   return await applySlots(sql, pending, await computeSlots(sql, pending.map(p => p.slot)))
@@ -722,8 +787,10 @@ export async function refreshSaleRollup (sql: SqlPort, maxSlots = 50_000): Promi
  */
 export async function syncSaleRollup (db: Sequelize, idStore: string, maxSlots = 5_000): Promise<number> {
   const read = sequelizeSqlPort(idStore, null, db)
+
   if (!await hasRollup(read)) return 0
   const pending = await pendingSlots(read, maxSlots)
+
   if (!pending.length) return 0
   const computed = await computeSlots(read, pending.map(p => p.slot))
 

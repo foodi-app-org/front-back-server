@@ -1,7 +1,6 @@
 /** @jest-environment node */
-import { QueryTypes, Sequelize } from 'sequelize'
-
 import type { SqlPort } from '@shared/infrastructure/persistence/partitioning'
+import { QueryTypes, Sequelize } from 'sequelize'
 
 import { insertSales, saleHistorySchema } from '../../../__tests__/support/sale-history-fixture'
 
@@ -36,6 +35,7 @@ describe('historial de ventas por trimestre (SQLite real)', () => {
     // Parts of every kind, hanging from q4b's line.
     const [line] = await rows<{ lineNo: number }>(`SELECT l."lineNo" FROM ${T('sale_line_p_all')} l JOIN ${T('sale_p_all')} s ON s."saleNo" = l."saleNo" WHERE s."saleId" = 'q4b'`)
     const [sale] = await rows<{ saleNo: number }>(`SELECT "saleNo" FROM ${T('sale_p_all')} WHERE "saleId" = 'q4b'`)
+
     await db.query(`INSERT INTO ${T('sale_line_extra_p_all')} ("lineNo","extraId","name","unitPrice","quantity") VALUES (${line.lineNo},'x','Queso',1500.5,2)`)
     await db.query(`INSERT INTO ${T('sale_line_optional_p_all')} ("optionalNo","lineNo","optionalId","name") VALUES (77,${line.lineNo},'o','Salsa')`)
     await db.query(`INSERT INTO ${T('sale_line_sub_optional_p_all')} ("optionalNo","subOptionalId","code","groupCode","name") VALUES (77,'so','c','g','Rosada')`)
@@ -47,6 +47,7 @@ describe('historial de ventas por trimestre (SQLite real)', () => {
   it('mueve cada venta con sus partes a su trimestre de Bogotá, conserva sumas y deja ALL vacía', async () => {
     const { splitSaleHistoryByQuarter, partitionRegistry, partitionRouter } = lazy()
     const result = await db.transaction(async () => splitSaleHistoryByQuarter(port(), partitionRegistry, partitionRouter, new Date('2027-03-01T00:00:00Z')))
+
     expect(result).toEqual({ activated: true, activeFrom: '2026-07-01T05:00:00.000Z', moved: { '2026Q3': 1, '2026Q4': 2, '2027Q1': 1 } })
     expect(await rows(`SELECT "saleId","partitionKey" FROM ${T('sale_index')} ORDER BY "saleId"`)).toEqual([
       { saleId: 'q1', partitionKey: '2027Q1' }, { saleId: 'q3', partitionKey: '2026Q3' }, { saleId: 'q4a', partitionKey: '2026Q4' }, { saleId: 'q4b', partitionKey: '2026Q4' }
@@ -59,19 +60,24 @@ describe('historial de ventas por trimestre (SQLite real)', () => {
     expect(await rows('PRAGMA foreign_key_check')).toEqual([])
     // A new sale goes to its quarter; the light-history projections see every partition.
     const t = await partitionRouter.forWrite(port(), 'sale_history', new Date('2027-04-02T15:00:00Z'))
+
     expect(t.partitionKey).toBe('2027Q2')
     const views = await (require('../sale-history.views') as typeof import('../sale-history.views')).saleHistoryViews(port(), 'store-q')
+
     expect((await rows<{ n: number, net: number }>(`SELECT COUNT(*) AS n, SUM("netTotal") AS net FROM ${views.orders} o`))[0]).toEqual({ n: 4, net: 6400.75 })
   })
 
   it('es idempotente y sin ventas activa desde el trimestre actual', async () => {
     const { splitSaleHistoryByQuarter, partitionRegistry, partitionRouter } = lazy()
+
     await db.transaction(async () => splitSaleHistoryByQuarter(port(), partitionRegistry, partitionRouter))
     expect(await db.transaction(async () => splitSaleHistoryByQuarter(port(), partitionRegistry, partitionRouter))).toMatchObject({ activated: false })
 
     const empty = new Sequelize({ dialect: 'sqlite', storage: ':memory:', logging: false })
+
     await saleHistorySchema(empty, S)
     const emptyPort: SqlPort = { ...port(), query: async (sql, params) => await empty.query(sql, { type: QueryTypes.SELECT, replacements: params ?? {} }) as never, exec: async (sql, params) => { await empty.query(sql, { replacements: params ?? {} }) } }
+
     expect(await splitSaleHistoryByQuarter(emptyPort, partitionRegistry, partitionRouter, new Date('2026-12-08T18:00:00Z')))
       .toEqual({ activated: true, activeFrom: '2026-10-01T05:00:00.000Z', moved: {} })
     await empty.close()

@@ -131,6 +131,7 @@ describe('order-total', () => {
         [{ exPid: 'e1', extraPrice: 3000, quantity: 1 }],
         1
       )
+
       expect(result).toEqual([{ exPid: 'e1', extraPrice: 3000, quantity: 1 }])
     })
 
@@ -144,6 +145,7 @@ describe('order-total', () => {
         ],
         1
       )
+
       expect(result).toHaveLength(1)
       expect(result[0].exPid).toBe('eOk')
       expect(result[0].quantity).toBe(2)
@@ -154,6 +156,7 @@ describe('order-total', () => {
         [{ exPid: 'e1', extraPrice: 1000, quantity: 2 }],
         5
       )
+
       expect(result[0].quantity).toBe(2)
     })
 
@@ -168,6 +171,7 @@ describe('order-total', () => {
         [{ exPid: 'e1', extraPrice: 1000, quantity: 1, manageStock: true }],
         1
       )
+
       expect(result[0].manageStock).toBe(true)
     })
   })
@@ -181,6 +185,7 @@ describe('order-total', () => {
       extras: Array<{ exPid?: string; extraPrice: number; quantity: number | null; manageStock?: boolean }>
     ): number => {
       const sellable = normalizeSellableExtras(extras, base.cantProducts)
+
       return computeLineBaseTotal(base) + computeExtrasTotal(sellable)
     }
 
@@ -238,6 +243,7 @@ describe('order-total', () => {
       const total = lineTotal({ priceProduct: 20000, cantProducts: 1 }, [
         { exPid: 'e1', extraPrice: 5000, quantity: 1, manageStock: true }
       ])
+
       expect(total).toBe(25000)
     })
 
@@ -245,6 +251,7 @@ describe('order-total', () => {
       const once = computeExtrasTotal(
         normalizeSellableExtras([{ exPid: 'e1', extraPrice: 5000, quantity: 2 }], 1)
       )
+
       expect(once).toBe(10000)
     })
   })
@@ -322,12 +329,15 @@ describe('discount accounting — end-to-end composition', () => {
       { priceProduct: 10000, cantProducts: 1 },
       { priceProduct: 10000, cantProducts: 1 }
     ])
+
     expect(gross).toBe(20000)
 
     const discountAmount = computeDiscountAmount({ type: 'PERCENT', value: 15 }, gross)
+
     expect(discountAmount).toBe(3000)
 
     const net = computeNetTotal(gross, discountAmount)
+
     expect(net).toBe(17000)
   })
 
@@ -336,9 +346,11 @@ describe('discount accounting — end-to-end composition', () => {
       { priceProduct: 10000, cantProducts: 1, free: true }, // gift → 0
       { priceProduct: 10000, cantProducts: 1 } // paid
     ])
+
     expect(gross).toBe(10000)
 
     const discountAmount = computeDiscountAmount({ type: 'PERCENT', value: 10 }, gross)
+
     expect(discountAmount).toBe(1000)
     expect(computeNetTotal(gross, discountAmount)).toBe(9000)
   })

@@ -1,6 +1,8 @@
-import { StoreFiscalChangeResult, StoreLegalProfileUpdateInput, StoreTaxProfileVersion } from '../../domain/entities/store-legal-profile.entity'
-import { StoreLegalProfileRepository } from '../../domain/repositories/merchant-legal.repository'
+import {
+ StoreFiscalChangeResult, StoreLegalProfileUpdateInput, StoreTaxProfileVersion
+} from '../../domain/entities/store-legal-profile.entity'
 import { LegalProfileError } from '../../domain/errors/legal-profile.error'
+import { StoreLegalProfileRepository } from '../../domain/repositories/merchant-legal.repository'
 import { validateLegalProfileUpdate } from '../../domain/rules/legal-profile.rules'
 
 /**
@@ -19,7 +21,9 @@ export class UpdateStoreLegalProfileUseCase {
     if (!actorId) throw new LegalProfileError('No fue posible identificar al usuario autenticado')
     const now = this.clock()
     const { errors, effectiveFrom } = validateLegalProfileUpdate(input, now)
+
     if (errors.length) throw new LegalProfileError(errors.join('. '))
+
     return this.profileRepository.applyFiscalChange(idStore, {
       taxRegime: input.taxRegime,
       isFranchise: input.isFranchise,
@@ -34,6 +38,7 @@ export class UpdateStoreLegalProfileUseCase {
   async cancelScheduled(idStore: string, stpvId: string): Promise<StoreTaxProfileVersion> {
     if (!idStore) throw new LegalProfileError('Comercio no identificado')
     if (!stpvId) throw new LegalProfileError('Cambio programado no identificado')
+
     return this.profileRepository.cancelScheduledVersion(idStore, stpvId, this.clock())
   }
 }

@@ -1,7 +1,8 @@
+import fs from 'node:fs'
+import path from 'node:path'
+
 import { loadFilesSync } from '@graphql-tools/load-files'
 import { mergeTypeDefs } from '@graphql-tools/merge'
-import path from 'node:path'
-import fs from 'node:fs'
 import { Kind } from 'graphql'
 
 /**
@@ -31,28 +32,23 @@ const resolveRoot = (): string => {
 
   return roots[0]
 }
-
 /**
  * Load and merge GraphQL type definitions
  */
 const loadMergedTypeDefs = () => {
   const root = resolveRoot()
-
   // 👇 REAL path where your shared scalars already live
   const sharedPatterns = [
     path.join(root, 'shared', 'infrastructure', 'graphql', 'types', '**', '*.{gql,graphql}'),
     // optional fallback if you ever move them
     path.join(root, 'shared', 'graphql', 'types', '**', '*.{gql,graphql}')
   ].map(p => p.replace(/\\/g, '/'))
-
   const modulesPattern = path
     .join(root, 'modules', '**', '*.{gql,graphql}')
     .replace(/\\/g, '/')
-
   const shared = sharedPatterns.flatMap(pattern =>
     loadFilesSync(pattern, { ignoreIndex: true })
   )
-
   const modules = loadFilesSync(modulesPattern, { ignoreIndex: true })
 
   if (!shared.length) {
@@ -73,7 +69,6 @@ const loadMergedTypeDefs = () => {
   // ⚠️ Order matters: shared FIRST
   return mergeTypeDefs([...shared, ...modules])
 }
-
 /**
  * Extract object & input type names (debug helper)
  */
@@ -92,4 +87,5 @@ export const typeDefs = loadMergedTypeDefs()
 
 // optional debug
 const merged = loadMergedTypeDefs()
+
 console.log('Loaded type names:', extractTypeNames(merged).sort())

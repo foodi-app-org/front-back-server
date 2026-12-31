@@ -2,7 +2,6 @@ import { QueryInterface } from 'sequelize'
 
 import { columnsProductSold, PRODUCT_MODEL_SOLD } from '../../models/sequelize-product-sold.model'
 
-
 /**
  * Creates the `columnsProductSold` table in the provided schema.
  *

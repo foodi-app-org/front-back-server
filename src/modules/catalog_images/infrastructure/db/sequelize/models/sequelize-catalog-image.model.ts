@@ -1,4 +1,6 @@
-import { BOOLEAN, DATE, INTEGER, Model, NOW, Optional, STRING, UUIDV4 } from 'sequelize'
+import {
+ BOOLEAN, DATE, INTEGER, Model, NOW, Optional, STRING, UUIDV4
+} from 'sequelize'
 
 import connect from '../../../../../../shared/infrastructure/db/sequelize/sequelize.connect'
 
@@ -22,13 +24,21 @@ export type ICatalogImageCreation = Optional<ICatalogImage, 'imageId' | 'positio
 
 export class SequelizeCatalogImageModel extends Model<ICatalogImage, ICatalogImageCreation> implements ICatalogImage {
   declare imageId: string
+
   declare idStore: string
+
   declare entityType: string
+
   declare entityId: string
+
   declare fileName: string
+
   declare position: number
+
   declare isCover: boolean
+
   declare createdAt?: Date
+
   declare updatedAt?: Date
 }
 

@@ -43,17 +43,20 @@ export class DesktopHandoffService {
     this.prune()
 
     const own = [...this.entries.entries()].filter(([, entry]) => entry.userId === input.userId)
+
     if (own.length >= MAX_ACTIVE_PER_USER) {
       own.sort((a, b) => a[1].createdAt - b[1].createdAt)
       for (const [key] of own.slice(0, own.length - MAX_ACTIVE_PER_USER + 1)) this.entries.delete(key)
     }
     if (this.entries.size >= MAX_ENTRIES) {
       const oldest = [...this.entries.entries()].sort((a, b) => a[1].createdAt - b[1].createdAt)[0]
+
       if (oldest) this.entries.delete(oldest[0])
     }
 
     const code = this.randomCode()
     const createdAt = this.now()
+
     this.entries.set(digest(code), {
       userId: input.userId,
       idStore: input.idStore,
@@ -61,6 +64,7 @@ export class DesktopHandoffService {
       createdAt,
       expiresAt: createdAt + HANDOFF_TTL_SECONDS * 1000
     })
+
     return { code, expiresInSeconds: HANDOFF_TTL_SECONDS }
   }
 
@@ -69,14 +73,17 @@ export class DesktopHandoffService {
     if (typeof code !== 'string' || !HANDOFF_CODE_PATTERN.test(code)) return null
     const key = digest(code)
     const entry = this.entries.get(key)
+
     // Delete first: a code can never be used twice, even if validation below fails.
     this.entries.delete(key)
     if (!entry || entry.expiresAt <= this.now()) return null
+
     return { userId: entry.userId, idStore: entry.idStore, authVersion: entry.authVersion }
   }
 
   private prune (): void {
     const now = this.now()
+
     for (const [key, entry] of this.entries) {
       if (entry.expiresAt <= now) this.entries.delete(key)
     }

@@ -1,6 +1,5 @@
-import { DataTypes, Model } from 'sequelize'
-
 import connect from '@shared/infrastructure/db/sequelize/sequelize.connect'
+import { DataTypes, Model } from 'sequelize'
 
 const sequelize = connect()
 
@@ -10,26 +9,47 @@ export const PRODUCT_IMPORT_ROWS = 'product_import_rows'
 /** Trabajo de importación: el borrador y, tras confirmarse, el registro de lo procesado. Los JSON van como texto. */
 export class SequelizeProductImportJobModel extends Model {
   declare id: string
+
   declare idStore: string
+
   declare status: string
+
   declare fileName: string
+
   declare idempotencyKey: string
+
   declare totalRows: number
+
   declare processedRows: number
+
   declare failedRows: number
+
   declare moneyConvention: string | null
+
   declare summary: string | null
+
   declare documents: string
+
   declare report: string | null
+
   declare error: string | null
+
   declare createdBy: string
+
   declare createdByName: string | null
+
   declare validatedAt: Date | null
+
   declare context: string | null
+
   declare startedAt: Date | null
+
   declare confirmedAt: Date | null
+
   declare finishedAt: Date | null
+
   declare createdAt: Date
+
   declare updatedAt: Date
 }
 
@@ -70,58 +90,111 @@ SequelizeProductImportJobModel.init(productImportJobColumns, {
  */
 export class SequelizeProductImportRowModel extends Model {
   declare id: string
+
   declare jobId: string
+
   declare idStore: string
+
   declare rowNumber: number
+
   declare operationKey: string
+
   declare raw: string
+
   declare name: string | null
+
   declare nameKey: string | null
+
   declare barcode: string | null
+
   declare sku: string | null
+
   declare category: string | null
+
   declare categoryKey: string | null
+
   declare salePrice: string | null
+
   declare unitCost: string | null
+
   declare quantity: number | null
+
   declare supplier: string | null
+
   declare supplierKey: string | null
+
   declare supplierSku: string | null
+
   declare purchaseTaxCode: string | null
+
   declare costIncludesTax: boolean | null
+
   declare taxCode: string | null
+
   declare decisions: string
+
   declare kind: string
+
   declare state: string
+
   declare action: string
+
   declare stockMode: string
+
   declare quantityMode: string
+
   declare updateFields: string
+
   declare matchProductId: string | null
+
   declare categoryId: string | null
+
   declare createCategory: boolean
+
   declare supplierId: string | null
+
   declare linkSupplier: boolean
+
   declare documentKey: string | null
+
   declare adjustReason: string | null
+
   declare currentStock: number | null
+
   declare resultingStock: number | null
+
   declare unitsIn: number
+
   declare issues: string
+
   declare errorCount: number
+
   declare warningCount: number
+
   declare matches: string
+
   declare profit: string | null
+
   declare profitStatus: string | null
+
   declare unresolvedCategory: string | null
+
   declare unresolvedSupplier: string | null
+
   declare validatedHash: string | null
+
   declare productId: string | null
+
   declare result: string | null
+
   declare error: string | null
+
   declare attempts: number
+
   declare processedAt: Date | null
+
   declare createdAt: Date
+
   declare updatedAt: Date
 }
 

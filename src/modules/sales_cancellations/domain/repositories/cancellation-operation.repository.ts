@@ -1,4 +1,6 @@
-import type { CancellationOperation, NewCancellationOperation, CancellationOperationPhase } from '../cancellation-operation'
+import type {
+ CancellationOperation, CancellationOperationPhase,NewCancellationOperation
+} from '../cancellation-operation'
 
 export interface ProviderSettlementEvidence { reference: string; amountMinor: string; settledAt: string }
 /** Reserves the refund's credit note for an external document. `transaction` is the unit of work of the caller. */

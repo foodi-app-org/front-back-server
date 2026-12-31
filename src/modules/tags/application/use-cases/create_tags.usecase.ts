@@ -1,5 +1,3 @@
-
-
 import { v4 as uuidv4 } from 'uuid'
 
 import { TagProductEntity, TagState } from '../../domain/entities/tags.entity'
@@ -30,7 +28,6 @@ export class CreateTagsUseCase {
     private readonly tagProductRepository: TagProductRepository
   ) { }
 
-
   /**
    * Executes the use case to create a Tags.
    * @param input - The input data for creating a Tags.
@@ -57,7 +54,6 @@ export class CreateTagsUseCase {
       }
 
       const resolvedStore = input.idStore ?? idStore ?? null
-
       // El campo nameTag es único dentro del tenant: si el tag ya existe (por
       // ejemplo porque se guardó antes como draft), lo reutilizamos en lugar de
       // intentar un insert duplicado que dispara un "Validation error" de
@@ -79,7 +75,6 @@ export class CreateTagsUseCase {
         nameTag,
         input.state ?? TagState.ACTIVE
       )
-
       const created = await this.tagProductRepository.create(tagProductEntity)
 
       return {
@@ -89,6 +84,7 @@ export class CreateTagsUseCase {
       }
     } catch (error) {
       console.error('Error in CreateTagsUseCase:', error)
+
       return {
         success: false,
         message: 'Error while creating tag',

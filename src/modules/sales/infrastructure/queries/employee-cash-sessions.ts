@@ -4,9 +4,9 @@ import { policyOf } from '@modules/cash_management/domain/services/cash-state'
 import { SequelizeCashRepository } from '@modules/cash_management/infrastructure/repositories/sequelize-cash.repository'
 import { CASH_ACCESS_CONFIG } from '@modules/cash_management/infrastructure/validators/cash-access'
 
+import { saleViewsOf } from '../../../status_order/infrastructure/persistence/sale-history.views'
 import { ORDER_STATE_CONCLUDED } from '../../domain/sale-settlement'
 import { ORIGINAL_MINOR_SQL } from '../repositories/sequelize-sales-facts.repository'
-import { saleViewsOf } from '../../../status_order/infrastructure/persistence/sale-history.views'
 
 const SESSION_PAGE_SIZE = 10
 const EVENT_PAGE_SIZE = 25
@@ -26,7 +26,6 @@ type EventRow = {
 }
 
 const dateText = (value: string | Date | null) => value instanceof Date ? value.toISOString() : value
-
 const view = (row: SessionRow, employeeId: string) => ({
   id: row.id,
   registerName: row.registerName,
@@ -63,6 +62,7 @@ export async function employeeCashSessions(scope: Scope, page: number) {
     const rows = await tx.query<SessionRow>(`${sessionSelect(tx)}
       ORDER BY s."openedAt" DESC, s."id" DESC LIMIT :limit OFFSET :offset`,
     { ...scope, limit: SESSION_PAGE_SIZE + 1, offset: (page - 1) * SESSION_PAGE_SIZE })
+
     return { sessions: rows.slice(0, SESSION_PAGE_SIZE).map(row => view(row, scope.employeeId)), hasMore: rows.length > SESSION_PAGE_SIZE }
   })
 }
@@ -74,11 +74,14 @@ export async function employeeCashSessionActivity(input: Scope & {
   includeRefundReasons: boolean
 }) {
   const { storeId, employeeId, sessionId, viewerId, page, includeRefundReasons } = input
+
   return new SequelizeCashRepository(storeId).read(async tx => {
     const params = { storeId, employeeId, sessionId, concluded: ORDER_STATE_CONCLUDED }
     const [row] = await tx.query<SessionRow>(`${sessionSelect(tx)} AND s."id" = :sessionId`, params)
+
     if (!row) return null
     const session = view(row, employeeId)
+
     // Apply the same blind-count rule as the cash movement and reconciliation endpoints.
     if (CASH_ACCESS_CONFIG.enforceBlindCount && row.openedBy === viewerId && row.status !== 'CLOSED' &&
         !row.closingCountId && policyOf(row).blindCountRequired) {
@@ -150,6 +153,7 @@ export async function employeeCashSessionActivity(input: Scope & {
       ) trace
       ORDER BY "at" DESC, "kind", "id" DESC LIMIT :limit OFFSET :offset`,
     { ...params, limit: EVENT_PAGE_SIZE + 1, offset: (page - 1) * EVENT_PAGE_SIZE })
+
     return {
       session,
       traceAvailable: true,

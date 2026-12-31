@@ -1,4 +1,3 @@
-
 import { MigrationFolder } from '../../../../shared/infrastructure/db/sequelize/migrations/umzug.config'
 import { models } from '../../../../shared/infrastructure/db/sequelize/orm/models'
 import {
@@ -60,7 +59,6 @@ export class SequelizeProductSubOptionalExtraRepository
   ): Promise<ProductSubOptionalExtra | null> {
     try {
       const Model = models.ProductSubOptionalExtra.schema(this.tenant)
-
       const [affectedRows] = await Model.update(update, {
         where: { exCode }
       })
@@ -88,6 +86,7 @@ export class SequelizeProductSubOptionalExtraRepository
       order: [['updatedAt', 'DESC']],
       raw: true
     }) as unknown as Array<Record<string, unknown>>
+
     if (subs.length === 0) return []
     // El grupo se enlaza por `code` (exCodeOptionExtra) o, si falta, por opExPid; se leen todos los estados.
     const groups = await models.ProductOptionalExtra.schema(this.tenant).findAll({
@@ -179,7 +178,6 @@ export class SequelizeProductSubOptionalExtraRepository
   ): Promise<ProductSubOptionalExtra | null> {
     try {
       const Model = models.ProductSubOptionalExtra.schema(this.tenant)
-
       const [affectedRows] = await Model.update(update, {
         where: { opSubExPid }
       })

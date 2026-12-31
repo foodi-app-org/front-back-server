@@ -32,8 +32,10 @@ describe('payment_methods.description en bases ya creadas', () => {
     const { SequelizePaymentMethodRepository } = require('../infrastructure/repositories/sequelize.controller.repository')
     const repo = new SequelizePaymentMethodRepository(sandbox.db.tenant)
     const all = await repo.getAll()
+
     expect(all.length).toBeGreaterThan(0)
     const one = await repo.getOneById(all[0].payId)
+
     expect(one).toMatchObject({ payId: all[0].payId, name: all[0].name })
     expect(one).not.toHaveProperty('description')
   })
@@ -42,6 +44,7 @@ describe('payment_methods.description en bases ya creadas', () => {
     if (process.env.DIALECT_DB !== 'sqlite') return
     const tenant = sandbox.db.tenant
     const before = await run((p, d) => health().inspectCashSchema(p, d, tenant))
+
     expect(before.missingColumns).toEqual(['payment_methods.description'])
     expect(before.ready).toBe(false)
 
@@ -50,11 +53,14 @@ describe('payment_methods.description en bases ya creadas', () => {
     await expect(run((p, d) => health().repairCashSchema(p, d, tenant))).rejects.toThrow(/^CASH_PREREQUISITES_MISSING: orders_statuses$/)
 
     const { descriptionDDL } = require('../../cash_management/infrastructure/db/sequelize/migrations/cash-schema') as typeof import('../../cash_management/infrastructure/db/sequelize/migrations/cash-schema')
+
     await run((p, d) => p.exec(descriptionDDL(d, tenant)))
     const after = await run((p, d) => health().inspectCashSchema(p, d, tenant))
+
     expect(after.missingColumns).toEqual([])
 
     const rows = await run(p => p.query<{ description: string | null }>(`SELECT "description" FROM "${tenant}.payment_methods" WHERE "state"='active'`))
+
     expect(rows.length).toBeGreaterThan(0)
     // Columna real (NULL), no el literal "description" que SQLite devuelve con comillas dobles sin columna.
     expect(rows.every(r => r.description === null)).toBe(true)

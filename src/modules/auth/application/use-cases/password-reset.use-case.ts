@@ -34,6 +34,7 @@ export const assertPasswordPolicy = (password: unknown, email?: string): string 
   if (email && password.trim().toLowerCase() === email.trim().toLowerCase()) {
     throw new PasswordPolicyError('La contraseña no puede ser igual a tu correo.')
   }
+
   return password
 }
 
@@ -67,9 +68,11 @@ export class RequestPasswordResetUseCase {
 
   async execute (input: { email: unknown, next?: unknown, ip?: string | null }): Promise<void> {
     const email = typeof input.email === 'string' ? input.email.trim().toLowerCase() : ''
+
     if (!email || email.length > 254 || !email.includes('@')) return
 
     const work = this.deliver(email, safeNext(input.next), input.ip ?? null)
+
     // Fire-and-forget: constant response time for existing/unknown emails.
     work.catch(error => {
       console.error('[PasswordReset] delivery failed:', error instanceof Error ? error.message : error)
@@ -79,6 +82,7 @@ export class RequestPasswordResetUseCase {
   /** Exposed for tests (awaitable). */
   async deliver (email: string, next: string | null, ip: string | null): Promise<boolean> {
     const account = await this.accounts.findByEmail(email)
+
     if (!account) return false
 
     const token = randomBytes(32).toString('base64url')
@@ -89,7 +93,9 @@ export class RequestPasswordResetUseCase {
 
     const url = `${this.baseUrl()}/reset-password/${token}${next ? `?next=${encodeURIComponent(next)}` : ''}`
     const message = this.templates.resetLink({ to: account.email, name: account.name, url, expiresMinutes: RESET_TOKEN_TTL_MINUTES })
+
     await this.mailer.send({ to: account.email, subject: message.subject, html: message.html })
+
     return true
   }
 }
@@ -119,18 +125,19 @@ export class ResetPasswordUseCase {
 
   async check (token: unknown): Promise<boolean> {
     if (typeof token !== 'string' || !TOKEN_PATTERN.test(token)) return false
+
     return await this.resets.isUsable(hashResetToken(token), this.now())
   }
 
   async execute (input: { token: unknown, password: unknown }): Promise<{ userId: string, email: string | null }> {
     if (typeof input.token !== 'string' || !TOKEN_PATTERN.test(input.token)) throw new InvalidResetTokenError()
     const password = assertPasswordPolicy(input.password)
-
     const result = await this.resets.consumeAndReset({
       tokenHash: hashResetToken(input.token),
       passwordHash: await this.encrypter.hash(password),
       now: this.now()
     })
+
     if (!result) throw new InvalidResetTokenError()
 
     this.onSessionsRevoked(result.userId)
@@ -141,10 +148,13 @@ export class ResetPasswordUseCase {
     })
 
     const account = await this.accounts.findById(result.userId)
+
     if (account) {
       const notice = this.templates.passwordChanged({ name: account.name })
+
       this.mailer.send({ to: account.email, subject: notice.subject, html: notice.html }).catch(() => undefined)
     }
+
     return { userId: result.userId, email: account?.email ?? null }
   }
 }

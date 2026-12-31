@@ -12,19 +12,17 @@ import { createTenantSandbox } from '../../cash_management/__tests__/support/ten
 const STORE = 'store-rt04-routes'
 const cashier = { id: 'cashier-rt04', storeId: STORE }
 const sandbox = createTenantSandbox(STORE, cashier)
-
 const DEV_PROFILE = { taxEnabled: true, activity: 'RESTAURANT_INC', activitySource: 'CONFIGURED', primaryActivity: null,
   regime: 'NO_RESPONSABLE_IVA', isFranchise: false, defaultTaxCode: 'IVA_EXCLUIDO', pricesIncludeTax: null, deliveryTaxable: false }
 const profile: Record<string, unknown> = { ...DEV_PROFILE }
+
 jest.mock('@modules/taxes/infrastructure/load-tax-profile', () => ({ loadTaxProfile: jest.fn(async () => ({ ...profile })) }))
 jest.setTimeout(180_000)
 
-// eslint-disable-next-line @typescript-eslint/no-var-requires
 const hook = require('../../../../../pkg-hook/src/hooks/useSales/helpers/cash-sale-attempt') as {
   buildPaymentAttempt: (input: Record<string, unknown>) => Record<string, unknown>
   paymentVariables: (a: Record<string, unknown>) => { cashSessionId: string; paymentInput: Record<string, unknown> }
 }
-
 const lazy = () => ({
   cash: require('../../cash_management/main/factories/cash-services.factory').CashServicesTenantFactory(cashier),
   orders: require('../interfaces/graphql/resolvers/order.resolver').orderResolvers
@@ -46,6 +44,7 @@ describe('RT-04 rutas de cobro con payload del hook (perfil dev)', () => {
     const register = await cash.operations.saveRegister({ code: 'CAJA-1', name: 'Caja', defaultFloat: '150000.00', minimumFloat: '0.00',
       closingTolerance: '1000.00', blindCountRequired: false, active: true })
     const methods = await cash.financialMethodReader.findAll(STORE) as Array<{ financialKind: Kind; payId: string }>
+
     for (const k of ['CASH', 'BANK_TRANSFER', 'CARD'] as Kind[]) pay[k] = methods.find(m => m.financialKind === k)!.payId
     sessionId = (await cash.operations.open({ registerId: register.id, details: [{ denominationMinor: '5000000', quantity: 4 }],
       source: 'TREASURY', reference: 'Fondo', idempotencyKey: 'open-rt04', selectedPaymentMethodIds: [pay.CASH, pay.BANK_TRANSFER] })).id
@@ -53,6 +52,7 @@ describe('RT-04 rutas de cobro con payload del hook (perfil dev)', () => {
     const mk = async (key: string, price: number, extra: Record<string, unknown> = {}) => {
       prod[key] = String((await P.create({ pName: key, pCode: `P-${key}`, ProPrice: price, pState: 1, idStore: STORE, manageStock: false, stock: 0, ...extra })).get('pId'))
     }
+
     await mk('combo899', 899); await mk('combo1000', 1000); await mk('p2000', 2000); await mk('p500_5', 500.5)
     await mk('p1', 1); await mk('p30', 30); await mk('p49', 49); await mk('p73', 73); await mk('p1049', 1049); await mk('p1051', 1051)
     await mk('p19999', 19999); await mk('pBig', 12345678.99); await mk('free0', 0)
@@ -67,13 +67,13 @@ describe('RT-04 rutas de cobro con payload del hook (perfil dev)', () => {
   const t = () => sandbox.db.tenant
   const q = async (sql: string, r: Record<string, unknown> = {}) => sandbox.db.connect().query(sql, { replacements: r, type: 'SELECT' as never }) as Promise<Array<Record<string, unknown>>>
   const count = async (table: string) => Number((await q(`SELECT COUNT(*) AS n FROM "${t()}.${table}"`))[0].n)
-
   /** Réplica del payload de useSales.handleSubmit (ruta cashControl.enabled). */
   const hookSale = async (ref: string, o: { lines: Array<[string, number]>; kind: Kind; net: number; tip?: number; delivery?: number
     received?: number; change?: number; payable?: number; authorizationReference?: string; discount?: { type: string; value: number }
     pCodeRef?: string; extra?: Record<string, unknown> }) => {
     const total = Math.round((o.net + (o.tip ?? 0) + (o.delivery ?? 0)) * 100) / 100
     let marker: Record<string, unknown>
+
     try {
       marker = hook.buildPaymentAttempt({ reference: o.pCodeRef ?? ref, storeId: STORE, actorId: cashier.id, sessionId, payId: pay[o.kind], kind: o.kind,
         total, received: o.kind === 'CASH' ? (o.received ?? total) : null, change: o.change ?? 0, authorizationReference: o.authorizationReference ?? '',
@@ -89,6 +89,7 @@ describe('RT-04 rutas de cobro con payload del hook (perfil dev)', () => {
       ...hook.paymentVariables(marker), ...(o.extra ?? {})
     }
     const r = await lazy().orders.Mutation.registerSalesStore(null, vars, context)
+
     return { success: r?.success, message: r?.message, code: r?.errors?.[0]?.type ?? r?.code, vars }
   }
   const log = (name: string, r: { success?: boolean; message?: string; code?: string; client?: boolean }) =>
@@ -120,8 +121,10 @@ describe('RT-04 rutas de cobro con payload del hook (perfil dev)', () => {
       ['monto alto 12.345.678,99 transferencia', { lines: [['pBig', 1]], kind: 'BANK_TRANSFER', net: 12345678.99, authorizationReference: 'TRX-BIG' }, true]
     ]
     const failures: string[] = []
+
     for (const [i, [name, payload, ok]] of cases.entries()) {
       const r = await hookSale(`T-P0-${i}`, payload)
+
       log(`P0 ${name}`, r)
       if (Boolean(r.success) !== ok) failures.push(`${name}: esperado ${ok ? 'OK' : 'rechazo'}, obtenido ${JSON.stringify({ success: r.success, code: (r as { code?: string }).code, message: r.message })}`)
     }
@@ -130,6 +133,7 @@ describe('RT-04 rutas de cobro con payload del hook (perfil dev)', () => {
 
   it('P0: checkout de domicilios activo (front-admin) → delivery NONE + expectedCheckoutTotal, como envía el hook', async () => {
     const none = (await q(`SELECT "id","revision" FROM "${t()}.delivery_methods" WHERE "code"='NONE'`))[0]
+
     results.push(`delivery NONE presente: ${Boolean(none)}`)
     expect(none).toBeTruthy()
     const delivery = { methodId: String(none.id), expectedRevision: Number(none.revision) }
@@ -143,8 +147,10 @@ describe('RT-04 rutas de cobro con payload del hook (perfil dev)', () => {
       ['NONE producto 0', { lines: [['free0', 1]], kind: 'CASH', net: 0, received: 0 }, '0.00']
     ]
     const failures: string[] = []
+
     for (const [i, [name, payload, expected]] of cases.entries()) {
       const r = await hookSale(`T-DLV-${i}`, { ...payload, extra: { delivery, expectedCheckoutTotal: expected } })
+
       log(`P0 ${name}`, r)
       if (!r.success) failures.push(`${name}: ${r.code ?? ''} ${r.message}`)
     }
@@ -154,12 +160,15 @@ describe('RT-04 rutas de cobro con payload del hook (perfil dev)', () => {
   it('P0: taxEnabled=false y régimen RESPONSABLE_IVA', async () => {
     Object.assign(profile, { taxEnabled: false })
     const off = await hookSale('T-OFF', { lines: [['combo899', 1], ['combo1000', 1]], kind: 'CASH', net: 1899, payable: 1850, received: 1850 })
+
     log('taxEnabled=false efectivo 1899', off)
     Object.assign(profile, DEV_PROFILE, { regime: 'RESPONSABLE_IVA', defaultTaxCode: 'IVA_19', pricesIncludeTax: false })
     // IVA excluido: el hook envía net + IVA (withTaxAdded). 2000 + 380 = 2380.
     const excl = await hookSale('T-EXCL', { lines: [['p2000', 1]], kind: 'CASH', net: 2380, received: 2400, change: 20 })
+
     log('IVA_19 excluido 2000+380 efectivo (2380 no representable sin redondeo)', excl)
     const exclR = await hookSale('T-EXCL2', { lines: [['p2000', 1]], kind: 'CASH', net: 2380, payable: 2350, received: 2350 })
+
     log('IVA_19 excluido 2380 con redondeo 2350', exclR)
     Object.assign(profile, DEV_PROFILE)
     expect(off.success).toBe(true)
@@ -172,8 +181,10 @@ describe('RT-04 rutas de cobro con payload del hook (perfil dev)', () => {
     const b = await hookSale('T-IDEM', { lines: [['p2000', 1]], kind: 'CASH', net: 2000 })
     const c = await hookSale('T-IDEM-X', { lines: [['p2000', 2]], kind: 'CASH', net: 4000, pCodeRef: 'T-IDEM' })
     const d = await hookSale('T-IDEM-Y', { lines: [['p2000', 1]], kind: 'BANK_TRANSFER', net: 2000, pCodeRef: 'T-IDEM', authorizationReference: 'R' })
+
     log('idem 1er envío', a); log('idem reenvío idéntico', b); log('idem mismo pCodeRef 2 uds', c); log('idem mismo pCodeRef otro medio', d)
     const after = { o: await count('sale_index'), p: await count('sale_payments'), j: await count('journal_entries') }
+
     results.push(`idem deltas: ventas ${after.o - before.o}, pagos ${after.p - before.p}, asientos ${after.j - before.j}`)
     expect(a.success).toBe(true)
     expect(after.o - before.o).toBe(1)
@@ -183,10 +194,13 @@ describe('RT-04 rutas de cobro con payload del hook (perfil dev)', () => {
   })
 
   it('Pago mixto con flag apagado: paymentInputs con 2 medios → PAYMENT_SPLIT_NOT_ENABLED', async () => {
+    const gate = jest.replaceProperty(require('../../status_order/application/sale-payment-registration'), 'SPLIT_PAYMENTS', { enabled: false })
     const r = await hookSale('T-SPLIT', { lines: [['p2000', 1]], kind: 'CASH', net: 2000, extra: { paymentInputs: [
       { methodId: pay.CASH, amountApplied: '1000.00', cashTendered: '1000.00', expectedChange: '0.00', idempotencyKey: 'payment:T-SPLIT', confirmed: true },
       { methodId: pay.BANK_TRANSFER, amountApplied: '1000.00', idempotencyKey: 'payment:T-SPLIT-2', confirmed: true, authorizationReference: 'R2' }] } })
+
     log('split flag off', r)
+    gate.restore()
     expect(r.code).toBe('PAYMENT_SPLIT_NOT_ENABLED')
     expect((await payment('T-SPLIT')).length).toBe(0)
   })
@@ -195,28 +209,34 @@ describe('RT-04 rutas de cobro con payload del hook (perfil dev)', () => {
     // Efectivo coherente con DOWN (1.850 recibido, vuelto 0) pero sin el flag de consentimiento: debe rechazarse.
     const r = await hookSale('T-NOCONSENT', { lines: [['combo899', 1], ['combo1000', 1]], kind: 'CASH', net: 1899, received: 1900, change: 1,
       extra: { change: 0, paymentInput: { methodId: pay.CASH, amountApplied: '1899.00', cashTendered: '1850.00', expectedChange: '0.00', idempotencyKey: 'payment:T-NOCONSENT', confirmed: true } } })
+
     log('DOWN sin consentimiento', r)
     expect(r.code).toBe('CASH_NOT_REPRESENTABLE')
     expect((await payment('T-NOCONSENT')).length).toBe(0)
     // Con consentimiento explícito el mismo cobro se liquida en 1.850 (diferencia −49).
     const ok = await hookSale('T-CONSENT', { lines: [['combo899', 1], ['combo1000', 1]], kind: 'CASH', net: 1899, payable: 1850, received: 1850 })
+
     expect(ok.success).toBe(true)
     const p = (await payment('T-CONSENT'))[0]
+
     expect([String(p.amountAppliedMinor), String(p.settlementAmountMinor), String(p.roundingDeltaMinor)]).toEqual(['189900', '185000', '-4900'])
   })
 
   it('redondeo UP con consentimiento del cajero: cobra el múltiplo superior y la venta no cambia', async () => {
     // $1.899 → $1.900 (a favor del comercio): recibido 2.000, vuelto 100 medido contra lo redondeado.
     const ok = await hookSale('T-ROUNDUP', { lines: [['combo899', 1], ['combo1000', 1]], kind: 'CASH', net: 1899, payable: 1900, received: 2000, change: 100 })
+
     log('UP con consentimiento', ok)
     expect(ok.success).toBe(true)
     expect((ok.vars as { paymentInput: Record<string, unknown> }).paymentInput).toMatchObject({ cashRounding: 'UP' })
     const p = (await payment('T-ROUNDUP'))[0]
+
     expect([String(p.amountAppliedMinor), String(p.settlementAmountMinor), String(p.roundingDeltaMinor), String(p.cashChangeMinor)]).toEqual(['189900', '190000', '100', '10000'])
     expect(JSON.parse(String(p.policySnapshot)).rule).toBe('UP')
     // Un sentido desconocido se rechaza sin registrar la venta.
     const bad = await hookSale('T-ROUNDBAD', { lines: [['combo899', 1], ['combo1000', 1]], kind: 'CASH', net: 1899, payable: 1900, received: 2000, change: 100,
       extra: { paymentInput: { methodId: pay.CASH, amountApplied: '1899.00', cashTendered: '2000.00', expectedChange: '100.00', idempotencyKey: 'payment:T-ROUNDBAD', confirmed: true, cashRounding: 'NEAREST' } } })
+
     expect(bad.code).toBe('INVALID_CASH_ROUNDING')
     expect((await payment('T-ROUNDBAD')).length).toBe(0)
   })
@@ -224,10 +244,12 @@ describe('RT-04 rutas de cobro con payload del hook (perfil dev)', () => {
   it('Redondeo de efectivo: tabla de montos', async () => {
     const rows: string[] = []
     const cases: Array<[string, number]> = [['p1', 1], ['p30', 30], ['p49', 49], ['p73', 73], ['p1049', 1049], ['p1051', 1051], ['p19999', 19999], ['p500_5', 500.5]]
+
     for (const [key, price] of cases) {
       const payable = Math.floor(price / 50) * 50
       const r = await hookSale(`T-RND-${key}`, { lines: [[key, 1]], kind: 'CASH', net: price, ...(payable !== price ? { payable } : {}), received: payable })
       const p = (await payment(`T-RND-${key}`))[0]
+
       rows.push(`${price}: ${r.success ? 'OK' : `FALLA ${r.code ?? ''} ${r.message}`} applied=${p?.amountAppliedMinor ?? '-'} settled=${p?.settlementAmountMinor ?? '-'} delta=${p?.roundingDeltaMinor ?? '-'}`)
       if (r.success) {
         expect(String(p.amountAppliedMinor)).toBe(String(Math.round(price * 100)))
@@ -244,6 +266,7 @@ describe('RT-04 rutas de cobro con payload del hook (perfil dev)', () => {
     const s = (await q(`SELECT "expectedBalanceMinor","openingMinor" FROM "${t()}.cash_sessions" WHERE "id"=:id`, { id: sessionId }))[0]
     const cashIn = (await q(`SELECT COALESCE(SUM(CAST("settlementAmountMinor" AS INTEGER)),0) AS s FROM "${t()}.sale_payments" WHERE "sessionId"=:id AND "paymentKind"='CASH' AND "direction"='COLLECTION' AND "status"='CONFIRMED'`, { id: sessionId }))[0].s
     const mov = (await q(`SELECT COALESCE(SUM(CASE WHEN "direction"='IN' THEN CAST("amountMinor" AS INTEGER) ELSE -CAST("amountMinor" AS INTEGER) END),0) AS s FROM "${t()}.cash_movements" WHERE "sessionId"=:id AND "type"<>'OPENING'`, { id: sessionId }))[0].s
+
     results.push(`caja: opening=${s.openingMinor} expected=${s.expectedBalanceMinor} cashSettled=${cashIn} movNet=${mov}`)
     expect(BigInt(String(s.expectedBalanceMinor))).toBe(BigInt(String(s.openingMinor)) + BigInt(String(cashIn)))
   })

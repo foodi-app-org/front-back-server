@@ -9,8 +9,8 @@ import { PASSWORD_RESET_TABLE } from '../../../models/sequelize-auth-security.mo
  */
 export const up = async (queryInterface: QueryInterface, schemaName = 'public'): Promise<void> => {
   const table = { tableName: PASSWORD_RESET_TABLE, schema: schemaName }
-
   let columns: Record<string, unknown>
+
   try {
     columns = await queryInterface.describeTable(table)
   } catch {

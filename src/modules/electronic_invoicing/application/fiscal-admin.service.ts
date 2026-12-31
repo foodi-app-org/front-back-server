@@ -1,10 +1,10 @@
 import { randomUUID } from 'node:crypto'
 
 import type { FiscalSettings } from '../domain/eligibility'
+import { emailOf } from '../domain/email'
 import {
  DOCUMENT_TYPES, type FiscalDocumentType, type FiscalParty, usesAuthorizedRange
 } from '../domain/fiscal-document'
-import { emailOf } from '../domain/email'
 import {
  fenceKey, openRange, rangeAlerts, startingNumber
 } from '../domain/numbering'
@@ -18,7 +18,6 @@ const ensure: (condition: unknown, code: string, message: string) => asserts con
 const RESPONSIBILITIES = new Set(['O-13', 'O-15', 'O-23', 'O-47', 'R-99-PN'])
 const DOCUMENT_CODES = new Set(['11', '12', '13', '21', '22', '31', '41', '42', '47', '48', '50', '91'])
 const DATE = /^\d{4}-\d{2}-\d{2}$/
-
 const RANGE_ALERT: Readonly<Record<string, (validTo: string) => string>> = {
   EXHAUSTED: () => 'se agotaron los números', LOW: () => 'quedan pocos números', EXPIRED: validTo => `venció el ${validTo}`, EXPIRING: validTo => `vence el ${validTo}`
 }

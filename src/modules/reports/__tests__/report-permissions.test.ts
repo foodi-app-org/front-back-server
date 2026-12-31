@@ -1,12 +1,13 @@
 /** @jest-environment node */
 const mockCreate = jest.fn(async (job: Record<string, unknown>) => ({ id: 'job-1', ...job }))
 const mockFindById = jest.fn()
+const mockFindByFileName = jest.fn()
 const mockUpdate = jest.fn()
 const mockExists = jest.fn()
 const mockRemove = jest.fn()
 
 jest.mock('../infrastructure/repositories/sequelize-report-job.repository', () => ({
-  SequelizeReportJobRepository: jest.fn(() => ({ create: mockCreate, update: mockUpdate, findById: mockFindById }))
+  SequelizeReportJobRepository: jest.fn(() => ({ create: mockCreate, update: mockUpdate, findById: mockFindById, findByFileName: mockFindByFileName }))
 }))
 jest.mock('../infrastructure/storage/report-storage.service', () => ({ ReportStorageService: jest.fn(() => ({ exists: mockExists, remove: mockRemove })) }))
 jest.mock('../application/report-notification.service', () => ({ ReportNotificationService: jest.fn(() => ({ publish: jest.fn() })) }))
@@ -18,11 +19,12 @@ jest.mock('@modules/app_configurations/infrastructure/store-timezone.reader', ()
   loadStoreTimezoneSetting: jest.fn(async () => null)
 }))
 
-import { ReportRequestService } from '../application/report-request.service'
+import type { PermissionMap } from '@shared/infrastructure/authorization/permission-catalog'
+
 import { ReportCatalogService } from '../application/report-catalog.service'
+import { ReportRequestService } from '../application/report-request.service'
 import { ReportForbiddenError } from '../application/report-request.validation'
 import { canAccessReport } from '../domain/catalog/report-catalog'
-import type { PermissionMap } from '@shared/infrastructure/authorization/permission-catalog'
 
 /** H1: reports.export no basta; cada informe exige el permiso de datos de su query equivalente. */
 describe('permisos por informe', () => {
@@ -64,8 +66,21 @@ describe('permisos por informe', () => {
     expect(mockCreate).toHaveBeenCalledWith(expect.objectContaining({ reportIds: ['financial.profit'] }))
   })
 
+  it('resolveFile: solo el archivo de un reporte propio y con permiso', async () => {
+    const job = { id: 'j1', idStore: 'st-1', idUser: 'u-1', reportIds: ['sales.summary'], status: 'COMPLETED', fileName: '1_a_r.xlsx', expiresAt: null, mimeType: 'x/y' }
+
+    mockFindByFileName.mockResolvedValue(null)
+    expect(await service(exporter).resolveFile('database.sqlite')).toMatchObject({ success: false })
+    mockFindByFileName.mockResolvedValue({ ...job, idUser: 'u-2' })
+    expect(await service(exporter).resolveFile(job.fileName)).toMatchObject({ success: false })
+    mockFindByFileName.mockResolvedValue(job)
+    expect(await service(accountant).resolveFile(job.fileName)).toMatchObject({ success: false })
+    expect(await service(exporter).resolveFile(job.fileName)).toEqual({ success: true, fileName: job.fileName, mimeType: 'x/y' })
+  })
+
   it('getAvailableReports oculta los informes sin permiso', () => {
     const ids = (p: PermissionMap) => new ReportCatalogService().getGrouped(p).flatMap(g => g.reports.map(r => r.id))
+
     expect(ids(exporter)).toContain('sales.summary')
     expect(ids(exporter)).not.toContain('financial.profit')
     expect(ids(accountant)).toContain('financial.profit')
@@ -74,6 +89,7 @@ describe('permisos por informe', () => {
 
   it('descarga: exige tienda, usuario y que aún tenga el permiso de cada informe', async () => {
     const job = { id: 'j', idStore: 'st-1', idUser: 'u-1', status: 'COMPLETED', fileName: 'f.xlsx', reportIds: ['financial.profit'], expiresAt: null }
+
     mockFindById.mockResolvedValue(job)
     expect(await service(exporter).resolveDownload('j')).toEqual({ success: false, message: 'No tienes permiso para descargar este reporte.' })
     expect(await service(accountant).resolveDownload('j')).toMatchObject({ success: true, fileName: 'f.xlsx' })

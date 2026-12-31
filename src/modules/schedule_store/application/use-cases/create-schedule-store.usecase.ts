@@ -1,4 +1,3 @@
-
 import { ScheduleStore } from '../../domain/entities/schedule_store.entity'
 import { ScheduleStoreRepository } from '../../domain/repositories/schedule_store.repository'
 import { findNeighborConflict, resolveRange } from '../../domain/schedule-time'
@@ -62,6 +61,7 @@ export class CreateScheduleStoreUseCase {
       previous === null ? null : { schDay: Number(previous.schDay), schHoSta: previous.schHoSta, schHoEnd: previous.schHoEnd, schState: Number(previous.schState) },
       next === null ? null : { schDay: Number(next.schDay), schHoSta: next.schHoSta, schHoEnd: next.schHoEnd, schState: Number(next.schState) }
     )
+
     if (conflict !== null) {
       return { success: false, message: conflict, data: undefined }
     }
@@ -76,6 +76,7 @@ export class CreateScheduleStoreUseCase {
         ...(schedule.id ? { id: schedule.id } : {}),
         updatedAt: new Date()
       })
+
       if (!updated) {
         return {
           success: false,
@@ -83,6 +84,7 @@ export class CreateScheduleStoreUseCase {
           data: undefined
         }
       }
+
       return {
         success: true,
         message: 'Horario actualizado correctamente',
@@ -101,9 +103,9 @@ export class CreateScheduleStoreUseCase {
       schedule.createdAt ?? new Date(),
       schedule.updatedAt
     )
-
     // ✅ Persist in repository
     const created = await this.scheduleRepository.create(scheduleData)
+
     return {
       success: true,
       message: 'Horario creado correctamente',

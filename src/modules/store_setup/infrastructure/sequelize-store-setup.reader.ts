@@ -1,11 +1,11 @@
-import { col, Op, where } from 'sequelize'
-
 import { StateProduct } from '@modules/products/infrastructure/db/sequelize/models/sequelize-product.model'
 import { TableStateEnum } from '@modules/tables/infrastructure/db/sequelize/models/sequelize-table.model'
 import { models } from '@shared/infrastructure/db/sequelize/orm/models'
 import { getTenantName } from '@shared/utils/tenant.utils'
+import { col, Op, where } from 'sequelize'
 
 import { StoreSetupReader, StoreSetupSnapshot } from '../domain/store-setup'
+import { readFiscalSetup } from './fiscal-setup.reader'
 import { readStoreSetupFlags } from './store-setup-flags'
 
 /** Same rule as the categories module: archived (-1) categories are deleted. */
@@ -24,7 +24,7 @@ const filled = (value: unknown): boolean => typeof value === 'string' && value.t
 export class SequelizeStoreSetupReader implements StoreSetupReader {
   async snapshot(idStore: string): Promise<StoreSetupSnapshot> {
     const tenant = getTenantName(idStore)
-    const [store, activeSchedules, customSchedules, categories, activeProducts, tables, flags] = await Promise.all([
+    const [store, activeSchedules, customSchedules, categories, activeProducts, tables, flags, fiscal] = await Promise.all([
       models.Store.schema('public').findOne({
         attributes: ['scheduleOpenAll', 'Image', 'storePhone', 'addressStore'],
         where: { idStore },
@@ -35,8 +35,10 @@ export class SequelizeStoreSetupReader implements StoreSetupReader {
       this.categories(tenant),
       models.Product.schema(tenant).count({ where: { pState: StateProduct.ACTIVE } }),
       models.Table.schema(tenant).count({ where: { tableState: { [Op.ne]: TableStateEnum.UNAVAILABLE } } }),
-      readStoreSetupFlags(idStore)
+      readStoreSetupFlags(idStore),
+      readFiscalSetup(idStore)
     ])
+
     return {
       activeSchedules,
       customSchedules,
@@ -47,6 +49,7 @@ export class SequelizeStoreSetupReader implements StoreSetupReader {
       hasPhone: filled(store?.storePhone),
       hasAddress: filled(store?.addressStore),
       tables,
+      ...fiscal,
       dismissed: flags.dismissed,
       usesRecipes: flags.usesRecipes
     }
@@ -60,6 +63,7 @@ export class SequelizeStoreSetupReader implements StoreSetupReader {
       raw: true
     }) as unknown as Array<{ carProId: string | null }>
     const usedIds = used.map(row => row.carProId).filter((id): id is string => Boolean(id))
+
     return models.CategoryProduct.schema(tenant).count({
       where: {
         pState: NOT_ARCHIVED,

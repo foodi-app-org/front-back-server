@@ -1,6 +1,9 @@
-import { QueryTypes, Transaction, type QueryInterface } from 'sequelize'
-import type { Row, TransactionPort } from '../../../../../../cash_management/domain/repositories/cash.repository'
+import {
+ type QueryInterface,QueryTypes, Transaction
+} from 'sequelize'
+
 import { removeTenantPrefix } from '../../../../../../../shared/utils/tenant.utils'
+import type { Row, TransactionPort } from '../../../../../../cash_management/domain/repositories/cash.repository'
 import { RewardsProgramService } from '../../../../../application/program-service'
 import { hasFeatureUsage } from '../../../../lifetime-metrics.reader'
 
@@ -16,6 +19,7 @@ export async function up(qi: QueryInterface, schema: string): Promise<void> {
   if (schema === 'public' || qi.sequelize.getDialect() !== 'sqlite') return
   const db = qi.sequelize
   const idStore = removeTenantPrefix(schema)
+
   await db.transaction({ type: Transaction.TYPES.IMMEDIATE }, async transaction => {
     const tx: TransactionPort = {
       table: name => `"${`${schema}.${name}`.replace(/"/g, '""')}"`,
@@ -24,6 +28,7 @@ export async function up(qi: QueryInterface, schema: string): Promise<void> {
     }
     const service = new RewardsProgramService({ idStore, transaction: async () => { throw new Error('unused') }, bind: () => tx })
     const used = await hasFeatureUsage(tx, idStore)
+
     await service.bootstrap(tx, used ? 'BACKFILL' : 'NEW_STORE', { hasUsage: async () => used })
   })
 }

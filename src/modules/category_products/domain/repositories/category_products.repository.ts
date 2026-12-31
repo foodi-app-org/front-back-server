@@ -1,18 +1,37 @@
+import type { PaginationMeta,PaginationOptions } from '../../../../shared/infrastructure/persistence/generic-service/pagination/types'
 import { ProductCategory } from '../entities/category_products.entity'
-import type { PaginationOptions, PaginationMeta } from '../../../../shared/infrastructure/persistence/generic-service/pagination/types'
 
 /** Otra categoría (activa o archivada) ya usa el nombre. */
 export class DuplicateCategoryError extends Error {}
 
+/** Una archivada no se ve en la lista: se dice dónde está. La pantalla reconoce «con este nombre» para señalar el campo. */
+export const duplicateCategoryMessage = (pState?: number | null): string => pState === -1
+  ? 'Ya existe una categoría archivada con este nombre. Restáurala desde «Archivadas» o usa otro nombre.'
+  : 'Ya existe una categoría con este nombre.'
+
 /** Campos editables; ausente = no se toca. */
 export interface CategoryChanges { pName?: string, ProDescription?: string, taxCode?: string | null, eaId?: string | null }
+
+export type CategorySortField = 'NAME' | 'STATE' | 'CREATED' | 'UPDATED'
+
+/** Un criterio de orden sobre toda la lista. */
+export interface CategorySort { field: CategorySortField, direction: 'ASC' | 'DESC' }
+
+export interface CategoryListFilters { search?: string, pState?: number, sort?: CategorySort[] }
+
+/** Categorías por estado en todo el comercio; `total` no incluye las archivadas. */
+export interface CategoryStateCounts { total: number, active: number, inactive: number, archived: number }
+
+/** Categoría del listado con sus productos activos. */
+export type CategoryListItem = ProductCategory & { productCount: number }
 
 export interface CategoryProductsPage {
   success: boolean
   message: string
-  data: ProductCategory[]
+  data: CategoryListItem[]
   pagination: PaginationMeta
   nextCursor?: string | null
+  stateCounts: CategoryStateCounts
 }
 
 /**
@@ -59,6 +78,6 @@ export interface CategoryProductRepository {
   getPaginated(
     idStore: string,
     pagination: PaginationOptions,
-    filters?: { search?: string; pState?: number }
+    filters?: CategoryListFilters
   ): Promise<CategoryProductsPage>
 }

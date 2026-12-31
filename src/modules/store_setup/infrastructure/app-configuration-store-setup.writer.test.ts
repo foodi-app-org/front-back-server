@@ -1,4 +1,5 @@
 const upsert = jest.fn()
+
 jest.mock('@modules/app_configurations/main/factories/app-configuration-services.factory', () => ({
   AppConfigurationServices: { upsert: { execute: (...args: unknown[]) => upsert(...args) } }
 }))

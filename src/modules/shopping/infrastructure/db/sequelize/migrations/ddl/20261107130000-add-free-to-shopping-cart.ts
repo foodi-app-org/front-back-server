@@ -29,8 +29,10 @@ export const up = async (
   schemaName: string
 ): Promise<void> => {
   const table = { tableName: SHOPPING_CART_MODEL, schema: schemaName }
+
   try {
     const columns = await queryInterface.describeTable(table)
+
     if (columns && Object.prototype.hasOwnProperty.call(columns, 'free')) {
       // Column already present: idempotent no-op.
       return
@@ -54,6 +56,7 @@ export const down = async (
   schemaName: string
 ): Promise<void> => {
   const table = { tableName: SHOPPING_CART_MODEL, schema: schemaName }
+
   try {
     await queryInterface.removeColumn(table, 'free')
   } catch {

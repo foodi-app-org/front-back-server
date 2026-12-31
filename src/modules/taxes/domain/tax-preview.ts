@@ -19,5 +19,6 @@ export const computeTaxPreview = (price: number, tax: ResolvedLineTax): TaxPrevi
   const { base, amount } = computeLineTax(price.toFixed(2), {
     code: tax.code, kind: tax.kind, rate: tax.rate, amountPerUnit: tax.amountPerUnit ?? null, included: tax.included
   }, 1)
+
   return { base, tax: amount }
 }

@@ -1,7 +1,7 @@
 import { QueryTypes, Transaction } from 'sequelize'
 
-import { MigrationFolder } from '../../../../shared/infrastructure/db/sequelize/migrations/umzug.config'
 import { connect } from '../../../../shared/infrastructure/db'
+import { MigrationFolder } from '../../../../shared/infrastructure/db/sequelize/migrations/umzug.config'
 import { sequelizeSqlPort } from '../../../../shared/infrastructure/persistence/partitioning'
 import { removeTenantPrefix } from '../../../../shared/utils/tenant.utils'
 import { partitionRouter } from '../../../partitioning/main/partition-catalog'
@@ -15,6 +15,7 @@ import { SaleHistoryReader } from '../persistence/sale-history.reader'
  */
 export class SequelizeStatusOrderRepository implements StatusOrderRepository {
   private readonly tenant: string
+
   private readonly reader: SaleHistoryReader
 
   constructor(tenant: string) {
@@ -52,13 +53,16 @@ export class SequelizeStatusOrderRepository implements StatusOrderRepository {
     const fromMs = filters?.fromDate ? Date.parse(String(filters.fromDate).replace(' +00:00', 'Z').replace(' ', 'T')) : null
     const toMs = filters?.toDate ? Date.parse(String(filters.toDate).replace(' +00:00', 'Z').replace(' ', 'T')) : null
     const partitions = await partitionRouter.forRange(sql, 'sale', fromMs == null ? null : new Date(fromMs), toMs == null ? null : new Date(toMs + 1))
+
     if (partitions.length === 0) return []
     const index = sql.table('sale_index')
     const typesTable = sql.table('order_status_types')
     const where: string[] = []
     const replacements: Record<string, unknown> = {}
+
     if (filters?.search) {
       const compare = sequelize.getDialect() === 'postgres' ? 'ILIKE' : 'LIKE'
+
       where.push(`i."pCodeRef" ${compare} :search`)
       replacements.search = `%${filters.search}%`
     }
@@ -67,9 +71,11 @@ export class SequelizeStatusOrderRepository implements StatusOrderRepository {
     if (filters?.channel !== undefined) { where.push('i."channel" = :channel'); replacements.channel = filters.channel }
     if (filters?.tableId) { where.push('i."tableId" = :tableId'); replacements.tableId = filters.tableId }
     const sortPriority = 'COALESCE(ost."priority", 2147483647)'
+
     if (filters?.after) {
       const anchor = `(SELECT COALESCE(t2."priority", 2147483647) AS "p", i2."createdAtMs" AS "c", i2."saleId" AS "id" FROM ${index} AS i2
         LEFT JOIN ${typesTable} AS t2 ON t2."idStatus" = COALESCE(i2."boardStatusId", i2."idStatus") WHERE i2."pCodeRef" = :after)`
+
       where.push(`EXISTS (SELECT 1 FROM ${anchor} AS a WHERE ${sortPriority} > a."p" OR (${sortPriority} = a."p" AND (i."createdAtMs", i."saleId") < (a."c", a."id")))`)
       replacements.after = filters.after
     }
@@ -92,6 +98,7 @@ export class SequelizeStatusOrderRepository implements StatusOrderRepository {
       ORDER BY ${sortPriority} ASC, i."createdAtMs" DESC, i."saleId" DESC
       ${filters?.first ? 'LIMIT :first' : ''}
     `
+
     replacements.idStore = filters?.idStore ?? removeTenantPrefix(this.tenant)
     if (filters?.first) replacements.first = filters.first
     const rows = await sequelize.query<Record<string, unknown>>(query, { type: QueryTypes.SELECT, replacements })
@@ -99,6 +106,7 @@ export class SequelizeStatusOrderRepository implements StatusOrderRepository {
     return rows.map(({ createdAtMs, updatedAtMs, ...row }) => {
       const createdAt = new Date(Number(createdAtMs))
       const updatedAt = new Date(Number(updatedAtMs ?? createdAtMs))
+
       return { ...row, createdAt, pDatCre: createdAt, updatedAt, pDatMod: updatedAt }
     })
   }

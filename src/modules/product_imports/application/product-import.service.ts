@@ -1,24 +1,29 @@
 import { createHash } from 'node:crypto'
-import { minor } from 'exact-cart-totals'
 
+import { minor } from 'exact-cart-totals'
 import { MAX_LINES } from '@modules/purchases/domain/purchase-order'
 import { SUPPLIER_DOC_KINDS } from '@modules/purchases/domain/supplier-invoice'
 import type { TaxProfile } from '@modules/taxes/domain/tax-profile'
 
-import { buildImportReport, type ImportReport } from './import-report'
-import { purchaseLineOf } from './purchase-lines'
 import {
-  buildCatalogIndex, buildCategoryIndex, buildCodeIndex, buildSupplierIndex, type CodeIndex, type EvaluationContext, evaluateRow
+  buildCatalogIndex, buildCategoryIndex, buildCodeIndex, buildSupplierIndex, type CodeIndex, evaluateRow,
+type EvaluationContext
 } from '../domain/evaluate-row'
-import { type DecimalConvention, detectDecimalConvention, formatBasisPoints, parsePercentToBasisPoints } from '../domain/money'
+import {
+ type DecimalConvention, detectDecimalConvention, formatBasisPoints, parsePercentToBasisPoints
+} from '../domain/money'
 import { normalizeRow, sanitizeRaw } from '../domain/normalize-row'
 import {
   ADJUST_REASON_MAX, CAPABILITY_LABELS, type CatalogCategory, type CatalogProduct, type CatalogSupplier, CLEARABLE_FIELDS, type CostLayer, DECISION_KEYS, DOCUMENT_KEY_MAX,
-  foldName, type ImportAction, type ImportCapabilities, type ImportCapability, type ImportDocument, type ImportField, importFail, type ImportJobContext, type IssueLevel, type JobStatus,
+  foldName, type ImportAction, type ImportCapabilities, type ImportCapability, type ImportDocument, importFail, type ImportField, type ImportJobContext, type IssueLevel, type JobStatus,
   MAX_PAGE_SIZE, MAX_PATCHES_PER_CALL, MAX_ROWS_PER_APPEND, type NormalizedRow, type ProfitStatus, PURCHASE_DESTINATIONS, type QuantityMode, RAW_TEXT_FIELDS,
   type RawRow, requiredCapabilities, type RowDecisions, type RowEvaluation, type RowKind, type RowResult, type RowState, type StockMode, TERMINAL_STATUSES, warning
 } from '../domain/product-import'
-import { type ImportSummary, type SummaryFacts, summarizeImport } from '../domain/profitability'
+import {
+ type ImportSummary, summarizeImport,type SummaryFacts
+} from '../domain/profitability'
+import { buildImportReport, type ImportReport } from './import-report'
+import { purchaseLineOf } from './purchase-lines'
 
 export interface ImportActor {
   id: string
@@ -192,7 +197,6 @@ const DRAFT: readonly JobStatus[] = ['PENDING']
 const KEY_PATTERN = /^[A-Za-z0-9_.:-]{8,80}$/
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/
 const MAX_DOCUMENTS = 200
-
 const unique = (values: Iterable<string | null | undefined>): string[] => [...new Set([...values].filter((value): value is string => typeof value === 'string' && value !== ''))]
 const validDate = (text: string): boolean => DATE_PATTERN.test(text) && !Number.isNaN(Date.parse(`${text}T00:00:00Z`)) && new Date(`${text}T00:00:00Z`).toISOString().slice(0, 10) === text
 const hashOf = (row: NormalizedRow, decisions: RowDecisions): string => createHash('sha256').update(JSON.stringify([row, decisions])).digest('hex')
@@ -214,11 +218,14 @@ export function applyPatch (record: Pick<ImportRowRecord, 'raw' | 'decisions'>, 
   const decisions: RowDecisions = { ...record.decisions }
   const clear = patch.clearFields ?? []
   const unknown = clear.find(field => !(CLEARABLE_FIELDS as readonly string[]).includes(field))
+
   if (unknown !== undefined) importFail('PRODUCT_IMPORT_PATCH_INVALID', `No se puede vaciar el campo «${unknown}»`)
 
   const cells = sanitizeRaw(patch)
+
   for (const field of RAW_TEXT_FIELDS) {
     const sent = patch[field]
+
     if (clear.includes(field) || sent === '' || (typeof sent === 'string' && sent.trim() === '')) raw[field] = null
     else if (sent !== undefined && sent !== null) raw[field] = cells[field] ?? null
     else continue
@@ -231,9 +238,12 @@ export function applyPatch (record: Pick<ImportRowRecord, 'raw' | 'decisions'>, 
   const text = (value: string | null | undefined, max: number): string | null | undefined => {
     if (value === undefined || value === null) return undefined
     const trimmed = value.trim()
+
     if (trimmed.length > max) importFail('PRODUCT_IMPORT_PATCH_INVALID', `El texto no puede tener más de ${max} caracteres`)
+
     return trimmed === '' ? null : trimmed
   }
+
   if (patch.action != null) decisions.action = patch.action
   if (patch.stockMode != null) decisions.stockMode = patch.stockMode
   if (patch.quantityMode != null) {
@@ -250,13 +260,17 @@ export function applyPatch (record: Pick<ImportRowRecord, 'raw' | 'decisions'>, 
   }
   if (clear.includes('purchaseDestination')) decisions.purchaseDestination = null
   const ids: Array<['matchProductId' | 'categoryId' | 'supplierId', number]> = [['matchProductId', 36], ['categoryId', 36], ['supplierId', 36]]
+
   for (const [key, max] of ids) {
     const value = text(patch[key], max)
+
     if (value !== undefined) decisions[key] = value
   }
   const documentKey = text(patch.documentKey, DOCUMENT_KEY_MAX)
+
   if (documentKey !== undefined) decisions.documentKey = documentKey
   const adjustReason = text(patch.adjustReason, ADJUST_REASON_MAX)
+
   if (adjustReason !== undefined) decisions.adjustReason = adjustReason
   for (const key of ['matchProductId', 'categoryId', 'supplierId', 'documentKey', 'adjustReason'] as const) if (clear.includes(key)) decisions[key] = null
 
@@ -268,6 +282,7 @@ export function applyPatch (record: Pick<ImportRowRecord, 'raw' | 'decisions'>, 
 
   record.raw = raw
   record.decisions = Object.fromEntries(DECISION_KEYS.filter(key => decisions[key] != null).map(key => [key, decisions[key]])) as RowDecisions
+
   return identity
 }
 
@@ -295,14 +310,17 @@ export class ProductImportService {
 
   private processingStore (): ImportJobStore {
     if ('queue' in this.store) return this.store
+
     return importFail('PRODUCT_IMPORT_NOT_AVAILABLE', 'Esta función de la importación aún no está disponible')
   }
 
   async create (actor: ImportActor, input: { idempotencyKey: string, fileName: string }): Promise<ImportJobRecord> {
     const key = String(input.idempotencyKey ?? '').trim()
     const fileName = String(input.fileName ?? '').trim().replace(/[\u0000-\u001f]/g, '').slice(0, 255)
+
     if (!KEY_PATTERN.test(key)) importFail('PRODUCT_IMPORT_INPUT_INVALID', 'La clave de la importación no es válida')
     if (fileName === '') importFail('PRODUCT_IMPORT_INPUT_INVALID', 'Indica el nombre del archivo')
+
     // La misma clave devuelve el mismo trabajo con su estado real, sea o no un borrador todavía.
     return await this.store.createJob({ idempotencyKey: key, fileName, actorId: actor.id, actorName: actor.name ?? await this.catalog.userName(actor.id) })
   }
@@ -321,18 +339,23 @@ export class ProductImportService {
     const seen = new Set<number>()
     const entries = rows.map(input => {
       const rowNumber = input.rowNumber
+
       if (!Number.isInteger(rowNumber) || rowNumber < 1 || rowNumber > 10_000_000 || seen.has(rowNumber)) importFail('PRODUCT_IMPORT_ROW_INVALID', `El número de fila ${String(rowNumber)} no es válido o está repetido en el lote`)
       seen.add(rowNumber)
       const raw = sanitizeRaw(input)
+
       // Los códigos quedan normalizados desde ya (para detectar repetidos); los montos se leen al validar.
       return { rowNumber, raw, row: normalizeRow(raw, null).row }
     })
+
     await this.get(jobId)
+
     return await this.store.appendRows(jobId, entries)
   }
 
   async rows (jobId: string, filter: RowFilter | null | undefined, limit?: number | null, offset?: number | null): Promise<{ items: ImportRowRecord[], total: number }> {
     await this.get(jobId)
+
     return await this.store.listRows(jobId, filter ?? {}, Math.min(Math.max(Math.trunc(limit ?? 50), 1), MAX_PAGE_SIZE), Math.max(Math.trunc(offset ?? 0), 0))
   }
 
@@ -340,8 +363,10 @@ export class ProductImportService {
   async validate (jobId: string, actor: ImportActor): Promise<ImportJobRecord> {
     await this.get(jobId)
     const job = await this.store.claimValidation(jobId)
+
     try {
       const fresh = await this.revalidate(job, actor)
+
       return await this.store.updateJob(job.id, { status: 'PENDING', moneyConvention: fresh.convention, validatedAt: this.now(), summary: fresh.summary }, ['VALIDATING'])
     } catch (caught) {
       await this.store.updateJob(job.id, { status: 'PENDING' }, ['VALIDATING']).catch(() => undefined)
@@ -353,24 +378,30 @@ export class ProductImportService {
     if (!Array.isArray(patches) || patches.length === 0) importFail('PRODUCT_IMPORT_PATCH_INVALID', 'No hay cambios para aplicar')
     if (patches.length > MAX_PATCHES_PER_CALL) importFail('PRODUCT_IMPORT_PATCH_INVALID', `Envía máximo ${MAX_PATCHES_PER_CALL} filas por llamada`)
     const byId = new Map(patches.map(patch => [String(patch.id), patch]))
+
     if (byId.size !== patches.length) importFail('PRODUCT_IMPORT_PATCH_INVALID', 'Hay filas repetidas en los cambios')
     const job = await this.draft(jobId)
     const ids = [...byId.keys()]
     const found = await this.store.rowsAfter(job.id, 0, ids.length, { ids })
+
     if (found.length !== ids.length) importFail('PRODUCT_IMPORT_ROW_NOT_FOUND', 'Alguna de las filas no existe en esta importación')
     let identity = false
+
     await this.evaluate(job, actor, job.moneyConvention, { ids }, null, DRAFT, record => {
       const patch = byId.get(record.id)
+
       if (patch && applyPatch(record, patch)) identity = true
     })
     // Cambió un código: los repetidos del archivo dependen de todas las filas.
     if (identity) await this.evaluate(job, actor, job.moneyConvention, {}, null, DRAFT)
+
     return await this.refresh(job.id)
   }
 
   async bulkUpdate (jobId: string, patch: BulkPatch, actor: ImportActor): Promise<ImportJobRecord> {
     const job = await this.draft(jobId)
     const { filter, useSuggestedMatch, ...changes } = patch
+
     // Se valida una vez contra una fila vacía: un patch inválido no deja cambios a medias.
     applyPatch({ raw: sanitizeRaw({}), decisions: {} }, changes)
     let identity = false
@@ -385,11 +416,13 @@ export class ProductImportService {
       }
     })
     if (identity) await this.evaluate(job, actor, job.moneyConvention, {}, null, DRAFT)
+
     return await this.refresh(job.id)
   }
 
   async setDocuments (jobId: string, documents: readonly ImportDocument[], actor: ImportActor): Promise<ImportJobRecord> {
     const job = await this.draft(jobId)
+
     if (!Array.isArray(documents) || documents.length > MAX_DOCUMENTS) importFail('PRODUCT_IMPORT_DOCUMENT_INVALID', `Máximo ${MAX_DOCUMENTS} facturas por importación`)
     const suppliers = buildSupplierIndex(await this.catalog.suppliers())
     const keys = new Set<string>()
@@ -400,6 +433,7 @@ export class ProductImportService {
         issueDate: String(input.issueDate ?? '').trim(), dueDate: String(input.dueDate ?? '').trim() || null
       }
       const fail = (message: string): never => importFail('PRODUCT_IMPORT_DOCUMENT_INVALID', `Factura «${document.key || document.docNumber}»: ${message}`)
+
       if (document.key === '' || document.key.length > DOCUMENT_KEY_MAX || keys.has(document.key)) fail('la clave falta, es muy larga o está repetida')
       keys.add(document.key)
       if (!suppliers.byId.get(document.supplierId)?.active) fail('el proveedor no existe o está archivado')
@@ -407,10 +441,13 @@ export class ProductImportService {
       if (document.docNumber === '' || document.docNumber.length > 40 || (document.docPrefix ?? '').length > 10) fail('el número o el prefijo no son válidos')
       if (!validDate(document.issueDate)) fail('la fecha de la factura no es válida')
       if (document.dueDate !== null && (!validDate(document.dueDate) || document.dueDate < document.issueDate)) fail('la fecha de vencimiento no es válida')
+
       return document
     })
     const saved = await this.store.updateJob(job.id, { documents: clean }, DRAFT)
+
     await this.evaluate(saved, actor, saved.moneyConvention, { stockMode: 'PURCHASE' }, null, DRAFT)
+
     return await this.refresh(job.id)
   }
 
@@ -421,27 +458,34 @@ export class ProductImportService {
   async confirm (jobId: string, onlyValid: boolean, actor: ImportActor, capabilities: ImportCapabilities): Promise<ImportJobRecord> {
     const store = this.processingStore()
     const current = await this.get(jobId)
+
     if (current.confirmedAt !== null && current.status !== 'PENDING' && current.status !== 'VALIDATING') return current
     const job = await this.store.claimValidation(jobId)
     let fresh: { convention: DecimalConvention, summary: ImportSummary } | null = null
     let queued = false
+
     try {
       fresh = await this.revalidate(job, { ...actor, canManageTax: capabilities.manageTax })
       const blocked = fresh.summary.errorRows
       const undecided = fresh.summary.decisionRows
+
       if (blocked + undecided > 0 && !onlyValid) {
         importFail('PRODUCT_IMPORT_HAS_PENDING', `Quedan ${blocked} filas con errores y ${undecided} por decidir. Resuélvelas o confirma solo las filas válidas.`)
       }
       await this.authorize(job, capabilities, { state: 'READY' })
       const context: ImportJobContext = { actorId: actor.id, actorName: actor.name ?? await this.catalog.userName(actor.id), capabilities }
+
       await store.queue(job.id, { context, moneyConvention: fresh.convention, skipPending: onlyValid })
       queued = true
       const result = await this.store.updateJob(job.id, { summary: await this.summary(job.id), validatedAt: this.now() }, ['QUEUED', 'PROCESSING', ...TERMINAL_STATUSES])
+
       this.queue?.enqueue(job.id)
+
       return result
     } catch (caught) {
       if (!queued) {
         const patch = fresh ? { status: 'PENDING' as const, moneyConvention: fresh.convention, summary: fresh.summary, validatedAt: this.now() } : { status: 'PENDING' as const }
+
         await this.store.updateJob(job.id, patch, ['VALIDATING']).catch(() => undefined)
       }
       throw caught
@@ -451,8 +495,10 @@ export class ProductImportService {
   /** Detiene lo que aún no se procesó; lo ya hecho no se revierte. */
   async cancel (jobId: string): Promise<ImportJobRecord> {
     const store = this.processingStore()
+
     await this.get(jobId)
     const cancelled = await store.cancel(jobId)
+
     // El reporte dice qué alcanzó a hacerse; si un procesador sigue con su unidad en curso, lo actualiza al detenerse.
     return await store.finish(jobId, { status: 'CANCELLED', report: buildImportReport(cancelled, await this.allRows(jobId), this.now()), error: null })
   }
@@ -465,9 +511,11 @@ export class ProductImportService {
   async retry (jobId: string, actor: ImportActor, capabilities: ImportCapabilities): Promise<ImportJobRecord> {
     const store = this.processingStore()
     const current = await this.get(jobId)
+
     if (current.status !== 'COMPLETED_WITH_ERRORS' && current.status !== 'FAILED') importFail('PRODUCT_IMPORT_NOT_RETRYABLE', 'Solo se reintentan importaciones terminadas con filas fallidas')
     const job = await store.reopen(jobId)
     let requeued = false
+
     try {
       // Permisos sobre lo que las filas fallidas iban a hacer, antes de tocarlas.
       await this.authorize(job, capabilities, { state: 'FAILED' }, ['PRODUCT_IMPORT_NOTHING_TO_RETRY', 'La importación no tiene filas fallidas para reintentar.'])
@@ -475,12 +523,15 @@ export class ProductImportService {
         // Se fija lo confirmado la primera vez; un reintento posterior no lo reemplaza por el resultado de una revalidación fallida.
         const action = record.decisions.action ?? record.evaluation.action
         const matchProductId = record.decisions.matchProductId ?? (action === 'UPDATE' ? record.evaluation.matchProductId : null)
+
         record.decisions = { ...record.decisions, action, ...(matchProductId ? { matchProductId } : {}) }
       })
       const stillFailing: Array<{ id: string, error: string }> = []
+
       for (const state of ['BLOCKED', 'NEEDS_DECISION'] as const) {
         for (let after = 0; ;) {
           const page = await this.store.rowsAfter(job.id, after, CHUNK, { state })
+
           for (const row of page) stillFailing.push({ id: row.id, error: row.evaluation.issues.find(issue => issue.level === 'ERROR')?.message ?? row.evaluation.issues[0]?.message ?? 'La fila necesita una decisión: corrígela en el archivo y vuelve a importarla.' })
           if (page.length < CHUNK) break
           after = page[page.length - 1].rowNumber
@@ -488,9 +539,11 @@ export class ProductImportService {
       }
       const context: ImportJobContext = { actorId: actor.id, actorName: actor.name ?? await this.catalog.userName(actor.id), capabilities }
       const { job: result, ready } = await store.requeue(job.id, { context, stillFailing, restore: current.status })
+
       requeued = true
       if (ready === 0) importFail('PRODUCT_IMPORT_NOTHING_TO_RETRY', 'Las filas fallidas siguen sin poder procesarse. Revisa el motivo de cada una.')
       this.queue?.enqueue(job.id)
+
       return result
     } catch (caught) {
       // Nada queda a medias: las filas que se alcanzaron a revalidar vuelven a FAILED y el trabajo a su estado.
@@ -503,8 +556,10 @@ export class ProductImportService {
   async allRows (jobId: string, selection: RowSelection = {}): Promise<ImportRowRecord[]> {
     await this.get(jobId)
     const rows: ImportRowRecord[] = []
+
     for (let after = 0; ;) {
       const page = await this.store.rowsAfter(jobId, after, CHUNK, selection)
+
       rows.push(...page)
       if (page.length < CHUNK) return rows
       after = page[page.length - 1].rowNumber
@@ -519,14 +574,17 @@ export class ProductImportService {
     const needs = new Set<ImportCapability>()
     const documents = new Map<string, Set<string>>()
     let rows = 0
+
     for (let after = 0; ;) {
       const page = await this.store.rowsAfter(job.id, after, CHUNK, selection)
+
       for (const row of page) {
         rows += 1
         for (const need of requiredCapabilities(row.row, row.evaluation)) needs.add(need)
         if (row.evaluation.stockMode !== 'PURCHASE' || row.evaluation.documentKey === null) continue
         const units = documents.get(row.evaluation.documentKey) ?? new Set<string>()
         const unit = row.productId ?? row.evaluation.matchProductId ?? row.id
+
         if (units.has(unit)) importFail('PRODUCT_IMPORT_DOCUMENT_INVALID', `La factura «${row.evaluation.documentKey}» trae dos filas del mismo producto (fila ${row.rowNumber}). Deja una sola.`)
         units.add(unit)
         documents.set(row.evaluation.documentKey, units)
@@ -537,6 +595,7 @@ export class ProductImportService {
     }
     if (rows === 0) importFail(empty[0], empty[1])
     const missing = [...needs].filter(need => !capabilities[need])
+
     if (missing.length > 0) importFail('PRODUCT_IMPORT_FORBIDDEN', `No tienes permiso para ${missing.map(need => CAPABILITY_LABELS[need]).join(', ')}. La importación no se confirmó.`)
     if (documents.size > 0) await this.checkPurchases(job, selection, [...documents.keys()])
   }
@@ -550,10 +609,13 @@ export class ProductImportService {
   private async checkPurchases (job: ImportJobRecord, selection: RowSelection, documentKeys: readonly string[]): Promise<void> {
     const wanted = new Set(documentKeys)
     const ready = new Map<string, ImportRowRecord[]>()
+
     for (let after = 0; ;) {
       const page = await this.store.rowsAfter(job.id, after, CHUNK, selection)
+
       for (const row of page) {
         const key = row.evaluation.documentKey
+
         if (row.evaluation.stockMode === 'PURCHASE' && key !== null && wanted.has(key)) ready.set(key, [...(ready.get(key) ?? []), row])
       }
       if (page.length < CHUNK) break
@@ -565,8 +627,10 @@ export class ProductImportService {
           const page = await this.store.rowsAfter(job.id, after, CHUNK, { state })
           const open = page.find(row => {
             const key = row.evaluation.documentKey ?? row.decisions.documentKey ?? null
+
             return key !== null && wanted.has(key)
           })
+
           if (open) importFail('PRODUCT_IMPORT_DOCUMENT_INCOMPLETE', `La factura «${open.evaluation.documentKey ?? open.decisions.documentKey}» tiene filas sin resolver (fila ${open.rowNumber}). Una factura se registra completa: resuélvelas antes de confirmar.`)
           if (page.length < CHUNK) break
           after = page[page.length - 1].rowNumber
@@ -575,6 +639,7 @@ export class ProductImportService {
     }
     const documents = new Map(job.documents.map(document => [document.key, document]))
     const problems: string[] = []
+
     for (const [key, rows] of ready) {
       if (!documents.has(key)) { problems.push(`faltan los datos de la factura «${key}»`); continue }
       const { issues: found } = await this.purchaseCheck(documents, rows)
@@ -593,19 +658,26 @@ export class ProductImportService {
   private async revalidate (job: ImportJobRecord, actor: ImportActor): Promise<{ convention: DecimalConvention, summary: ImportSummary }> {
     const projection = await this.store.codeProjection(job.id)
     const convention = detectDecimalConvention(projection.flatMap(row => [row.salePrice, row.unitCost]))
+
     await this.evaluate(job, actor, convention, {}, buildCodeIndex(projection), ['VALIDATING'])
+
     return { convention, summary: await this.summary(job.id) }
   }
 
   async discard (jobId: string): Promise<ImportJobRecord> {
     await this.get(jobId)
+
     return await this.store.discard(jobId)
   }
 
   async setTargetMargin (percent: string | null | undefined, actor: ImportActor): Promise<void> {
     const text = String(percent ?? '').trim()
-    if (text === '') { await this.settings.setTargetMargin(null, actor.id); return }
+
+    if (text === '') { await this.settings.setTargetMargin(null, actor.id)
+
+ return }
     const basisPoints = parsePercentToBasisPoints(text)
+
     if (basisPoints === null) importFail('PRODUCT_IMPORT_MARGIN_INVALID', 'El margen objetivo debe estar entre 0 y 100, con máximo dos decimales')
     else await this.settings.setTargetMargin(formatBasisPoints(basisPoints), actor.id)
   }
@@ -614,24 +686,29 @@ export class ProductImportService {
   async templateData (): Promise<ImportTemplateData> {
     const [categories, suppliers] = await Promise.all([this.catalog.categories(), this.catalog.suppliers()])
     const sorted = (names: string[]): string[] => [...new Set(names)].sort((a, b) => a.localeCompare(b, 'es'))
+
     return { categories: sorted(categories.map(category => category.name)), suppliers: sorted(suppliers.filter(supplier => supplier.active).map(supplier => supplier.name)) }
   }
 
   /** Nombre del proveedor de cada factura, para mostrarla. */
   async supplierNames (job: ImportJobRecord): Promise<Map<string, string>> {
     if (job.documents.length === 0) return new Map()
+
     return new Map((await this.catalog.suppliers()).map(supplier => [supplier.id, supplier.name]))
   }
 
   private async draft (jobId: string): Promise<ImportJobRecord> {
     const job = await this.get(jobId)
+
     if (job.status === 'VALIDATING') importFail('PRODUCT_IMPORT_BUSY', 'La importación se está validando. Espera un momento e inténtalo de nuevo.')
     if (job.status !== 'PENDING') importFail('PRODUCT_IMPORT_NOT_EDITABLE', 'Esta importación ya no se puede modificar')
+
     return job
   }
 
   private async summary (jobId: string): Promise<ImportSummary> {
     const [facts, target] = await Promise.all([this.store.summaryFacts(jobId), this.settings.targetMarginBps()])
+
     return summarizeImport(facts, target)
   }
 
@@ -689,6 +766,7 @@ export class ProductImportService {
     const [categories, suppliers, taxProfile, targetMarginBps] = await Promise.all([
       this.catalog.categories(), this.catalog.suppliers(), this.catalog.taxProfile(), this.settings.targetMarginBps()
     ])
+
     return { categories: buildCategoryIndex(categories), suppliers: buildSupplierIndex(suppliers), taxProfile, targetMarginBps }
   }
 
@@ -707,12 +785,15 @@ export class ProductImportService {
     const at = this.now()
     let after = 0
     let attempts = 0
+
     for (;;) {
       const records = await this.store.rowsAfter(job.id, after, CHUNK, selection)
+
       if (records.length === 0) break
       const read = new Map(records.map(record => [record.id, rowFingerprint(record)]))
       const prepared = records.map(record => {
         mutate?.(record)
+
         return { record, ...normalizeRow(record.raw, convention) }
       })
       const { products, links } = await this.catalog.lookup({

@@ -40,10 +40,13 @@ export const findOptionalSelectionError = (
   { enforceMinimum = false }: { enforceMinimum?: boolean } = {}
 ): string | null => {
   const groups = Array.isArray(selected) ? selected : []
+
   for (const rule of rules) {
     const effective = enforceMinimum ? rule : { ...rule, min: 0 }
     const error = validateSelectionCount(rule.name, countSelected(rule, groups), effective)
+
     if (error) return error
   }
+
   return null
 }

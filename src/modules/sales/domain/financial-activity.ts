@@ -1,4 +1,4 @@
-import { settleSale, type SaleFacts } from './sale-settlement'
+import { type SaleFacts,settleSale } from './sale-settlement'
 
 /**
  * Financial notifications are a READ MODEL over records that already persist
@@ -64,6 +64,7 @@ export function buildFinancialActivity (input: {
 }): FinancialActivityItem[] {
   const facts = new Map(input.sales.map(s => [s.saleId, s]))
   const items: FinancialActivityItem[] = []
+
   for (const r of input.refunds) {
     const base = {
       cancellation: r.cancellation,
@@ -72,10 +73,12 @@ export function buildFinancialActivity (input: {
       methodKind: r.methodKind,
       methodName: r.methodName
     }
+
     if (r.status === 'COMPLETED' && r.confirmedAt) {
       const sale = facts.get(r.saleId)
       // State right after this refund: cut-off just past its confirmation.
       const after = sale ? settleSale(sale, new Date(Date.parse(r.confirmedAt) + 1).toISOString()) : null
+
       items.push({ ...base, id: `refund:${r.id}:COMPLETED`, kind: 'REFUND_COMPLETED',
         scope: after?.state === 'FULLY_REFUNDED' ? 'TOTAL' : 'PARTIAL',
         occurredAt: r.confirmedAt, actorId: r.confirmedBy ?? r.requestedBy, reason: r.reason })

@@ -29,12 +29,11 @@ export class RegisterUserUseCase {
         const name = input.name
         const email = input.email
         const password = input.password
-
         const exists = await this.userRepository.findByEmail(email)
+
         if (exists) throw new Error('User already exists')
 
         const hashedPassword = await this.encrypter.hash(password)
-
         const user = new User(
             uuidv4(),
             name,

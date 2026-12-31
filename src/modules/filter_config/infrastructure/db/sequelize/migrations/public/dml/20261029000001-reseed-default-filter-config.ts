@@ -1,5 +1,6 @@
 import { QueryInterface } from 'sequelize'
 import { v4 as uuidv4 } from 'uuid'
+
 import { FILTER_CONFIG_MODEL } from '../../../../../repositories/sequelize-filter-config.model'
 
 /**

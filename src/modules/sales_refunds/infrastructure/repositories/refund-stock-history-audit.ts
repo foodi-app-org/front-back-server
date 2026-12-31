@@ -15,13 +15,16 @@ export async function auditRefundStockHistory(tx: TransactionPort, refundId: str
   const registered = new Map<string, number>()
   const invalidEntryIds: string[] = []
   const allowedItems = new Set(items.filter(i=>i.disposition==='RESTOCK').map(i=>i.id))
+
   for (const entry of entries) {
     let metadata: Record<string,unknown>
+
     try { metadata = JSON.parse(entry.meta) } catch { invalidEntryIds.push(entry.id); continue }
     if (metadata.reason !== 'SALE_REFUND' || metadata.refundId !== refundId) continue
     // Producto o complemento sin control de inventario: fila informativa en 0, no es un reintegro.
     if (metadata.bypassed === true && Number(entry.delta) === 0) continue
     const itemId = String(metadata.refundItemId ?? '')
+
     if (!allowedItems.has(itemId) || !['PRODUCT','EXTRA'].includes(String(metadata.kind)) ||
       !Number.isSafeInteger(Number(entry.delta)) || Number(entry.delta) <= 0) {
       invalidEntryIds.push(entry.id)
@@ -29,6 +32,7 @@ export async function auditRefundStockHistory(tx: TransactionPort, refundId: str
     }
     registered.set(itemId,(registered.get(itemId)??0)+1)
   }
+
   return { refundId, restockItemIds: [...allowedItems], historyRowCount: [...registered.values()].reduce((a,b)=>a+b,0),
     itemsWithoutHistory: [...allowedItems].filter(id=>!registered.has(id)), invalidEntryIds }
 }

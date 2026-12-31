@@ -1,7 +1,11 @@
 import { isPartitionKey } from '@shared/domain/partitioning/partition-key'
 
-import { type PartitionCatalog, type PartitionGroup, partitionIndexName, type PartitionTableNames } from './partition-catalog'
-import { isPhysicalPartitionName, keyUnderPolicy, type PartitionRecord, PartitionRegistry, PartitionRegistryError, physicalPartitionName, rangeUnderPolicy } from './partition-registry'
+import {
+ type PartitionCatalog, type PartitionGroup, partitionIndexName, type PartitionTableNames
+} from './partition-catalog'
+import {
+ isPhysicalPartitionName, keyUnderPolicy, type PartitionRecord, PartitionRegistry, PartitionRegistryError, physicalPartitionName, rangeUnderPolicy
+} from './partition-registry'
 import type { SqlPort } from './sql-port'
 
 /**
@@ -29,6 +33,7 @@ export class PhysicalTable {
 
 const mint = (sql: SqlPort, record: Pick<PartitionRecord, 'logicalTable' | 'partitionKey' | 'physicalName'>): PhysicalTable => {
   const table = new PhysicalTable(record.logicalTable, record.partitionKey, record.physicalName, sql.table(record.physicalName))
+
   minted.add(table)
 
   return table
@@ -55,6 +60,7 @@ export class PartitionRouter {
     const key = keyUnderPolicy(policy, instant)
     const existing = new Map((await this.registry.ofGroup(sql, group.name, key)).map(record => [record.logicalTable, record]))
     const states = new Set([...existing.values()].map(record => record.state))
+
     if (states.has('ARCHIVED')) throw new PartitionRegistryError(`La partición ${key} de ${group.name} está archivada: no admite escrituras`, 'PARTITION_ARCHIVED')
     // Never block a sale because its period was sealed (a late record or a clock set back): the
     // partition reopens, loses its seal and the health check reports it.
@@ -62,6 +68,7 @@ export class PartitionRouter {
     if (existing.size < group.tables.length) {
       const range = rangeUnderPolicy(policy, key)
       const names = (logical: string): PartitionTableNames => this.names(sql, group, logical, key)
+
       for (const table of group.tables) {
         if (existing.has(table.name)) continue
         for (const statement of table.create(names(table.name))) await sql.exec(statement)
@@ -69,6 +76,7 @@ export class PartitionRouter {
           logicalTable: table.name, partitionKey: key, partitionGroup: group.name, physicalName: physicalPartitionName(table.name, key),
           templateVersion: group.templateVersion, rangeStartUtc: range.start, rangeEndUtc: range.end, createdAt: now.toISOString()
         }
+
         await this.registry.record(sql, record)
         existing.set(table.name, { ...record, state: 'OPEN', location: null, sealedAt: null, rowCount: null, contentHash: null, reopenedAt: null })
       }
@@ -101,6 +109,7 @@ export class PartitionRouter {
   async forKey (sql: SqlPort, logical: string, key: string): Promise<PhysicalTable> {
     this.catalog.groupOf(logical)
     const record = await this.registry.find(sql, logical, key)
+
     if (!record) throw new PartitionRegistryError(`No existe la partición ${key} de ${logical}`, 'PARTITION_NOT_FOUND')
 
     return mint(sql, record)

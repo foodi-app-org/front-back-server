@@ -1,13 +1,12 @@
-import { DateTime } from 'luxon'
-
 import { SequelizeCashRepository } from '@modules/cash_management/infrastructure/repositories/sequelize-cash.repository'
 import { getPeriodRange } from '@shared/utils/period-range.utils'
+import { DateTime } from 'luxon'
 
-import { ORDER_STATE_CONCLUDED } from '../../domain/sale-settlement'
-import { ORIGINAL_MINOR_SQL } from '../repositories/sequelize-sales-facts.repository'
 import {
   salePartitionKeys, salePartitionTables, saleTimestampSql, unionPerPartition
 } from '../../../status_order/infrastructure/persistence/sale-history.views'
+import { ORDER_STATE_CONCLUDED } from '../../domain/sale-settlement'
+import { ORIGINAL_MINOR_SQL } from '../repositories/sequelize-sales-facts.repository'
 
 type SaleRow = { at: Date | string, amountMinor: string }
 type CountRow = { label: string, count: number | string }
@@ -42,6 +41,7 @@ export async function employeeSalesAnalytics(input: {
     const concludedIds = (await tx.query<{ idStatus: string }>(
       `SELECT "idStatus" FROM ${tx.table('order_status_types')} WHERE "state" = :concluded`,
       { concluded: ORDER_STATE_CONCLUDED })).map(row => row.idStatus)
+
     if (!concludedIds.length) return emptyFacts
     const keys = await salePartitionKeys(tx, { fromMs, toMs })
     const parts = await salePartitionTables(tx, keys)
@@ -66,6 +66,7 @@ export async function employeeSalesAnalytics(input: {
     const cohort = `WITH cohort AS MATERIALIZED (SELECT "saleId", "saleNo", "partitionKey", "at", "amountMinor" FROM (${cohortRows}) x)`
     const params = { storeId, actorId, concludedIds, fromMs, toMs }
     const sales = await tx.query<SaleRow>(`${cohort} SELECT "at", "amountMinor" FROM cohort`, params)
+
     if (!sales.length) return emptyFacts
 
     // Lines live in the sale's own quarter: one indexed arm per partition, by saleNo.
@@ -80,7 +81,6 @@ export async function employeeSalesAnalytics(input: {
       FROM (${cohortLines}) x
       GROUP BY 1 HAVING SUM(COALESCE(x."quantity", 0)) > 0
       ORDER BY "count" DESC, "label" LIMIT 10`, params)
-
     const paymentMethods = await tx.query<MoneyRow>(`${cohort}
       SELECT COALESCE(NULLIF(TRIM(p."methodNameSnapshot"), ''), p."paymentKind", 'Sin método') AS "label",
         COUNT(DISTINCT p."saleId") AS "count",
@@ -88,6 +88,7 @@ export async function employeeSalesAnalytics(input: {
       FROM cohort c JOIN ${tx.table('sale_payments')} p ON p."saleId" = c."saleId"
       WHERE p."idStore" = :storeId AND p."direction" = 'COLLECTION' AND p."status" = 'CONFIRMED'
       GROUP BY 1 ORDER BY SUM(p."settlementAmountMinor") DESC, "label"`, params)
+
     if (!includeRefunds) return { ...emptyFacts, sales, products, paymentMethods }
 
     const refundSource = `
@@ -104,20 +105,23 @@ export async function employeeSalesAnalytics(input: {
         COUNT(*) AS "count", CAST(COALESCE(SUM(r."amountMinor"), 0) AS TEXT) AS "amountMinor"
       ${refundSource}
       GROUP BY 1 ORDER BY "count" DESC, "label" LIMIT 8`, refundParams)
+
     return { sales, products, paymentMethods, refunds, refundReasons }
   }) : emptyFacts
-
   const byDay = Array.from({ length: days }, (_, index) => ({
     date: firstDay.plus({ days: index }).toISODate()!, count: 0, minor: 0n
   }))
   const dayIndex = new Map(byDay.map(day => [day.date, day]))
   const byHour = Array.from({ length: 24 }, (_, hour) => ({ hour, count: 0 }))
   let merchandise = 0n
+
   for (const sale of facts.sales) {
     const amount = BigInt(sale.amountMinor)
+
     merchandise += amount
     const at = DateTime.fromJSDate(new Date(sale.at), { zone: timezone })
     const day = at.isValid ? dayIndex.get(at.toISODate()!) : undefined
+
     if (day) {
       day.count++
       day.minor += amount
@@ -125,6 +129,7 @@ export async function employeeSalesAnalytics(input: {
     }
   }
   const count = facts.sales.length
+
   return {
     available: actorId !== null,
     timezone,

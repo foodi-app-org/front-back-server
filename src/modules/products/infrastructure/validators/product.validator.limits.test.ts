@@ -51,6 +51,7 @@ describe('productEditSchema: edición', () => {
 
   it('no inyecta valores por defecto ni exige campos ausentes', () => {
     const { error, value } = validate({ ProDescription: 'solo descripción' })
+
     expect(error).toBeUndefined()
     expect(value).toEqual({ ProDescription: 'solo descripción' })
   })
@@ -70,8 +71,10 @@ describe('productEditSchema: edición', () => {
       [{ ProBarCode: 'x'.repeat(51) }, 'El código de barras supera el máximo permitido.'],
       [{ minStock: 1.5 }, 'El stock mínimo debe ser un número entero.']
     ]
+
     for (const [input, message] of cases) {
       const { error } = validate(input)
+
       expect(error).toBeDefined()
       expect(describeProductValidationError(error!)).toBe(message)
     }

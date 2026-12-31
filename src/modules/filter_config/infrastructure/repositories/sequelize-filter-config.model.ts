@@ -1,4 +1,7 @@
-import { DataTypes, Model, Optional } from 'sequelize'
+import {
+ DataTypes, Model, Optional
+} from 'sequelize'
+
 import connect from '../../../../shared/infrastructure/db/sequelize/sequelize.connect'
 
 const sequelize = connect()
@@ -24,11 +27,17 @@ export class SequelizeFilterConfigModel
   extends Model<IFilterConfigAttributes, IFilterConfigCreationAttributes>
   implements IFilterConfigAttributes {
   declare id: string
+
   declare idStore: string | null
+
   declare filterTabs: object
+
   declare active: boolean
+
   declare priority: number
+
   declare createdAt?: Date
+
   declare updatedAt?: Date
 }
 

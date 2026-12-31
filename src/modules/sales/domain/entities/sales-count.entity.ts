@@ -3,7 +3,9 @@
  */
 export class Sale {
   readonly amount: number
+
   readonly createdAt: Date
+
   readonly updatedAt: Date
 
   /**

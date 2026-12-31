@@ -7,17 +7,21 @@
  */
 export function allocateMinor (total: bigint, weights: readonly bigint[]): bigint[] {
   const sum = weights.reduce((acc, w) => acc + w, 0n)
+
   if (sum <= 0n) throw new RangeError('allocateMinor: la suma de pesos debe ser positiva')
   const floorDiv = (a: bigint, b: bigint): bigint => {
     const q = a / b
+
     return (a % b !== 0n && (a < 0n) !== (b < 0n)) ? q - 1n : q
   }
   const shares = weights.map(w => floorDiv(total * w, sum))
   const left = Number(total - shares.reduce((acc, s) => acc + s, 0n))
+
   if (left > 0) {
     const order = weights
       .map((w, index) => ({ index, remainder: total * w - shares[index] * sum }))
       .sort((a, b) => (a.remainder === b.remainder ? a.index - b.index : (a.remainder > b.remainder ? -1 : 1)))
+
     for (let k = 0; k < left; k++) shares[order[k].index] += 1n
   }
 

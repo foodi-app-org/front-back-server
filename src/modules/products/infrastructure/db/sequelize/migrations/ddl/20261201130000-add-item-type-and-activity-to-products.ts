@@ -18,7 +18,6 @@ const COLUMNS: Record<string, Record<string, { type: DataTypes.AbstractDataType,
     eaId: { type: DataTypes.STRING(36), allowNull: true }
   }
 }
-
 const describe = async (qi: QueryInterface, table: { tableName: string, schema: string }): Promise<Record<string, unknown> | null> => {
   try {
     return await qi.describeTable(table)
@@ -32,6 +31,7 @@ export async function up (qi: QueryInterface, schemaName: string): Promise<void>
   for (const [tableName, columnsToAdd] of Object.entries(COLUMNS)) {
     const table = { tableName, schema: schemaName }
     const columns = await describe(qi, table)
+
     if (!columns) continue
     for (const [column, definition] of Object.entries(columnsToAdd)) {
       if (!(column in columns)) await qi.addColumn(table, column, { ...definition })
@@ -44,6 +44,7 @@ export async function down (qi: QueryInterface, schemaName: string): Promise<voi
   for (const [tableName, columnsToRemove] of Object.entries(COLUMNS)) {
     const table = { tableName, schema: schemaName }
     const columns = await describe(qi, table)
+
     if (!columns) continue
     for (const column of Object.keys(columnsToRemove)) {
       if (column in columns) await qi.removeColumn(table, column)

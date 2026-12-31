@@ -1,7 +1,7 @@
 """Operational board status; independent from the financial idStatus."""
 type StoreOrders {
   boardStatusId: ID
-  "Column where the board shows this order, decided by the backend (REFUNDED for fully refunded sales)."
+  "Column where the board shows this order, decided by the backend (REFUNDED for fully refunded sales, CORRECTED when a correction replaced them)."
   boardColumnId: ID
 }
 
@@ -28,7 +28,7 @@ type OrderBoardColumn {
   acceptsDrop: Boolean!
   "Cards of this column can be dragged."
   itemsDraggable: Boolean!
-  "FINANCIAL columns move money and accounting (CONCLUIDA, RECHAZADA, DEVUELTAS); INTERNAL ones are the store flow."
+  "FINANCIAL columns move money and accounting (CONCLUIDA, RECHAZADA, DEVUELTAS, CORREGIDAS); INTERNAL ones are the store flow."
   category: OrderStatusCategory!
   "Final status in the store workflow."
   locked: Boolean!

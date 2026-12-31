@@ -1,5 +1,6 @@
 // models/productOptionalExtraSold.model.ts
 
+import { PRODUCT_MODEL_SOLD } from '@modules/products/infrastructure/db/sequelize/models/sequelize-product-sold.model'
 import { DataTypes, STRING } from 'sequelize'
 
 import connect from '../../../../../../../shared/infrastructure/db/sequelize/sequelize.connect'
@@ -7,10 +8,8 @@ import {
   columnsProductExtra,
   SequelizeProductExtra
 } from './sequelize-product-extra.model'
-import { PRODUCT_MODEL_SOLD } from '@modules/products/infrastructure/db/sequelize/models/sequelize-product-sold.model'
 
 const sequelize = connect()
-
 
 export const EXTRA_PRODUCT_MODEL_SOLD = 'products_extras_sold'
 
@@ -19,7 +18,9 @@ export const EXTRA_PRODUCT_MODEL_SOLD = 'products_extras_sold'
  */
 export class SequelizeProductExtraSold extends SequelizeProductExtra {
   declare pCodeRef: string
+
   declare quantity: number
+
   declare originalExPid: string
 }
 
@@ -52,9 +53,9 @@ export const columnsProductExtraSold = {
     allowNull: false,
     references: {
       model: PRODUCT_MODEL_SOLD,
-      key: 'pId',
+      key: 'pId'
     }
-  },
+  }
 }
 
 /**

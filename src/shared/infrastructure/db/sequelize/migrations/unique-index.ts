@@ -1,6 +1,5 @@
-import { QueryTypes, type Sequelize } from 'sequelize'
-
 import { LogDanger } from '@shared/utils/logger.utils'
+import { QueryTypes, type Sequelize } from 'sequelize'
 
 import { isExpectedDdlConflict } from './lock-retry'
 
@@ -15,6 +14,7 @@ export const PG_INDEX_VALIDITY_SQL = 'SELECT c.relname AS "name", i.indisvalid A
 export const SAFE_SCHEMA = /^[a-zA-Z0-9_-]{1,63}$/
 export const assertSafeSchema = (schema: string): string => {
   if (!SAFE_SCHEMA.test(schema)) throw new Error(`SCHEMA_INVALID: ${JSON.stringify(schema)} (solo [a-zA-Z0-9_-], máx. 63)`)
+
   return schema
 }
 
@@ -59,6 +59,7 @@ interface ConnectionManagerLike {
 async function runWithSessionTimeouts (db: Sequelize, sql: string): Promise<void> {
   const manager = (db as unknown as { connectionManager: ConnectionManagerLike }).connectionManager
   const connection = await manager.getConnection({ type: 'write' }) as PinnedConnection
+
   try {
     for (const statement of PG_INDEX_SESSION_TIMEOUTS) await connection.query(statement)
     await connection.query(sql)
@@ -76,6 +77,7 @@ export async function partialIndexNames (db: Sequelize, schema: string, table: s
   const rows = db.getDialect() === 'postgres'
     ? await db.query('SELECT c.relname AS "name" FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid JOIN pg_class t ON t.oid = i.indrelid JOIN pg_namespace n ON n.oid = t.relnamespace WHERE n.nspname = :schema AND t.relname = :table AND i.indpred IS NOT NULL', { type: QueryTypes.SELECT, replacements: { schema, table } }) as Array<{ name: string }>
     : (await db.query(`PRAGMA index_list("${schema}.${table.replace(/"/g, '')}")`, { type: QueryTypes.SELECT }) as Array<{ name: string, partial: number }>).filter(r => Number(r.partial) === 1)
+
   return new Set(rows.map(r => String(r.name)))
 }
 
@@ -85,6 +87,7 @@ export async function schemaExists (db: Sequelize, schema: string): Promise<bool
   const rows = db.getDialect() === 'postgres'
     ? await db.query('SELECT nspname FROM pg_namespace WHERE nspname = :schema', { type: QueryTypes.SELECT, replacements: { schema } })
     : await db.query('SELECT name FROM sqlite_master WHERE type = \'table\' AND substr(name, 1, :len) = :prefix', { type: QueryTypes.SELECT, replacements: { len: schema.length + 1, prefix: `${schema}.` } })
+
   return rows.length > 0
 }
 
@@ -101,15 +104,18 @@ export async function schemaExists (db: Sequelize, schema: string): Promise<bool
  */
 export async function ensureUniqueIndex (db: Sequelize, spec: UniqueIndexSpec, mode: UniqueIndexMode): Promise<UniqueIndexOutcome> {
   const { schema } = spec
+
   if (schema === 'public') return { status: 'NO_TABLE', duplicates: [] }
   assertSafeSchema(schema)
   const d = db.getDialect()
+
   if (d !== 'postgres' && d !== 'sqlite') throw new Error(`UNSUPPORTED_DIALECT: ${d}`)
   const select = async <T extends object>(sql: string, replacements: Record<string, unknown> = {}): Promise<T[]> =>
     await db.query(sql, { type: QueryTypes.SELECT, replacements }) as T[]
   const exists = d === 'sqlite'
     ? await select('SELECT name FROM sqlite_master WHERE type = \'table\' AND name = :name', { name: `${schema}.${spec.table}` })
     : await select('SELECT tablename AS name FROM pg_tables WHERE schemaname = :schema AND tablename = :table', { schema, table: spec.table })
+
   if (exists.length === 0) return { status: 'NO_TABLE', duplicates: [] }
 
   const validity = async (): Promise<Map<string, boolean>> => d === 'postgres'
@@ -118,10 +124,10 @@ export async function ensureUniqueIndex (db: Sequelize, spec: UniqueIndexSpec, m
   const exec = async (sql: string): Promise<void> => { d === 'postgres' ? await runWithSessionTimeouts(db, sql) : await db.query(sql) }
   const dropInvalid = async (): Promise<void> => { await exec(`DROP INDEX CONCURRENTLY IF EXISTS "${schema}"."${spec.index}"`) }
   const duplicatesNow = async (): Promise<string[]> => (await select<Record<string, unknown>>(spec.duplicatesSql)).map(spec.describe)
-
   const initial = await validity()
   const present = async (valid: ReadonlyMap<string, boolean>): Promise<boolean> =>
     valid.get(d === 'postgres' ? spec.index : spec.sqliteName) === true || (await spec.alreadyEnforced?.(valid) ?? false)
+
   if (mode === 'check') return await present(initial) ? { status: 'PRESENT', duplicates: [] } : { status: 'MISSING', duplicates: await duplicatesNow() }
 
   if (d === 'postgres' && initial.get(spec.index) === false) await dropInvalid()
@@ -130,15 +136,19 @@ export async function ensureUniqueIndex (db: Sequelize, spec: UniqueIndexSpec, m
   const dirty = async (status: 'SKIPPED_DUPLICATES' | 'SKIPPED_INVALID' | 'SKIPPED_ERROR', duplicates: string[]): Promise<UniqueIndexOutcome> => {
     const message = `${spec.code}: ${schema}.${spec.table} tiene ${duplicates.length} duplicado(s); índice ${spec.index} NO creado. ` +
       `Deduplicar y ejecutar \`npm run repair:unique-indexes -- --schema ${schema}\`: ${duplicates.join('; ')}`
+
     if (mode === 'repair') throw new Error(message)
     LogDanger(`[migration] ${message}`)
+
     return { status, duplicates }
   }
   const duplicates = await duplicatesNow()
+
   if (duplicates.length > 0) return await dirty('SKIPPED_DUPLICATES', duplicates)
 
   const create = spec.createSql.replace(/^CREATE UNIQUE INDEX /, d === 'postgres' ? 'CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS ' : 'CREATE UNIQUE INDEX IF NOT EXISTS ')
   let failure: string | null = null
+
   try {
     await exec(create)
   } catch (error) {
@@ -150,8 +160,11 @@ export async function ensureUniqueIndex (db: Sequelize, spec: UniqueIndexSpec, m
   if (failure !== null || (d === 'postgres' && (await validity()).get(spec.index) !== true)) {
     if (d === 'postgres') await dropInvalid()
     const raced = await duplicatesNow()
+
     if (raced.length > 0) return await dirty('SKIPPED_INVALID', raced)
+
     return await dirty(failure !== null ? 'SKIPPED_ERROR' : 'SKIPPED_INVALID', [failure ?? 'índice INVALID tras CREATE INDEX CONCURRENTLY'])
   }
+
   return { status: 'CREATED', duplicates: [] }
 }

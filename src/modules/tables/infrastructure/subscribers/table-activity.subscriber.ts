@@ -1,6 +1,5 @@
-import type { PubSub } from 'graphql-subscriptions'
-
 import type { DomainSubscriber } from '@shared/domain/EventBus'
+import type { PubSub } from 'graphql-subscriptions'
 
 import { TABLE_ACTIVITY_EVENT, type TableActivityDomainEvent } from '../../domain/events/table-activity.event'
 import { tableActivityTopic } from '../realtime/table-activity'

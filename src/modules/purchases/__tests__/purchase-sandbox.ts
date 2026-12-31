@@ -8,6 +8,7 @@ import type { createTenantSandbox } from '../../cash_management/__tests__/suppor
 export const setupPurchaseSandbox = async (sandbox: ReturnType<typeof createTenantSandbox>) => {
   await sandbox.setup(process.env.TEST_DB === 'postgres' ? async db => {
     const qi = db.connect().getQueryInterface()
+
     await db.models.CategoryProduct.schema(db.tenant).sync()
     await db.models.Product.schema(db.tenant).sync()
     await db.models.ProductExtra.schema(db.tenant).sync()

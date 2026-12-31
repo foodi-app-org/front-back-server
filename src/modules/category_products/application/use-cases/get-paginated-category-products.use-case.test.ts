@@ -1,5 +1,5 @@
-import { GetPaginatedCategoryProductsUseCase } from './get-paginated-category-products.use-case'
 import type { CategoryProductRepository } from '../../domain/repositories/category_products.repository'
+import { GetPaginatedCategoryProductsUseCase } from './get-paginated-category-products.use-case'
 
 const makeRepository = () => ({
   getPaginated: jest.fn().mockResolvedValue({
@@ -15,6 +15,7 @@ describe('GetPaginatedCategoryProductsUseCase', () => {
     const repo = makeRepository()
     const useCase = new GetPaginatedCategoryProductsUseCase(repo as unknown as CategoryProductRepository)
     const result = await useCase.execute('123', { mode: 'offset', page: 2, max: 10 }, { pState: 0, search: 'café' })
+
     expect(repo.getPaginated).toHaveBeenCalledWith('123', { mode: 'offset', page: 2, max: 10 }, { pState: 0, search: 'café' })
     expect(result.pagination.totalRecords).toBe(0)
   })
@@ -22,6 +23,7 @@ describe('GetPaginatedCategoryProductsUseCase', () => {
   it('rejects missing tenant context', async () => {
     const repo = makeRepository()
     const useCase = new GetPaginatedCategoryProductsUseCase(repo as unknown as CategoryProductRepository)
+
     await expect(useCase.execute('')).rejects.toThrow('Restaurant is required in context')
     expect(repo.getPaginated).not.toHaveBeenCalled()
   })

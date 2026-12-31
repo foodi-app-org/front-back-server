@@ -1,13 +1,16 @@
-import { IProduct, Product } from '../../domain/entities/products.entity'
-import { DUPLICATE_BARCODE_MESSAGE, DuplicateBarcodeError } from '../../domain/errors/duplicate-barcode.error'
+import { isTaxCode } from '@modules/taxes/domain/tax-catalog'
+
 import { CategoryProductRepository } from '../../../category_products/domain/repositories/category_products.repository'
 import { DisableProductError } from '../../../stock/application/use-cases/disable-product-inventory.usecase'
+import { IProduct, Product } from '../../domain/entities/products.entity'
+import { DUPLICATE_BARCODE_MESSAGE, DuplicateBarcodeError } from '../../domain/errors/duplicate-barcode.error'
+import { ProductRepository,type ProductWriteGuard } from '../../domain/repositories/products.repository'
 import { ProductChangedError } from '../../domain/services/product-edit-conflict'
-import { CATEGORY_NOT_FOUND_MESSAGE, isCategoryUsable, stockLimitsProblem } from '../../domain/services/product-rules'
-import { DUPLICATE_SKU_MESSAGE, normalizeSku } from '../../domain/services/sku.service'
-import { type ProductWriteGuard, ProductRepository } from '../../domain/repositories/products.repository'
-import { isTaxCode } from '@modules/taxes/domain/tax-catalog'
+import {
+ CATEGORY_NOT_FOUND_MESSAGE, isCategoryUsable, stockLimitsProblem
+} from '../../domain/services/product-rules'
 import { diffProductTax } from '../../domain/services/product-tax-audit'
+import { DUPLICATE_SKU_MESSAGE, normalizeSku } from '../../domain/services/sku.service'
 
 /** Campos fiscales donde null significa "heredar de la tienda" (modules/taxes). */
 /** Admiten null explícito: heredar (impuesto, tipo) o quitar el máximo de existencias o la unidad de medida. */
@@ -43,7 +46,6 @@ export interface EditProductOptions {
 export const PRODUCT_TAX_FORBIDDEN_MESSAGE =
   'Solo el propietario con permiso de configuración puede cambiar el impuesto del producto.'
 
-
 /**
  * Use case responsible for editing an existing product.
  *
@@ -74,6 +76,7 @@ export class EditProductUseCase {
     }
 
     const existing = await this.productRepository.findById(pId)
+
     if (!existing) {
       return {
         success: false,
@@ -92,6 +95,7 @@ export class EditProductUseCase {
         (value !== null || NULLABLE_FIELDS.has(key)) &&
         key !== 'stock' && key !== 'previousStock' && key !== 'manageStock' && key !== 'ProImage')
     )
+
     // '' o blancos = heredar (null), igual que el cliente y resolveLineTax.
     if (typeof updates.taxCode === 'string' && !updates.taxCode.trim()) updates.taxCode = null
     if (updates.taxCode != null && !isTaxCode(updates.taxCode)) {
@@ -107,11 +111,13 @@ export class EditProductUseCase {
     // R2.08: solo un cambio EFECTIVO de fiscalidad exige el permiso (reenviar el mismo valor, como
     // hace el formulario al editar el nombre, no). Por defecto se niega. R2.07: queda auditado.
     const taxChanges = diffProductTax(existing, updates)
+
     if (taxChanges.length && !options.canEditTax) {
       return { success: false, message: PRODUCT_TAX_FORBIDDEN_MESSAGE, data: null, code: 'FORBIDDEN' }
     }
 
     const problem = await this.catalogProblem(existing, updates)
+
     if (problem) return { success: false, message: problem, data: null }
 
     const guard: ProductWriteGuard = {
@@ -120,6 +126,7 @@ export class EditProductUseCase {
     }
     const audit = taxChanges.length ? { changes: taxChanges, actorId: options.actorId ?? null, source: 'EDIT' as const } : undefined
     let updated: Product | null
+
     try {
       if (guard.expected || guard.disable) updated = await this.productRepository.update(pId, updates, audit, guard)
       else updated = audit ? await this.productRepository.update(pId, updates, audit) : await this.productRepository.update(pId, updates)
@@ -148,24 +155,30 @@ export class EditProductUseCase {
   private async catalogProblem(existing: Product, updates: Partial<Product>): Promise<string | null> {
     if (updates.minStock !== undefined || updates.maxStock !== undefined) {
       const limits = stockLimitsProblem(updates.minStock ?? existing.minStock, updates.maxStock === undefined ? existing.maxStock : updates.maxStock)
+
       if (limits) return limits
     }
     const category = updates.carProId ? String(updates.carProId) : ''
+
     if (category && category !== String(existing.carProId ?? '') && this.categoryRepository && !isCategoryUsable(await this.categoryRepository.findById(category))) {
       return CATEGORY_NOT_FOUND_MESSAGE
     }
     if (updates.pCode !== undefined) {
       const sku = normalizeSku(updates.pCode)
       const holder = sku && sku !== normalizeSku(existing.pCode) ? await this.productRepository.findCode(sku) : null
+
       if (holder && String(holder.pId) !== String(existing.pId)) return DUPLICATE_SKU_MESSAGE
       // Igual que al crear: el código se guarda normalizado, o el mismo escrito distinto pasaría por otro.
       if (sku) updates.pCode = sku
     }
     const barcode = String(updates.ProBarCode ?? '').trim()
+
     if (barcode && barcode !== String(existing.ProBarCode ?? '').trim()) {
       const holder = await this.productRepository.findAnyByProBarCode(barcode)
+
       if (holder && String(holder.pId) !== String(existing.pId)) return DUPLICATE_BARCODE_MESSAGE
     }
+
     return null
   }
 }

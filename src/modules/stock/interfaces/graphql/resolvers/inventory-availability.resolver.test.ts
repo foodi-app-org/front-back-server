@@ -3,6 +3,7 @@ import type { GraphQLContext } from '@shared/types/context'
 
 // No database: the cash repository only exposes a spy transaction; the outbox flush is a no-op.
 const transaction = jest.fn(async () => ({ unitType: 'PRODUCT', unitId: 'combo', dryRun: true, released: 0, origins: [] }))
+
 jest.mock('@modules/cash_management/infrastructure/repositories/sequelize-cash.repository', () => ({
   SequelizeCashRepository: jest.fn().mockImplementation(() => ({ transaction }))
 }))
@@ -22,6 +23,7 @@ describe('releaseAnomalousCommitments (permiso de liberación)', () => {
 
   it('ve todo pero sin inventory.approve → FORBIDDEN y no abre transacción', async () => {
     const result = await run({ tables: ['read_all'], orders: ['read_all'], inventory: ['update'] })
+
     expect(result).toMatchObject({ success: false, code: 'FORBIDDEN', released: 0, origins: [] })
     expect(execute.mock.calls[0][1]).toMatchObject({ canRelease: false })
     expect(transaction).not.toHaveBeenCalled()
@@ -29,6 +31,7 @@ describe('releaseAnomalousCommitments (permiso de liberación)', () => {
 
   it('dueño → canRelease true (se ejecuta)', async () => {
     const result = await run({}, true)
+
     expect(execute.mock.calls[0][1]).toEqual({ id: 'user-1', canRelease: true })
     expect(transaction).toHaveBeenCalledTimes(1)
     expect(result).toMatchObject({ success: true })
@@ -68,7 +71,10 @@ describe('disableProductWithInventory (permisos)', () => {
   })
 
   it('canApprove: inventory.approve o dueño de la misma tienda; no si el acceso es de otra tienda', async () => {
-    const canApprove = async (...args: Parameters<typeof run>) => { execute.mockClear(); await run(...args); return (execute.mock.calls[0][1] as { canApprove: boolean }).canApprove }
+    const canApprove = async (...args: Parameters<typeof run>) => { execute.mockClear(); await run(...args)
+
+ return (execute.mock.calls[0][1] as { canApprove: boolean }).canApprove }
+
     expect(await canApprove('KEEP', { inventory: ['approve'] })).toBe(true)
     expect(await canApprove('KEEP', {}, { isOwner: true })).toBe(true)
     expect(await canApprove('KEEP', { inventory: ['update'] })).toBe(false)
@@ -81,6 +87,7 @@ describe('disableProductWithInventory (permisos)', () => {
     expect(await run('WRITE_OFF', { inventory: ['update'] })).toMatchObject({ writtenOffUnits: 7, message: expect.stringContaining('Se dieron de baja 7 unidades') })
     execute.mockResolvedValue({ ...done, committedUnits: 3 })
     const none = await run('WRITE_OFF', { inventory: ['update'] }) as { message: string, writtenOffUnits: number }
+
     expect(none.writtenOffUnits).toBe(0)
     expect(none.message).toContain('No había unidades libres para dar de baja')
     expect(none.message).toContain('3 unidades comprometidas')

@@ -42,6 +42,7 @@ export async function diagnoseSqliteSchema (file: string, thresholds: SchemaThre
   const db = await new Promise<RawDatabase>((resolve, reject) => { const opened = new sqlite3.Database(file, sqlite3.OPEN_READONLY, error => (error ? reject(error) : resolve(opened))) })
   const get = (sql: string): Promise<Record<string, unknown>> =>
     new Promise((resolve, reject) => db.get(sql, (error, row) => (error ? reject(error) : resolve(row ?? {}))))
+
   try {
     await get('SELECT 1 FROM sqlite_master LIMIT 1')
     const openMs = Number(process.hrtime.bigint() - started) / 1e6
@@ -61,6 +62,7 @@ export async function diagnoseSqliteSchema (file: string, thresholds: SchemaThre
       openMs: Math.round(openMs * 100) / 100
     }
     const warnings: string[] = []
+
     if (result.tables > thresholds.maxTables) warnings.push(`SQLITE_SCHEMA_TABLES: ${result.tables} tablas (umbral ${thresholds.maxTables})`)
     if (result.openMs > thresholds.maxOpenMs) warnings.push(`SQLITE_SCHEMA_OPEN_MS: abrir una conexión tarda ${result.openMs} ms (umbral ${thresholds.maxOpenMs})`)
 

@@ -17,6 +17,7 @@ export class MoveOrderBoardStatusUseCase {
       abovePCodeRef: input.abovePCodeRef?.trim() || null,
       belowPCodeRef: input.belowPCodeRef?.trim() || null
     }
+
     if (!command.storeId || !command.actorId || !command.pCodeRef ||
         !command.expectedStatusId || !command.toStatusId) {
       throw new OrderBoardError('INVALID_INPUT', 'Código de orden, usuario y estados requeridos.')
@@ -29,6 +30,7 @@ export class MoveOrderBoardStatusUseCase {
         (command.abovePCodeRef && command.abovePCodeRef === command.belowPCodeRef)) {
       throw new OrderBoardError('INVALID_INPUT', 'La posición indicada no es válida.')
     }
+
     return this.repository.move(command)
   }
 }

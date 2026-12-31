@@ -1,4 +1,3 @@
-
 import { getTenantName } from '../../../../shared/utils/tenant.utils'
 import { SequelizeProductRepository } from '../../../products/infrastructure/repositories/sequelize.controller.repository'
 import { CreateIShoppingCartTypeUseCase } from '../../application/use-cases/create_shopping.usecase'

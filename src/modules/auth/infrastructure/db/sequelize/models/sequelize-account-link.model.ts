@@ -17,20 +17,32 @@ export const ACCOUNT_LINK_TABLE = 'account_links'
 
 export class SequelizeAccountLinkModel extends Model {
   declare id: string
+
   declare userA: string
+
   declare userB: string
+
   declare authVersionA: number
+
   declare authVersionB: number
+
   declare createdBy: string
+
   /** Last fresh proof (login, link or step-up) of each account. */
   declare proofAtA: Date | null
+
   declare proofAtB: Date | null
+
   /** When the link was created or last renewed (re-linking). It expires after ACCOUNT_LINK_MAX_AGE_DAYS. */
   declare linkedAt: Date | null
+
   /** Last "someone entered your account through a link" e-mail sent to each account. */
   declare noticeAtA: Date | null
+
   declare noticeAtB: Date | null
+
   declare createdAt: Date
+
   declare updatedAt: Date
 }
 

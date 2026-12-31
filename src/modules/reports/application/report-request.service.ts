@@ -1,12 +1,12 @@
-import { getTenantName } from '@shared/utils/tenant.utils'
 import { DEFAULT_STORE_TIMEZONE, loadStoreTimezoneSetting } from '@modules/app_configurations/infrastructure/store-timezone.reader'
 import { TAX_REPORT_TIMEZONE } from '@modules/taxes/infrastructure/tax-report.query'
+import { getTenantName } from '@shared/utils/tenant.utils'
 
 /** Reportes cuyo periodo es fiscal (hora legal de Colombia). */
 export const FISCAL_REPORT_IDS: ReadonlySet<string> = new Set(['financial.taxes', 'financial.taxesDetail', 'financial.profit'])
+import type { PermissionMap } from '@shared/infrastructure/authorization/permission-catalog'
 import { PubSub } from 'graphql-subscriptions'
 
-import type { PermissionMap } from '@shared/infrastructure/authorization/permission-catalog'
 import { canAccessReport } from '../domain/catalog/report-catalog'
 import { ReportExportRequest, ReportJob } from '../domain/types'
 import { SequelizeReportJobRepository } from '../infrastructure/repositories/sequelize-report-job.repository'
@@ -45,9 +45,13 @@ export interface ReportActor {
  */
 export class ReportRequestService {
   private readonly repo: SequelizeReportJobRepository
+
   private readonly tenant: string
+
   private readonly notifier: ReportNotificationService
+
   private readonly storage = new ReportStorageService()
+
   private readonly queue = ReportQueueService.getInstance()
 
   constructor(private readonly actor: ReportActor, pubsub: PubSub) {
@@ -77,7 +81,6 @@ export class ReportRequestService {
     const fiscal = (input.reportIds ?? []).some(id => FISCAL_REPORT_IDS.has(id))
     const storeTimezone = fiscal ? TAX_REPORT_TIMEZONE : await loadStoreTimezoneSetting(this.actor.idStore)
     const validated = validateExportRequest({ ...input, timezone: storeTimezone ?? input.timezone })
-
     const job = await this.repo.create({
       idStore: this.actor.idStore,
       idUser: this.actor.idUser,
@@ -94,6 +97,7 @@ export class ReportRequestService {
     await this.notifier.publish('report:queued', job)
 
     const weight = estimateWeight(validated)
+
     if (weight <= IMMEDIATE_WEIGHT_THRESHOLD) {
       // Fast path shares the worker's capacity and atomic pending claim.
       return this.queue.processNow(this.tenant, job)
@@ -111,7 +115,9 @@ export class ReportRequestService {
    */
   async getStatus(jobId: string): Promise<ReportJob | null> {
     const job = await this.repo.findById(jobId)
+
     if (!job || !this.ownsJob(job)) return null
+
     return job
   }
 
@@ -123,7 +129,9 @@ export class ReportRequestService {
    */
   async getRecent(limit = DEFAULT_HISTORY): Promise<ReportJob[]> {
     const safeLimit = Math.min(Math.max(1, Math.floor(limit || DEFAULT_HISTORY)), MAX_HISTORY)
+
     if (!this.actor.idUser) return []
+
     return this.repo.findRecentByUser(this.actor.idUser, safeLimit)
   }
 
@@ -138,7 +146,24 @@ export class ReportRequestService {
     | { success: true; fileName: string; mimeType: string }
     | { success: false; message: string }
   > {
-    const job = await this.repo.findById(jobId)
+    return await this.downloadable(await this.repo.findById(jobId))
+  }
+
+  /**
+   * Same checks as {@link resolveDownload}, by file name: the web server asks before serving the
+   * file, because the folder also holds the database and its backups.
+   */
+  async resolveFile(fileName: string): Promise<
+    | { success: true; fileName: string; mimeType: string }
+    | { success: false; message: string }
+  > {
+    return await this.downloadable(await this.repo.findByFileName(fileName))
+  }
+
+  private async downloadable(job: ReportJob | null): Promise<
+    | { success: true; fileName: string; mimeType: string }
+    | { success: false; message: string }
+  > {
     if (!job || !this.ownsJob(job)) {
       return { success: false, message: 'Solicitud no encontrada.' }
     }
@@ -152,7 +177,7 @@ export class ReportRequestService {
       return { success: false, message: 'El archivo no está disponible.' }
     }
     if (job.expiresAt && new Date(job.expiresAt) < new Date()) {
-      const expired = await this.repo.update(jobId, { status: 'EXPIRED', fileName: null }, 'COMPLETED')
+      const expired = await this.repo.update(job.id, { status: 'EXPIRED', fileName: null }, 'COMPLETED')
 
       // expireOverdue only sweeps COMPLETED jobs: delete the file here or it is orphaned.
       if (expired) await this.storage.remove(job.fileName)
@@ -160,9 +185,11 @@ export class ReportRequestService {
       return { success: false, message: 'El archivo ha expirado.' }
     }
     if (!this.storage.exists(job.fileName)) {
-      await this.repo.update(jobId, { status: 'EXPIRED', fileName: null }, 'COMPLETED')
+      await this.repo.update(job.id, { status: 'EXPIRED', fileName: null }, 'COMPLETED')
+
       return { success: false, message: 'El archivo ya no existe en el servidor.' }
     }
+
     return { success: true, fileName: job.fileName, mimeType: job.mimeType ?? 'application/octet-stream' }
   }
 
@@ -174,6 +201,7 @@ export class ReportRequestService {
    */
   async cancel(jobId: string): Promise<{ success: boolean; message: string; job?: ReportJob }> {
     const job = await this.repo.findById(jobId)
+
     if (!job || !this.ownsJob(job)) {
       return { success: false, message: 'Solicitud no encontrada.' }
     }
@@ -184,8 +212,10 @@ export class ReportRequestService {
       return { success: true, message: 'La solicitud ya estaba cancelada.', job }
     }
     const updated = await this.repo.update(jobId, { status: 'CANCELLED', stage: 'Cancelado', finishedAt: new Date() }, job.status)
+
     if (!updated) return { success: false, message: 'La solicitud cambió de estado. Actualiza el historial.' }
     await this.notifier.publish('report:cancelled', updated)
+
     return { success: true, message: 'Solicitud cancelada.', job: updated }
   }
 
@@ -199,6 +229,7 @@ export class ReportRequestService {
    */
   async retry(jobId: string): Promise<{ success: boolean; message: string; job?: ReportJob }> {
     const job = await this.repo.findById(jobId)
+
     if (!job || !this.ownsJob(job)) {
       return { success: false, message: 'Solicitud no encontrada.' }
     }
@@ -216,6 +247,7 @@ export class ReportRequestService {
       timezone: job.timezone,
       filters: job.filters ?? {}
     })
+
     return { success: true, message: 'Reintento en proceso.', job: newJob }
   }
 
@@ -225,6 +257,7 @@ export class ReportRequestService {
    */
   private assertReportAccess(reportIds: readonly string[]): void {
     const denied = reportIds.filter(id => !canAccessReport(this.actor.permissions, id))
+
     if (denied.length > 0) throw new ReportForbiddenError(denied)
   }
 
@@ -234,6 +267,7 @@ export class ReportRequestService {
   private ownsJob(job: ReportJob): boolean {
     if (job.idStore !== this.actor.idStore) return false
     if (this.actor.idUser && job.idUser && job.idUser !== this.actor.idUser) return false
+
     return true
   }
 }

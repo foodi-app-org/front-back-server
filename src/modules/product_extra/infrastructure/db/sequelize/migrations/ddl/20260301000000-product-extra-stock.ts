@@ -3,7 +3,6 @@ import { DataTypes, QueryInterface } from 'sequelize'
 import { EXTRA_PRODUCT_MODEL } from '../../models/sequelize-product-extra.model/sequelize-product-extra.model'
 
 const STOCK_HISTORY_TABLE = 'stock_history'
-
 /**
  * Safely adds a column only when it does not already exist in the table.
  *
@@ -21,6 +20,7 @@ const addColumnIfMissing = async (
   definition: any
 ): Promise<void> => {
   const table = await queryInterface.describeTable({ tableName, schema: schemaName })
+
   if (!table[columnName]) {
     await queryInterface.addColumn({ tableName, schema: schemaName }, columnName, definition)
   }

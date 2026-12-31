@@ -1,11 +1,36 @@
-import { BIGINT, BOOLEAN, DATE, INTEGER, Model, STRING } from 'sequelize'
+import {
+ BIGINT, BOOLEAN, DATE, INTEGER, Model, STRING
+} from 'sequelize'
+
 import connect from '../../../../../../shared/infrastructure/db/sequelize/sequelize.connect'
 import type { DeliveryMethod, DeliveryMode } from '../../../../domain/entities/delivery-method.entity'
 export const DELIVERY_METHOD_MODEL = 'delivery_methods'
 export class SequelizeDeliveryMethod extends Model<DeliveryMethod, DeliveryMethod> implements DeliveryMethod {
-  declare id: string; declare idStore: string; declare code: string; declare name: string; declare mode: DeliveryMode
-  declare defaultFeeMinor: string | null; declare allowFeeOverride: boolean; declare active: boolean; declare revision: number
-  declare createdBy: string | null; declare updatedBy: string | null; declare createdAt: Date; declare updatedAt: Date
+  declare id: string
+
+ declare idStore: string
+
+ declare code: string
+
+ declare name: string
+
+ declare mode: DeliveryMode
+
+  declare defaultFeeMinor: string | null
+
+ declare allowFeeOverride: boolean
+
+ declare active: boolean
+
+ declare revision: number
+
+  declare createdBy: string | null
+
+ declare updatedBy: string | null
+
+ declare createdAt: Date
+
+ declare updatedAt: Date
 }
 export const columnsDeliveryMethod = {
   id: { type: STRING(36), primaryKey: true, allowNull: false }, idStore: { type: STRING(36), allowNull: false },

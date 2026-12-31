@@ -1,14 +1,19 @@
 /** @jest-environment node */
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import {
+ mkdtemp, rm, writeFile
+} from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 
 import { defaultProfile } from '@modules/pos_print_manager/domain/types'
-import { decodeBase64Image, imageToMono, setSharpForTests } from '@modules/pos_print_manager/infrastructure/images'
+import {
+ decodeBase64Image, imageToMono, setSharpForTests
+} from '@modules/pos_print_manager/infrastructure/images'
 
 import { loadLogoBase64 } from '../infrastructure/receipt-settings.reader'
 
 const findStore = jest.fn()
+
 jest.mock('@modules/app_configurations/main/factories/app-configuration-services.factory', () => ({
   AppConfigurationServices: {}
 }))
@@ -36,15 +41,18 @@ describe('logo de la tirilla', () => {
   it('prepara el archivo de la ficha pública para imprimirlo centrado en la tirilla', async () => {
     const { PNG } = require('pngjs')
     const image = new PNG({ width: 512, height: 128 })
+
     image.data.fill(255)
     image.data.set(Buffer.from([0, 0, 0, 255]))
     await writeFile(join(directory, 'store_shop-1.png'), PNG.sync.write(image))
     findStore.mockResolvedValueOnce({ Image: 'store_shop-1.png' })
 
     const logo = await loadLogoBase64('shop-1')
+
     expect(findStore).toHaveBeenCalledWith('shop-1')
     expect(logo).toEqual(expect.any(String))
     const raster = await imageToMono(decodeBase64Image(logo!), 'IMG_DEFAULT', { ...defaultProfile, widthDots: 384 })
+
     expect(raster).toMatchObject({ width: 256, height: 64 })
   })
 

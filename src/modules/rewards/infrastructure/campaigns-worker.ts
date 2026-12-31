@@ -1,7 +1,8 @@
-import { listStoreIds } from '@shared/infrastructure/db/sequelize/store-ids'
 import { isTenantSchemaOutdated } from '@shared/infrastructure/db/sequelize/migrations/tenant-runner'
-import { isCentralRewardsAvailable } from './central-wallet.factory'
+import { listStoreIds } from '@shared/infrastructure/db/sequelize/store-ids'
+
 import { createRewardsCampaigns, createRewardsDeliveries } from './campaigns.factory'
+import { isCentralRewardsAvailable } from './central-wallet.factory'
 
 const SWEEP_MS = 60_000
 
@@ -34,7 +35,9 @@ export function startRewardsCampaigns(env: NodeJS.ProcessEnv = process.env): () 
     }
   }
   const interval = setInterval(() => { void sweep() }, SWEEP_MS)
+
   interval.unref()
   void sweep()
+
   return () => { stopped = true; clearInterval(interval) }
 }

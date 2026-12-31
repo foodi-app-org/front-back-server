@@ -8,6 +8,7 @@ describe('getCOTimestamp', () => {
 
   it('la etiqueta corresponde al mismo instante', () => {
     const now = new Date('2026-03-31T12:00:00.000Z')
+
     expect(new Date(getCOTimestamp(now)).getTime()).toBe(now.getTime())
   })
 })

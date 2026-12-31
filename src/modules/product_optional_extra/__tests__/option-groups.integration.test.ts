@@ -24,7 +24,6 @@ describe(`Grupos de opciones (${STORE}) — integración SQLite`, () => {
   const list = async (deleted?: boolean, pId = PIZZA) => await groups.Query.ExtProductFoodsOptionalAll({}, { pId, deleted }, context)
   const rows = async () => await query(`SELECT "pId","code","OptionalProName","numbersOptionalOnly","numbersOptionalMin","required","state" FROM ${table('products_optional_extras')} ORDER BY "code","pId"`)
   const saved = { pId: PIZZA, code: 'SALSAS', OptionalProName: 'Salsas', numbersOptionalOnly: 2, numbersOptionalMin: 1, required: 1, state: 1 }
-
   const addOption = async (OptionalSubProName: string, exCode: string) => await options.Mutation.updateExtProductSubOptional({}, { input: { pId: PIZZA, exCodeOptionExtra: 'SALSAS', exCode, OptionalSubProName } }, context)
   const removeOption = async (state?: number, opSubExPid = 'ajo') => await options.Mutation.DeleteExtFoodSubsOptional({}, { opSubExPid, state }, context)
   const rename = async (OptionalSubProName: string, opSubExPid = 'ajo') => await options.Mutation.editExtFoodSubsOptional({}, { opSubExPid, OptionalSubProName }, context)
@@ -84,6 +83,7 @@ describe(`Grupos de opciones (${STORE}) — integración SQLite`, () => {
       expect(await remove(1)).toMatchObject({ success: true, message: 'Grupo eliminado. Puedes restaurarlo desde Complementos eliminados.' })
       expect(await list()).toEqual([])
       const [deleted] = await list(true)
+
       expect(deleted).toMatchObject({ code: 'SALSAS', OptionalProName: 'Salsas' })
       expect((deleted.ExtProductFoodsSubOptionalAll as Array<{ OptionalSubProName: string }>).map(option => option.OptionalSubProName).sort()).toEqual(['Ajo', 'Rosada'])
       expect(await list(true, BURGER)).toEqual([])
@@ -138,6 +138,7 @@ describe(`Grupos de opciones (${STORE}) — integración SQLite`, () => {
       await addOption('Tártara', 'tartara')
       await removeOption(1, 'tartara')
       const [group] = await list()
+
       expect((group.ExtProductFoodsSubOptionalAll as Array<{ OptionalSubProName: string }>).map(option => option.OptionalSubProName)).toEqual(['Rosada'])
     })
   })

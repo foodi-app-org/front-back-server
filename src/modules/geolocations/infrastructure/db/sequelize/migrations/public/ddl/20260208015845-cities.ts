@@ -1,7 +1,6 @@
 import { QueryInterface } from 'sequelize'
-import { columnsCities, CITIES_MODEL } from '../../../models/sequelize-cities.model'
 
-
+import { CITIES_MODEL,columnsCities } from '../../../models/sequelize-cities.model'
 
 /**
  * Creates the `cities` table in the provided schema.
@@ -12,7 +11,7 @@ import { columnsCities, CITIES_MODEL } from '../../../models/sequelize-cities.mo
  */
 export const up = async (
     queryInterface: QueryInterface,
-    schemaName: string,
+    schemaName: string
 ): Promise<void> => {
     await queryInterface.createTable(
         {

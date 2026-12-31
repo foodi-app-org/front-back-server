@@ -20,13 +20,15 @@ export interface SaleBoardFilter {
 export interface SaleRefundMark {
   saleId: string
   fullyRefunded: boolean
+  /** Replaced by a content correction (its full refund is internal). */
+  corrected?: boolean
   refundPending: boolean
   confirmedRefundMinor: bigint
 }
 
 export interface SaleBoardScope {
   filter: SaleBoardFilter
-  /** Board column ids in display order (status columns and REFUNDED). */
+  /** Board column ids in display order (status columns, REFUNDED and CORRECTED). */
   columns: readonly string[]
   marks: readonly SaleRefundMark[]
   /** Columns configured to order by date: MANUAL reads them NEWEST. */

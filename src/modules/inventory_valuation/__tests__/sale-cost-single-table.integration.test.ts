@@ -46,6 +46,7 @@ describe('Costo de ventas — adaptador de tabla única', () => {
     await cash().transaction(async (tx: unknown, transaction: unknown) => {
       for (const [id, qty] of [[known, 6], [unknown, 3]] as Array<[string, number]>) {
         const row = await product().findOne({ attributes: ['stock'], where: { pId: id }, raw: true, transaction }) as { stock: number }
+
         await product().update({ stock: Number(row.stock) - qty }, { where: { pId: id }, transaction })
         await costing(transaction, SALE_AT).issue({ unitType: 'PRODUCT', unitId: id }, qty, 'SINGLE-1')
       }
@@ -55,6 +56,7 @@ describe('Costo de ventas — adaptador de tabla única', () => {
     for (const [id, qty, doc] of [[known, 4, 'r1'], [known, 2, 'r2'], [unknown, 1, 'r3']] as Array<[string, number, string]>) {
       await cash().transaction(async (tx: unknown, transaction: unknown) => {
         const row = await product().findOne({ attributes: ['stock'], where: { pId: id }, raw: true, transaction }) as { stock: number }
+
         await product().update({ stock: Number(row.stock) + qty }, { where: { pId: id }, transaction })
         await costing(transaction, RETURN_AT).restore(tx, { saleId: 'single-sale', unit: { unitType: 'PRODUCT', unitId: id }, qty, docRef: doc, actorId: actor.id, accountingDate: '2026-12-09' })
       })
@@ -66,6 +68,7 @@ describe('Costo de ventas — adaptador de tabla única', () => {
     const range = { fromMs: SALE_AT - 3_600_000, toMs: RETURN_AT + 3_600_000 }
     const units = (await store(null).unitTotals(range)).sort((a: { unitId: string, kind: string }, b: { unitId: string, kind: string }) => `${a.unitId}${a.kind}`.localeCompare(`${b.unitId}${b.kind}`))
     const totals = (id: string) => units.filter((row: { unitId: string }) => row.unitId === id).map((row: { kind: string, qty: number, costMinor: bigint, unknownQty: number }) => [row.kind, row.qty, row.costMinor, row.unknownQty])
+
     expect(totals(known)).toEqual([['RETURN', 6, 6000n, 0], ['SALE', 6, 6000n, 0]])
     expect(totals(unknown)).toEqual([['RETURN', 1, 0n, 1], ['SALE', 3, 0n, 3]])
     expect(await store(null).slotTotals(range)).toEqual([
@@ -81,6 +84,7 @@ describe('Costo de ventas — adaptador de tabla única', () => {
     const issuedAt = Date.parse('2026-06-10T15:14:59.900Z')
     const soldAt = Date.parse('2026-06-10T15:15:00.100Z')
     const slot = (at: number) => ({ fromMs: Math.floor(at / SLOT) * SLOT, toMs: (Math.floor(at / SLOT) + 1) * SLOT })
+
     await cash().transaction(async (tx: unknown, transaction: unknown) => {
       await product().update({ stock: 1 }, { where: { pId: unknown }, transaction })
       await costing(transaction, issuedAt).issue({ unitType: 'PRODUCT', unitId: unknown }, 1, 'SINGLE-SLOT')

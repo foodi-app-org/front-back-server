@@ -18,6 +18,7 @@ export const deviceUserResolvers = {
         deviceId: typeof args?.deviceId === 'string' && args.deviceId !== '' ? args.deviceId.slice(0, 200) : null
       })
       const viewerId = context.User?.id ? String(context.User.id) : null
+
       return devices?.map(device => Object.assign(device, {
         ip: displayIp(device.ip),
         mine: viewerId !== null && device.userId === viewerId
@@ -32,6 +33,7 @@ export const deviceUserResolvers = {
     ) => {
       // 1. Validar input
       const { error, value } = deviceUserSchema.validate(args.input)
+
       if (error) {
         return {
           success: false,
@@ -51,7 +53,6 @@ export const deviceUserResolvers = {
       const ip = context?.req?.ip ?? context?.req?.socket?.remoteAddress ?? undefined
       const client = parseExtendedUserAgent(userAgent, ip)
       const known = (text?: string | null): string | null => (text && text !== 'Unknown' ? text : null)
-
       const deviceServices = DeviceServicesFactory(context.restaurant ?? '')
 
       try {
@@ -72,7 +73,6 @@ export const deviceUserResolvers = {
           isBot: client.isBot,
           dState: value.dState ?? 0
         }
-
         const data = await deviceServices.create.execute(dto)
 
         return {

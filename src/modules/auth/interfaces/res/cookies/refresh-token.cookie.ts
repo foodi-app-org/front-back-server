@@ -22,6 +22,7 @@ const servedOverHttps = (req: RequestLike): boolean => {
   if (req?.secure) return true
   const forwarded = req?.headers?.['x-forwarded-proto']
   const proto = Array.isArray(forwarded) ? forwarded[0] : forwarded
+
   return String(proto ?? '').split(',')[0].trim().toLowerCase() === 'https'
 }
 
@@ -40,6 +41,7 @@ export const refreshCookieSecurity = (
 ): { secure: boolean, sameSite: 'none' | 'lax' } => {
   const value = String(mode ?? 'auto').trim().toLowerCase()
   const secure = value === 'true' ? true : value === 'false' ? false : servedOverHttps(req)
+
   // 'none' (cross-site admin/API domains) is only valid with secure.
   return { secure, sameSite: secure ? 'none' : 'lax' }
 }

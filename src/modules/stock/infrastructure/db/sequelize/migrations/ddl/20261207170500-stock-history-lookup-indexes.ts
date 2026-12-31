@@ -1,6 +1,5 @@
-import type { QueryInterface } from 'sequelize'
-
 import { addPerformanceIndexes, type PerformanceIndex, removePerformanceIndexes } from '@shared/infrastructure/db/sequelize/migrations/performance-index'
+import type { QueryInterface } from 'sequelize'
 
 /**
  * The kardex is read by unit (newest first), by source document (sale or refund) and by date range; all three were full scans (228 ms → 0.18 ms per product at 3.9M movements).
@@ -8,6 +7,7 @@ import { addPerformanceIndexes, type PerformanceIndex, removePerformanceIndexes 
  * Additive, tenant-scoped and idempotent.
  */
 const TAG = 'shx'
+
 export const INDEXES: readonly PerformanceIndex[] = [
   { table: 'stock_history', fields: ['pId', 'createdAt'], name: 'unit_date' },
   { table: 'stock_history', fields: ['sourceDocType', 'sourceDocId'], name: 'source' },

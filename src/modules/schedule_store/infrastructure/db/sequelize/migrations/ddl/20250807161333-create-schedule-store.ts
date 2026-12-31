@@ -2,7 +2,6 @@ import { QueryInterface } from 'sequelize'
 
 import { columnsScheduleStore, SCHEDULE_MODEL } from '../../models/sequelize-schedule-store.model'
 
-
 /**
  * Creates the `schedule_stores` table in the provided schema.
  *

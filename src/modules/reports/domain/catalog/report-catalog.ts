@@ -1,14 +1,15 @@
-import {
-  ReportCatalogCategory,
-  ReportCategory,
-  ReportDefinition
-} from '../types'
 import { TAX_CATALOG } from '@modules/taxes/domain/tax-catalog'
 import {
   hasPermission,
   type PermissionAction,
   type PermissionMap
 } from '@shared/infrastructure/authorization/permission-catalog'
+
+import {
+  ReportCatalogCategory,
+  ReportCategory,
+  ReportDefinition
+} from '../types'
 
 /**
  * Human readable labels for each report category.
@@ -27,7 +28,6 @@ export const CATEGORY_LABELS: Record<ReportCategory, string> = {
 }
 
 const BOTH_FORMATS: ('XLSX' | 'CSV')[] = ['XLSX', 'CSV']
-
 /**
  * Reason used for reports whose underlying models do not yet exist in the POS.
  */
@@ -364,8 +364,8 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
   },
   {
     id: 'purchases.vatDeductible',
-    name: 'IVA descontable en compras',
-    description: 'Base e IVA de las compras por tarifa: cuánto es descontable y cuánto no, menos lo revertido por notas crédito. Pendiente de validación del contador.',
+    name: 'IVA descontable en compras y gastos',
+    description: 'Base e IVA de las compras y los gastos por tarifa: cuánto es descontable y cuánto no, menos lo revertido por notas crédito y anulaciones. Pendiente de validación del contador.',
     category: 'PURCHASES',
     enabled: true,
     supportedFormats: BOTH_FORMATS,
@@ -572,7 +572,6 @@ export type ReportGrant = readonly [view: string, action: PermissionAction]
 
 const FINANCE_READ: ReportGrant = ['finance', 'read']
 const ORDERS_READ: ReportGrant = ['orders', 'read']
-
 /**
  * Permiso de datos que exige cada informe, además de `reports.export`/`reports.read`.
  * Basta uno de la lista (misma semántica `anyOf` que operation-policies) y replica la
@@ -593,7 +592,6 @@ const REPORT_CATEGORY_GRANTS: Record<ReportCategory, readonly ReportGrant[]> = {
   EMPLOYEES: [['employees', 'read']],
   FINANCIAL: [FINANCE_READ]
 }
-
 /** Excepciones por informe al permiso de su categoría. */
 const REPORT_GRANT_OVERRIDES: Readonly<Record<string, readonly ReportGrant[]>> = {
   'sales.cancelled': [['refunds', 'read'], ORDERS_READ],
@@ -610,7 +608,9 @@ const REPORT_GRANT_OVERRIDES: Readonly<Record<string, readonly ReportGrant[]>> =
  */
 export const reportGrants = (reportId: string): readonly ReportGrant[] => {
   const def = findReportDefinition(reportId)
+
   if (!def) return []
+
   return REPORT_GRANT_OVERRIDES[reportId] ?? REPORT_CATEGORY_GRANTS[def.category]
 }
 

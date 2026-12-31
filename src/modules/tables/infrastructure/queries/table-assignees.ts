@@ -1,8 +1,9 @@
-import { models } from '@shared/infrastructure/db/sequelize/orm/models'
+import { EmployeeStatus, SequelizeEmployeeModel } from '@modules/employees/infrastructure/db/sequelize/models/sequelize-employee.model'
 import { type StoreMembership, SUPERADMIN_ROLE } from '@shared/infrastructure/authorization/access-resolver'
 import { normalizePermissionMap } from '@shared/infrastructure/authorization/permission-catalog'
+import { isMissingTable } from '@shared/infrastructure/db/sequelize/missing-table'
+import { models } from '@shared/infrastructure/db/sequelize/orm/models'
 import { getTenantName } from '@shared/utils/tenant.utils'
-import { EmployeeStatus, SequelizeEmployeeModel } from '@modules/employees/infrastructure/db/sequelize/models/sequelize-employee.model'
 
 export interface TableAssignee { userId: string; name: string | null }
 
@@ -16,18 +17,20 @@ export const canHandleTables = (member: Pick<StoreMembership, 'isOwner' | 'permi
  */
 export const listTableAssignees = async (idStore: string): Promise<TableAssignee[]> => {
   const store = await models.Store.schema('public').findOne({ attributes: ['id'], where: { idStore }, raw: true }) as { id: string | null } | null
+
   if (!store) return []
   const tenant = getTenantName(idStore)
-
   let employees: Array<{ idUser: string | null; idRole: string | null; status: string; eState: number | string }> = []
   let roles: Array<{ idRole: string; name: string; permissions: unknown }> = []
+
   try {
     employees = await SequelizeEmployeeModel.schema(tenant).findAll({
       attributes: ['idUser', 'idRole', 'status', 'eState'], where: { idStore, status: EmployeeStatus.ACTIVE }, raw: true
     }) as unknown as typeof employees
     roles = await models.Role.schema(tenant).findAll({ attributes: ['idRole', 'name', 'permissions'], where: { state: 1 }, raw: true }) as unknown as typeof roles
-  } catch {
+  } catch (error) {
     // Tenant without employees/roles tables yet (pending migrations): only the owner.
+    if (!isMissingTable(error)) throw error
   }
 
   const readsTables = new Set(roles
@@ -35,6 +38,7 @@ export const listTableAssignees = async (idStore: string): Promise<TableAssignee
     .filter(role => canHandleTables({ isOwner: false, permissions: normalizePermissionMap(role.permissions) }))
     .map(role => role.idRole))
   const ids = new Set<string>()
+
   if (store.id) ids.add(String(store.id))
   for (const employee of employees) {
     if (employee.idUser && Number(employee.eState) === 1 && employee.idRole && readsTables.has(employee.idRole)) ids.add(String(employee.idUser))

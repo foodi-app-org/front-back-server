@@ -17,20 +17,16 @@ describe('CreateUserUseCase', () => {
     update: jest.fn()
     // si tienes más métodos declarados en la interfaz los agregas como mocks vacíos
   }
-
   const mockEncrypter: jest.Mocked<Encrypter> = {
     hash: jest.fn(),
     compare: jest.fn()
   }
-
   const mockTokenService: jest.Mocked<TokenGenerator> = {
     generate: jest.fn(),
     verify: jest.fn(),
     generateRefreshToken: jest.fn()
   }
-
   const useCase = new CreateUserUseCase(mockUserRepo, mockTokenService, mockEncrypter)
-
   const name = 'Test User'
   const email = 'test@example.com'
   const password = '123456'

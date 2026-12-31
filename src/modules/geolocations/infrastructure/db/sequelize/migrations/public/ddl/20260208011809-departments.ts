@@ -1,7 +1,6 @@
 import { QueryInterface } from 'sequelize'
+
 import { columnsDepartments, DEPARTMENT_MODEL } from '../../../models/sequelize-deparments.model'
-
-
 
 /**
  * Creates the `departments` table in the provided schema.
@@ -12,7 +11,7 @@ import { columnsDepartments, DEPARTMENT_MODEL } from '../../../models/sequelize-
  */
 export const up = async (
     queryInterface: QueryInterface,
-    schemaName: string,
+    schemaName: string
 ): Promise<void> => {
     await queryInterface.createTable(
         {

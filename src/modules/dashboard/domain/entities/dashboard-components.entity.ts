@@ -41,16 +41,22 @@ export interface IDashboardComponents {
  */
 export class DashboardComponents {
   public id?: string
+
   public idStore!: string
+
   public title!: string
+
   public state!: StateDashboardComponents
+
   public coordinates!: {
     x: number
     y: number
     w: number
     h: number
   }
+
   public createdAt: Date = new Date()
+
   public updatedAt: Date = new Date()
 
   /**

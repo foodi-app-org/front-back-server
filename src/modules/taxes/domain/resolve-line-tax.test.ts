@@ -1,6 +1,8 @@
-import { legacyVatWarning, resolveLineTax, TaxResolutionError } from './resolve-line-tax'
-import { buildTaxProfile, TaxProfile } from './tax-profile'
+import {
+ legacyVatWarning, resolveLineTax, TaxResolutionError
+} from './resolve-line-tax'
 import { computeTaxPreview } from './tax-preview'
+import { buildTaxProfile, TaxProfile } from './tax-profile'
 
 const at = new Date('2026-11-30T15:00:00Z')
 const store = (over: Partial<TaxProfile> = {}): TaxProfile => ({
@@ -19,7 +21,7 @@ describe('resolveLineTax', () => {
     expect(resolveLineTax({ product: { taxCode: null }, store: store(), at })?.code).toBe('IVA_19')
   })
 
-  it("H8: taxCode '' o blancos hereda el default (no TaxResolutionError); default '' = sin default", () => {
+  it('H8: taxCode \'\' o blancos hereda el default (no TaxResolutionError); default \'\' = sin default', () => {
     expect(resolveLineTax({ product: { taxCode: '' }, store: store(), at })?.code).toBe('IVA_19')
     expect(resolveLineTax({ product: { taxCode: '  ' }, store: store(), at })?.code).toBe('IVA_19')
     expect(resolveLineTax({ product: { taxCode: '' }, store: store({ defaultTaxCode: '' as never }), at })).toBeNull()
@@ -37,6 +39,7 @@ describe('resolveLineTax', () => {
 
   it('NO_RESPONSABLE_IVA: familia IVA → NO_GRAVADO; INC se mantiene', () => {
     const s = store({ regime: 'NO_RESPONSABLE_IVA' })
+
     expect(resolveLineTax({ product: { taxCode: 'IVA_19' }, store: s, at })).toMatchObject({ code: 'NO_GRAVADO', rate: 0, deductible: false })
     expect(resolveLineTax({ product: { taxCode: 'IVA_EXENTO' }, store: s, at })?.code).toBe('NO_GRAVADO')
     expect(resolveLineTax({ product: { taxCode: 'INC_8' }, store: s, at })?.code).toBe('INC_8')
@@ -62,6 +65,7 @@ describe('resolveLineTax', () => {
 describe('legacyVatWarning', () => {
   it('avisa solo si el vat legacy 19/5 es lo único configurado', () => {
     const noDefault = store({ defaultTaxCode: null })
+
     expect(legacyVatWarning({ taxCode: null, vat: '19.00' }, noDefault)).toBe('LEGACY_VAT_IGNORED')
     expect(legacyVatWarning({ taxCode: null, vat: 5 }, noDefault)).toBe('LEGACY_VAT_IGNORED')
     expect(legacyVatWarning({ taxCode: null, vat: 0 }, noDefault)).toBeNull()
@@ -90,6 +94,7 @@ describe('R5.01/R5.02 jerarquía producto → categoría → actividad de la cat
 
   it('nivel 3 respeta el régimen: NO_RESPONSABLE_IVA → actividad comercial NO_GRAVADO; restaurante sigue INC_8', () => {
     const s = store({ regime: 'NO_RESPONSABLE_IVA' as TaxProfile['regime'] })
+
     expect(resolveLineTax({ product: {}, category: grocery, store: s, at })?.code).toBe('NO_GRAVADO')
     expect(resolveLineTax({ product: {}, category: restaurant, store: s, at })?.code).toBe('INC_8')
   })
@@ -110,6 +115,7 @@ describe('R5.01/R5.02 jerarquía producto → categoría → actividad de la cat
 
   it('caso 6 (AUDIT-BRIEF §24): la línea del restaurante resuelve INC_8 y la del supermercado IVA_19 en la misma tienda', () => {
     const s = store({ activity: 'RETAIL_IVA', defaultTaxCode: 'IVA_19' })
+
     expect(resolveLineTax({ product: {}, category: restaurant, store: s, at })?.code).toBe('INC_8')
     expect(resolveLineTax({ product: {}, category: grocery, store: s, at })?.code).toBe('IVA_19')
   })
@@ -125,11 +131,13 @@ describe('D-11 (RT-03-01): responsable de INC y default de actividad CIIU 56', (
   const restaurant = { activityCode: '5611' }
   const preview = (s: TaxProfile, price: number, product = {}) => {
     const tax = resolveLineTax({ product, category: restaurant, store: s, at })
+
     return tax ? { code: tax.code, ...computeTaxPreview(price, tax) } : null
   }
 
   it('tienda con NO_GRAVADO explícito y responsable sin declarar (legacy) → 11.900 sin INC (0)', () => {
     const s = buildTaxProfile({ taxEnabled: true, pricesIncludeTax: true, taxDefaultCode: 'NO_GRAVADO' }, 'NO_RESPONSABLE_IVA', { code: '5611', name: 'Restaurante' })
+
     expect(s.incResponsible).toBe(false)
     expect(preview(s, 11900)).toEqual({ code: 'NO_GRAVADO', base: 11900, tax: 0 })
     expect(resolveLineTax({ product: {}, category: restaurant, store: s, at })?.source).toBe('STORE')
@@ -137,6 +145,7 @@ describe('D-11 (RT-03-01): responsable de INC y default de actividad CIIU 56', (
 
   it('restaurante responsable (sin declarar, sin NO_GRAVADO explícito) sigue en INC_8: 10.800 → base 10.000 / INC 800', () => {
     const s = buildTaxProfile({ taxEnabled: true, pricesIncludeTax: true }, 'REGIMEN_SIMPLE', { code: '5611', name: 'Restaurante' })
+
     expect(s.incResponsible).toBe(true)
     expect(preview(s, 10800)).toEqual({ code: 'INC_8', base: 10000, tax: 800 })
     expect(resolveLineTax({ product: {}, category: restaurant, store: s, at })?.source).toBe('ACTIVITY')
@@ -144,23 +153,27 @@ describe('D-11 (RT-03-01): responsable de INC y default de actividad CIIU 56', (
 
   it('declarado responsable en el perfil legal gana sobre la derivación: NO_GRAVADO explícito + categoría CIIU 56 → INC 800', () => {
     const s = buildTaxProfile({ taxEnabled: true, pricesIncludeTax: true, taxDefaultCode: 'NO_GRAVADO' }, 'NO_RESPONSABLE_IVA', null, false, true)
+
     expect(preview(s, 10800)).toEqual({ code: 'INC_8', base: 10000, tax: 800 })
   })
 
   it('declarado NO responsable sin default explícito → el default de la tienda restaurante es NO_GRAVADO', () => {
     const s = buildTaxProfile({ taxEnabled: true, pricesIncludeTax: true }, 'REGIMEN_SIMPLE', { code: '5611', name: 'Restaurante' }, false, false)
+
     expect(s.defaultTaxCode).toBe('NO_GRAVADO')
     expect(preview(s, 10800)).toEqual({ code: 'NO_GRAVADO', base: 10800, tax: 0 })
   })
 
   it('código explícito del producto o de la categoría sigue ganando aunque no sea responsable de INC', () => {
     const s = store({ activity: 'RESTAURANT_INC', defaultTaxCode: 'NO_GRAVADO', incResponsible: false, pricesIncludeTax: true })
+
     expect(preview(s, 10800, { taxCode: 'INC_8' })).toEqual({ code: 'INC_8', base: 10000, tax: 800 })
     expect(resolveLineTax({ product: {}, category: { ...restaurant, taxCode: 'INC_8' }, store: s, at })).toMatchObject({ code: 'INC_8', source: 'CATEGORY' })
   })
 
   it('franquicia no responsable de INC conserva IVA_19 (el gate solo aplica al INC)', () => {
     const s = store({ incResponsible: false, isFranchise: true, defaultTaxCode: null })
+
     expect(resolveLineTax({ product: {}, category: restaurant, store: s, at })?.code).toBe('IVA_19')
   })
 
@@ -184,6 +197,7 @@ describe('C1: responsable de IVA declarado (SIMPLE del numeral 1 del art. 908 ET
 
   it('SIMPLE sin declarar conserva el comportamiento previo: comercio → IVA_19', () => {
     const profile = buildTaxProfile(settings, 'REGIMEN_SIMPLE', retail)
+
     expect(profile.vatResponsible).toBe(true)
     expect(profile.defaultTaxCode).toBe('IVA_19')
     expect(resolveLineTax({ product: { taxCode: null }, store: profile, at })?.code).toBe('IVA_19')
@@ -191,6 +205,7 @@ describe('C1: responsable de IVA declarado (SIMPLE del numeral 1 del art. 908 ET
 
   it('SIMPLE declarado no responsable: default NO_GRAVADO y los códigos IVA del producto no cobran', () => {
     const profile = buildTaxProfile(settings, 'REGIMEN_SIMPLE', retail, false, null, false)
+
     expect(profile.vatResponsible).toBe(false)
     expect(profile.defaultTaxCode).toBe('NO_GRAVADO')
     expect(resolveLineTax({ product: { taxCode: 'IVA_19' }, store: profile, at })).toMatchObject({ code: 'NO_GRAVADO', rate: 0 })
@@ -204,18 +219,21 @@ describe('C1: responsable de IVA declarado (SIMPLE del numeral 1 del art. 908 ET
 
   it('NO_RESPONSABLE_IVA sin declarar sigue derivando no responsable', () => {
     const profile = buildTaxProfile(settings, 'NO_RESPONSABLE_IVA', retail)
+
     expect(profile.vatResponsible).toBe(false)
     expect(resolveLineTax({ product: { taxCode: 'IVA_19' }, store: profile, at })?.code).toBe('NO_GRAVADO')
   })
 
   it('restaurante SIMPLE no responsable de IVA mantiene INC 8 %; la franquicia queda NO_GRAVADO', () => {
     const restaurant = { code: '5611', name: 'Restaurante' }
+
     expect(buildTaxProfile(settings, 'REGIMEN_SIMPLE', restaurant, false, null, false).defaultTaxCode).toBe('INC_8')
     expect(buildTaxProfile(settings, 'REGIMEN_SIMPLE', restaurant, true, null, false).defaultTaxCode).toBe('NO_GRAVADO')
   })
 
   it('categoría con CIIU de comercio en tienda no responsable: el default de actividad no cobra IVA', () => {
     const profile = buildTaxProfile({ taxEnabled: true, taxDefaultCode: 'NO_GRAVADO' }, 'REGIMEN_SIMPLE', retail, false, null, false)
+
     expect(resolveLineTax({ product: { taxCode: null }, category: { activityCode: '4711' }, store: profile, at })?.code).toBe('NO_GRAVADO')
   })
 
@@ -260,11 +278,13 @@ describe('C3: bienes exentos solo para productores (arts. 439 y 477 ET)', () => 
     expect(resolveLineTax({ product: { taxCode: 'IVA_19' }, store: profile(false), at })?.code).toBe('IVA_19')
     expect(resolveLineTax({ product: { taxCode: 'IVA_EXCLUIDO' }, store: profile(false), at })?.code).toBe('IVA_EXCLUIDO')
     const exemptDefault = buildTaxProfile({ taxEnabled: true, taxDefaultCode: 'IVA_EXENTO' }, 'RESPONSABLE_IVA', retail, false, null, null, false)
+
     expect(resolveLineTax({ product: { taxCode: null }, store: exemptDefault, at })).toMatchObject({ code: 'IVA_EXCLUIDO', source: 'STORE' })
   })
 
   it('no responsable de IVA: sigue pasando a NO_GRAVADO, sea o no productor', () => {
     const notResponsible = buildTaxProfile({ taxEnabled: true }, 'NO_RESPONSABLE_IVA', retail, false, null, null, false)
+
     expect(resolveLineTax({ product: { taxCode: 'IVA_EXENTO' }, store: notResponsible, at })?.code).toBe('NO_GRAVADO')
   })
 })

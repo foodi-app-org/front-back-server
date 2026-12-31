@@ -8,8 +8,8 @@ import { ACCOUNT_LINK_TABLE } from '../../../models/sequelize-account-link.model
  */
 export const up = async (queryInterface: QueryInterface, schemaName = 'public'): Promise<void> => {
   const table = { tableName: ACCOUNT_LINK_TABLE, schema: schemaName }
-
   let columns: Record<string, unknown>
+
   try {
     columns = await queryInterface.describeTable(table)
   } catch {
@@ -25,6 +25,7 @@ export const up = async (queryInterface: QueryInterface, schemaName = 'public'):
 
 export const down = async (queryInterface: QueryInterface, schemaName = 'public'): Promise<void> => {
   const table = { tableName: ACCOUNT_LINK_TABLE, schema: schemaName }
+
   for (const column of ['proofAtA', 'proofAtB']) {
     await queryInterface.removeColumn(table, column).catch(() => undefined)
   }

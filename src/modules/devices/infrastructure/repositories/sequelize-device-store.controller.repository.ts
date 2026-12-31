@@ -4,14 +4,15 @@ import { MigrationFolder } from '../../../../shared/infrastructure/db/sequelize/
 import { models } from '../../../../shared/infrastructure/db/sequelize/orm/models'
 import { Device } from '../../domain/entities/devices.entity'
 import { DeviceAlreadyExistsError } from '../../domain/errors/device-already-exists.error'
-import { DeviceAccount, DeviceRepository, DeviceSeenPatch } from '../../domain/repositories/devices.repository'
+import {
+ DeviceAccount, DeviceRepository, DeviceSeenPatch
+} from '../../domain/repositories/devices.repository'
 
 /** Columns read for a device: the GraphQL `DeviceUser` fields, never `SELECT *`. */
 const DEVICE_ATTRIBUTES = [
   'dId', 'userId', 'deviceId', 'deviceName', 'type', 'shortName', 'locationFormat', 'platform', 'version',
   'family', 'os', 'model', 'ip', 'isBot', 'dState', 'createdAt', 'updatedAt'
 ]
-
 const rethrow = (e: unknown): never => {
   throw new Error(e instanceof Error ? e.message : String(e))
 }
@@ -28,6 +29,7 @@ export class SequelizeDeviceStoreRepository implements DeviceRepository {
       return await models.Device.schema(this.tenant).create({ ...device, createdAt: new Date() })
     } catch (e) {
       if (e instanceof UniqueConstraintError) throw new DeviceAlreadyExistsError()
+
       return rethrow(e)
     }
   }
@@ -52,6 +54,7 @@ export class SequelizeDeviceStoreRepository implements DeviceRepository {
         attributes: ['id', 'name', 'email'],
         where: { id: { [Op.in]: userIds } }
       })
+
       return new Map(rows.map(row => [String(row.id), { name: row.name ?? null, email: row.email ?? null }]))
     } catch (e) {
       return rethrow(e)

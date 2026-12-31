@@ -29,13 +29,16 @@ export async function assertStoreSettingsAfter (
   storeCountry: StoreCountryLookup = unknownStoreCountry
 ): Promise<void> {
   const byOwner = new Map<string, { scope: ConfigurationScope, ownerId: string, values: Record<string, unknown>, wasEnabled: boolean, touchesFiscal: boolean }>()
+
   for (const change of changes) {
     if (change.componentName !== STORE_SETTINGS) continue
     const id = `${change.scope}:${change.ownerId}`
     let entry = byOwner.get(id)
+
     if (!entry) {
       const stored = await repository.findAll({ scope: change.scope, ownerId: change.ownerId, componentName: STORE_SETTINGS, limit: 100 })
       const values = Object.fromEntries(stored.map(row => [row.key, row.value]))
+
       entry = { scope: change.scope, ownerId: change.ownerId, values, wasEnabled: values.taxEnabled === true, touchesFiscal: false }
       byOwner.set(id, entry)
     }
@@ -52,6 +55,7 @@ export async function assertStoreSettingsAfter (
     const checksCountry = values.taxEnabled === true && scope === ConfigurationScope.STORE && (!wasEnabled || touchesFiscal)
     const found = checksCountry ? await storeCountry(ownerId) : undefined
     const country = found === null && wasEnabled ? undefined : found
+
     assertConsistentStoreSettings(values, needsMerchant ? await primaryCiiu(ownerId) : null, country)
   }
 }

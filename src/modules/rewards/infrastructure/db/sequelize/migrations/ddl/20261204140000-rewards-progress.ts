@@ -1,13 +1,16 @@
 import { createHash } from 'node:crypto'
+
 import { DataTypes, type QueryInterface } from 'sequelize'
 
 export async function up (qi: QueryInterface, schema: string): Promise<void> {
   if (schema === 'public' || qi.sequelize.getDialect() !== 'sqlite') return
   const table = (tableName: string) => ({ tableName, schema })
   const prefix = 'rwp_' + createHash('sha256').update(schema).digest('hex').slice(0, 12)
+
   await qi.sequelize.transaction(async transaction => {
     const options = { transaction }
     const xp = { type: DataTypes.INTEGER, allowNull: false, defaultValue: 0 }
+
     await qi.addColumn(table('rewards_challenges'), 'draftXp', xp, options)
     await qi.addColumn(table('rewards_challenge_versions'), 'xp', xp, options)
     await qi.createTable(table('rewards_challenge_progress'), {

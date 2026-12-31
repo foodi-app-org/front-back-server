@@ -1,4 +1,3 @@
-
 import { MigrationFolder } from '../../../../shared/infrastructure/db/sequelize/migrations/umzug.config'
 import { getTenantName } from '../../../../shared/utils/tenant.utils'
 import { CreateDeviceUseCase } from '../../application/use-cases/create-devices-store.usecase'
@@ -8,9 +7,8 @@ import { SequelizeDeviceStoreRepository } from '../repositories/sequelize-device
 import { isServerAddress } from './server-address'
 
 const deviceStoreRepository = new SequelizeDeviceStoreRepository(MigrationFolder.Public)
-
 const createDeviceUseCase = new CreateDeviceUseCase(
-    deviceStoreRepository 
+    deviceStoreRepository
 )
 
 export const DeviceStoreServicesPublic = {

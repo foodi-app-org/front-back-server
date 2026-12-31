@@ -45,6 +45,7 @@ export async function seedSale (idStore: string, sale: SeedSale): Promise<{ sale
   return connect().transaction(async transaction => {
     const sql = sequelizeSqlPort(idStore, transaction)
     const t = await partitionRouter.forWrite(sql, SALE_HISTORY_GROUP, new Date(at))
+
     await sql.exec(`INSERT INTO ${t.sale} ("saleId","pCodeRef","shoppingCartRefCode","clientId","createdAtMs","channel","payId","tableId","totalProductsPrice",
         "discountAmount","netTotal","valueDelivery","tip","taxEngineVersion","taxIncludedTotal","taxAddedTotal")
       VALUES (:saleId,:ref,:cart,:client,:at,:channel,:payId,:tableId,:gross,:discount,:net,:delivery,:tip,:engine,:included,:added)`, {
@@ -56,6 +57,7 @@ export async function seedSale (idStore: string, sale: SeedSale): Promise<{ sale
     const [{ saleNo }] = await sql.query<{ saleNo: number }>(`SELECT "saleNo" FROM ${t.sale} WHERE "saleId" = :saleId`, { saleId })
     // Same contract as the writer: the amounts come from the header just written (sale-index-amounts.ts).
     const amounts = saleIndexAmountSql('o')
+
     await sql.exec(`INSERT INTO ${sql.table('sale_index')} ("saleId","pCodeRef","partitionKey","saleNo","createdAtMs","channel","tableId","netTotal","idStatus","boardStatusId","pSState","updatedAtMs",${SALE_INDEX_AMOUNT_COLUMNS.map(c => `"${c}"`).join(',')})
       SELECT :saleId,:ref,:key,:saleNo,:at,:channel,:tableId,:net,:status,:board,'1',:at,${SALE_INDEX_AMOUNT_COLUMNS.map(c => amounts[c]).join(',')}
       FROM ${t.sale} o WHERE o."saleNo" = :saleNo`, {
@@ -63,8 +65,10 @@ export async function seedSale (idStore: string, sale: SeedSale): Promise<{ sale
       net: sale.netTotal === undefined ? (sale.totalProductsPrice ?? 0) : sale.netTotal, status: sale.idStatus, board: sale.boardStatusId ?? null
     })
     const lineIds: string[] = []
+
     for (const line of sale.lines ?? []) {
       const lineId = randomUUID()
+
       await sql.exec(`INSERT INTO ${t.sale_line} ("saleNo","lineId","productId","categoryId","name","code","unitPrice","catalogPrice","quantity","free","taxCode","taxKind","taxRate","taxBase","taxAmount")
         VALUES (:saleNo,:lineId,:productId,:categoryId,:name,:code,:price,:price,:qty,:free,:taxCode,:taxKind,:taxRate,:taxBase,:taxAmount)`, {
         saleNo, lineId, productId: line.productId, categoryId: line.categoryId ?? null, name: line.name ?? line.productId, code: line.code ?? line.productId, price: line.unitPrice ?? 0,
@@ -72,6 +76,7 @@ export async function seedSale (idStore: string, sale: SeedSale): Promise<{ sale
         taxBase: line.taxBase ?? null, taxAmount: line.taxAmount ?? null
       })
       const [{ lineNo }] = await sql.query<{ lineNo: number }>(`SELECT "lineNo" FROM ${t.sale_line} WHERE "lineId" = :lineId`, { lineId })
+
       for (const extra of line.extras ?? []) {
         await sql.exec(`INSERT INTO ${t.sale_line_extra} ("lineNo","extraId","name","unitPrice","quantity") VALUES (:lineNo,:extraId,:name,:price,:qty)`,
           { lineNo, extraId: extra.extraId, name: extra.name ?? extra.extraId, price: extra.unitPrice ?? 0, qty: extra.quantity ?? 1 })
@@ -96,6 +101,7 @@ export async function salePartitionOf (tenant: string, pCodeRef: string, logical
   const connect = (require('@shared/infrastructure/db/sequelize/sequelize.connect') as typeof import('@shared/infrastructure/db/sequelize/sequelize.connect')).default
   const { partitionSuffix } = require('@shared/domain/partitioning/partition-key') as typeof import('@shared/domain/partitioning/partition-key')
   const [row] = await connect().query(`SELECT "partitionKey" FROM "${tenant}.sale_index" WHERE "pCodeRef" = :ref`, { type: 'SELECT' as never, replacements: { ref: pCodeRef } }) as unknown as Array<{ partitionKey: string }>
+
   if (!row) throw new Error(`Venta ${pCodeRef} sin entrada en sale_index`)
 
   return `${tenant}.${logical}_p_${partitionSuffix(row.partitionKey)}`

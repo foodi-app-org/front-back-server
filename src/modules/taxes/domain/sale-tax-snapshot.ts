@@ -62,8 +62,10 @@ const truthy = (value: unknown): boolean => value === true || value === 1 || val
 export const soldLineTax = (row: Record<string, unknown> | null | undefined): LineTax | null => {
   if (!row || row.taxKind == null || row.taxKind === '') return null
   const kind = String(row.taxKind)
+
   if (kind !== 'PERCENT' && kind !== 'PER_UNIT') throw new Error(`Snapshot fiscal inválido: taxKind=${kind}`)
   if (typeof row.taxCode !== 'string' || !row.taxCode) throw new Error('Snapshot fiscal inválido: taxCode vacío')
+
   return {
     code: row.taxCode,
     kind,
@@ -88,9 +90,11 @@ export function withPersistedLineTax<T extends object> (
   soldRow: (line: T) => Record<string, unknown> | null | undefined
 ): { lines: T[]; taxAdded?: unknown } {
   if (!hasTaxSnapshot(header)) return { lines: [...lines] }
+
   return {
     lines: lines.map(line => {
       const tax = soldLineTax(soldRow(line))
+
       return tax ? { ...line, tax } : line
     }),
     taxAdded: header.taxAddedTotal ?? '0'
@@ -109,5 +113,6 @@ export const taxRowsWithActivity = <R extends { code: string }>(
 ): Array<R & { eaId: string | null }> => rows.map(row => {
   const ids = new Set(lines.filter(line => line.code === row.code).map(line => line.eaId ?? null))
   const [only] = [...ids]
+
   return { ...row, eaId: ids.size === 1 ? only ?? null : null }
 })

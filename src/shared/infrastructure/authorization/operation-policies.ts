@@ -1,3 +1,6 @@
+import {
+ CASH_CLOSE_GRANTS, CASH_OPEN_GRANTS, CASH_READ_GRANTS, CASH_REPORT_GRANTS
+} from './cash-shift'
 import type { PermissionAction } from './permission-catalog'
 
 /**
@@ -32,9 +35,7 @@ const ACCOUNT: OperationPolicy = { kind: 'account' }
 const MEMBER: OperationPolicy = { kind: 'member' }
 const OWNER: OperationPolicy = { kind: 'owner' }
 const DENY: OperationPolicy = { kind: 'deny' }
-
 const can = (...anyOf: Grant[]): OperationPolicy => ({ kind: 'permission', anyOf })
-
 /** Quien importa (crea o edita productos) y quien ya puede ver costos. */
 const IMPORT_READ: Grant[] = [['products', 'create'], ['products', 'update'], ['inventory', 'read'], ['purchases', 'read'], ['finance', 'read']]
 const fill = (names: string[], policy: OperationPolicy): Record<string, OperationPolicy> =>
@@ -46,13 +47,13 @@ const fill = (names: string[], policy: OperationPolicy): Record<string, Operatio
 
 const SELLING = ['orders', 'create'] as const
 const ORDERS_READ = ['orders', 'read'] as const
-
 const PRODUCT_CATALOG = can(['products', 'read'], SELLING, ['inventory', 'read'])
 const CATEGORY_CATALOG = can(['categories', 'read'], ['products', 'read'], SELLING)
 
 export const QUERY_POLICIES: Record<string, OperationPolicy> = {
   // catalog_images (per entity type read permission checked in the resolver)
   catalogImages: can(['products', 'read'], ['categories', 'read']),
+  catalogUnitCards: can(['products', 'read'], ['purchases', 'read'], ['suppliers', 'read'], ['inventory', 'read'], ['orders', 'read'], ['dashboard', 'read'], ['finance', 'read']),
   // media_sources: fotos de Instagram para quien edita el catálogo (galería reutilizable)
   ...fill(['mediaSourceConnection', 'mediaSourceItems'], can(['products', 'create'], ['products', 'update'], ['categories', 'update'])),
   // accounting
@@ -63,6 +64,8 @@ export const QUERY_POLICIES: Record<string, OperationPolicy> = {
   getConfigurationEvents: can(['settings', 'read']),
   // store_setup (first-run checklist shown to whoever can configure the store)
   storeSetupStatus: can(['settings', 'read']),
+  // The cashier is reminded when the invoice is issued in another system.
+  buyerDocument: MEMBER,
   // Everyone in the store sees whether sales are blocked; billing details are owner-only in the resolver.
   licenseStatus: MEMBER,
   // device_pairing: whoever configures the store manages its devices
@@ -74,8 +77,11 @@ export const QUERY_POLICIES: Record<string, OperationPolicy> = {
   devicePaired: can(['settings', 'read']),
   // Also for whoever issues employee temporary access: the QR carries a pairing code when required.
   devicePairingSettings: can(['settings', 'read'], ['employees', 'update']),
+  // data_backups: the copy holds the data of the whole installation; changes also require the main computer (resolver).
+  dataBackupStatus: OWNER,
   licensePlans: OWNER,
   licenseCheckoutAttempt: OWNER,
+  licenseRenewal: OWNER,
   // Printer status for cashiers and admins (workstation print manager).
   printerOverview: can(['settings', 'read'], ORDERS_READ),
   previewReceiptTicket: can(['settings', 'read']),
@@ -104,12 +110,13 @@ export const QUERY_POLICIES: Record<string, OperationPolicy> = {
   taxProfileImpact: can(['settings', 'read']),
 
   // cash_management
-  getPreviousCashFloat: can(['finance', 'read'], ['finance', 'create'], SELLING),
+  getPreviousCashFloat: can(...CASH_READ_GRANTS),
   ...fill(['cashSchemaStatus', 'getCashUnlinkedSales'], can(['finance', 'read'])),
-  getSessionPaymentPolicy: can(['finance', 'read'], SELLING),
+  getSessionPaymentPolicy: can(['finance', 'read'], SELLING, ['cash', 'read'], ['cash', 'create']),
   // Selling needs to know whether a cash session is open.
-  ...fill(['cashManagementContext', 'getCashRegisters', 'getCurrentCashSession'], can(['finance', 'read'], ['finance', 'create'], SELLING)),
-  ...fill(['getCashSessions', 'getCashSession', 'getCashMovements', 'getCashSessionReconciliation'], can(['finance', 'read'])),
+  ...fill(['cashManagementContext', 'getCashRegisters', 'getCurrentCashSession'], can(...CASH_READ_GRANTS)),
+  // With `cash` only the own shifts: ownership is enforced in the resolver.
+  ...fill(['getCashSessions', 'getCashSession', 'getCashMovements', 'getCashSessionReconciliation'], can(...CASH_REPORT_GRANTS)),
   getSalePaymentEvidence: can(ORDERS_READ, ['finance', 'read']),
 
   // category_products
@@ -182,6 +189,11 @@ export const QUERY_POLICIES: Record<string, OperationPolicy> = {
   // expenses (plan de proveedores, fase 1)
   ...fill(['expenseCategories', 'expenses', 'expense', 'expenseSummary'], can(['purchases', 'read'], ['finance', 'read'])),
   getOrderWorkflow: can(ORDERS_READ, ['settings', 'read']),
+  // wallet_payments: la caja sigue sus cobros con QR; las incidencias son de quien administra el dinero.
+  walletPaymentSetup: can(SELLING, ['settings', 'read'], ['finance', 'read']),
+  ...fill(['walletCheckout', 'walletPendingCheckouts'], can(SELLING, ['finance', 'create'])),
+  walletIncidents: can(['finance', 'read']),
+  inspectWalletQr: OWNER,
   // electronic_invoicing: configuración y numeración con settings; documentos con finanzas o pedidos. El XML lleva datos del cliente.
   ...fill(['fiscalSettings', 'fiscalReadiness', 'fiscalRanges', 'fiscalAttention'], can(['settings', 'read'], ['finance', 'read'])),
   ...fill(['fiscalDocuments', 'fiscalDocumentXml', 'fiscalDocumentPackage', 'fiscalIntents', 'fiscalStatusCounts', 'fiscalPeriodSummary'], can(['finance', 'read'])),
@@ -196,7 +208,7 @@ export const QUERY_POLICIES: Record<string, OperationPolicy> = {
 
   // payment_method / payments
   ...fill(['getPaymentMethod', 'getAllPaymentMethods'], can(ORDERS_READ, ['settings', 'read'], ['finance', 'read'])),
-  getFinancialPaymentMethods: can(['finance', 'read'], ['finance', 'create'], SELLING),
+  getFinancialPaymentMethods: can(...CASH_READ_GRANTS),
 
   // product_optional_extra
   ...fill([
@@ -215,18 +227,19 @@ export const QUERY_POLICIES: Record<string, OperationPolicy> = {
 
   // reports
   ...fill(['getAvailableReports', 'getRecentReportRequests', 'getReportJobStatus'], can(['reports', 'read'])),
-  downloadReport: can(['reports', 'export']),
+  ...fill(['downloadReport', 'reportFile'], can(['reports', 'export'])),
 
   // roles (the employees screen needs the role list)
   ...fill(['getRole', 'getRoles'], can(['roles', 'read'], ['employees', 'read'])),
 
   // sales
-  ...fill(['getTodaySales', 'getSalesAmountToday', 'getSalesIndicators'], can(ORDERS_READ, ['dashboard', 'read'])),
+  // Totales del comercio: quien solo vende ve sus pedidos, no cuánto se ha vendido.
+  ...fill(['getTodaySales', 'getSalesAmountToday', 'getSalesIndicators'], can(['dashboard', 'read'], ['reports', 'read'], ['finance', 'read'])),
   getFinancialActivity: can(['finance', 'read'], ['dashboard', 'read']),
 
   // sales_cancellations / reconciliation / refunds
   ...fill(['getSaleCancellation', 'getSaleCancellationLedger', 'getSaleCancellationFollowUps'], can(['refunds', 'read'], ORDERS_READ)),
-  getSalesReconciliation: can(ORDERS_READ),
+  getSalesReconciliation: can(['finance', 'read']),
   ...fill(['getSaleRefundPreview', 'getSaleRefunds', 'getPendingSaleRefunds', 'getSaleRefundKardexAudit', 'quoteSaleRefundCash', 'quoteSaleRefund', 'getRefundCashOptions', 'getSaleRefundByKey'], can(['refunds', 'read'])),
   // sales_corrections: quien puede devolver arma la corrección; autorizarla exige además la clave del propietario.
   ...fill(['saleForCorrection', 'quoteSaleCorrection'], can(['refunds', 'create'])),
@@ -274,7 +287,7 @@ export const QUERY_POLICIES: Record<string, OperationPolicy> = {
   // Vista previa del diálogo de desactivar producto (solo lectura).
   productDisableImpact: can(['products', 'update'], ['products', 'delete']),
   // Los costos y proveedores de estas lecturas exigen además compras, inventario o finanzas (se decide en el resolver).
-  ...fill(['productStockMovements', 'productStockMovementsByMonth', 'inventoryLots', 'inventoryMovements'], can(['inventory', 'read'], ['products', 'read'])),
+  ...fill(['productStockMovements', 'productStockMovementsByMonth', 'inventoryLots', 'inventoryMovements', 'inactiveInventory'], can(['inventory', 'read'], ['products', 'read'])),
   // R7.01: conciliación kardex vs stock.
   ...fill(['stockReconciliation', 'inventoryOriginReport'], can(['inventory', 'read'])),
   saleInventoryLots: can(['inventory', 'read'], ['orders', 'read']),
@@ -286,7 +299,6 @@ export const QUERY_POLICIES: Record<string, OperationPolicy> = {
 
   // user
   getUser: AUTHENTICATED,
-  getUserByEmail: can(['employees', 'read']),
 
   // employees / access (this module)
   myAccess: AUTHENTICATED,
@@ -319,7 +331,11 @@ export const MUTATION_POLICIES: Record<string, OperationPolicy> = {
   // store_setup: "Configurar después" (any user who can configure the store, not only the owner)
   dismissStoreSetup: can(['settings', 'update']),
   setStoreUsesRecipes: can(['settings', 'update']),
+  // Legal statement about the business: only the owner signs it.
+  declareBuyerDocument: OWNER,
+  ...fill(['startDataBackup', 'setDataBackupFolder', 'removeDataBackupFolder'], OWNER),
   startLicenseCheckout: OWNER,
+  setLicenseRenewal: OWNER,
   refreshLicense: OWNER,
   reconcileRewardsChallenge: OWNER,
   redeemRewardsCatalogItem: OWNER,
@@ -343,10 +359,9 @@ export const MUTATION_POLICIES: Record<string, OperationPolicy> = {
 
   // cash_management
   saveCashRegister: can(['finance', 'update']),
-  recordDeliveryCashPayout: can(['finance', 'create']),
-  ...fill(['openCashSession', 'recordCashMovement'], can(['finance', 'create'])),
+  ...fill(['openCashSession', 'recordCashMovement', 'recordDeliveryCashPayout'], can(...CASH_OPEN_GRANTS)),
   reverseCashMovement: can(['finance', 'update']),
-  ...fill(['beginCashClose', 'submitCashCount', 'recountCashClose', 'finalizeCashClose'], can(['finance', 'update'], ['finance', 'create'])),
+  ...fill(['beginCashClose', 'submitCashCount', 'recountCashClose', 'finalizeCashClose'], can(...CASH_CLOSE_GRANTS)),
   // R7.10: mapeos contables y reclasificación de 2815 (asientos futuros / ajuste, nunca edita el diario).
   ...fill(['updateAccountingMapping', 'reclassifyUnclassifiedCharges'], can(['finance', 'update'])),
   approveCashClose: can(['finance', 'approve']),
@@ -431,6 +446,10 @@ export const MUTATION_POLICIES: Record<string, OperationPolicy> = {
   saveOrderWorkflow: can(['settings', 'update']),
   // order_notifications: automations send from the store's number, so the resolver also requires whatsapp:update;
   // a manual notice also requires whatsapp:read (same rule as sending a receipt).
+  // wallet_payments: quién recibe el dinero lo decide solo el propietario; un reverso o una incidencia, quien aprueba finanzas.
+  ...fill(['saveWalletAccount', 'retireWalletAccount', 'testWalletAccount', 'saveWalletManualAccount', 'setWalletManualActive', 'retireWalletManualAccount', 'saveWalletSettings'], OWNER),
+  ...fill(['startWalletCheckout', 'nextWalletQr', 'refreshWalletCheckout', 'releaseWalletCheckout', 'retryWalletSettlement', 'confirmWalletManualPayment'], can(SELLING, ['finance', 'create'])),
+  ...fill(['requestWalletReversal', 'resolveWalletIncident'], can(['finance', 'approve'])),
   // electronic_invoicing: activar, numerar y conciliar consecutivos comprometen fiscalmente al comercio: solo el propietario.
   ...fill(['setFiscalEnabled', 'updateFiscalSettings', 'createFiscalRange', 'closeFiscalRange', 'reconcileFiscalRange', 'authorizeFiscalCredential'], OWNER),
   setFiscalCustomer: can(['clients', 'update'], ['orders', 'create']),

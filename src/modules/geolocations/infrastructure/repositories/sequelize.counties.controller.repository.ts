@@ -1,9 +1,9 @@
+import { Countries, StateCountries } from '@modules/geolocations/domain/entities/countries.entity'
+import { MigrationFolder } from '@shared/infrastructure/db/sequelize/migrations/umzug.config'
 import { Transaction } from 'sequelize'
 
 import { models } from '../../../../shared/infrastructure/db/sequelize/orm/models'
 import { CountriesRepository } from '../../domain/repositories/countries.repository'
-import { Countries, StateCountries } from '@modules/geolocations/domain/entities/countries.entity'
-import { MigrationFolder } from '@shared/infrastructure/db/sequelize/migrations/umzug.config'
 
 export class SequelizeCountriesRepository implements CountriesRepository {
   private readonly tenant: string = MigrationFolder.Public
@@ -11,6 +11,7 @@ export class SequelizeCountriesRepository implements CountriesRepository {
   constructor(tenant: string) {
     this.tenant = tenant ?? MigrationFolder.Public
   }
+
   async create(data: Countries, transaction?: Transaction): Promise<Countries | null> {
     try {
       const created = await models.Countries.schema(this.tenant).create({
@@ -19,6 +20,7 @@ export class SequelizeCountriesRepository implements CountriesRepository {
         createdAt: new Date(),
         updatedAt: new Date()
       }, { transaction })
+
       return created.toJSON() as unknown as Countries
     } catch (e) {
       if (e instanceof Error) {
@@ -27,6 +29,7 @@ export class SequelizeCountriesRepository implements CountriesRepository {
       throw new Error(String(e))
     }
   }
+
   // @ts-ignore
   async getAll(): Promise<Countries[] | null> {
     try {
@@ -35,6 +38,7 @@ export class SequelizeCountriesRepository implements CountriesRepository {
           cState: StateCountries.ACTIVE
         }
       })
+
       return countries as unknown as Countries[]
     } catch (e) {
       if (e instanceof Error) {

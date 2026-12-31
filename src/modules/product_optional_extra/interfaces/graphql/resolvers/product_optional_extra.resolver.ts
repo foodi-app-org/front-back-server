@@ -24,6 +24,7 @@ export const productOptionalExtraResolvers = {
         const { data } = result ?? {
           data: null
         }
+
         return data.map(item => ({
           ...item.dataValues,
           ExtProductFoodsSubOptionalAll: item.ExtProductFoodsSubOptionalAll ? item.ExtProductFoodsSubOptionalAll.map(subItem => subItem.dataValues) : []
@@ -44,6 +45,7 @@ export const productOptionalExtraResolvers = {
         ...values,
         idStore: context.restaurant ?? ''
       })
+
       if (error) {
         return {
           success: false,
@@ -58,12 +60,14 @@ export const productOptionalExtraResolvers = {
         }
       }
       const services = ProductOptionalServicesTenantFactory(context.restaurant ?? '')
+
       return await services.create.execute(value, context.restaurant ?? '')
     },
 
     DeleteExtProductFoodsOptional: async (_: GraphQLResolveInfo, args: { opExPid: string, state?: number }, context: GraphQLContext) => {
       const services = ProductOptionalServicesTenantFactory(context.restaurant ?? '')
       const { opExPid, state } = args
+
       return await services.delete.execute({ code: opExPid, state })
     }
   }

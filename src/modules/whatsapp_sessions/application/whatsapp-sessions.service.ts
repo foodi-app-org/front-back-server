@@ -1,18 +1,19 @@
 import { createHash } from 'node:crypto'
-
 import { GraphQLError } from 'graphql'
 
 import type { StoreMembership } from '../../../shared/infrastructure/authorization/access-resolver'
 import { hasPermission } from '../../../shared/infrastructure/authorization/permission-catalog'
-import { getTenantName } from '../../../shared/utils/tenant.utils'
-import { rememberWhatsappSession } from '../infrastructure/realtime/whatsapp-session-events'
-import type { CampaignFailureReason, RemoteSessionPhase, RemoteSessionState, SendFailureReason, WhatsappGatewayPort } from '../domain/whatsapp-gateway.port'
-import { ReceivedImage, validateOutgoingContent } from '../domain/outgoing-image'
 import { LogInfo, LogWarning } from '../../../shared/utils/logger.utils'
+import { getTenantName } from '../../../shared/utils/tenant.utils'
+import { ReceivedImage, validateOutgoingContent } from '../domain/outgoing-image'
+import type {
+ CampaignFailureReason, RemoteSessionPhase, RemoteSessionState, SendFailureReason, WhatsappGatewayPort
+} from '../domain/whatsapp-gateway.port'
 import {
   SequelizeWhatsappSessionModel,
   WhatsappSessionScope
 } from '../infrastructure/db/sequelize/models/sequelize-whatsapp-session.model'
+import { rememberWhatsappSession } from '../infrastructure/realtime/whatsapp-session-events'
 
 /** Failure causes the panel can explain; anything else is not forwarded. */
 const FAILURE_KINDS = new Set(['LOGGED_OUT', 'AUTH_FAILURE', 'QR_TIMEOUT', 'LAUNCH_TIMEOUT', 'SYNC_TIMEOUT', 'PROFILE_LOCKED', 'BLOCKED', 'CONFLICT', 'BROWSER_CLOSED', 'BROWSER_UNAVAILABLE', 'BROWSER_DOWNLOADING', 'TRANSIENT', 'PROFILE_MISSING'])
@@ -81,18 +82,23 @@ export type HourlyQuota = (key: string) => (() => void) | null
  */
 export const createHourlyQuota = (limit: number, now: () => number = Date.now): HourlyQuota => {
   const hits = new Map<string, number[]>()
+
   return (key) => {
     const recent = (hits.get(key) ?? []).filter(at => at > now() - 3600_000)
+
     hits.set(key, recent)
     if (recent.length >= limit) return null
     const at = now()
+
     recent.push(at)
     let released = false
+
     return () => {
       if (released) return
       released = true
       const current = hits.get(key) ?? []
       const index = current.indexOf(at)
+
       if (index >= 0) current.splice(index, 1)
     }
   }
@@ -113,9 +119,9 @@ export interface WhatsappSendLimits {
  * WhatsApp, so they keep consuming it.
  */
 const NOT_SENT = new Set<SendFailureReason | CampaignFailureReason>(['SERVICE_UNAVAILABLE', 'SESSION_NOT_READY', 'CAMPAIGN_RUNNING', 'INVALID_INPUT', 'INVALID_PHONE'])
-
 const perHour = (raw: string | undefined, fallback: number): number => {
   const value = Number(raw ?? fallback)
+
   return Number.isFinite(value) && value > 0 ? value : fallback
 }
 
@@ -126,7 +132,6 @@ export const createWhatsappSendLimits = (env: NodeJS.ProcessEnv = process.env, n
 
 /** Module-level, like the receipt limiter: shared by every request of this process. */
 const defaultSendLimits = createWhatsappSendLimits()
-
 const forbidden = (message = 'No tienes acceso a esta sesión de WhatsApp.'): never => {
   throw new GraphQLError(message, { extensions: { code: 'FORBIDDEN' } })
 }
@@ -149,6 +154,7 @@ export const rememberStoreWhatsappSessions = async (idStore: string): Promise<vo
       attributes: ['id', 'idStore', 'scope', 'ownerUserId', 'remoteSessionId'],
       where: { idStore }
     })
+
     for (const row of rows) {
       rememberWhatsappSession(row.remoteSessionId, { idStore: row.idStore, sessionId: row.id, scope: row.scope, ownerUserId: row.ownerUserId })
     }
@@ -166,6 +172,7 @@ export const remoteSessionIdFor = (
     .update(`${idStore}:${scope}:${ownerUserId ?? 'store'}`)
     .digest('hex')
     .slice(0, 40)
+
   return `vt_${digest}`
 }
 
@@ -183,12 +190,14 @@ export class WhatsappSessionsService {
   private canUse (row: SequelizeWhatsappSessionModel): boolean {
     if (row.idStore !== this.access.idStore) return false
     if (row.scope === WhatsappSessionScope.USER) return row.ownerUserId === this.access.userId
+
     return hasPermission(this.access.permissions, 'whatsapp', 'read')
   }
 
   private canManage (row: { scope: WhatsappSessionScope, ownerUserId: string | null, idStore: string }): boolean {
     if (row.idStore !== this.access.idStore) return false
     if (row.scope === WhatsappSessionScope.USER) return row.ownerUserId === this.access.userId
+
     return hasPermission(this.access.permissions, 'whatsapp', 'update')
   }
 
@@ -228,7 +237,9 @@ export class WhatsappSessionsService {
 
   private async findOwned (id: string): Promise<SequelizeWhatsappSessionModel> {
     const row = await this.model.findOne({ where: { id, idStore: this.access.idStore } })
+
     if (!row || !this.canUse(row)) return forbidden()
+
     return row
   }
 
@@ -236,6 +247,7 @@ export class WhatsappSessionsService {
   async listSenders (): Promise<WhatsappSessionView[]> {
     const rows = await this.model.findAll({ where: { idStore: this.access.idStore } })
     const visible = rows.filter(row => this.canUse(row))
+
     return await Promise.all(visible.map(row => this.refresh(row)))
   }
 
@@ -252,7 +264,6 @@ export class WhatsappSessionsService {
     }
 
     const remoteSessionId = remoteSessionIdFor(this.access.idStore, scope, ownerUserId)
-
     const [row] = await this.model.findOrCreate({
       where: { remoteSessionId },
       defaults: {
@@ -264,19 +275,21 @@ export class WhatsappSessionsService {
         createdBy: this.access.userId
       }
     })
-
     const state = await this.gateway.start(remoteSessionId)
+
     return await this.refresh(row, state)
   }
 
   async disconnect (id: string): Promise<WhatsappSessionView> {
     const row = await this.findOwned(id)
+
     if (!this.canManage(row)) return forbidden()
 
     // Report only what really happened. A failed unlink is not a no-op: the
     // service may already have stopped the session and unlinked it on WhatsApp
     // while the local credentials could not be removed (or the outcome is unknown).
     const result = await this.gateway.logout(row.remoteSessionId)
+
     if (!result.ok) {
       throw new GraphQLError(result.message, { extensions: { code: 'WHATSAPP_UNLINK_FAILED' } })
     }
@@ -284,18 +297,22 @@ export class WhatsappSessionsService {
     const notice = result.remote === 'confirmed'
       ? null
       : 'Se eliminó la vinculación de este equipo, pero WhatsApp no lo confirmó. Revisa Dispositivos vinculados en tu teléfono.'
+
     return await this.refresh(row, { status: 'disconnected', qr: null, phone: row.phone, phase: 'stopped', linked: false }, notice)
   }
 
   /** Gives up linking (queued, preparing the browser or showing the QR). A phone already accepted stays linked. */
   async cancelLink (id: string): Promise<WhatsappSessionView> {
     const row = await this.findOwned(id)
+
     if (!this.canManage(row)) return forbidden()
 
     const result = await this.gateway.cancelLink(row.remoteSessionId)
+
     if (!result.ok) {
       throw new GraphQLError(result.message, { extensions: { code: 'WHATSAPP_CANCEL_FAILED' } })
     }
+
     return await this.refresh(row, result.state, result.cancelled
       ? null
       : 'No se canceló: el teléfono ya había quedado vinculado. Si no lo quieres, usa Desvincular.')
@@ -303,9 +320,11 @@ export class WhatsappSessionsService {
 
   async reconnect (id: string): Promise<WhatsappSessionView> {
     const row = await this.findOwned(id)
+
     if (!this.canManage(row)) return forbidden()
 
     const state = await this.gateway.start(row.remoteSessionId)
+
     return await this.refresh(row, state)
   }
 
@@ -317,10 +336,13 @@ export class WhatsappSessionsService {
     forbiddenMessage = 'No tienes permiso para enviar mensajes desde el WhatsApp del comercio.'
   ): Promise<{ row: SequelizeWhatsappSessionModel, ready: boolean } | { row: null, message: string }> {
     const row = await this.model.findOne({ where: { idStore: this.access.idStore, scope: WhatsappSessionScope.STORE } })
+
     if (!row) return { row: null, message: 'Primero vincula el WhatsApp del comercio.' }
     if (!this.canManage(row)) return forbidden(forbiddenMessage)
     const state = await this.gateway.status(row.remoteSessionId)
+
     await this.refresh(row, state)
+
     return { row, ready: state.status === 'ready' }
   }
 
@@ -330,6 +352,7 @@ export class WhatsappSessionsService {
    */
   async managedStoreSession (forbiddenMessage: string): Promise<{ remoteSessionId: string, ready: boolean } | { remoteSessionId: null, message: string }> {
     const sender = await this.storeSenderForManualSend(forbiddenMessage)
+
     return sender.row ? { remoteSessionId: sender.row.remoteSessionId, ready: sender.ready } : { remoteSessionId: null, message: sender.message }
   }
 
@@ -337,23 +360,30 @@ export class WhatsappSessionsService {
   async sendStoreMessage (phone: string, message: string, received?: ReceivedImage | null): Promise<WhatsappSendOutcome> {
     const to = phone.trim()
     const text = message.trim()
+
     if (!to || to.length > 32) return { success: false, code: 'INVALID_INPUT', message: 'Escribe el número de destino.' }
     const content = validateOutgoingContent(text, MAX_WHATSAPP_MESSAGE_LENGTH, received)
+
     if (!content.ok) return { success: false, code: 'INVALID_INPUT', message: content.message }
     const sender = await this.storeSenderForManualSend()
+
     if (!sender.row) return { success: false, code: 'SENDER_NOT_AVAILABLE', message: sender.message }
     if (!sender.ready) return { success: false, code: 'SENDER_NOT_AVAILABLE', message: 'El WhatsApp del comercio no está conectado.' }
     // Reserved before calling the service; given back only when nothing was sent.
     const release = this.limits.manual(this.access.idStore)
+
     if (!release) {
       return { success: false, code: 'RATE_LIMITED', message: 'Alcanzaste el límite de mensajes manuales por hora desde el WhatsApp del comercio. Intenta más tarde.' }
     }
 
     const result = await this.gateway.send(sender.row.remoteSessionId, to, text, content.image)
+
     if (!result.ok) {
       if (NOT_SENT.has(result.reason)) release()
+
       return { success: false, code: result.reason, message: result.message }
     }
+
     return { success: true, code: null, message: 'Mensaje enviado.' }
   }
 
@@ -369,21 +399,27 @@ export class WhatsappSessionsService {
       return rejected('INVALID_INPUT', `La campaña necesita entre 1 y ${MAX_WHATSAPP_CAMPAIGN_CONTACTS} números.`)
     }
     const content = validateOutgoingContent(text, MAX_WHATSAPP_MESSAGE_LENGTH, received)
+
     if (!content.ok) return rejected('INVALID_INPUT', content.message)
     const sender = await this.storeSenderForManualSend()
+
     if (!sender.row) return rejected('SENDER_NOT_AVAILABLE', sender.message)
     if (!sender.ready) return rejected('SENDER_NOT_AVAILABLE', 'El WhatsApp del comercio no está conectado.')
     const release = this.limits.campaign(this.access.idStore)
+
     if (!release) {
       return rejected('RATE_LIMITED', 'Alcanzaste el límite de campañas por hora desde el WhatsApp del comercio. Intenta más tarde.')
     }
 
     const result = await this.gateway.sendCampaign(sender.row.remoteSessionId, unique, text, label, content.image)
+
     if (!result.ok) {
       if (NOT_SENT.has(result.reason)) release()
+
       return rejected(result.reason, result.message)
     }
     LogInfo(`[whatsapp] campaña ${result.campaignId} creada por ${this.access.userId} en ${this.access.idStore} (${result.queued}/${result.totalContacts} números)`)
+
     return {
       success: true,
       code: null,
@@ -404,12 +440,12 @@ export class WhatsappSessionsService {
     const where = scope === WhatsappSessionScope.USER
       ? { idStore: this.access.idStore, scope, ownerUserId: this.access.userId }
       : { idStore: this.access.idStore, scope }
-
     const row = await this.model.findOne({ where })
 
     if (!row || !this.canUse(row)) return { row: null, ready: false }
 
     const state = await this.gateway.status(row.remoteSessionId)
+
     await this.refresh(row, state)
 
     return { row, ready: state.status === 'ready' }

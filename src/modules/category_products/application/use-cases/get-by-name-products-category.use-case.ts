@@ -13,9 +13,11 @@ export class GetCategoryByNameProductsUseCase {
 
         try {
             const category = await this.categoryProductRepository.getByName(name)
+
             return category
         } catch (error) {
             console.error('Error in GetAllCategoryProductsUseCase:', error)
+
             return null
         }
     }

@@ -1,6 +1,5 @@
-import type { QueryInterface } from 'sequelize'
-
 import { addPerformanceIndexes, type PerformanceIndex, removePerformanceIndexes } from '@shared/infrastructure/db/sequelize/migrations/performance-index'
+import type { QueryInterface } from 'sequelize'
 
 /**
  * Optional groups are always read by their product (catalog) or by their sold line (ticket); both were full scans (225 ms → 0.06 ms at 10k products).
@@ -8,6 +7,7 @@ import { addPerformanceIndexes, type PerformanceIndex, removePerformanceIndexes 
  * Additive, tenant-scoped and idempotent.
  */
 const TAG = 'pox'
+
 export const INDEXES: readonly PerformanceIndex[] = [
   { table: 'products_optional_extras', fields: ['pId'], name: 'product' }
 ]

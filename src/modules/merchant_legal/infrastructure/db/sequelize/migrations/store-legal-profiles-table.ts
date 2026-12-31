@@ -10,9 +10,11 @@ export async function storeLegalProfilesExists (qi: QueryInterface, schema: stri
   if (qi.sequelize.getDialect() === 'sqlite') {
     const rows = await qi.sequelize.query<{ name: string }>('SELECT name FROM sqlite_master WHERE type=\'table\' AND name=:name',
       { replacements: { name: `${schema}.${STORE_LEGAL_PROFILE_MODEL}` }, type: QueryTypes.SELECT })
+
     return rows.length > 0
   }
   const rows = await qi.sequelize.query<{ n: string }>('SELECT 1 AS n FROM information_schema.tables WHERE table_schema=:schema AND table_name=:table',
     { replacements: { schema, table: STORE_LEGAL_PROFILE_MODEL }, type: QueryTypes.SELECT })
+
   return rows.length > 0
 }

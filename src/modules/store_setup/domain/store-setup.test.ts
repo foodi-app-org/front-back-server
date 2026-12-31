@@ -2,23 +2,38 @@ import { buildStoreSetupStatus, StoreSetupSnapshot } from './store-setup'
 
 const empty: StoreSetupSnapshot = {
   activeSchedules: 0, customSchedules: 0, scheduleOpenAll: false, categories: 0, activeProducts: 0,
-  hasLogo: false, hasPhone: false, hasAddress: false, tables: 0, dismissed: false, usesRecipes: null
+  hasLogo: false, hasPhone: false, hasAddress: false, tables: 0,
+  taxDefined: false, buyerDocumentDeclared: false, hasSales: false, dismissed: false, usesRecipes: null
 }
 const step = (status: ReturnType<typeof buildStoreSetupStatus>, key: string) => status.steps.find(s => s.key === key)!
 
 describe('buildStoreSetupStatus', () => {
   it('new store: required steps pending', () => {
     const status = buildStoreSetupStatus(empty)
+
     expect(status.requiredComplete).toBe(false)
     expect(status.completed).toBe(0)
-    expect(status.steps.filter(s => s.required).map(s => s.key)).toEqual(['schedules', 'categories', 'products'])
+    expect(status.steps.filter(s => s.required).map(s => s.key)).toEqual(['schedules', 'categories', 'products', 'taxes'])
   })
 
-  it('schedule, category and product complete the required steps; optional ones do not block', () => {
-    const status = buildStoreSetupStatus({ ...empty, activeSchedules: 7, categories: 1, activeProducts: 3 })
+  it('schedule, category, product and taxes complete the required steps; optional ones do not block', () => {
+    const status = buildStoreSetupStatus({ ...empty, activeSchedules: 7, categories: 1, activeProducts: 3, taxDefined: true, buyerDocumentDeclared: true })
+
     expect(status.requiredComplete).toBe(true)
     expect(step(status, 'storeProfile').done).toBe(false)
     expect(step(status, 'tables').done).toBe(false)
+  })
+
+  it('taxes: needs the tax choice and the buyer document; a store that already sells is not gated by it', () => {
+    const basics = { ...empty, activeSchedules: 7, categories: 1, activeProducts: 3 }
+
+    expect(buildStoreSetupStatus(basics).requiredComplete).toBe(false)
+    expect(step(buildStoreSetupStatus(basics), 'taxes')).toMatchObject({ required: true, done: false, missing: ['taxDecision', 'buyerDocument'] })
+    expect(step(buildStoreSetupStatus({ ...basics, taxDefined: true }), 'taxes')).toMatchObject({ done: false, count: 1, missing: ['buyerDocument'] })
+    const selling = buildStoreSetupStatus({ ...basics, hasSales: true })
+
+    expect(selling.requiredComplete).toBe(true)
+    expect(step(selling, 'taxes')).toMatchObject({ required: false, done: false })
   })
 
   it('the seeded week counts as configured but is flagged as default', () => {
@@ -40,6 +55,7 @@ describe('buildStoreSetupStatus', () => {
 
   it('store profile needs logo, phone and address', () => {
     const partial = buildStoreSetupStatus({ ...empty, hasLogo: true, hasPhone: true })
+
     expect(step(partial, 'storeProfile')).toMatchObject({ done: false, count: 2 })
     expect(step(buildStoreSetupStatus({ ...empty, hasLogo: true, hasPhone: true, hasAddress: true }), 'storeProfile').done).toBe(true)
   })

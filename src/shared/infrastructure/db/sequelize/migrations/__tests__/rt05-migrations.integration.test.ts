@@ -8,6 +8,7 @@ import { createTenantSandbox } from '../../../../../../modules/cash_management/_
  */
 const STORE = 'rt05-mig-it'
 const sandbox = createTenantSandbox(STORE, { id: 'owner-1' })
+
 jest.setTimeout(180_000)
 
 describe('RT-05 migraciones SQLite', () => {
@@ -26,6 +27,7 @@ describe('RT-05 migraciones SQLite', () => {
     const { RegisterSaleFactory } = require('../../../../../../modules/status_order/main/factories/register-sale.factory')
     const command = { input: [{ pId: 'mp', cantProducts: 1, refCodePid: `r-${ref}`, shoppingCartRefCode: `c-${ref}`, ProPrice: 1000, comments: '', dataOptional: [], dataExtra: [] }],
       pCodeRef: ref, shoppingCartRefCode: `C-${ref}`, totalProductsPrice: 1000, change: 0, valueDelivery: 0, tip: 0 }
+
     return await RegisterSaleFactory({ idStore: STORE, financialEnabled: false, cashActor: () => { throw new Error('x') }, command, publish: async () => undefined })
       .execute(command, { userId: 'owner-1' })
   }
@@ -40,9 +42,11 @@ describe('RT-05 migraciones SQLite', () => {
   it('orden real de umzug: glob por módulo, no por timestamp (inversiones documentadas); 150000<165000<170000<171000', async () => {
     const names = (await M().umzug.getMigrationPaths('all')).map((p: string) => require('path').basename(p, '.ts'))
     const idx = (n: string) => names.indexOf(n)
+
     expect(idx('20261201165000-freeze-tax-family')).toBeLessThan(idx('20261201170000-orders-statuses-pcoderef-unique-enforced'))
     expect(idx('20261201170000-orders-statuses-pcoderef-unique-enforced')).toBeLessThan(idx('20261201171000-sale-tax-lines-fk-restrict'))
     const inversions = names.slice(1).filter((n: string, i: number) => names[i].slice(0, 14) > n.slice(0, 14)).length
+
     console.log(`RT05 umzug inversions=${inversions} total=${names.length}`)
     expect(inversions).toBeGreaterThan(0) // Documenta: el timestamp NO define el orden entre módulos.
   })
@@ -51,15 +55,14 @@ describe('RT-05 migraciones SQLite', () => {
   // renombre de freeze-tax-family probaban reparaciones de las tablas de venta anteriores, que la migración
   // 20261208100000-sale-history-cutover elimina. La unicidad global de la referencia vive ahora en sale_index.
 
-
-
-
   it('TENANT_SCHEMA_OUTDATED: tenant marcado → la venta se rechaza sin escribir; tras migrar, el reintento vende', async () => {
     const { runTenantMigrations, isTenantSchemaOutdated, TENANT_SCHEMA_OUTDATED, stopOutdatedRetry } = M().runner
     const failing = jest.fn(async () => { throw Object.assign(new Error('lock'), { parent: { code: 'SQLITE_BUSY' } }) })
+
     await runTenantMigrations({ ignoreBootFlag: true, storeIds: [STORE], migrate: failing, retry: false })
     expect(isTenantSchemaOutdated(STORE)).toBe(true)
     const blocked = await sale('OUTDATED-1')
+
     expect(blocked).toMatchObject({ success: false, message: TENANT_SCHEMA_OUTDATED })
     expect((await q(`SELECT 1 FROM "${t()}.sale_index" WHERE "pCodeRef"='OUTDATED-1'`)).length).toBe(0)
     // Mesas / pendientes NO consultan la marca (alcance: solo registerSale).
@@ -69,15 +72,17 @@ describe('RT-05 migraciones SQLite', () => {
     expect((await sale('OUTDATED-1')).success).toBe(true)
   })
 
-
   it('segundo tenant en el MISMO archivo SQLite: nombres de índice globales no deben dejarlo sin UNIQUE ni romper la migración', async () => {
     const store2 = 'rt05-mig-it-2'
+
     await sandbox.db.models.User.schema('public').create({ id: 'owner-2', email: 'owner-2@test.local', name: 'owner-2' })
     await sandbox.db.models.Store.schema('public').create({ idStore: store2, id: 'owner-2', storeName: 'T2', deliveryTimeMinutes: 30, emailStore: 't2@test.local', storePhone: '3000000001' })
     const t2 = require('@shared/utils/tenant.utils').getTenantName(store2)
     let error: string | null = null
+
     try { await (await M().umzug.createUmzugMigrator(t2)).up() } catch (e) { error = (e as Error).message }
     const missing = error ? null : await M().check.checkUniqueIndexes(db(), t2)
+
     expect({ error, missing }).toEqual({ error: null, missing: [] })
   })
 })

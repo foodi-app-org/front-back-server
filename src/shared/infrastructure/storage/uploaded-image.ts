@@ -32,11 +32,13 @@ export type StoreImageResult =
 /** Stops the stream once it exceeds `maxBytes`, so oversize uploads never fill the disk. */
 const byteLimit = (maxBytes: number): Transform => {
   let received = 0
+
   return new Transform({
     transform (chunk: Buffer, _encoding, callback) {
       received += chunk.length
       if (received > maxBytes) {
         callback(new Error('IMAGE_TOO_LARGE'))
+
         return
       }
       callback(null, chunk)
@@ -67,8 +69,10 @@ export const storeUploadedImage = async ({
   if (!image) return { ok: false, message: 'Selecciona una imagen.' }
 
   let file: UploadFile | null
+
   try {
     const upload = image as { promise?: Promise<UploadFile> }
+
     file = await (upload.promise ?? (image as Promise<UploadFile>))
   } catch {
     return { ok: false, message: 'No se pudo leer el archivo enviado.' }
@@ -78,6 +82,7 @@ export const storeUploadedImage = async ({
   }
 
   const extension = EXTENSION_BY_MIME[String(file.mimetype ?? '').toLowerCase()]
+
   if (!extension) return { ok: false, message: 'Formato no permitido. Usa JPG, PNG, WEBP o GIF.' }
 
   // Timestamp + random suffix: several uploads in the same millisecond never collide.
@@ -90,6 +95,7 @@ export const storeUploadedImage = async ({
   } catch (error) {
     await removeFileQuietly(filePath)
     const tooLarge = error instanceof Error && error.message === 'IMAGE_TOO_LARGE'
+
     return {
       ok: false,
       message: tooLarge

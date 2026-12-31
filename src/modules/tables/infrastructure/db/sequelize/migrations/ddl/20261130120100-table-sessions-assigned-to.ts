@@ -9,6 +9,7 @@ export async function up (qi: QueryInterface, schemaName: string): Promise<void>
   if (schemaName === 'public') return
   const table = { tableName: 'table_sessions', schema: schemaName }
   let columns: Record<string, unknown>
+
   try {
     columns = await qi.describeTable(table)
   } catch {
@@ -18,6 +19,7 @@ export async function up (qi: QueryInterface, schemaName: string): Promise<void>
     await qi.addColumn(table, 'assignedTo', { type: DataTypes.STRING(100), allowNull: true })
   }
   const name = qi.sequelize.getDialect() === 'postgres' ? `"${schemaName}"."table_sessions"` : `"${schemaName}.table_sessions"`
+
   await qi.sequelize.query(`UPDATE ${name} SET "assignedTo"="openedBy" WHERE "assignedTo" IS NULL`)
 }
 
@@ -25,6 +27,7 @@ export async function down (qi: QueryInterface, schemaName: string): Promise<voi
   if (schemaName === 'public') return
   const table = { tableName: 'table_sessions', schema: schemaName }
   let columns: Record<string, unknown>
+
   try {
     columns = await qi.describeTable(table)
   } catch {

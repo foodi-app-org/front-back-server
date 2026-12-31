@@ -1,4 +1,3 @@
-
 import { Cities } from '@modules/geolocations/domain/entities/cities.entity'
 import { CitiesRepository } from '@modules/geolocations/domain/repositories/cities.repository'
 

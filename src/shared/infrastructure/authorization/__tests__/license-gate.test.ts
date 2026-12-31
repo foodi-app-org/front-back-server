@@ -1,7 +1,9 @@
 /** @jest-environment node */
 import type { GraphQLContext } from '../../../types/context'
 import { applyAuthorization } from '../authorize'
-import { enforceLicenseGate, OPEN_WITHOUT_PLAN, registerLicenseWriteChecker } from '../license-gate'
+import {
+ enforceLicenseGate, OPEN_WITHOUT_PLAN, registerLicenseWriteChecker
+} from '../license-gate'
 import { MUTATION_POLICIES } from '../operation-policies'
 
 jest.mock('../access-resolver', () => ({
@@ -48,6 +50,7 @@ describe('compuerta de plan', () => {
     const wrapped = applyAuthorization({ Query: { licenseStatus: run }, Mutation: { deleteStore: run, updateStoreLegalProfile: run } }) as unknown as
       Record<'Query' | 'Mutation', Record<string, (...args: unknown[]) => Promise<unknown>>>
     const ctx = { User: { id: 'u1' }, restaurant: 's1' }
+
     await expect(wrapped.Query.licenseStatus(null, {}, ctx, null)).resolves.toBe('ok')
     await expect(wrapped.Mutation.deleteStore(null, {}, ctx, null)).resolves.toBe('ok')
     await expect(wrapped.Mutation.updateStoreLegalProfile(null, {}, ctx, null)).rejects.toMatchObject({ extensions: { code: 'LICENSE_REQUIRED' } })

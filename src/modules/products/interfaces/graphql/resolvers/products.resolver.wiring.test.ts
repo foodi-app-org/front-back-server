@@ -3,6 +3,7 @@ const create = jest.fn()
 const edit = jest.fn()
 const updateStatus = jest.fn()
 const findById = jest.fn()
+
 jest.mock('../../../main/factories/products-services.factory', () => ({
   ProductServicesTenantFactory: () => ({
     create: { execute: create },
@@ -28,6 +29,7 @@ const editedWith = () => (edit.mock.calls[0] as unknown[])[0] as Record<string, 
 
 describe('resolver de productos: validación y avisos en tiempo real', () => {
   let publish: jest.SpyInstance
+
   beforeEach(() => {
     publish = jest.spyOn(relay, 'publishInventoryRemoval').mockImplementation(() => undefined)
     create.mockReset().mockResolvedValue({ success: true, message: 'ok', data: { pId: 'p-1' } })
@@ -40,12 +42,14 @@ describe('resolver de productos: validación y avisos en tiempo real', () => {
   describe('editProductFoods', () => {
     it('precio negativo: success false con mensaje en español y sin llamar al caso de uso', async () => {
       const result = await Mutation.editProductFoods({}, { input: { pId: 'p-1', ProPrice: -1 } }, context)
+
       expect(result).toEqual({ success: false, message: 'El precio es menor al mínimo permitido.' })
       expect(edit).not.toHaveBeenCalled()
     })
 
     it('pState fuera de 1/0/-1 se rechaza', async () => {
       const result = await Mutation.editProductFoods({}, { input: { pId: 'p-1', pState: 5 } }, context)
+
       expect(result).toEqual({ success: false, message: 'El estado no es válido.' })
       expect(edit).not.toHaveBeenCalled()
       expect(publish).not.toHaveBeenCalled()
@@ -61,6 +65,7 @@ describe('resolver de productos: validación y avisos en tiempo real', () => {
         input: { pId: 'p-1', pName: 'Combo', idStore: 'otra-tienda', createdAt: '2020-01-01', updatedAt: '2020-01-01', taxCode: null, priceIncludesTax: null, itemType: null, ProDescription: null, carProId: 'cat-1' }
       }, { ...(context as object), access: { isOwner: true, permissions: { settings: ['update'] } } })
       const sent = editedWith()
+
       expect(sent).toEqual({ pId: 'p-1', pName: 'Combo', taxCode: null, priceIncludesTax: null, itemType: null, ProDescription: null, carProId: 'cat-1' })
       expect(Object.keys(sent)).not.toEqual(expect.arrayContaining(['idStore']))
     })
@@ -108,6 +113,7 @@ describe('resolver de productos: validación y avisos en tiempo real', () => {
   describe('createKey del alta', () => {
     it('un UUID llega al caso de uso; otro valor se rechaza', async () => {
       const createKey = '3f0c7a52-6f0e-4a53-9d0b-0c2f7f4f9a11'
+
       await Mutation.updateProductFoods({}, { input: { pName: 'A', ProPrice: 1, createKey } }, context)
       expect((create.mock.calls[0] as unknown[])[0]).toMatchObject({ createKey })
       expect(await Mutation.updateProductFoods({}, { input: { pName: 'A', ProPrice: 1, createKey: 'x' } }, context)).toMatchObject({ success: false })
@@ -121,6 +127,7 @@ describe('resolver de productos: validación y avisos en tiempo real', () => {
       const rows = await Mutation.updateMultipleProducts({}, {
         input: [{ pName: 'A', ProPrice: 1 }, { pName: 'B', ProPrice: 1, pId: 'p-1' }, { pName: 'C', ProPrice: 1, pId: 'p-2' }]
       }, context)
+
       expect(rows).toHaveLength(3)
       expect(create).toHaveBeenCalledTimes(3)
       expect(publish).toHaveBeenCalledTimes(1)

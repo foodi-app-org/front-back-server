@@ -1,11 +1,12 @@
 import { GraphQLInt, GraphQLNonNull, GraphQLObjectType, GraphQLString } from 'graphql'
-import type { PubSub } from 'graphql-subscriptions'
-
 import { authorizeCashSubscriber, authorizeSubscriber } from '@modules/cash_management/infrastructure/validators/cash-access'
 import { QUERY_POLICIES } from '@shared/infrastructure/authorization/operation-policies'
 import { visibilityScope } from '@shared/infrastructure/authorization/visibility-scope'
+import type { PubSub } from 'graphql-subscriptions'
 
-import { createTabLookupMemo, tableActivityStream, visibleTableEvent, type DeliveredTableActivity } from '../../../infrastructure/realtime/table-activity'
+import {
+ createTabLookupMemo, type DeliveredTableActivity,tableActivityStream, visibleTableEvent
+} from '../../../infrastructure/realtime/table-activity'
 import { SequelizeTableSessionRepository } from '../../../infrastructure/repositories/sequelize-table-session.repository'
 
 /** Shared by all subscribers: one PK read per event, not per event × device. */
@@ -41,14 +42,15 @@ export const tableActivity = {
   args: { storeId: { type: new GraphQLNonNull(GraphQLString) } },
   subscribe: async (_root: unknown, args: { storeId: string }, ctx: Context): Promise<AsyncIterableIterator<{ tableActivity: DeliveredTableActivity }>> => {
     const policy = QUERY_POLICIES.tableActivity
+
     await authorizeCashSubscriber(ctx.connectionParams, args.storeId, policy)
     const source = await tableActivityStream(ctx.pubsub, args.storeId)
-
     const iterator: AsyncIterableIterator<{ tableActivity: DeliveredTableActivity }> = {
       [Symbol.asyncIterator] () { return iterator },
       async next () {
         try {
           const result = await source.next()
+
           if (result.done) return { done: true, value: undefined }
           // Visibility policy, re-evaluated per event (revoked read_all applies immediately), with the
           // membership the authorization already loaded. Whether an OWN subscriber handles the tab is
@@ -64,7 +66,9 @@ export const tableActivity = {
           throw error
         }
       },
-      async return () { await source.return?.(); return { done: true, value: undefined } },
+      async return () { await source.return?.()
+
+ return { done: true, value: undefined } },
       async throw (error?: unknown) { await source.return?.(); throw error }
     }
 

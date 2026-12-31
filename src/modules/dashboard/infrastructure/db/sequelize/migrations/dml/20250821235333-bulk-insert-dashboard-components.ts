@@ -14,7 +14,7 @@ const defaultItems = [
     y: 0,
     w: 3,
     h: 3,
-    "static": true,
+    'static': true,
     id: 'DishStore',
     name: 'DishStore',
     moved: false,
@@ -107,7 +107,6 @@ const defaultItems = [
   }
 ]
 
-
 /**
  * Inserts default dashboard components into the `dashboard_components` table.
  *
@@ -121,7 +120,6 @@ export const up = async (
 ): Promise<void> => {
   const now = new Date()
   const idStore = removeTenantPrefix(schemaName)
-
   const components = defaultItems.map(item => ({
     id: uuidv4(),
     idStore,

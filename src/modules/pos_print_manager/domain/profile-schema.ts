@@ -1,5 +1,7 @@
 import { PrinterProfile, Protocol } from './types'
-import { choice, int, object, string } from './validation'
+import {
+ choice, int, object, string
+} from './validation'
 
 const codePageIds = { cp437: 0, cp850: 2, cp858: 19, cp1252: 16 } as const
 const protocols: readonly Protocol[] = ['escpos', 'star-prnt', 'star-line', 'zpl', 'tspl', 'cpcl', 'office', 'unknown']
@@ -9,6 +11,7 @@ export function parseProfilePatch(raw: unknown): Partial<PrinterProfile> {
   const p = object(raw)
   const out: Partial<PrinterProfile> = {}
   const known = new Set(['widthDots', 'codePage', 'codePageId', 'cut', 'cutFeed', 'autoCut', 'drawer', 'raster', 'unicodeFont', 'replaceUnsupported', 'kanjiOff', 'qr', 'dither', 'threshold'])
+
   for (const key of Object.keys(p)) if (!known.has(key)) throw Error(`Unknown profile key: ${key}`)
   if (p.widthDots !== undefined) out.widthDots = int(p.widthDots, 'widthDots', 128, 832)
   if (p.codePage !== undefined) out.codePage = choice(p.codePage, ['cp437', 'cp850', 'cp858', 'cp1252'] as const, 'codePage')
@@ -30,6 +33,7 @@ export function parseProfilePatch(raw: unknown): Partial<PrinterProfile> {
     if (typeof p[k] !== 'boolean') throw Error(`Invalid ${k}`)
     out[k] = p[k] as boolean
   }
+
   return out
 }
 

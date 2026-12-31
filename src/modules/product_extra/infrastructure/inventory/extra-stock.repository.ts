@@ -1,14 +1,17 @@
-import { removeTenantPrefix } from '@shared/utils/tenant.utils'
-import { enqueueAvailabilityChange, reservedQuantity, takeConsumedUnits } from '../../../stock/infrastructure/reservations/reservation-sql'
 import { randomUUID } from 'node:crypto'
+
 import { Transaction } from 'sequelize'
+import connect from '@shared/infrastructure/db/sequelize/sequelize.connect'
+import { removeTenantPrefix } from '@shared/utils/tenant.utils'
 
 import { models } from '../../../../shared/infrastructure/db/sequelize/orm/models'
 import { IProductRepository } from '../../../stock/domain/ports/IProductRepository'
 import { ProductStockRow, type StockSourceDocument } from '../../../stock/domain/types'
 import { InventoryLots } from '../../../stock/infrastructure/lots/inventory-lots'
+import {
+ enqueueAvailabilityChange, reservedQuantity, takeConsumedUnits
+} from '../../../stock/infrastructure/reservations/reservation-sql'
 import { sequelizeStockHistoryProbe, stockHistorySourceRow } from '../../../stock/infrastructure/stock-history-source'
-import connect from '@shared/infrastructure/db/sequelize/sequelize.connect'
 
 /**
  * Stock repository adapter for product extras (complementos).
@@ -26,6 +29,7 @@ import connect from '@shared/infrastructure/db/sequelize/sequelize.connect'
  */
 export class ExtraStockRepository implements IProductRepository {
   private readonly tenant: string
+
   // Caches the parent product id per extra so createStockHistory can enrich
   // the meta for auditing without changing the shared StockService contract.
   private readonly parentByExPid = new Map<string, string | null>()
@@ -38,12 +42,14 @@ export class ExtraStockRepository implements IProductRepository {
     if (!models.ProductExtra.sequelize) {
       throw new Error('Sequelize instance is not available')
     }
+
     return await models.ProductExtra.sequelize.transaction()
   }
 
   /** Antes de leer lo comprometido aparta lo vencido: ninguna venta puede sacarlo. */
   reservedQuantity = async (exPid: string, transaction?: Transaction): Promise<number> => {
     if (transaction) await new InventoryLots(removeTenantPrefix(this.tenant), transaction).expire([{ unitType: 'EXTRA', unitId: exPid }])
+
     return await reservedQuantity(this.tenant, 'EXTRA', exPid, transaction)
   }
 
@@ -60,11 +66,15 @@ export class ExtraStockRepository implements IProductRepository {
       attributes: ['exPid', 'pId', 'stock', 'manageStock', 'previousStock'],
       transaction
     }
+
     if (transaction) options.lock = transaction.LOCK.UPDATE
     const row = await models.ProductExtra.schema(this.tenant).findOne(options)
+
     if (!row) return null
     const plain = row.get({ plain: true }) as any
+
     this.parentByExPid.set(exPid, plain.pId ?? null)
+
     return {
       pId: plain.exPid,
       stock: plain.stock,
@@ -99,6 +109,7 @@ export class ExtraStockRepository implements IProductRepository {
       createdAt: new Date(),
       updatedAt: new Date()
     }
+
     await models.StockHistory.schema(this.tenant).create(historyData, { transaction, returning: false })
     if (transaction) {
       await new InventoryLots(removeTenantPrefix(this.tenant), transaction).apply({
@@ -112,7 +123,9 @@ export class ExtraStockRepository implements IProductRepository {
       where: { exPid },
       attributes: ['stock']
     })
+
     if (!row) return null
+
     return Number(row.get('stock'))
   }
 }

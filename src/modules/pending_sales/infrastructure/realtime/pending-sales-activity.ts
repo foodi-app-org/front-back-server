@@ -1,9 +1,8 @@
 import { randomUUID } from 'node:crypto'
 
-import type { PubSub } from 'graphql-subscriptions'
-
 import { storeEventStream } from '@shared/infrastructure/realtime/store-event-stream'
 import { LogDanger } from '@shared/utils/logger.utils'
+import type { PubSub } from 'graphql-subscriptions'
 
 /** Tópico aislado por comercio: un suscriptor solo lee el de su tienda. */
 export const pendingSalesTopic = (storeId: string): string => `pending_sales.activity:${storeId}`

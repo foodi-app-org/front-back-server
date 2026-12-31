@@ -14,6 +14,7 @@ export const auth = async (token: string) => {
     }
     const { session, message } = await getUserFromToken(token)
     const sessionExpired = (message === 'Session expired, refresh needed')
+
     if (sessionExpired) {
       return new GraphQLError('Session expired', {
         extensions: {
@@ -30,6 +31,7 @@ export const auth = async (token: string) => {
         }
       })
     }
+
     return session
   } catch {
     throw boom.unauthorized('Token not valid')

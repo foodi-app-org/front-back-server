@@ -9,15 +9,18 @@ import {
 
 const STORE = 'store-cancel-integrity-it'
 const sandbox = createTenantSandbox(STORE, { id: 'owner-1' })
+
 jest.setTimeout(120_000)
 
 describe('Migración de integridad de cancelaciones', () => {
   it('los dominios congelados coinciden con el dominio actual (una fase nueva exige migración)', () => {
     const sorted = (x: readonly string[]) => [...x].sort()
+
     expect(sorted(MIGRATION_PHASES)).toEqual(sorted(CANCELLATION_PHASES))
     expect(sorted(MIGRATION_KINDS)).toEqual(sorted(CANCELLATION_KINDS))
     expect(sorted(MIGRATION_FISCAL_STATUSES)).toEqual(sorted(CANCELLATION_FISCAL_STATUSES))
     const finals = CANCELLATION_PHASES.filter(p => CANCELLATION_TRANSITIONS[p].length === 0 && p !== 'NEEDS_REVIEW')
+
     expect(sorted(MIGRATION_FINAL_PHASES)).toEqual(sorted(finals))
   })
 
@@ -44,6 +47,7 @@ describe('Migración de integridad de cancelaciones', () => {
       await insert('legacy-open', 'PENDING_EXTERNAL')
       const { up, cancellationGuardsMissing, activeCancellationUniqueSpec } = require('../infrastructure/db/sequelize/migrations/ddl/20261204120000-cancellation-operations-integrity')
       const { ensureUniqueIndex } = require('../../../shared/infrastructure/db/sequelize/migrations/unique-index')
+
       await up(sandbox.db.connect().getQueryInterface(), sandbox.db.tenant)
       await up(sandbox.db.connect().getQueryInterface(), sandbox.db.tenant)
       expect(await fiscal('legacy-cash')).toBe('CREDIT_NOTE_PENDING')
@@ -53,6 +57,7 @@ describe('Migración de integridad de cancelaciones', () => {
       expect(JSON.parse((await events('legacy-cash'))[0].payload)).toMatchObject({ backfill: true })
       expect(await cancellationGuardsMissing(sandbox.db.connect(), sandbox.db.tenant)).toEqual([])
       const outcome = await ensureUniqueIndex(sandbox.db.connect(), activeCancellationUniqueSpec(sandbox.db.connect(), sandbox.db.tenant), 'check')
+
       expect(outcome.status).toBe('PRESENT')
     })
   })

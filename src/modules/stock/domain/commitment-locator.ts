@@ -8,7 +8,9 @@
  * `openedBy`); a waitlist order to who parked it or took it. Loading a line does NOT grant access.
  * Inconsistent reservations are classified as anomalies, never shown as normal origins.
  */
-import { handlesTab, handlesWaitlistOrder, isPersonId, type VisibilityScope } from '@shared/infrastructure/authorization/visibility-scope'
+import {
+ handlesTab, handlesWaitlistOrder, isPersonId, type VisibilityScope
+} from '@shared/infrastructure/authorization/visibility-scope'
 
 export type CommitmentSource = 'TABLE' | 'WAITLIST'
 export type CommitmentAccess = 'ALLOWED' | 'DENIED'
@@ -89,9 +91,7 @@ export interface CommitmentEntry {
 const WAITLIST = 'PENDING_SALE_LINE'
 const ACTIVE_TAB = ['OPEN', 'PAYMENT_PENDING']
 const ACTIVE_ORDER = ['PENDING', 'IN_PROGRESS']
-
 const unique = (values: Array<string | null | undefined>): string[] => [...new Set(values.filter(isPersonId).map(value => value.trim()))]
-
 const anomalyOf = (source: CommitmentSource, row: CommitmentRow, handlers: readonly string[]): CommitmentAnomaly | null => {
   if (source === 'TABLE') {
     if (row.sessionStatus === null) return 'ORPHAN_RESERVATION'
@@ -101,6 +101,7 @@ const anomalyOf = (source: CommitmentSource, row: CommitmentRow, handlers: reado
     if (row.pendingStatus === 'COMPLETED') return 'COMPLETED_SALE_WITH_ACTIVE_RESERVATIONS'
     if (!ACTIVE_ORDER.includes(row.pendingStatus)) return 'INVALID_RESERVATION_REFERENCE'
   }
+
   return handlers.length === 0 ? 'UNKNOWN_OWNER' : null
 }
 
@@ -112,22 +113,24 @@ const anomalyOf = (source: CommitmentSource, row: CommitmentRow, handlers: reado
  */
 export const locateCommitments = (rows: readonly CommitmentRow[], viewer: CommitmentViewer): CommitmentEntry[] => {
   const groups = new Map<string, CommitmentRow[]>()
+
   for (const row of rows) {
     if (!(row.outstanding > 0)) continue
     const source: CommitmentSource = row.sourceType === WAITLIST ? 'WAITLIST' : 'TABLE'
     const groupKey = `${source}:${row.sessionId}`
+
     groups.set(groupKey, [...(groups.get(groupKey) ?? []), row])
   }
 
   const me = viewer.userId.trim()
   const entries: CommitmentEntry[] = []
+
   for (const [groupKey, group] of groups) {
     const first = group[0]
     const source: CommitmentSource = groupKey.startsWith('WAITLIST:') ? 'WAITLIST' : 'TABLE'
     const since = group.map(row => row.createdAt).sort()[0] ?? first.createdAt
     const outstanding = group.reduce((sum, row) => sum + row.outstanding, 0)
     const scope = source === 'TABLE' ? viewer.scopes.tables : viewer.scopes.orders
-
     const handlers = source === 'TABLE'
       ? unique([isPersonId(first.sessionAssignedTo) ? first.sessionAssignedTo : first.sessionOpenedBy])
       : unique([first.pendingClaimedBy, first.pendingCreatedBy])
@@ -136,7 +139,6 @@ export const locateCommitments = (rows: readonly CommitmentRow[], viewer: Commit
     const handles = anomaly === null && (source === 'TABLE'
       ? handlesTab({ assignedTo: first.sessionAssignedTo, openedBy: first.sessionOpenedBy }, me)
       : handlesWaitlistOrder({ createdBy: first.pendingCreatedBy, claimedBy: first.pendingClaimedBy }, me))
-
     const reason: CommitmentReason = scope === 'ALL'
       ? 'FULL_ACCESS'
       : anomaly !== null

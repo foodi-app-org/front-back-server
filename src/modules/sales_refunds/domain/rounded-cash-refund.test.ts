@@ -7,8 +7,10 @@ describe('roundedCashRefund', () => {
     const steps = [502500n, 2n, 500000n, 2398n]
     let before = 0n
     let delivered = 0n
+
     for (const amount of steps) {
       const physical = roundedCashRefund({ ...base, refundedBeforeMinor: before, amountMinor: amount })
+
       expect(physical).toBeGreaterThanOrEqual(0n)
       delivered += physical
       before += amount
@@ -29,9 +31,11 @@ describe('roundedCashRefund', () => {
 
   it('si lo cobrado por la mercancía no es múltiplo (domicilio impar), el cierre se limita a denominaciones', () => {
     const odd = { netMinor: 1004900n, physicalNetMinor: 1000300n, unitMinor: 5000n }
+
     expect(roundedCashRefund({ ...odd, refundedBeforeMinor: 0n, amountMinor: odd.netMinor })).toBe(1000000n)
     const first = roundedCashRefund({ ...odd, refundedBeforeMinor: 0n, amountMinor: 502500n })
     const last = roundedCashRefund({ ...odd, refundedBeforeMinor: 502500n, amountMinor: 502400n })
+
     expect((first + last) % 5000n).toBe(0n)
     expect(last % 5000n).toBe(0n)
   })
@@ -47,8 +51,10 @@ describe('roundedCashRefund', () => {
       const steps = [501000n, 500000n, 1000n]
       let before = 0n
       let delivered = 0n
+
       for (const [index, amount] of steps.entries()) {
         const physical = roundedCashRefund({ ...up, refundedBeforeMinor: before, amountMinor: amount })
+
         expect(physical).toBeGreaterThanOrEqual(0n)
         expect(physical % up.unitMinor).toBe(0n)
         delivered += physical
@@ -60,6 +66,7 @@ describe('roundedCashRefund', () => {
 
     it('con propina impar el cierre se limita a denominaciones del turno', () => {
       const odd = { netMinor: 1002000n, physicalNetMinor: 1004000n, unitMinor: 5000n }
+
       expect(roundedCashRefund({ ...odd, refundedBeforeMinor: 0n, amountMinor: odd.netMinor })).toBe(1000000n)
     })
   })

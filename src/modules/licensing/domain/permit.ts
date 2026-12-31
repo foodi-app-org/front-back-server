@@ -1,4 +1,6 @@
-import { createPublicKey, verify, type KeyObject } from 'crypto'
+import {
+ createPublicKey, type KeyObject,verify
+} from 'crypto'
 
 /**
  * Signed operating permit issued by api_transactions (EdDSA). Port of the reference verifier
@@ -52,16 +54,18 @@ export interface StoredPermit {
 
 const part = (token: string, index: number): Record<string, unknown> => {
   const segment = token.split('.')[index]
+
   if (!segment) throw new PermitRejectedError('permiso mal formado')
   try {
     const value = JSON.parse(Buffer.from(segment, 'base64url').toString('utf8')) as unknown
+
     if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('no object')
+
     return value as Record<string, unknown>
   } catch {
     throw new PermitRejectedError('permiso mal formado')
   }
 }
-
 const isCount = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0
 const isInstant = (v: unknown): v is string => typeof v === 'string' && v.length <= 40 && /^\d{4}-\d{2}-\d{2}T/.test(v) && Number.isFinite(Date.parse(v))
 const isNullableInstant = (v: unknown): v is string | null => v === null || isInstant(v)
@@ -79,6 +83,7 @@ export const parseClaims = (p: Record<string, unknown>): PermitClaims | null => 
     !!plan && typeof plan === 'object' && isNullableString(plan.code) &&
     Array.isArray(plan.features) && plan.features.every(f => typeof f === 'string') &&
     !!plan.limits && typeof plan.limits === 'object' && !Array.isArray(plan.limits)
+
   return ok ? p as unknown as PermitClaims : null
 }
 
@@ -90,10 +95,13 @@ export const verifyPermit = (
 ): PermitClaims => {
   if (typeof token !== 'string' || token.length > 16_384 || token.split('.').length !== 3) throw new PermitRejectedError('permiso mal formado')
   const header = part(token, 0)
+
   if (header.alg !== 'EdDSA' || typeof header.kid !== 'string' || !header.kid) throw new PermitRejectedError('cabecera no permitida')
   const jwk = jwks.keys.find(key => key.kid === header.kid)
+
   if (!jwk) throw new UnknownKeyError('llave de firma desconocida')
   let key: KeyObject
+
   try {
     key = createPublicKey({ key: jwk as never, format: 'jwk' })
   } catch {
@@ -101,11 +109,14 @@ export const verifyPermit = (
   }
   if (key.asymmetricKeyType !== 'ed25519') throw new PermitRejectedError('llave de firma inválida')
   const [h, p, s] = token.split('.') as [string, string, string]
+
   if (!verify(null, Buffer.from(`${h}.${p}`), key, Buffer.from(s, 'base64url'))) throw new PermitRejectedError('firma inválida')
   const claims = parseClaims(part(token, 1))
+
   if (!claims) throw new PermitRejectedError('permiso incompleto')
   if (claims.iss !== expected.issuer) throw new PermitRejectedError('permiso de otro emisor')
   if (claims.sub !== expected.storeId || claims.ins !== expected.installationId) throw new PermitRejectedError('permiso de otra tienda o instalación')
+
   return claims
 }
 
@@ -147,6 +158,7 @@ export const evaluatePermit = (stored: StoredPermit | null, now: Date): LicenseD
   const offlineUntil = Math.min(Date.parse(c.offlineUntil), c.exp * 1000)
   let state: LicenseState
   let cutoff: number | null
+
   if (!c.allowed) {
     state = blockedState(c.reason)
     cutoff = c.iat * 1000
@@ -161,6 +173,7 @@ export const evaluatePermit = (stored: StoredPermit | null, now: Date): LicenseD
     state = c.status === 'TRIALING' ? 'TRIALING' : c.status === 'PAST_DUE' ? 'PAST_DUE' : 'ACTIVE'
     cutoff = null
   }
+
   return {
     state,
     commercialAllowed: cutoff === null,

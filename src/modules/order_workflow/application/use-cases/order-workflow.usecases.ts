@@ -1,5 +1,7 @@
 import type { OrderWorkflowRepository } from '../../domain/repositories/order-workflow.repository'
-import { type OrderWorkflow, validateWorkflow, type WorkflowStatus } from '../../domain/workflow'
+import {
+ type OrderWorkflow, validateWorkflow, type WorkflowStatus
+} from '../../domain/workflow'
 
 export interface WorkflowStatusReader {
   /** Active statuses of the store. */
@@ -23,6 +25,7 @@ export class SaveOrderWorkflowUseCase {
       transitions: input.transitions.map(t => ({ fromStatusId: t.fromStatusId.trim(), toStatusId: t.toStatusId.trim() })),
       lockedStatusIds: [...new Set(input.lockedStatusIds.map(id => id.trim()))]
     }
+
     validateWorkflow(definition, await this.statuses.activeStatuses())
 
     return this.repository.save(definition, input.expectedVersion, actorId)

@@ -41,9 +41,11 @@ export class GetCatProductsWithProductUseCase {
   ): Promise<{ totalCount: number; catProductsWithProduct: ProductCategory[] } | GetCatProductsWithProductOutput> {
     try {
       const result = await this.categoryProductRepository.getCatProductsWithProduct(filters)
+
       return result
     } catch (error) {
       console.error('Error in GetCatProductsWithProductUseCase:', error)
+
       return {
         success: false,
         message: 'Error al obtener categorías con productos'

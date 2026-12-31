@@ -1,6 +1,5 @@
-import type { QueryInterface } from 'sequelize'
-
 import { addPerformanceIndexes, type PerformanceIndex, removePerformanceIndexes } from '@shared/infrastructure/db/sequelize/migrations/performance-index'
+import type { QueryInterface } from 'sequelize'
 
 import { INDEXES as LOOKUP } from './20261207170500-stock-history-lookup-indexes'
 
@@ -14,6 +13,7 @@ import { INDEXES as LOOKUP } from './20261207170500-stock-history-lookup-indexes
  */
 const TAG = 'shx'
 const DATE_ONLY = LOOKUP.filter(index => index.name === 'date')
+
 export const INDEXES: readonly PerformanceIndex[] = [
   { table: 'stock_history', fields: ['createdAt', 'type', 'delta'], name: 'date_cover' }
 ]

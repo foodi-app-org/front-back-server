@@ -8,8 +8,8 @@ import { EMPLOYEE_ACCESS_CODE_TABLE } from '../../../models/sequelize-employee-a
  */
 export const up = async (queryInterface: QueryInterface, schemaName = 'public'): Promise<void> => {
   const table = { tableName: EMPLOYEE_ACCESS_CODE_TABLE, schema: schemaName }
-
   let columns: Record<string, unknown>
+
   try {
     columns = await queryInterface.describeTable(table)
   } catch {

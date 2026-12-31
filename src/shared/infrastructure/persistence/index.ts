@@ -1,1 +1,1 @@
-export *  from './generic-service/generic.service'
+export * from './generic-service/generic.service'

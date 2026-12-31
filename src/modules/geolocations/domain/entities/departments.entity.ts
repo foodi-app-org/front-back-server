@@ -1,4 +1,3 @@
-
 /**
  * Departments Entity
  * Represents a status order type within a store, created by a user.
@@ -25,11 +24,16 @@ export interface IDepartments {
  */
 export class Departments {
   public cId: string
+
   public cName: string
+
   public cCalCod?: string
+
   public cState: StateDepartments = StateDepartments.ACTIVE
+
   // Timestamps
   public createdAt: Date = new Date()
+
   public updatedAt: Date = new Date()
 
   /**
@@ -45,11 +49,11 @@ export class Departments {
   }
 }
 
-
-
 export class PaginationMeta {
   public totalRecords: number
+
   public totalPages: number
+
   public currentPage: number
 
   constructor(totalRecords: number, pageSize: number, currentPage: number) {
@@ -64,8 +68,11 @@ export class PaginationMeta {
  */
 export class DepartmentsPaginationResponse {
   public success: boolean = true
+
   public message: string
+
   public data: Departments[]
+
   public pagination: PaginationMeta
 
   constructor(

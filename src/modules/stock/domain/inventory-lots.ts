@@ -65,12 +65,16 @@ export interface LotExitOptions {
 export const planLotExit = (lots: readonly LotState[], qty: number, { preferred = [], fromBlocked = true, own }: LotExitOptions = {}): { takes: LotTake[], missing: number } => {
   const takes = new Map<string, LotTake>()
   let pending = qty
-  const taken = (lot: LotState, blocked: boolean): number => { const t = takes.get(lot.id); return t ? (blocked ? t.blocked : t.qty - t.blocked) : 0 }
+  const taken = (lot: LotState, blocked: boolean): number => { const t = takes.get(lot.id)
+
+ return t ? (blocked ? t.blocked : t.qty - t.blocked) : 0 }
   /** Toma hasta que lo sacado del lote (apartado o no) llegue a `limit`. */
   const take = (lot: LotState, limit: number, blocked = false): void => {
     const amount = Math.min(pending, limit - taken(lot, blocked))
+
     if (amount <= 0) return
     const current = takes.get(lot.id) ?? { lotId: lot.id, qty: 0, blocked: 0 }
+
     takes.set(lot.id, { ...current, qty: current.qty + amount, blocked: current.blocked + (blocked ? amount : 0) })
     pending -= amount
   }
@@ -78,6 +82,7 @@ export const planLotExit = (lots: readonly LotState[], qty: number, { preferred 
   const ownOf = (lot: LotState): number => Math.min(sellable(lot), own?.get(lot.id) ?? 0)
   const chosen = lots.filter(lot => preferred.includes(lot.id))
   const rest = lots.filter(lot => !preferred.includes(lot.id))
+
   if (fromBlocked) for (const lot of chosen) take(lot, lot.blockedQty, true)
   for (const lot of chosen) take(lot, ownOf(lot))
   for (const lot of chosen) take(lot, freeOf(lot))
@@ -88,6 +93,7 @@ export const planLotExit = (lots: readonly LotState[], qty: number, { preferred 
   for (const lot of rest) take(lot, freeOf(lot))
   for (const lot of rest) take(lot, sellable(lot))
   if (fromBlocked) for (const lot of rest) take(lot, lot.blockedQty, true)
+
   return { takes: [...takes.values()], missing: pending }
 }
 
@@ -105,18 +111,22 @@ export const settleAllocations = (lots: ReadonlyArray<LotState & { expired?: boo
   const result = new Map<string, LotAllocation[]>(reservations.map(item => [item.id, []]))
   const give = (id: string, lotId: string, wanted: number, pinned: boolean): void => {
     const qty = Math.min(wanted, room.get(lotId) ?? 0, left.get(id) ?? 0)
+
     if (qty <= 0) return
     const list = result.get(id)!
     const current = list.find(item => item.lotId === lotId)
+
     if (current) { current.qty += qty; current.pinned ||= pinned } else list.push({ lotId, qty, pinned })
     room.set(lotId, room.get(lotId)! - qty)
     left.set(id, left.get(id)! - qty)
   }
+
   for (const pinned of [true, false]) {
     for (const item of reservations) for (const own of item.allocations) if (own.pinned === pinned) give(item.id, own.lotId, own.qty, pinned)
   }
   // Lo vencido no se asigna de nuevo; lo que una cuenta ya tenía se respeta (se sirvió antes de vencer).
   for (const item of reservations) for (const lot of lots) if (!lot.expired) give(item.id, lot.id, left.get(item.id)!, false)
+
   return result
 }
 
@@ -129,17 +139,22 @@ export const parseStockOrigin = (value: unknown): string | null => {
   if (value === null || value === undefined) return null
   // Lo que no es texto se rechaza: ignorarlo vendería por orden de entrada algo que alguien sí eligió.
   const text = typeof value === 'string' ? value.trim() : 'no-text'
+
   if (text === '') return null
   if (!STOCK_ORIGIN_PATTERN.test(text)) throw new InventoryLotError('INVENTORY_LOT_ORIGIN_INVALID', 'El origen elegido no es válido')
+
   return text
 }
 export const matchesOrigin = (lot: { id: string, origin: LotOrigin, thirdPartyId: string | null }, choice: string): boolean => {
   const [kind, value] = choice.split(':')
+
   if (kind === 'LOT') return lot.id === value
+
   return kind === 'SUPPLIER' ? lot.thirdPartyId === value : lotGroupOf(lot.origin) === value
 }
 
 const ORIGIN_KINDS = ['LOT', 'SUPPLIER', 'GROUP']
+
 /**
  * De lo más concreto a lo más amplio. Un lote es de un solo proveedor y de un solo grupo: atender en este orden nunca le
  * quita a una elección lo que otra más amplia podía tomar en otro lote.
@@ -164,16 +179,20 @@ export const lostChoices = (ordered: readonly OriginDemand[], lots: readonly Ori
   const lost = new Map<string, number>()
   const left = new Map(pinned)
   const choices = ordered.flatMap(item => item.stockOrigin === null ? [] : [{ quantity: item.quantity, choice: item.stockOrigin }])
+
   for (const { quantity, choice } of choices.sort((a, b) => originRank(a.choice) - originRank(b.choice))) {
     let missing = quantity
+
     for (const lot of lots) {
       if (!matchesOrigin(lot, choice)) continue
       const amount = Math.min(missing, left.get(lot.id) ?? 0)
+
       left.set(lot.id, (left.get(lot.id) ?? 0) - amount)
       missing -= amount
     }
     if (missing > 0) lost.set(choice, (lost.get(choice) ?? 0) + missing)
   }
+
   return lost
 }
 
@@ -192,9 +211,11 @@ export const planSaleExit = (stored: readonly OriginLot[], qty: number, { stockO
   const lostLeft = new Map(lost)
   const lines = [...pending, { quantity: qty, stockOrigin }].map(item => ({ ...item, left: item.quantity, taken: new Map<string, number>(), ownUsed: new Map<string, number>(), chosenQty: 0, movedQty: 0 }))
   const line = lines[lines.length - 1]
+
   type Line = typeof line
   const give = (to: Line, lotId: string, amount: number): void => {
     const mine = Math.min(amount, ownLeft.get(lotId)!)
+
     lots = lots.map(lot => lot.id === lotId ? { ...lot, qtyOnHand: lot.qtyOnHand - amount } : lot)
     add(ownLeft, lotId, -mine)
     add(to.ownUsed, lotId, mine)
@@ -210,14 +231,17 @@ export const planSaleExit = (stored: readonly OriginLot[], qty: number, { stockO
 
   for (const { item, choice } of chosen) {
     const from = lots.filter(lot => matchesOrigin(lot, choice))
+
     item.chosenQty = sum(from.map(choosableOf))
     exit(item, from, from.map(lot => lot.id))
   }
   // Lo asignado alcanza primero para las líneas sin elección: lo de otra línea no sirve de sustituto.
   let spare = sum(ownLeft.values()) - sum(automatic.map(item => item.quantity))
+
   for (const { item, choice } of chosen) {
     for (const lot of lots) {
       const amount = Math.min(item.left, spare, lostLeft.get(choice) ?? 0, ownLeft.get(lot.id)!)
+
       if (amount <= 0 || matchesOrigin(lot, choice)) continue
       give(item, lot.id, amount)
       add(lostLeft, choice, -amount)
@@ -226,6 +250,7 @@ export const planSaleExit = (stored: readonly OriginLot[], qty: number, { stockO
     }
   }
   for (const item of automatic) exit(item, lots, [])
+
   return {
     takes: [...line.taken].map(([lotId, amount]) => ({ lotId, qty: amount, blocked: 0 })), missing: line.left,
     covered: stockOrigin === null || line.left === 0, chosenQty: line.chosenQty, ownUsed: line.ownUsed, movedQty: line.movedQty
@@ -239,10 +264,13 @@ export const planSaleExit = (stored: readonly OriginLot[], qty: number, { stockO
 export const planLotReturn = (sold: ReadonlyArray<{ lotId: string, qty: number }>, qty: number): { gives: Array<{ lotId: string, qty: number }>, unknown: number } => {
   const gives: Array<{ lotId: string, qty: number }> = []
   let pending = qty
+
   for (const item of [...sold].reverse()) {
     const amount = Math.min(pending, Math.max(0, item.qty))
+
     if (amount > 0) { gives.push({ lotId: item.lotId, qty: amount }); pending -= amount }
   }
+
   return { gives, unknown: pending }
 }
 
@@ -252,5 +280,6 @@ export const lotOriginOf = (sourceType: string | null, meta: Record<string, unkn
   if (sourceType === 'INVENTORY_ENTRY' && (meta.origin === 'PRODUCTION' || meta.origin === 'COUNT' || meta.origin === 'OPENING')) return meta.origin
   if (sourceType === 'INVENTORY_VALUATION' || meta.initial === true) return 'OPENING'
   if (sourceType === 'REFUND') return 'RETURN'
+
   return 'LEGACY'
 }

@@ -49,6 +49,7 @@ describe('FV-01: descarte del supervisor durante una solicitud de cancelación e
       closingTolerance: '0.00', blindCountRequired: false, active: true
     })
     const methods = await cash.financialMethodReader.findAll(STORE)
+
     cashMethodId = methods.find((x: { financialKind: string }) => x.financialKind === 'CASH').payId
     sessionId = (await cash.operations.open({
       registerId: register.id, details: [{ denominationMinor: '5000000', quantity: 2 }],
@@ -57,6 +58,7 @@ describe('FV-01: descarte del supervisor durante una solicitud de cancelación e
     const product = await sandbox.db.models.Product.schema(sandbox.db.tenant).create({
       pName: 'Pizza', pCode: 'PIZ-1', ProPrice: PRICE, pState: 1, idStore: STORE, manageStock: true, stock: 20
     })
+
     productId = String(product.get('pId'))
   })
   afterAll(() => sandbox.teardown())
@@ -75,6 +77,7 @@ describe('FV-01: descarte del supervisor durante una solicitud de cancelación e
       change: 0, tip: 0, valueDelivery: 0, totalProductsPrice: PRICE * 2,
       paymentInput: { methodId: cashMethodId, amountApplied: total, cashTendered: total, expectedChange: '0.00', idempotencyKey: `pay-${ref}`, confirmed: true }
     }, context)
+
     expect(sale).toMatchObject({ success: true })
 
     // La operación quedó PREPARED (el proceso original cayó); el cajero reintenta con la misma clave.
@@ -84,7 +87,6 @@ describe('FV-01: descarte del supervisor durante una solicitud de cancelación e
     const op = await operations.acquire({ saleId, saleReference: ref, kind: 'PAID_REFUND', idempotencyKey: 'cancel-race',
       requestHash: requestFingerprint(input, cashier.id), reason: input.reason, requestedBy: cashier.id })
     const before = { stock: await stock(), balance: await balance() }
-
     // Intercalación exacta del contraejemplo: tras leer la operación (aún PREPARED) y antes de pedir el reembolso,
     // el supervisor la descarta.
     const original = gateway.prototype.findByKey
@@ -92,18 +94,22 @@ describe('FV-01: descarte del supervisor durante una solicitud de cancelación e
     let fired = false
     const spy = jest.spyOn(gateway.prototype, 'findByKey').mockImplementation(async function (this: unknown, key: unknown) {
       const found = await original.call(this, key)
+
       // El propio descarte consulta el reembolso por la misma pasarela: solo se intercala una vez.
       if (!fired) {
         fired = true
         discarded = await lazy().recovery(supervisor).resolve({ operationId: op.id, reason: 'El cajero cerró la app' })
       }
+
       return found
     })
     let outcome: unknown
+
     try { outcome = await lazy().cancellations.request(input) } catch (error) { outcome = error } finally { spy.mockRestore() }
 
     expect(discarded).toMatchObject({ outcome: 'DISCARDED' })
     const after = await operations.byId(op.id)
+
     expect(after.phase).toBe('WITHDRAWN')
     // Invariante: una operación descartada nunca convive con un reembolso que movió dinero.
     expect(await refundsOf(ref)).toEqual([])
@@ -112,6 +118,7 @@ describe('FV-01: descarte del supervisor durante una solicitud de cancelación e
 
     // La venta queda libre: una cancelación nueva (otra clave) paga una sola vez.
     const view = await lazy().cancellations.request({ ...input, idempotencyKey: 'cancel-race-2' })
+
     expect(view.operationPhase).toBe('RECORDED_CASH')
     expect(await refundsOf(ref)).toHaveLength(1)
     expect(await stock()).toBe(before.stock + 2)

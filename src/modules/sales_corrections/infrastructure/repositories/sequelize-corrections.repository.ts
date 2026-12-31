@@ -1,7 +1,6 @@
-import { formatMinor } from 'exact-cart-totals'
 import { randomUUID } from 'node:crypto'
-import type { Transaction } from 'sequelize'
 
+import { formatMinor } from 'exact-cart-totals'
 import { postEntry } from '@modules/accounting/application/ledger'
 import { type Actor, explainedByCorrections, find, fingerprint, insert, lockSession, normalize, now, postMovement } from '@modules/cash_management/application/use-cases/cash-operations'
 import { AuthorizeSalePaymentUseCase } from '@modules/cash_management/application/use-cases/session-payment-policy.use-cases'
@@ -29,13 +28,19 @@ import { tableHasColumns } from '@modules/stock/infrastructure/stock-history-sou
 import { resolveLineTax } from '@modules/taxes/domain/resolve-line-tax'
 import { soldLineTax, toEngineTax } from '@modules/taxes/domain/sale-tax-snapshot'
 import { loadTaxProfile } from '@modules/taxes/infrastructure/load-tax-profile'
+import { walletFacts } from '@modules/wallet_payments/infrastructure/sale-gate'
 import { models } from '@shared/infrastructure/db/sequelize/orm/models'
 import connect from '@shared/infrastructure/db/sequelize/sequelize.connect'
 import { sequelizeSqlPort, type SqlPort } from '@shared/infrastructure/persistence/partitioning'
 import { getTenantName } from '@shared/utils/tenant.utils'
+import type { Transaction } from 'sequelize'
 
-import type { CatalogLine, CorrectionsRepository, CorrectionWork, NewVersion, PaymentMethod, SoldSale, UnitRef } from '../../domain/correction-work'
-import { type AddedLineDraft, CorrectionError, type CorrectionStatus, ensure, type SaleCorrection } from '../../domain/sale-correction'
+import {
+ type CatalogLine, type CatalogStatus, type CorrectionsRepository, type CorrectionWork, type NewVersion, type PaymentMethod, type SoldSale, unitKey, type UnitRef
+} from '../../domain/correction-work'
+import {
+ type AddedLineDraft, CorrectionError, type CorrectionStatus, ensure, type SaleCorrection
+} from '../../domain/sale-correction'
 import type { CostRow } from '../../domain/sale-costs'
 
 type Row = Record<string, unknown>
@@ -84,7 +89,7 @@ class SqlCorrectionWork implements CorrectionWork {
 
   async findByKey (key: string) { return await this.one('"idempotencyKey"=:key', { key }) }
 
-  async openOf (saleId: string) { return await this.one(`"saleId"=:saleId AND "status" IN ('REQUESTED','APPROVED')`, { saleId }) }
+  async openOf (saleId: string) { return await this.one('"saleId"=:saleId AND "status" IN (\'REQUESTED\',\'APPROVED\')', { saleId }) }
 
   /** SQLite ya serializa a quien escribe (BEGIN IMMEDIATE); en PostgreSQL se bloquea la fila sin tocarla. */
   async lock (id: string) {
@@ -125,7 +130,7 @@ class SqlCorrectionWork implements CorrectionWork {
   async versions (saleId: string): Promise<SaleCorrection[]> {
     const chain: SaleCorrection[] = []
     let current: string | null = saleId
-    const applied = `"status"='APPLIED'`
+    const applied = '"status"=\'APPLIED\''
 
     for (let hops = 0; current && hops < FINAL_VERSIONS; hops++) {
       const previous = await this.one(`"resultSaleId"=:id AND ${applied}`, { id: current })
@@ -166,7 +171,7 @@ class SqlCorrectionWork implements CorrectionWork {
         const extras = (product.dataExtra as Row[]).map(extra => ({ extraId: String(extra.originalExPid), name: String(extra.extraName), quantity: Number(extra.quantity), unitPrice: Number(extra.extraPrice) }))
 
         return {
-          lineId: String(row.shoppingCartId), productId: String(product.optionalProductId), name: String(product.pName), quantity: Number(row.cantProducts), free: row.free === true, comments: text(row.comments), extras,
+          lineId: String(row.shoppingCartId), productId: String(product.optionalProductId), name: String(product.pName), reference: text(product.pCode), barcode: text(product.ProBarCode), quantity: Number(row.cantProducts), free: row.free === true, comments: text(row.comments), extras,
           terms: { unitPrice: Number(product.ProPrice), tax: soldLineTax(product), taxSource: text(product.taxSource), eaId: text(product.eaId), extraPrices: new Map(extras.map(extra => [extra.extraId, extra.unitPrice])) },
           optionals: (product.dataOptional as Row[]).map(option => ({
             pId: String(product.optionalProductId), opExPid: String(option.originalExtraId), code: String(option.code || option.originalExtraId), OptionalProName: String(option.OptionalProName), state: 1,
@@ -202,9 +207,9 @@ class SqlCorrectionWork implements CorrectionWork {
   }
 
   async methods (): Promise<PaymentMethod[]> {
-    const rows = await this.tx.query<Row>(`SELECT "payId","name","financialKind" FROM ${this.tx.table('payment_methods')} WHERE "state"='active' ORDER BY "name","payId" LIMIT 100`)
+    const rows = await this.tx.query<Row>(`SELECT "payId","name","icon","financialKind" FROM ${this.tx.table('payment_methods')} WHERE "state"='active' ORDER BY "name","payId" LIMIT 100`)
 
-    return rows.filter(row => row.financialKind !== 'UNKNOWN' && PAYMENT_KINDS.includes(row.financialKind as never)).map(row => ({ payId: String(row.payId), name: String(row.name), kind: row.financialKind as PaymentMethod['kind'] }))
+    return rows.filter(row => row.financialKind !== 'UNKNOWN' && PAYMENT_KINDS.includes(row.financialKind as never)).map(row => ({ payId: String(row.payId), name: String(row.name), kind: row.financialKind as PaymentMethod['kind'], icon: row.icon ? String(row.icon) : null }))
   }
 
   async method (payId: string): Promise<PaymentMethod | null> { return (await this.methods()).find(method => method.payId === payId) ?? null }
@@ -257,6 +262,8 @@ class SqlCorrectionWork implements CorrectionWork {
   }
 
   async countExplained (sessionId: string): Promise<bigint> { return await explainedByCorrections(this.tx, this.store, sessionId) }
+
+  async walletFacts (query: Parameters<CorrectionWork['walletFacts']>[0]) { return await walletFacts(this.store, query, this.transaction) }
 
   async proofUses (externalReference: string, exceptSaleId: string): Promise<number> {
     const [row] = await this.tx.query<{ n: number | string }>(`SELECT COUNT(DISTINCT "saleId") AS "n" FROM ${this.tx.table('sale_payments')} WHERE "idStore"=:store AND "externalReference"=:externalReference AND "saleId"<>:exceptSaleId AND "status"='CONFIRMED'`,
@@ -333,6 +340,27 @@ class SqlCorrectionWork implements CorrectionWork {
       for (const row of await this.tx.query<Row>(`SELECT "${pk}" AS "id","stock","manageStock" FROM ${this.tx.table(table)} WHERE "idStore"=:store AND "${pk}" IN (:ids)`, { store: this.store, ids })) {
         if ([true, 1, '1', 'true'].includes(row.manageStock as never)) found.set(`${type}:${String(row.id)}`, Number(row.stock))
       }
+    }
+
+    return found
+  }
+
+  async catalogStatus (units: readonly UnitRef[]): Promise<Map<string, CatalogStatus>> {
+    const idsOf = (type: UnitRef['unitType']) => [...new Set(units.filter(unit => unit.unitType === type).map(unit => unit.unitId))]
+    const found = new Map<string, CatalogStatus>()
+    const products = idsOf('PRODUCT')
+    const extras = idsOf('EXTRA')
+    const options = { transaction: this.transaction, raw: true } as const
+
+    if (products.length) {
+      const rows = await models.Product.schema(getTenantName(this.store)).findAll({ attributes: ['pId', 'pState', 'ProImage'], where: { pId: products }, ...options }) as unknown as Row[]
+
+      for (const row of rows) found.set(unitKey({ unitType: 'PRODUCT', unitId: String(row.pId) }), { state: Number(row.pState), image: text(row.ProImage), productId: String(row.pId) })
+    }
+    if (extras.length) {
+      const rows = await models.ProductExtra.schema(getTenantName(this.store)).findAll({ attributes: ['exPid', 'pId', 'exState', 'extraImage'], where: { exPid: extras }, ...options }) as unknown as Row[]
+
+      for (const row of rows) found.set(unitKey({ unitType: 'EXTRA', unitId: String(row.exPid) }), { state: Number(row.exState), image: text(row.extraImage), productId: String(row.pId) })
     }
 
     return found

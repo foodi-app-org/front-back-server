@@ -13,6 +13,9 @@ export type MetricSourceId = 'sales' | 'cost' | 'purchases' | 'writeOffs' | 'del
 export interface SalesAcc {
   gross: bigint
   refunds: bigint
+  /** Σ (versión vigente − versión reemplazada) de las ventas corregidas; ya incluido en `gross`. */
+  corrections: bigint
+  corrected: number
   discounts: bigint
   /** Impuesto recaudado sobre mercancía menos el impuesto devuelto en el intervalo. */
   tax: bigint
@@ -38,10 +41,9 @@ export interface CostAcc {
 export interface PurchaseAcc {
   invoiceTotal: bigint
   invoiceTax: bigint
-  invoiceDeductible: bigint
   creditTotal: bigint
   creditTax: bigint
-  creditDeductible: bigint
+  vatDeductible: bigint
   received: bigint
   paid: bigint
   paidApplied: bigint
@@ -90,14 +92,14 @@ export interface UnavailableMetric {
   reason: string
 }
 
-export const emptySales = (): SalesAcc => ({ gross: 0n, refunds: 0n, discounts: 0n, tax: 0n, orders: 0, units: 0 })
+export const emptySales = (): SalesAcc => ({ gross: 0n, refunds: 0n, corrections: 0n, corrected: 0, discounts: 0n, tax: 0n, orders: 0, units: 0 })
 export const emptyCost = (): CostAcc => ({ saleQty: 0, saleUnknownQty: 0, saleCost: 0n, returnQty: 0, returnUnknownQty: 0, returnCost: 0n, purchaseAdjustment: 0n })
 export const emptyPurchases = (): PurchaseAcc => ({
-  invoiceTotal: 0n, invoiceTax: 0n, invoiceDeductible: 0n, creditTotal: 0n, creditTax: 0n, creditDeductible: 0n, received: 0n, paid: 0n, paidApplied: 0n
+  invoiceTotal: 0n, invoiceTax: 0n, creditTotal: 0n, creditTax: 0n, vatDeductible: 0n, received: 0n, paid: 0n, paidApplied: 0n
 })
 
 export const addSales = (a: SalesAcc, b: SalesAcc): SalesAcc => ({
-  gross: a.gross + b.gross, refunds: a.refunds + b.refunds, discounts: a.discounts + b.discounts, tax: a.tax + b.tax,
+  gross: a.gross + b.gross, refunds: a.refunds + b.refunds, corrections: a.corrections + b.corrections, corrected: a.corrected + b.corrected, discounts: a.discounts + b.discounts, tax: a.tax + b.tax,
   orders: a.orders + b.orders, units: a.units + b.units
 })
 export const addCost = (a: CostAcc, b: CostAcc): CostAcc => ({
@@ -106,8 +108,8 @@ export const addCost = (a: CostAcc, b: CostAcc): CostAcc => ({
   purchaseAdjustment: a.purchaseAdjustment + b.purchaseAdjustment
 })
 export const addPurchases = (a: PurchaseAcc, b: PurchaseAcc): PurchaseAcc => ({
-  invoiceTotal: a.invoiceTotal + b.invoiceTotal, invoiceTax: a.invoiceTax + b.invoiceTax, invoiceDeductible: a.invoiceDeductible + b.invoiceDeductible,
-  creditTotal: a.creditTotal + b.creditTotal, creditTax: a.creditTax + b.creditTax, creditDeductible: a.creditDeductible + b.creditDeductible,
+  invoiceTotal: a.invoiceTotal + b.invoiceTotal, invoiceTax: a.invoiceTax + b.invoiceTax,
+  creditTotal: a.creditTotal + b.creditTotal, creditTax: a.creditTax + b.creditTax, vatDeductible: a.vatDeductible + b.vatDeductible,
   received: a.received + b.received, paid: a.paid + b.paid, paidApplied: a.paidApplied + b.paidApplied
 })
 export const addAccumulators = (a: Accumulators, b: Accumulators): Accumulators => ({

@@ -1,4 +1,3 @@
-
 import { Table } from '../../domain/entities/tables.entity'
 import { TableRepository } from '../../domain/repositories/shopping.repository'
 
@@ -16,7 +15,7 @@ export class GetAllTableUseCase {
    */
   async execute(): Promise<Table[]> {
     const created = await this.tableRepository.getAll()
-  
+
     return created ?? []
   }
 }

@@ -19,12 +19,15 @@ export const END_TIME_PATTERN = /^(?:([01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?|24:00(
 export const parseTimeOfDay = (value: unknown, endOfDay = false): number | null => {
   if (typeof value !== 'string') return null
   const match = TIME_PATTERN.exec(value.trim())
+
   if (match === null) return null
   const hours = Number(match[1])
   const minutes = Number(match[2])
   const seconds = Number(match[3] ?? 0)
+
   if (hours === 24 && minutes === 0 && seconds === 0) return endOfDay ? SECONDS_PER_DAY : null
   if (hours > 23 || minutes > 59 || seconds > 59) return null
+
   return (hours * 3600) + (minutes * 60) + seconds
 }
 
@@ -39,21 +42,23 @@ export interface ScheduleRange {
 export const resolveRange = (start: unknown, end: unknown): ScheduleRange | null => {
   const from = parseTimeOfDay(start)
   const to = parseTimeOfDay(end, true)
+
   if (from === null || to === null || from === to) return null
   if (to > from) return { start: from, end: to, duration: to - from, overnight: false }
   if (to === 0) return { start: from, end: SECONDS_PER_DAY, duration: SECONDS_PER_DAY - from, overnight: false }
+
   return { start: from, end: to, duration: SECONDS_PER_DAY - from + to, overnight: true }
 }
 
 interface DaySchedule { schDay: number, schHoSta: string, schHoEnd: string, schState: number }
 
 const DAY_NAMES = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado']
-
 const clock = (seconds: number): string => {
   const h = Math.floor(seconds / 3600)
   const m = Math.floor((seconds % 3600) / 60)
   const s = seconds % 60
   const base = `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`
+
   return s === 0 ? base : `${base}:${String(s).padStart(2, '0')}`
 }
 
@@ -68,18 +73,22 @@ export const findNeighborConflict = (
   next: DaySchedule | null
 ): string | null => {
   const range = resolveRange(candidate.schHoSta, candidate.schHoEnd)
+
   if (candidate.schState !== 1 || range === null) return null
   if (range.overnight && next !== null && next.schState === 1) {
     const nextRange = resolveRange(next.schHoSta, next.schHoEnd)
+
     if (nextRange !== null && nextRange.start < range.end) {
       return `El horario termina a las ${clock(range.end)} del ${DAY_NAMES[next.schDay]} y ese día abre a las ${clock(nextRange.start)}.`
     }
   }
   if (previous !== null && previous.schState === 1) {
     const prevRange = resolveRange(previous.schHoSta, previous.schHoEnd)
+
     if (prevRange?.overnight === true && range.start < prevRange.end) {
       return `El horario del ${DAY_NAMES[previous.schDay]} termina a las ${clock(prevRange.end)} y este día abriría a las ${clock(range.start)}.`
     }
   }
+
   return null
 }

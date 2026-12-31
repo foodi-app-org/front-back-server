@@ -1,9 +1,8 @@
-import type { QueryInterface } from 'sequelize'
-
 import { partitionLifecycle } from '@modules/partitioning/main/partition-catalog'
 import { sequelizeSqlPort } from '@shared/infrastructure/persistence/partitioning'
 import { LogInfo, LogWarning } from '@shared/utils/logger.utils'
 import { removeTenantPrefix } from '@shared/utils/tenant.utils'
+import type { QueryInterface } from 'sequelize'
 
 import { moveSaleCostLinesToPartitions } from '../../../../persistence/sale-cost-line.migration'
 import { installSaleCostRollup } from '../../../../persistence/sale-cost-rollup'
@@ -21,12 +20,15 @@ import { installSaleCostRollup } from '../../../../persistence/sale-cost-rollup'
 export async function up (qi: QueryInterface, schemaName: string): Promise<void> {
   if (schemaName === 'public') return
   const db = qi.sequelize
+
   if (db.getDialect() !== 'sqlite') return
   await db.transaction(async transaction => {
     const sql = sequelizeSqlPort(removeTenantPrefix(schemaName), transaction, db)
+
     await partitionLifecycle.upgradeTemplates(sql)
     await installSaleCostRollup(sql)
     const move = await moveSaleCostLinesToPartitions(sql)
+
     if (move.moved) LogInfo(`[sale-cost-partitions] ${schemaName}: ${move.moved} filas de costo movidas ${JSON.stringify(move.partitions)}`)
     if (move.unlocated) LogWarning(`[sale-cost-partitions] ${schemaName}: ${move.unlocated} filas de costo sin venta en sale_index quedaron en la partición de su fecha`)
   })

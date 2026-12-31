@@ -40,13 +40,21 @@ export class SequelizeSubmoduleModel
   extends Model<ISubmoduleAttributes, ISubmoduleCreationAttributes>
   implements ISubmoduleAttributes {
   declare smId: string
+
   declare mId: string
+
   declare smName: string
+
   declare view: string
+
   declare smPath: string
+
   declare smPriority: number
+
   declare smState: number
+
   declare createdAt?: Date
+
   declare updatedAt?: Date
 }
 

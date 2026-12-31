@@ -11,22 +11,21 @@ export async function storeEventStream<T> (pubsub: PubSub, topic: string, belong
   let closed = false
   let wake: (() => void) | undefined
   let queue: T[] = [ready()]
-  const notify = (): void => { const resolve = wake; wake = undefined; resolve?.() }
+  const notify = (): void => { const resolve = wake
 
+ wake = undefined; resolve?.() }
   const subscription = await pubsub.subscribe(topic, (event: T) => {
     if (closed || !belongs(event)) return
     queue.push(event)
     if (queue.length > MAX_QUEUED) queue = [ready()]
     notify()
   })
-
   const cleanup = (): void => {
     if (closed) return
     closed = true
     queue = []
     try { pubsub.unsubscribe(subscription) } finally { notify() }
   }
-
   const iterator: AsyncIterableIterator<T> = {
     [Symbol.asyncIterator] () { return iterator },
     async next () {
@@ -35,7 +34,9 @@ export async function storeEventStream<T> (pubsub: PubSub, topic: string, belong
 
       return { done: false, value: queue.shift()! }
     },
-    async return () { cleanup(); return { done: true, value: undefined } },
+    async return () { cleanup()
+
+ return { done: true, value: undefined } },
     async throw (error?: unknown) { cleanup(); throw error }
   }
 

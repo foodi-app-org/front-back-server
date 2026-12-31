@@ -17,23 +17,24 @@ let m: Record<string, any>
 const sentEmails: Array<{ to: string, subject: string, html: string }> = []
 const mailer = { send: async (mail: { to: string, subject: string, html: string }) => { sentEmails.push(mail) } }
 const fakeHasher = { hash: async (v: string) => `h:${v}`, compare: async (v: string, h: string) => h === `h:${v}` }
-
 /** Fake verified Google identities keyed by "token". */
 const googleTokens: Record<string, { subject: string, email: string, name: string }> = {}
 const fakeVerifier = {
   verify: async (token: string) => {
     const identity = googleTokens[token]
+
     if (!identity) throw Object.assign(new Error('invalid'), { code: 'GOOGLE_TOKEN_INVALID' })
+
     return { ...identity, emailVerified: true, picture: null }
   }
 }
-
 const tokenFrom = (html: string): string => {
   const match = /reset-password\/([A-Za-z0-9_-]+)/.exec(html)
+
   if (!match) throw new Error('sin enlace')
+
   return match[1]
 }
-
 let clock = Date.now()
 const now = () => new Date(clock)
 
@@ -77,20 +78,20 @@ afterAll(() => sandbox.teardown())
 
 const createAccount = async (id: string, email: string, password: string) =>
   await m.models.User.schema('public').create({ id, email, name: id, password: `h:${password}` })
-
 const sessionFor = async (userId: string) => {
   const av = await m.authVersion.currentAuthVersion(userId)
   const access = m.tokenService.generate({ sub: userId, email: 'x', name: 'x', av })
   const { refreshToken } = await m.issueRefreshTokenForLogin({
     refreshTokenRepository: m.refreshTokens, tokenService: m.tokenService, userId, email: 'x', name: 'x', authVersion: av
   })
+
   return { access, refreshToken }
 }
-
 /** Same check the GraphQL context performs. */
 const accessStillValid = async (access: string, userId: string) => {
   m.authVersion.forgetAuthVersion(userId)
   const claims = m.tokenService.verify(access)
+
   return m.authVersion.tokenAuthVersion(claims) === await m.authVersion.currentAuthVersion(userId)
 }
 
@@ -98,14 +99,17 @@ describe('Login con Google', () => {
   it('crea la cuenta con contraseña inutilizable y la identifica por sub', async () => {
     googleTokens.t1 = { subject: 'g-1', email: 'nueva@example.com', name: 'Nueva' }
     const first = await m.google.execute('t1')
+
     expect(first).toMatchObject({ created: true, linked: true })
 
     // El correo cambia en Google: la cuenta sigue siendo la misma (sub estable).
     googleTokens.t1b = { subject: 'g-1', email: 'otro@example.com', name: 'Nueva' }
     const again = await m.google.execute('t1b')
+
     expect(again.account.id).toBe(first.account.id)
 
     const state = await m.security.get(first.account.id)
+
     expect(state.emailVerifiedAt).not.toBeNull()
     expect(state.passwordSetAt).toBeNull()
     await expect(m.login.execute('nueva@example.com', 'cualquier-cosa')).rejects.toThrow()
@@ -115,10 +119,12 @@ describe('Login con Google', () => {
     await createAccount('victim-1', 'victima@example.com', 'clave-del-atacante')
     await m.security.markPasswordSet('victim-1', new Date())
     const attacker = await sessionFor('victim-1')
+
     expect(await accessStillValid(attacker.access, 'victim-1')).toBe(true)
 
     googleTokens.t2 = { subject: 'g-victim', email: 'Victima@Example.com', name: 'Víctima' }
     const result = await m.google.execute('t2')
+
     expect(result).toMatchObject({ linked: true, created: false })
     expect(result.account.id).toBe('victim-1')
 
@@ -154,6 +160,7 @@ describe('Recuperación de contraseña', () => {
 
     await m.requestReset.deliver('reset@example.com', '/invitation/abc.def', '1.1.1.1')
     const mail = sentEmails[0]
+
     expect(mail.to).toBe('reset@example.com')
     expect(mail.html).toContain('next=%2Finvitation%2Fabc.def')
     const token = tokenFrom(mail.html)
@@ -172,6 +179,7 @@ describe('Recuperación de contraseña', () => {
     // Contraseña nueva válida, la vieja no.
     await expect(m.login.execute('reset@example.com', 'vieja-clave')).rejects.toThrow()
     const login = await m.login.execute('reset@example.com', 'nueva-clave-segura')
+
     expect(login.user).not.toHaveProperty('password')
     expect((await m.security.get('reset-1')).emailVerifiedAt).not.toBeNull()
   })
@@ -180,6 +188,7 @@ describe('Recuperación de contraseña', () => {
     await m.requestReset.deliver('reset@example.com', null, null)
     await m.requestReset.deliver('reset@example.com', null, null)
     const [first, second] = sentEmails.map(mail => tokenFrom(mail.html))
+
     expect(await m.resetPassword.check(first)).toBe(false)
     expect(await m.resetPassword.check(second)).toBe(true)
   })
@@ -187,6 +196,7 @@ describe('Recuperación de contraseña', () => {
   it('el enlace vence a los 30 minutos', async () => {
     await m.requestReset.deliver('reset@example.com', null, null)
     const token = tokenFrom(sentEmails[0].html)
+
     clock += 31 * 60_000
     try {
       await expect(m.resetPassword.execute({ token, password: 'clave-tardia-123' })).rejects.toThrow('no es válido')
@@ -202,6 +212,7 @@ describe('Recuperación de contraseña', () => {
       m.resetPassword.execute({ token, password: 'clave-carrera-a' }),
       m.resetPassword.execute({ token, password: 'clave-carrera-b' })
     ])
+
     expect(results.filter(r => r.status === 'fulfilled')).toHaveLength(1)
   })
 
@@ -228,6 +239,7 @@ describe('Credenciales heredadas y redirecciones', () => {
 
   it('next solo admite rutas internas de invitación (sin open redirect)', () => {
     const { safeNext } = m.reset
+
     expect(safeNext('/invitation/tienda.token_123')).toBe('/invitation/tienda.token_123')
     for (const evil of ['https://evil.com', '//evil.com', '/\\evil.com', '/dashboard', 'javascript:alert(1)', '/invitation/../admin']) {
       expect(safeNext(evil)).toBeNull()
@@ -236,6 +248,7 @@ describe('Credenciales heredadas y redirecciones', () => {
 
   it('un refresh token nunca sirve como token de acceso', async () => {
     const { refreshToken } = await sessionFor('reset-1')
+
     expect(() => m.tokenService.verify(refreshToken)).toThrow()
   })
 })
@@ -247,12 +260,12 @@ describe('Invitación aceptada con Google', () => {
     const { getTenantName } = require('@shared/utils/tenant.utils')
     const employeeModels = require('@modules/employees/infrastructure/db/sequelize/models/sequelize-employee.model')
     const tenant = getTenantName(STORE)
-
     const role = await m.models.Role.schema(tenant).create({ idStore: STORE, name: 'CAJA', priority: 5, state: 1, permissions: { orders: ['read'] } })
     const employee = await employeeModels.SequelizeEmployeeModel.schema(tenant).create({
       idStore: STORE, name: 'Inv', eEmail: 'invitada@example.com', idRole: role.idRole, status: 'INVITED', eState: 1
     })
     const { token, tokenHash } = createInvitationToken(STORE)
+
     await employeeModels.SequelizeEmployeeInvitationModel.schema(tenant).create({
       eId: employee.eId, idStore: STORE, tokenHash, channel: 'EMAIL', senderType: 'SYSTEM', recipient: 'invitada@example.com',
       status: 'SENT', expiresAt: new Date(Date.now() + 3600_000), createdBy: OWNER

@@ -27,6 +27,7 @@ export const ORDER_STATE_CONCLUDED = 4
 export const ORDER_STATE_REJECTED = 5
 
 export type RefundFact = {
+  id?: string
   status: 'PENDING_EXTERNAL' | 'COMPLETED' | 'CANCELLED'
   amountMinor: bigint
   /** Units refunded by this refund, all lines. */
@@ -49,6 +50,8 @@ export type SaleFacts = {
   originalMinor: bigint
   soldUnits: number
   refunds: readonly RefundFact[]
+  /** A content correction replaced it: its full refund is internal, not a customer refund. Only `byReferences` resolves it; the other readers leave it undefined. */
+  corrected?: boolean
 }
 
 export type SaleSettlement = {
@@ -83,6 +86,7 @@ export function settleSale (sale: SaleFacts, cutoff?: string): SaleSettlement {
     returnedUnits: 0,
     lastRefundAt: null as string | null
   }
+
   if (sale.orderState !== ORDER_STATE_CONCLUDED) {
     return {
       ...base,
@@ -98,6 +102,7 @@ export function settleSale (sale: SaleFacts, cutoff?: string): SaleSettlement {
   let pending = 0n
   let returnedUnits = 0
   let lastRefundAt: string | null = null
+
   for (const refund of sale.refunds) {
     if (refund.amountMinor < 0n) issues.push('REFUND_NEGATIVE_AMOUNT')
     if (refund.status === 'COMPLETED' && !refund.confirmedAt) issues.push('REFUND_CONFIRMATION_MISSING')
@@ -107,6 +112,7 @@ export function settleSale (sale: SaleFacts, cutoff?: string): SaleSettlement {
       continue
     }
     const confirmedByCutoff = refund.status === 'COMPLETED' && before(refund.confirmedAt, cutoff)
+
     if (confirmedByCutoff) {
       confirmed += refund.amountMinor
       returnedUnits += refund.units
@@ -117,6 +123,7 @@ export function settleSale (sale: SaleFacts, cutoff?: string): SaleSettlement {
     // confirmed nor cancelled (an external refund later completed or rejected was pending meanwhile).
     const cancelledByCutoff = refund.status === 'CANCELLED' && before(refund.cancelledAt, cutoff)
     const resolvedAtRequest = refund.status === 'COMPLETED' && refund.confirmedAt === refund.requestedAt
+
     if (before(refund.requestedAt, cutoff) && !cancelledByCutoff && !resolvedAtRequest) pending += refund.amountMinor
   }
   if (confirmed > sale.originalMinor) issues.push('REFUND_OVERALLOCATED')

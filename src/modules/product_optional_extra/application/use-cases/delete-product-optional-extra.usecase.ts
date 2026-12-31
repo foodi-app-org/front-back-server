@@ -42,9 +42,7 @@ export class DeleteExtProductFoodsOptionalUseCase {
       }
 
       const active = StateProductOptionalExtra.ACTIVE
-
       const isActive = input.state === active
-
       const updated = await this.repo.updateByCode(
         String(existing.code),
         {
@@ -54,7 +52,6 @@ export class DeleteExtProductFoodsOptionalUseCase {
             : active
         }
       )
-
       const message = isActive
         ? 'Grupo eliminado. Puedes restaurarlo desde Complementos eliminados.'
         : 'Grupo restaurado.'

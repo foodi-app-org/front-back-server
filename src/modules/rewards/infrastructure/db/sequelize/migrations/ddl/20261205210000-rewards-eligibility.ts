@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+
 import { DataTypes, type QueryInterface } from 'sequelize'
 
 /**
@@ -18,6 +19,7 @@ export async function up(qi: QueryInterface, schema: string): Promise<void> {
   const quoted = (name: string) => `"${`${schema}.${name}`.replace(/"/g, '""')}"`
   const p = 'rwe_' + createHash('sha256').update(schema).digest('hex').slice(0, 12)
   const S = (n: number, allowNull = false) => ({ type: DataTypes.STRING(n), allowNull })
+
   await qi.sequelize.transaction(async transaction => {
     await qi.addColumn(t('rewards_entitlements'), 'policyVersion', { type: DataTypes.INTEGER, allowNull: true }, { transaction })
     await qi.addColumn(t('rewards_entitlements'), 'vestedAt', S(24, true), { transaction })
@@ -43,6 +45,7 @@ export async function up(qi: QueryInterface, schema: string): Promise<void> {
 export async function down(qi: QueryInterface, schema: string): Promise<void> {
   if (schema === 'public' || qi.sequelize.getDialect() !== 'sqlite') return
   const t = (tableName: string) => ({ tableName, schema })
+
   await qi.dropTable(t('rewards_entitlement_events'))
   await qi.removeColumn(t('rewards_achievements'), 'unbackedSince')
   for (const column of ENTITLEMENT_COLUMNS) await qi.removeColumn(t('rewards_entitlements'), column)

@@ -1,6 +1,10 @@
 import type { SaleFacts } from '../../sales/domain/sale-settlement'
-import { evaluateRewardRule, validateRewardRule, type RuleResult } from '../domain/rule-engine'
-import { SALES_METRICS, salesMetricSnapshot, readSalesMetric } from '../domain/sales-metrics'
+import {
+ evaluateRewardRule, type RuleResult,validateRewardRule
+} from '../domain/rule-engine'
+import {
+ readSalesMetric,SALES_METRICS, salesMetricSnapshot
+} from '../domain/sales-metrics'
 
 export interface RewardsSalesFactsPort {
   /** Must return all sales in [startAt, endAt) for the authenticated tenant only. */
@@ -14,11 +18,13 @@ export class EvaluateSalesChallenge {
   async execute(input: { rule: unknown; startAt: string; endAt: string; now?: Date }): Promise<RuleResult> {
     validateRewardRule(input.rule, SALES_METRICS)
     const now = input.now ?? new Date()
+
     if (!Number.isFinite(now.getTime()) || !Number.isFinite(Date.parse(input.endAt)) || Date.parse(input.endAt) > now.getTime()) throw new Error('REWARDS_PERIOD_NOT_CLOSED')
     // Validate bounds before querying and recheck actual facts afterwards.
     salesMetricSnapshot([], input.startAt, input.endAt)
     const cohort = await this.facts.cohort({ startAt: input.startAt, endAt: input.endAt })
     const snapshot = salesMetricSnapshot(cohort, input.startAt, input.endAt)
+
     return evaluateRewardRule(input.rule, SALES_METRICS, condition => readSalesMetric(snapshot, condition))
   }
 }

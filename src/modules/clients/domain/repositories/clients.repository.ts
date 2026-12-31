@@ -1,11 +1,11 @@
 import {
-  Clients,
   ClientListQuery,
   ClientListResult,
   ClientProfilePatch,
+  Clients,
+  ClientsPagination,
   ClientStatus,
-  ClientStatusCounts,
-  ClientsPagination
+  ClientStatusCounts
 } from '../entities/clients.entity'
 
 /**

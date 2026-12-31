@@ -17,6 +17,7 @@ export class GetStoreLegalProfileUseCase {
 
   async execute(idStore: string): Promise<StoreLegalProfileView | null> {
     if (!idStore) throw new LegalProfileError('Comercio no identificado')
+
     return this.profileRepository.findFiscalView(idStore, this.clock(), FISCAL_VERSION_HISTORY_LIMIT)
   }
 }

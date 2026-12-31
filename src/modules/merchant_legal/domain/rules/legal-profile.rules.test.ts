@@ -19,6 +19,7 @@ describe('alta de comercio con responsabilidades declaradas', () => {
 
   it('persona jurídica: no puede declararse no responsable de INC; sí no responsable de IVA dentro del SIMPLE', () => {
     const juridica = { personType: 'JURIDICA', documentType: 'NIT', documentNumber: '900123456', legalRepresentative: 'Ana Ruiz', legalRepresentativeDocument: '1020304050' } as const
+
     expect(validateStoreLegalInput(base({ ...juridica, taxRegime: 'RESPONSABLE_IVA', incResponsible: false }))).toEqual([LEGAL_ENTITY_INC_ERROR])
     expect(validateStoreLegalInput(base({ ...juridica, taxRegime: 'REGIMEN_SIMPLE', vatResponsible: false, incResponsible: true }))).toEqual([])
     // El mensaje de IVA no se duplica aunque dos reglas lo detecten.
@@ -97,6 +98,7 @@ describe('validateStoreLegalInput', () => {
 
   it('exige NIT y representante legal para persona jurídica', () => {
     const errors = validateStoreLegalInput(base({ personType: 'JURIDICA', documentType: 'CC' }))
+
     expect(errors).toContain('Una persona jurídica debe registrarse con NIT')
     expect(errors).toContain('El representante legal es obligatorio para persona jurídica')
   })
@@ -111,6 +113,7 @@ describe('validateStoreLegalInput', () => {
       legalRepresentativeDocument: '52123456',
       taxRegime: 'NO_RESPONSABLE_IVA'
     } as const
+
     expect(validateStoreLegalInput(base(juridica))).toEqual(['Una persona jurídica no puede ser no responsable de IVA'])
     expect(validateStoreLegalInput(base({ taxRegime: 'NO_RESPONSABLE_IVA' }))).toEqual([])
   })
@@ -136,6 +139,7 @@ describe('validateStoreLegalInput', () => {
 
   it('exige actividad principal y aceptaciones legales', () => {
     const errors = validateStoreLegalInput(base({ primaryActivity: '', acceptTerms: false, acceptPrivacy: false, acceptFundsOrigin: false }))
+
     expect(errors).toEqual(expect.arrayContaining([
       'Debes seleccionar la actividad económica principal',
       'Debes aceptar los términos y condiciones',

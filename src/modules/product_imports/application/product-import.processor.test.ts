@@ -1,14 +1,19 @@
 /** @jest-environment node */
 import { minor } from 'exact-cart-totals'
 
-import { failureMessage, type ImportWriter, type ProcessingStore, ProductImportProcessor, productIdOf, purchaseKeyOf, type RowMark } from './product-import.processor'
-import { type ImportJobRecord, type ImportRowRecord, type RowSelection, unvalidated } from './product-import.service'
-import { type ImportCapabilities, type ImportJobContext, ProductImportError, requiredCapabilities, type RowEvaluation } from '../domain/product-import'
+import {
+ type ImportCapabilities, type ImportJobContext, ProductImportError, requiredCapabilities, type RowEvaluation
+} from '../domain/product-import'
+import {
+ failureMessage, type ImportWriter, type ProcessingStore, productIdOf, ProductImportProcessor, purchaseKeyOf, type RowMark
+} from './product-import.processor'
+import {
+ type ImportJobRecord, type ImportRowRecord, type RowSelection, unvalidated
+} from './product-import.service'
 
 const capabilities: ImportCapabilities = { createProducts: true, updateProducts: true, createCategories: true, linkSuppliers: true, openInventory: true, registerPurchases: true, adjustInventory: true, approveInventory: false, manageTax: false }
 const context: ImportJobContext = { actorId: 'user-1', actorName: 'Ana', capabilities }
 const DOCUMENT = { key: 'F-1', supplierId: 's-1', docKind: 'ELECTRONIC_INVOICE', docPrefix: 'FE', docNumber: '10', issueDate: '2026-12-01', dueDate: null }
-
 const row = (rowNumber: number, name: string, evaluation: Partial<RowEvaluation> = {}): ImportRowRecord => ({
   id: `row-${rowNumber}`, jobId: 'job-1', rowNumber, operationKey: `imp-job-1-${rowNumber}`,
   raw: { name, barcode: null, sku: null, category: null, salePrice: null, unitCost: '100.00', quantity: 2, supplier: null, supplierSku: null, taxCode: null, purchaseTaxCode: 'IVA 19%', costIncludesTax: null },
@@ -20,7 +25,9 @@ const row = (rowNumber: number, name: string, evaluation: Partial<RowEvaluation>
 function memory (rows: ImportRowRecord[], status: ImportJobRecord['status'] = 'QUEUED') {
   const job = { id: 'job-1', status, totalRows: rows.length, processedRows: 0, failedRows: 0, documents: [DOCUMENT], context, startedAt: new Date(), report: null, error: null } as unknown as ImportJobRecord
   const store: ProcessingStore = {
-    claim: async () => { if (job.status !== 'QUEUED') return null; job.status = 'PROCESSING'; return { ...job } },
+    claim: async () => { if (job.status !== 'QUEUED') return null; job.status = 'PROCESSING'
+
+ return { ...job } },
     getJob: async () => ({ ...job }),
     rowsAfter: async (_jobId: string, after: number, limit: number, selection: RowSelection = {}) => rows
       .filter(item => item.rowNumber > after && (!selection.states || selection.states.includes(item.evaluation.state)) && (!selection.stockMode || item.evaluation.stockMode === selection.stockMode))
@@ -28,6 +35,7 @@ function memory (rows: ImportRowRecord[], status: ImportJobRecord['status'] = 'Q
     markRows: async (_jobId: string, marks: readonly RowMark[]) => {
       for (const mark of marks) {
         const target = rows.find(item => item.id === mark.id)
+
         if (!target) continue
         target.evaluation = { ...target.evaluation, state: mark.state }
         if (mark.error !== undefined) target.error = mark.error
@@ -38,16 +46,22 @@ function memory (rows: ImportRowRecord[], status: ImportJobRecord['status'] = 'Q
     progress: async () => {
       job.failedRows = rows.filter(item => item.evaluation.state === 'FAILED').length
       job.processedRows = job.failedRows + rows.filter(item => item.evaluation.state === 'DONE').length
+
       return { ...job }
     },
-    finish: async (_jobId, patch) => { Object.assign(job, { status: patch.status, report: patch.report, error: patch.error }); return { ...job } }
+    finish: async (_jobId, patch) => { Object.assign(job, { status: patch.status, report: patch.report, error: patch.error })
+
+ return { ...job } }
   }
   const calls: string[] = []
   const writer: ImportWriter = {
-    ensureCategory: async name => { calls.push(`category:${name}`); return { id: 'cat-1', created: true } },
+    ensureCategory: async name => { calls.push(`category:${name}`)
+
+ return { id: 'cat-1', created: true } },
     ensureProduct: async product => {
       calls.push(`product:${product.name}`)
       if (product.name === 'Rechazado') throw new ProductImportError('PRODUCT_IMPORT_PRODUCT_REJECTED', 'Ya existe un producto con este código de barras.')
+
       return { created: true }
     },
     updateProduct: async productId => { calls.push(`update:${productId}`) },
@@ -55,12 +69,17 @@ function memory (rows: ImportRowRecord[], status: ImportJobRecord['status'] = 'Q
     settle: async input => {
       calls.push(`settle:${input.row.rowNumber}`)
       const target = rows.find(item => item.id === input.row.id)
+
       if (target) { target.evaluation = { ...target.evaluation, state: 'DONE' }; target.productId = input.productId; target.result = input.result }
+
       return input.result
     },
-    purchase: async input => { calls.push(`purchase:${input.key}:${input.lines.map(line => `${line.qty}x${line.unitPrice}`).join('+')}`); return { invoiceId: 'inv-1', lineCostsMinor: input.lines.map(line => String(BigInt(line.qty) * minor(line.unitPrice, 'unitPrice'))), stockMovements: input.lines.length, journalEntries: 2 } },
+    purchase: async input => { calls.push(`purchase:${input.key}:${input.lines.map(line => `${line.qty}x${line.unitPrice}`).join('+')}`)
+
+ return { invoiceId: 'inv-1', lineCostsMinor: input.lines.map(line => String(BigInt(line.qty) * minor(line.unitPrice, 'unitPrice'))), stockMovements: input.lines.length, journalEntries: 2 } },
     flush: () => undefined
   }
+
   return { job, rows, store, writer, calls }
 }
 
@@ -69,6 +88,7 @@ describe('procesador de importaciones', () => {
     const purchase = { stockMode: 'PURCHASE' as const, documentKey: 'F-1', unitsIn: 2, supplierId: 's-1', linkSupplier: true }
     const state = memory([row(2, 'Listo', { state: 'DONE' }), row(3, 'Catálogo'), row(4, 'Compra A', purchase), row(5, 'Compra B', { ...purchase, unitsIn: 5 })])
     const finished = await new ProductImportProcessor(state.store, state.writer).run('job-1')
+
     expect(finished).toMatchObject({ status: 'COMPLETED', processedRows: 4, failedRows: 0 })
     expect(state.calls).toEqual(['product:Catálogo', 'settle:3', 'product:Compra A', 'product:Compra B', `purchase:${purchaseKeyOf('job-1', 'F-1')}:2x100.00+5x100.00`])
     expect(state.rows.map(item => item.evaluation.state)).toEqual(['DONE', 'DONE', 'DONE', 'DONE'])
@@ -82,6 +102,7 @@ describe('procesador de importaciones', () => {
     const purchase = { stockMode: 'PURCHASE' as const, documentKey: 'F-1', unitsIn: 2 }
     const state = memory([row(2, 'Compra A', purchase), row(3, 'Rechazado', purchase)])
     const finished = await new ProductImportProcessor(state.store, state.writer).run('job-1')
+
     expect(finished).toMatchObject({ status: 'COMPLETED_WITH_ERRORS', processedRows: 2, failedRows: 2 })
     expect(state.calls.some(call => call.startsWith('purchase:'))).toBe(false)
     expect(state.rows.map(item => [item.evaluation.state, item.error, item.productId])).toEqual([
@@ -93,6 +114,7 @@ describe('procesador de importaciones', () => {
   it('no toma un trabajo que no está en cola; una caída simulada deja el trabajo en proceso', async () => {
     expect(await new ProductImportProcessor(memory([row(2, 'A')], 'COMPLETED').store, memory([]).writer).run('job-1')).toBeNull()
     const state = memory([row(2, 'A'), row(3, 'B')])
+
     expect(await new ProductImportProcessor(state.store, state.writer, { crashBefore: units => units >= 1 }).run('job-1')).toMatchObject({ status: 'PROCESSING' })
     expect(state.rows.map(item => item.evaluation.state)).toEqual(['DONE', 'READY'])
   })
@@ -102,6 +124,7 @@ describe('procesador de importaciones', () => {
     expect(productIdOf('imp-job-1-2')).not.toBe(productIdOf('imp-job-1-3'))
     expect(productIdOf('imp-job-1-2')).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-a[0-9a-f]{3}-[0-9a-f]{12}$/)
     const key = purchaseKeyOf('0f8fad5b-d9cb-469f-a165-70867728950e', 's-1:FE1001')
+
     expect(key).toBe(purchaseKeyOf('0f8fad5b-d9cb-469f-a165-70867728950e', 's-1:FE1001'))
     expect(key).not.toBe(purchaseKeyOf('0f8fad5b-d9cb-469f-a165-70867728950e', 's-1:FE1002'))
     expect(key.length).toBeLessThanOrEqual(90)
@@ -117,6 +140,7 @@ describe('procesador de importaciones', () => {
 
   it('capacidades que exige cada fila', () => {
     const needs = (taxCode: string | null, evaluation: Partial<RowEvaluation>) => requiredCapabilities({ taxCode }, { ...unvalidated(), ...evaluation })
+
     expect(needs(null, { action: 'CREATE' })).toEqual(['createProducts'])
     expect(needs('IVA_5', { action: 'CREATE', createCategory: true, linkSupplier: true, stockMode: 'OPENING' })).toEqual(['createProducts', 'manageTax', 'createCategories', 'linkSuppliers', 'openInventory'])
     expect(needs('IVA_5', { action: 'UPDATE' })).toEqual([])

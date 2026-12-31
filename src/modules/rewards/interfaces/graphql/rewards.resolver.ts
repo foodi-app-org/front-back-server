@@ -1,16 +1,17 @@
-import { GraphQLError } from 'graphql'
+import { sessionActor } from '@modules/cash_management/infrastructure/validators/cash-access'
 import { requirePermission } from '@shared/infrastructure/authorization/authorize'
 import type { GraphQLContext } from '@shared/types/context'
-import { sessionActor } from '@modules/cash_management/infrastructure/validators/cash-access'
-import { createRewardsProgress } from '../../infrastructure/progress.factory'
+import { GraphQLError } from 'graphql'
+
 import { createRewardChallenges } from '../../infrastructure/challenges.factory'
+import { createRewardsProgress } from '../../infrastructure/progress.factory'
+import { createSalesChallengeEvaluator } from '../../infrastructure/sales-challenge.factory'
+import { campaignResolvers } from './campaigns.resolver'
 import { coinWalletResolvers } from './coin-wallet.resolver'
 import { levelResolvers } from './levels.resolver'
-import { syncResolvers } from './sync.resolver'
 import { programResolvers } from './program.resolver'
-import { campaignResolvers } from './campaigns.resolver'
 import { authorizedRewardWriter } from './rewards-access'
-import { createSalesChallengeEvaluator } from '../../infrastructure/sales-challenge.factory'
+import { syncResolvers } from './sync.resolver'
 
 const parseRule = (value: string): unknown => {
   if (typeof value !== 'string' || value.length > 16000) throw new GraphQLError('Regla inválida', { extensions: { code: 'BAD_USER_INPUT' } })
@@ -18,13 +19,17 @@ const parseRule = (value: string): unknown => {
 }
 const authorizedActor = (context: GraphQLContext, action: 'read' | 'update') => {
   const access = requirePermission(context, 'settings', action)
+
   if (action === 'update' && !access.isOwner) throw new GraphQLError('Solo el propietario puede administrar retos', { extensions: { code: 'FORBIDDEN' } })
   const actor = sessionActor(context)
+
   if (actor.storeId !== access.idStore) throw new GraphQLError('Comercio inválido', { extensions: { code: 'FORBIDDEN' } })
+
   return actor
 }
 const service = (context: GraphQLContext, action: 'read' | 'update') => {
   const actor = authorizedActor(context, action)
+
   return createRewardChallenges(actor.storeId, actor.id)
 }
 /**
@@ -33,6 +38,7 @@ const service = (context: GraphQLContext, action: 'read' | 'update') => {
  */
 const authoring = (context: GraphQLContext) => {
   const actor = authorizedRewardWriter(context, 'platform')
+
   return createRewardChallenges(actor.storeId, actor.id)
 }
 
@@ -45,14 +51,17 @@ export const rewardsResolvers = {
     ...campaignResolvers.Query,
     rewardsChallengeProgress: (_: unknown, args: { id: string; month: string }, context: GraphQLContext) => {
       const access = requirePermission(context, 'finance', 'read')
+
       return createRewardsProgress(access.idStore).get(args.id, args.month)
     },
     rewardsXpBalance: (_: unknown, __: unknown, context: GraphQLContext) => {
       const access = requirePermission(context, 'settings', 'read')
+
       return createRewardsProgress(access.idStore).xpBalance()
     },
     rewardsXpHistory: (_: unknown, args: { limit?: number | null }, context: GraphQLContext) => {
       const access = requirePermission(context, 'settings', 'read')
+
       return createRewardsProgress(access.idStore).xpHistory(args.limit ?? undefined)
     },
     evaluatePublishedRewardsChallenge: async (_: unknown, args: { id: string; version: number; startAt: Date | string; endAt: Date | string }, context: GraphQLContext) => {
@@ -60,6 +69,7 @@ export const rewardsResolvers = {
       const challenges = service(context, 'read')
       const version = await challenges.publishedVersion(args.id, args.version)
       const result = await createSalesChallengeEvaluator(access.idStore).execute({ rule: parseRule(version.rule), startAt: new Date(args.startAt).toISOString(), endAt: new Date(args.endAt).toISOString() })
+
       return { matched: result.matched, explanation: JSON.stringify(result.explanation) }
     },
     rewardsChallenges: (_: unknown, __: unknown, context: GraphQLContext) => service(context, 'read').list(),
@@ -68,6 +78,7 @@ export const rewardsResolvers = {
       const access = requirePermission(context, 'finance', 'read')
       const rule = parseRule(args.ruleJson)
       const result = await createSalesChallengeEvaluator(access.idStore).execute({ rule, startAt: new Date(args.startAt).toISOString(), endAt: new Date(args.endAt).toISOString() })
+
       return { matched: result.matched, explanation: JSON.stringify(result.explanation) }
     }
   },
@@ -80,6 +91,7 @@ export const rewardsResolvers = {
     reconcileRewardsChallenge: (_: unknown, args: { id: string; month: string }, context: GraphQLContext) => {
       requirePermission(context, 'finance', 'read')
       const actor = authorizedActor(context, 'update')
+
       return createRewardsProgress(actor.storeId).reconcile(args.id, args.month, actor.id)
     },
     createRewardsChallenge: (_: unknown, args: { name: string; ruleJson: string; idempotencyKey: string; xp?: number | null }, context: GraphQLContext) => authoring(context).create(args.name, parseRule(args.ruleJson), args.idempotencyKey, args.xp ?? undefined),

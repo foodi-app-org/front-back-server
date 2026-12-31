@@ -44,7 +44,6 @@ export class PushNotification {
       tag: boundedString(payload?.tag, 80) || DEFAULT_TAG,
       url: safeInternalPath(payload?.url)
     }
-
     const image = safeAssetPath(payload?.image, '')
 
     return new PushNotification(image ? { ...content, image } : content)
@@ -69,6 +68,7 @@ function safeInternalPath(value: unknown): string {
   ) {
     return '/'
   }
+
   return value.slice(0, 1024)
 }
 
@@ -76,5 +76,6 @@ function safeAssetPath(value: unknown, fallback: string): string {
   if (typeof value !== 'string' || !value.startsWith('/') || value.startsWith('//')) {
     return fallback
   }
+
   return value.slice(0, 1024)
 }

@@ -1,10 +1,9 @@
-import { QueryTypes } from 'sequelize'
-
 import { allocateMinor } from '@modules/sales/domain/allocate-minor'
 import { lotGroupOf, type LotOrigin } from '@modules/stock/domain/inventory-lots'
 import { InventoryLotReader } from '@modules/stock/infrastructure/lots/inventory-lot.reader'
 import { lotsReady } from '@modules/stock/infrastructure/lots/inventory-lots'
 import { sequelizeSqlPort } from '@shared/infrastructure/persistence/partitioning'
+import { QueryTypes } from 'sequelize'
 
 import { SALE_COST_LINE } from '../../../inventory_valuation/infrastructure/persistence/sale-cost-line.partition'
 import { partitionRegistry, partitionRouter } from '../../../partitioning/main/partition-catalog'
@@ -26,10 +25,12 @@ interface SoldSale { ref: string, baseMinor: bigint, averageCostMinor: bigint | 
  */
 async function soldSales (deps: ProfitabilityDeps, productId: string, fromMs: number, toMs: number): Promise<SoldSale[]> {
   const statusIds = await deps.concludedStatusIds()
+
   if (statusIds.length === 0) return []
   const keys = await salePartitionKeys(deps.port, { fromMs, toMs })
   const sql = sequelizeSqlPort(deps.storeId, null, deps.sequelize)
   const costTables = new Map<string, string>()
+
   for (const key of keys) if (await partitionRegistry.find(sql, SALE_COST_LINE, key)) costTables.set(key, String(await partitionRouter.forKey(sql, SALE_COST_LINE, key)))
   const cents = (value: string): string => `CAST(ROUND(100 * ${value}) AS INTEGER)`
   // SQL plano: líneas, complementos, devoluciones y costo viven en la partición de cada venta; no hay modelo para tablas particionadas.
@@ -51,6 +52,7 @@ async function soldSales (deps: ProfitabilityDeps, productId: string, fromMs: nu
   'SELECT NULL AS "saleId", NULL AS "ref", NULL AS "lineId", 0 AS "own", 0 AS "extras", NULL AS "base", 0 AS "saleNet", 0 AS "hasNet", 0 AS "saleGross", 0 AS "refunded", NULL AS "cost", 1 AS "unknownCost", 0 AS "ingredientUses", 0 AS "keptQty" WHERE 1 = 0')
   const rows = await deps.sequelize.query<Row>(union, { type: QueryTypes.SELECT, replacements: { productId, statusIds, fromMs, toMs } })
   const sales = new Map<string, SoldSale>()
+
   for (const row of rows) {
     const [own, extras, gross] = [big(row.own), big(row.extras), big(row.saleGross)]
     const lineGross = own + extras
@@ -60,9 +62,11 @@ async function soldSales (deps: ProfitabilityDeps, productId: string, fromMs: nu
     const ownNet = lineGross > 0n ? (kept * own + lineGross / 2n) / lineGross : 0n
     const ref = String(row.ref)
     const known = sales.get(ref)
+
     if (known) { known.baseMinor += ownNet; known.keptQty += Number(row.keptQty) }
     else sales.set(ref, { ref, baseMinor: ownNet, averageCostMinor: Number(row.unknownCost) > 0 || row.cost == null ? null : big(row.cost), usedAsIngredient: Number(row.ingredientUses) > 0, keptQty: Number(row.keptQty) })
   }
+
   return [...sales.values()]
 }
 
@@ -78,10 +82,12 @@ async function soldSales (deps: ProfitabilityDeps, productId: string, fromMs: nu
  */
 export async function readProductOriginProfitability (deps: ProfitabilityDeps, productId: string, range: { startAt: string, endAt: string }): Promise<ProductOriginProfitability> {
   const empty: ProductOriginProfitability = { ready: false, rows: [], untracedSales: 0, untracedRevenue: 0, revenueExTax: 0, accountingCost: null, accountingProfit: null, analyticCost: null, analyticProfit: null }
+
   if (!await lotsReady(deps.storeId)) return empty
   const sales = await soldSales(deps, productId, Date.parse(range.startAt), Date.parse(range.endAt))
   const reader = new InventoryLotReader(deps.storeId, true)
   const uses = new Map<string, Array<{ lotId: string, qty: number }>>()
+
   for (let index = 0; index < sales.length; index += CHUNK) {
     for (const [ref, lots] of await reader.soldLots(productId, sales.slice(index, index + CHUNK).map(sale => sale.ref))) uses.set(ref, lots)
   }
@@ -90,6 +96,7 @@ export async function readProductOriginProfitability (deps: ProfitabilityDeps, p
   let [revenue, accounting, untracedRevenue] = [0n, 0n, 0n]
   let accountingKnown = true
   let untracedSales = 0
+
   for (const sale of sales) {
     revenue += sale.baseMinor
     if (sale.averageCostMinor === null) accountingKnown = false
@@ -99,14 +106,17 @@ export async function readProductOriginProfitability (deps: ProfitabilityDeps, p
     // Vendida antes de llevar lotes o mezclada con receta: su ingreso y su costo no se atribuyen a ningún origen. Una cortesía
     // no tiene ingreso, pero sí costo (o uno desconocido); devuelta por completo no deja nada que atribuir.
     const nothingLeft = sale.baseMinor === 0n && (sale.averageCostMinor === null ? sale.keptQty <= 0 : sale.averageCostMinor === 0n)
+
     if (taken.length === 0) { if (!nothingLeft) { untracedRevenue += sale.baseMinor; untracedSales++ } continue }
     const weights = taken.map(item => BigInt(item.qty))
     const shares = sale.baseMinor >= 0n ? allocateMinor(sale.baseMinor, weights) : allocateMinor(-sale.baseMinor, weights).map(value => -value)
+
     taken.forEach((item, index) => {
       const lot = lots.get(item.lotId)
       const origin = (lot?.origin ?? 'LEGACY') as LotOrigin
       const key = `${origin}|${lot?.supplierId ?? ''}`
       const entry = acc.get(key) ?? { row: { key, origin, group: lotGroupOf(origin), supplierId: lot?.supplierId ?? null, supplierName: lot?.supplierName ?? null, units: 0, unknownCostUnits: 0, provisional: false }, revenue: 0n, cost: 0n }
+
       entry.row.units += item.qty
       entry.revenue += shares[index]
       if (lot?.unitCostMinor == null) entry.row.unknownCostUnits += item.qty
@@ -118,10 +128,12 @@ export async function readProductOriginProfitability (deps: ProfitabilityDeps, p
   const rows = [...acc.values()].sort((a, b) => b.row.units - a.row.units || a.row.key.localeCompare(b.row.key)).map(({ row, revenue: income, cost }) => {
     const known = row.unknownCostUnits === 0 ? cost : null
     const outcome = grossOutcome(income, known)
+
     return { ...row, revenueExTax: money(income), cost: money(known), profit: money(outcome.profit), marginPct: outcome.marginPct }
   })
   const analytic = untracedSales === 0 && rows.every(row => row.unknownCostUnits === 0) ? [...acc.values()].reduce((sum, entry) => sum + entry.cost, 0n) : null
   const official = accountingKnown ? accounting : null
+
   return {
     ready: true, rows, untracedSales, untracedRevenue: Number(untracedRevenue) / 100, revenueExTax: Number(revenue) / 100,
     accountingCost: money(official), accountingProfit: money(grossOutcome(revenue, official).profit),

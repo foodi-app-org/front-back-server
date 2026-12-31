@@ -28,6 +28,7 @@ export function rankBetween (above: number | null, below: number | null): number
   if (above === null) return (below as number) + BOARD_RANK_SCALE
   if (below === null) return above - BOARD_RANK_SCALE
   if (above - below < 2) return undefined
+
   // Not (above + below) / 2: the sum would pass 2^53 (inexact) long before the keys do.
   return below + Math.floor((above - below) / 2)
 }
@@ -42,11 +43,14 @@ export function shiftBelow (above: number, chain: readonly RankedSale[]): { key:
   const key = above - BOARD_RANK_SCALE
   const shifted: Array<{ saleId: string, boardRank: number }> = []
   let previous = key
+
   for (const sale of chain) {
     const room = previous - BOARD_RANK_SCALE
+
     if (rankKeyOf(sale) <= room) return { key, shifted }
     shifted.push({ saleId: sale.saleId, boardRank: room })
     previous = room
   }
+
   return chain.length < BOARD_RANK_MAX_SHIFT ? { key, shifted } : null
 }

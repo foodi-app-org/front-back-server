@@ -1,14 +1,3 @@
-
-import { CATEGORY_PRODUCT_MODEL, SequelizeCategoryProductModel } from '../../../../../modules/category_products/infrastructure/db/sequelize/models/sequelize-model'
-import { MODEL_CAT_STORE_NAME, SequelizeCategoryStoreModel } from '../../../../../modules/category_store/infrastructure/repositories/sequelize-model'
-import { CLIENTS_TABLE, SequelizeClientModel } from '../../../../../modules/clients/infrastructure/db/sequelize/models/sequelize-table.model'
-import { DASHBOARD_COMPONENTS, SequelizeDashboardComponentsModel } from '../../../../../modules/dashboard/infrastructure/db/sequelize/models/sequelize-dashboard-components.model'
-import { SequelizeDeviceModel, USER_DEVICE_MODEL } from '../../../../../modules/devices/infrastructure/db/sequelize/models/sequelize-model'
-import { MODULES_MODEL, SequelizeModuleModel } from '../../../../../modules/modules/infrastructure/db/sequelize/models/sequelize-modules.model'
-import { SequelizeSubmoduleModel, SUB_MODULES_MODEL } from '../../../../../modules/modules/infrastructure/db/sequelize/models/sequelize-sub-modules.model'
-import { EXTRA_PRODUCT_MODEL, SequelizeProductExtra } from '../../../../../modules/product_extra/infrastructure/db/sequelize/models/sequelize-product-extra.model/sequelize-product-extra.model'
-import { PRODUCT_OPTIONAL_EXTRA_MODEL, SequelizeProductOptionalExtra } from '../../../../../modules/product_optional_extra/infrastructure/db/sequelize/models/sequelize-product-optional-extra.model'
-import { PRODUCT_OPTIONAL_EXTRA_SOLD_MODEL } from '../../../../../modules/product_optional_extra/infrastructure/db/sequelize/models/sequelize-product-optional-extra-sold.model'
 import { PRODUCT_SUB_OPTIONAL_EXTRA, SequelizeProductSubOptionalExtra } from '../../../../../modules/product_sub_optional_extra/infrastructure/db/sequelize/models/sequelize-product-sub-optional-extra.model'
 import { PRODUCT_SUB_OPTIONAL_EXTRA_SOLD_MODEL } from '../../../../../modules/product_sub_optional_extra/infrastructure/db/sequelize/models/sequelize-product-sub-optional-extra-sold.model'
 import { PRODUCT_AVAILABLE, SequelizeProductAvailableModel } from '../../../../../modules/products/infrastructure/db/sequelize/models/sequelize-available-product.model'
@@ -66,6 +55,16 @@ import { SequelizePurchaseCounterModel, SequelizePurchaseOrderLineModel, Sequeli
 import { SequelizeThirdPartyModel, SequelizeThirdPartyTaxProfileModel } from '@modules/third_parties/infrastructure/db/sequelize/models/sequelize-third-party.model'
 import { SequelizeProductImportJobModel, SequelizeProductImportRowModel } from '@modules/product_imports/infrastructure/db/sequelize/models/sequelize-product-import.models'
 import { SequelizeSupplierImportJobModel, SequelizeSupplierImportRowModel } from '@modules/supplier_imports/infrastructure/db/sequelize/models/sequelize-supplier-import.models'
+import { PRODUCT_OPTIONAL_EXTRA_SOLD_MODEL } from '../../../../../modules/product_optional_extra/infrastructure/db/sequelize/models/sequelize-product-optional-extra-sold.model'
+import { PRODUCT_OPTIONAL_EXTRA_MODEL, SequelizeProductOptionalExtra } from '../../../../../modules/product_optional_extra/infrastructure/db/sequelize/models/sequelize-product-optional-extra.model'
+import { EXTRA_PRODUCT_MODEL, SequelizeProductExtra } from '../../../../../modules/product_extra/infrastructure/db/sequelize/models/sequelize-product-extra.model/sequelize-product-extra.model'
+import { SequelizeSubmoduleModel, SUB_MODULES_MODEL } from '../../../../../modules/modules/infrastructure/db/sequelize/models/sequelize-sub-modules.model'
+import { MODULES_MODEL, SequelizeModuleModel } from '../../../../../modules/modules/infrastructure/db/sequelize/models/sequelize-modules.model'
+import { SequelizeDeviceModel, USER_DEVICE_MODEL } from '../../../../../modules/devices/infrastructure/db/sequelize/models/sequelize-model'
+import { DASHBOARD_COMPONENTS, SequelizeDashboardComponentsModel } from '../../../../../modules/dashboard/infrastructure/db/sequelize/models/sequelize-dashboard-components.model'
+import { CLIENTS_TABLE, SequelizeClientModel } from '../../../../../modules/clients/infrastructure/db/sequelize/models/sequelize-table.model'
+import { CATEGORY_PRODUCT_MODEL, SequelizeCategoryProductModel } from '../../../../../modules/category_products/infrastructure/db/sequelize/models/sequelize-model'
+import { MODEL_CAT_STORE_NAME, SequelizeCategoryStoreModel } from '../../../../../modules/category_store/infrastructure/repositories/sequelize-model'
 
 export const models = {
   User: SequelizeUserModel,

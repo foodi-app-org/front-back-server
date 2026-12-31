@@ -1,4 +1,3 @@
-
 /**
  * Countries Entity
  * Represents a status order type within a store, created by a user.
@@ -25,11 +24,16 @@ export interface ICountries {
  */
 export class Countries {
   public cId: string
+
   public cName: string
+
   public cCalCod?: string
+
   public cState: StateCountries = StateCountries.ACTIVE
+
   // Timestamps
   public createdAt: Date = new Date()
+
   public updatedAt: Date = new Date()
 
   /**
@@ -45,11 +49,11 @@ export class Countries {
   }
 }
 
-
-
 export class PaginationMeta {
   public totalRecords: number
+
   public totalPages: number
+
   public currentPage: number
 
   constructor(totalRecords: number, pageSize: number, currentPage: number) {
@@ -64,8 +68,11 @@ export class PaginationMeta {
  */
 export class CountriesPaginationResponse {
   public success: boolean = true
+
   public message: string
+
   public data: Countries[]
+
   public pagination: PaginationMeta
 
   constructor(

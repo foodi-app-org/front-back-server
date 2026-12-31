@@ -1,11 +1,14 @@
 import type { GraphQLContext } from '@shared/types/context'
+
+import type { TransactionPort } from '../../../../cash_management/domain/repositories/cash.repository'
+import { decimalMinor } from '../../../../cash_management/domain/services/cash-money'
+import { SequelizeCashRepository } from '../../../../cash_management/infrastructure/repositories/sequelize-cash.repository'
 import { authorizedCash } from '../../../../cash_management/infrastructure/validators/cash-access'
 import { resolveCash } from '../../../../cash_management/interfaces/graphql/resolvers/cash.resolver'
-import { SequelizeCashRepository } from '../../../../cash_management/infrastructure/repositories/sequelize-cash.repository'
-import type { TransactionPort } from '../../../../cash_management/domain/repositories/cash.repository'
-import { generalLedger, getEntry, listAccounts, listEntries, moneyAlertsAt, trialBalance } from '../../../application/accounting-queries'
 import { reclassifyUnclassifiedCharges, updateAccountingMapping } from '../../../application/accounting-mappings'
-import { decimalMinor } from '../../../../cash_management/domain/services/cash-money'
+import {
+ generalLedger, getEntry, listAccounts, listEntries, moneyAlertsAt, trialBalance
+} from '../../../application/accounting-queries'
 
 /**
  * Read-only accounting API. Requires the cash 'audit' permission; the tenant
@@ -15,6 +18,7 @@ function readLedger<T> (context: GraphQLContext, operation: string, fn: (tx: Tra
   return resolveCash(async () => {
     const actor = authorizedCash(context, 'audit')
     const repository = new SequelizeCashRepository(actor.storeId)
+
     // Reads run in a write-capable transaction only because the first read may create the schema.
     return repository.transaction(tx => fn(tx, actor.storeId))
   }, operation)
@@ -25,6 +29,7 @@ function writeLedger<T> (context: GraphQLContext, operation: string, fn: (tx: Tr
   return resolveCash(async () => {
     const actor = authorizedCash(context, 'manage')
     const repository = new SequelizeCashRepository(actor.storeId)
+
     return repository.transaction(tx => fn(tx, actor.storeId, actor.id))
   }, operation)
 }

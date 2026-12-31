@@ -1,6 +1,9 @@
 import { GraphQLError } from 'graphql'
+
+import {
+ PrinterOverview, PrinterSettingsInput, PrinterSettingsService
+} from '../../../application/settings'
 import { PrintError } from '../../../domain/types'
-import { PrinterOverview, PrinterSettingsInput, PrinterSettingsService } from '../../../application/settings'
 import { activePrintManager } from '../../../main/runtime'
 
 /**
@@ -11,18 +14,18 @@ import { activePrintManager } from '../../../main/runtime'
 const unavailable: PrinterOverview = {
   available: false, roles: [], devices: [], driverErrors: [], message: 'El servidor de impresión no está activo en este equipo.'
 }
-
 const service = (): PrinterSettingsService | undefined => {
   const active = activePrintManager()
+
   return active?.store ? new PrinterSettingsService(active.manager, active.store, active.port) : undefined
 }
-
 const required = (): PrinterSettingsService => {
   const s = service()
+
   if (!s) throw new GraphQLError('El servidor de impresión no está activo en este equipo.', { extensions: { code: 'PRINT_MANAGER_UNAVAILABLE' } })
+
   return s
 }
-
 /** PrintError → GraphQLError with the same code; messages are already free of OS details. */
 const graphql = async <T>(run: () => Promise<T>): Promise<T> => {
   try { return await run() } catch (e) {
@@ -35,6 +38,7 @@ export const printManagerResolvers = {
   Query: {
     printerOverview: async (): Promise<PrinterOverview> => {
       const s = service()
+
       return s ? graphql(() => s.overview()) : unavailable
     }
   },

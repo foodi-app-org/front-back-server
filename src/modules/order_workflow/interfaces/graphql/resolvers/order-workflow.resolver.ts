@@ -2,10 +2,11 @@ import { sessionActor } from '@modules/cash_management/infrastructure/validators
 import type { GraphQLContext } from '@shared/types/context'
 
 import { type SaveOrderWorkflowInput } from '../../../application/use-cases/order-workflow.usecases'
-import { type OrderWorkflow, statusCategory, WorkflowError, type WorkflowStatus } from '../../../domain/workflow'
 import { isSystemStatus } from '../../../domain/system-statuses'
+import {
+ type OrderWorkflow, statusCategory, WorkflowError, type WorkflowStatus
+} from '../../../domain/workflow'
 import { OrderWorkflowFactory } from '../../../main/factories/order-workflow.factory'
-
 
 type StatusRow = WorkflowStatus & { description?: string | null; color?: string | null; backgroundColor?: string | null; priority?: number | null }
 
@@ -38,6 +39,7 @@ export const orderWorkflowResolvers = {
     saveOrderWorkflow: async (_: unknown, args: { input: SaveOrderWorkflowInput }, context: GraphQLContext) => {
       const actor = sessionActor(context)
       const services = OrderWorkflowFactory(actor.storeId)
+
       try {
         const workflow = await services.save.execute(args.input, actor.id)
 

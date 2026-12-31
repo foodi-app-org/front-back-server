@@ -101,8 +101,10 @@ export const colombiaCivilDate = (at: Date): string =>
 /** Tasa vigente de la categoría en la fecha dada; null si no hay ninguna vigente. */
 export const rateAt = (code: TaxCode, at: Date): TaxRateVersion | null => {
   const category = TAX_CATALOG[code]
+
   if (!category || Number.isNaN(at.getTime())) return null
   const day = colombiaCivilDate(at)
+
   return category.rates.find(r => r.validFrom <= day && (r.validTo === null || day <= r.validTo)) ?? null
 }
 
@@ -125,19 +127,21 @@ export interface TaxRateAlert {
 export const TAX_RATE_ALERT_DAYS = 30
 
 const DAY_MS = 24 * 60 * 60 * 1000
-
 /** Día civil siguiente a una fecha YYYY-MM-DD. */
 const nextCivilDay = (date: string): string => new Date(Date.parse(`${date}T00:00:00Z`) + DAY_MS).toISOString().slice(0, 10)
 
 /** Pura: aviso de la categoría en `at`, o null si su tarifa no requiere atención. */
 export const taxRateAlert = (code: TaxCode, at: Date, days: number = TAX_RATE_ALERT_DAYS): TaxRateAlert | null => {
   const category = TAX_CATALOG[code]
+
   if (!category || Number.isNaN(at.getTime())) return null
   const day = colombiaCivilDate(at)
   const limit = colombiaCivilDate(new Date(at.getTime() + days * DAY_MS))
   const current = rateAt(code, at)
+
   if (!current) {
     const ended = category.rates.map(rate => rate.validTo).filter((date): date is string => date != null && date < day).sort().pop() ?? null
+
     return { code, kind: 'EXPIRED', until: ended }
   }
   // Solo continúa la tarifa la versión posterior que empieza a más tardar el día siguiente al fin de la vigente
@@ -145,12 +149,14 @@ export const taxRateAlert = (code: TaxCode, at: Date, days: number = TAX_RATE_AL
   const coveredUntil = current.validTo ?? current.certifiedThrough ?? null
   const hasSuccessor = coveredUntil != null &&
     category.rates.some(rate => rate.validFrom > current.validFrom && rate.validFrom <= nextCivilDay(coveredUntil))
+
   if (hasSuccessor) return null
   if (current.validTo != null && current.validTo <= limit) return { code, kind: 'EXPIRING', until: current.validTo }
   if (current.certifiedThrough != null) {
     if (current.certifiedThrough < day) return { code, kind: 'STALE', until: current.certifiedThrough }
     if (current.certifiedThrough <= limit) return { code, kind: 'RENEWAL_DUE', until: current.certifiedThrough }
   }
+
   return null
 }
 

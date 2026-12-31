@@ -49,12 +49,19 @@ export class SequelizePaymentMethod
   extends Model<IPaymentMethodAttributes, IPaymentMethodCreationAttributes>
   implements IPaymentMethodAttributes {
   declare payId: string
+
   declare name: string
+
   declare icon: string
+
   declare paymentPriority: number
+
   declare type: PaymentMethodType
+
   declare state: PaymentMethodState
+
   declare createdAt?: Date
+
   declare updatedAt?: Date
 }
 

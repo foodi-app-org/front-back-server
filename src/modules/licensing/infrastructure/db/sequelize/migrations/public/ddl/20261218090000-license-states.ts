@@ -6,6 +6,7 @@ import { LICENSE_STATE_TABLE, licenseStateColumns } from '../../../license-state
 export const up = async (queryInterface: QueryInterface, schemaName = 'public'): Promise<void> => {
   try {
     await queryInterface.describeTable({ tableName: LICENSE_STATE_TABLE, schema: schemaName })
+
     return
   } catch {
     // missing: create below

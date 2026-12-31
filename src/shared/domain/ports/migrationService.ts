@@ -1,8 +1,6 @@
 // src/shared/domain/ports/MigrationService.ts
 
-
 export type MigrationType = 'all' | 'ddl' | 'dml' | 'public'
-
 
 export interface MigrationService {
   /**

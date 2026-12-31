@@ -1,38 +1,40 @@
+import { BRAND_NAME } from '@shared/constants/brand'
+
+import { listUserStores } from '../../../../shared/infrastructure/authorization/access-resolver'
 import { MigrationFolder } from '../../../../shared/infrastructure/db/sequelize/migrations/umzug.config'
-import { getEmailSender } from '../../../../shared/infrastructure/mail/email-sender.factory'
+import { getEmailSender , resolveSmtpConfig } from '../../../../shared/infrastructure/mail/email-sender.factory'
+import { authRateLimiter } from '../../../../shared/infrastructure/security/rate-limiter'
 import { invitationBaseUrl } from '../../../employees/domain/invitation-token'
 import { CreateUserUseCase } from '../../../user/index'
 import { SequelizeUserRepository } from '../../../user/infrastructure/repositories/sequelize-user.controller.repository'
-import { LoginUserUseCase } from '../../auth.module'
+import { getWhatsappGateway } from '../../../whatsapp_sessions/infrastructure/gateway'
+import { AccountLinkService } from '../../application/use-cases/account-link.use-case'
+import { AccountSecurityService } from '../../application/use-cases/account-security.use-case'
 import { GoogleLoginUseCase } from '../../application/use-cases/google-login.use-case'
 import { RequestPasswordResetUseCase, ResetPasswordUseCase } from '../../application/use-cases/password-reset.use-case'
-import { authRateLimiter } from '../../../../shared/infrastructure/security/rate-limiter'
-import { WhatsappPasswordRecoveryUseCase } from '../../application/use-cases/whatsapp-password-recovery.use-case'
-import { getWhatsappGateway } from '../../../whatsapp_sessions/infrastructure/gateway'
-import { resolveSmtpConfig } from '../../../../shared/infrastructure/mail/email-sender.factory'
-import { SequelizePasswordRecoveryRepository } from '../repositories/sequelize-password-recovery.repository'
-import { SequelizeRecoveryDirectory } from './password-recovery-directory'
-import { CreateTemporarySessionUseCase, RevokeTemporarySessionUseCase } from '../../application/use-cases/temporary-session.use-case'
 import { RefreshTokenUseCase } from '../../application/use-cases/refresh-token.use-case'
 import { RevokeTokenUseCase } from '../../application/use-cases/revoke-token.use-case'
+import { CreateTemporarySessionUseCase, RevokeTemporarySessionUseCase } from '../../application/use-cases/temporary-session.use-case'
+import { WhatsappPasswordRecoveryUseCase } from '../../application/use-cases/whatsapp-password-recovery.use-case'
+import { LoginUserUseCase } from '../../auth.module'
 import { passwordResetTemplates } from '../delivery/password-reset.templates'
 import { SequelizeAccountRepository, SequelizeIdentityRepository } from '../repositories/sequelize-account.repository'
+import { SequelizePasswordRecoveryRepository } from '../repositories/sequelize-password-recovery.repository'
 import { SequelizePasswordResetRepository } from '../repositories/sequelize-password-reset.repository'
 import { SequelizeRefreshTokenRepository } from '../repositories/sequelize-refresh-token.repository'
 import { SequelizeTemporarySessionRepository } from '../repositories/sequelize-temporary-session.repository'
 import { SequelizeUserSecurityRepository } from '../repositories/sequelize-user-security.repository'
-import { AccountLinkService } from '../../application/use-cases/account-link.use-case'
-import { listUserStores } from '../../../../shared/infrastructure/authorization/access-resolver'
+import { clearLoginAttempts, LOGIN_EMAIL_LIMIT } from './access-locks'
 import { forgetAuthVersion } from './auth-version.service'
 import { BcryptEncrypterService } from './encrypter.service'
 import { GoogleJwksVerifier } from './google-jwks-verifier.service'
+import { identityProofs } from './identity-proof.service'
 import { JwtTokenService } from './jwt-token.service'
+import { SequelizeRecoveryDirectory } from './password-recovery-directory'
 import { securityAudit } from './security-audit.service'
 import { forgetTemporarySession } from './temporary-session.guard'
-import { BRAND_NAME } from '@shared/constants/brand'
 
-const escapeHtml = (value: string): string => value.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c] ?? c)
-
+const escapeHtml = (value: string): string => value.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', '\'': '&#39;' })[c] ?? c)
 const userRepository = new SequelizeUserRepository(MigrationFolder.Public)
 const encrypter = new BcryptEncrypterService()
 const tokenService = new JwtTokenService()
@@ -42,14 +44,11 @@ const accountRepository = new SequelizeAccountRepository()
 const identityRepository = new SequelizeIdentityRepository()
 const passwordResetRepository = new SequelizePasswordResetRepository()
 const mailer = getEmailSender()
-
 const createUserUseCase = new CreateUserUseCase(userRepository, tokenService, encrypter)
 const loginUserUseCase = new LoginUserUseCase(userRepository, tokenService, encrypter, userSecurityRepository)
 const refreshTokenUseCase = new RefreshTokenUseCase(refreshTokenRepository, tokenService)
 const revokeTokenUseCase = new RevokeTokenUseCase(refreshTokenRepository, tokenService)
-
 const googleVerifier = new GoogleJwksVerifier()
-
 const googleLoginUseCase = new GoogleLoginUseCase(
   googleVerifier,
   accountRepository,
@@ -58,7 +57,6 @@ const googleLoginUseCase = new GoogleLoginUseCase(
   refreshTokenRepository,
   encrypter
 )
-
 const requestPasswordResetUseCase = new RequestPasswordResetUseCase(
   accountRepository,
   passwordResetRepository,
@@ -68,7 +66,6 @@ const requestPasswordResetUseCase = new RequestPasswordResetUseCase(
   () => new Date(),
   securityAudit
 )
-
 const resetPasswordUseCase = new ResetPasswordUseCase(
   passwordResetRepository,
   accountRepository,
@@ -79,13 +76,11 @@ const resetPasswordUseCase = new ResetPasswordUseCase(
   () => new Date(),
   securityAudit
 )
-
 /** Recovery by WhatsApp code while there is no e-mail provider. */
 const whatsappPasswordRecoveryUseCase = new WhatsappPasswordRecoveryUseCase(
   accountRepository,
   new SequelizeRecoveryDirectory(getWhatsappGateway),
   new SequelizePasswordRecoveryRepository(),
-  passwordResetRepository,
   () => new Date(),
   securityAudit,
   async (key, limit, windowMs) => await authRateLimiter.consume(key, limit, windowMs)
@@ -128,6 +123,7 @@ const accountLinkService = new AccountLinkService({
       },
       notifySwitch: async (account, fromEmail, at) => {
         const when = new Intl.DateTimeFormat('es-CO', { dateStyle: 'long', timeStyle: 'short', timeZone: 'America/Bogota' }).format(at)
+
         await mailer.send({
           to: account.email,
           subject: `Alguien entró a tu cuenta de ${BRAND_NAME} desde una cuenta vinculada`,
@@ -138,6 +134,28 @@ const accountLinkService = new AccountLinkService({
       }
       }
     : {})
+})
+const accountSecurityService = new AccountSecurityService({
+  accounts: accountRepository,
+  security: userSecurityRepository,
+  resets: passwordResetRepository,
+  audit: securityAudit,
+  consumeProof: (proof, scope) => identityProofs.consume(proof, scope),
+  verifyPassword: async (account, password) => {
+    try {
+      return String((await loginUserUseCase.execute(account.email, password)).user.id ?? '') === account.id
+    } catch (error) {
+      // Una falla del sistema no es una contraseña errada.
+      if (error instanceof Error && error.message.includes('Invalid credentials')) return false
+      throw error
+    }
+  },
+  reservePasswordAttempt: async email => {
+    const attempt = await authRateLimiter.consume(`${LOGIN_EMAIL_LIMIT.name}:${email.trim().toLowerCase()}`, LOGIN_EMAIL_LIMIT.limit, LOGIN_EMAIL_LIMIT.windowMs)
+
+    return attempt.allowed ? null : Math.max(1, Math.ceil(attempt.retryAfterSeconds / 60))
+  },
+  clearPasswordAttempts: async email => { await clearLoginAttempts(email) }
 })
 
 export const AuthServices = {
@@ -151,7 +169,8 @@ export const AuthServices = {
   whatsappPasswordRecovery: whatsappPasswordRecoveryUseCase,
   createTemporarySession: createTemporarySessionUseCase,
   revokeTemporarySession: revokeTemporarySessionUseCase,
-  accountLinks: accountLinkService
+  accountLinks: accountLinkService,
+  accountSecurity: accountSecurityService
 }
 
 /**

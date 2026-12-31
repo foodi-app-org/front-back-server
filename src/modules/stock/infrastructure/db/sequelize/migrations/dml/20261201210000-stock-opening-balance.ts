@@ -1,19 +1,21 @@
 import { randomUUID } from 'node:crypto'
-import { QueryTypes, type QueryInterface } from 'sequelize'
 
-import { STOCK_HISTORY_MODEL } from '../../models/sequelize-stock-history.model'
 import { PRODUCT_MODEL } from '@modules/products/infrastructure/db/sequelize/models/sequelize-product.model'
+import { type QueryInterface,QueryTypes } from 'sequelize'
+
 import {
-  STOCK_RECONCILIATION_REPLACEMENTS,
   openingBalanceMovement,
+  STOCK_RECONCILIATION_REPLACEMENTS,
   stockReconciliationQuery,
   toStockReconciliationRow
 } from '../../../../repositories/stock-reconciliation-sql'
+import { STOCK_HISTORY_MODEL } from '../../models/sequelize-stock-history.model'
 
 /** Solo «la tabla no existe» cuenta como ausente; cualquier otro error se relanza. */
 const tableExists = async (qi: QueryInterface, schema: string, tableName: string): Promise<boolean> => {
   try {
     await qi.describeTable({ tableName, schema })
+
     return true
   } catch (error) {
     if (error instanceof Error && error.message.startsWith('No description found')) return false
@@ -36,7 +38,6 @@ export const up = async (qi: QueryInterface, schemaName: string): Promise<void> 
   if (!(await tableExists(qi, schemaName, PRODUCT_MODEL)) || !(await tableExists(qi, schemaName, STOCK_HISTORY_MODEL))) return
   const rows = await sequelize.query<Record<string, unknown>>(stockReconciliationQuery(table),
     { type: QueryTypes.SELECT, replacements: STOCK_RECONCILIATION_REPLACEMENTS })
-
   const now = new Date()
   const movements = rows.map(toStockReconciliationRow).flatMap(row => {
     const movement = openingBalanceMovement(row)
@@ -45,6 +46,7 @@ export const up = async (qi: QueryInterface, schemaName: string): Promise<void> 
       ? [{ id: randomUUID(), pId: row.pId, delta: movement.delta, type: movement.type, meta: JSON.stringify(movement.meta), createdAt: now, updatedAt: now }]
       : []
   })
+
   if (movements.length === 0) return
 
   await qi.bulkInsert({ tableName: STOCK_HISTORY_MODEL, schema: schemaName }, movements)

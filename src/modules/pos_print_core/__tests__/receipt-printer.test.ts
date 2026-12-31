@@ -16,9 +16,9 @@ const fakePrinter = () => {
     cut: () => undefined,
     close: () => undefined
   }
+
   return printer
 }
-
 const sale = {
   store: { storeName: 'Remo comidas', NitStore: '900.123' },
   products: [{
@@ -35,6 +35,7 @@ describe('ReceiptPrinter con ajustes del recibo', () => {
     const receipt = new ReceiptPrinter(printer as never, {
       width: 48, header: 'Régimen simplificado\nCalle 10 # 20-30', footer: 'Vuelve pronto', logoBase64: 'aGVsbG8='
     })
+
     receipt.printHeader(sale)
     receipt.printProducts(sale.products)
     receipt.printFooter(sale.info.pCodeRef)
@@ -52,6 +53,7 @@ describe('ReceiptPrinter con ajustes del recibo', () => {
   it('58 mm: líneas de 32, sin logo ni QR si no hay datos', () => {
     const printer = fakePrinter()
     const receipt = new ReceiptPrinter(printer as never, { width: 32, footer: '' })
+
     receipt.printHeader(sale)
     receipt.printProducts(sale.products)
     receipt.printFooter(null)
@@ -65,15 +67,16 @@ describe('ReceiptPrinter con ajustes del recibo', () => {
   it('R2.09 (UX-9): el ticket se rotula no fiscal y "factura" solo aparece dentro de la aclaración', () => {
     const printer = fakePrinter()
     const receipt = new ReceiptPrinter(printer as never, { width: 48 })
+
     receipt.printDocument({ ...sale, date: '2026-12-31 23:30' })
-    expect(printer.out.findIndex(line => line.startsWith('Documento no fiscal')))
+    expect(printer.out.findIndex(line => line.startsWith('Comprobante interno')))
       .toBeGreaterThan(printer.out.findIndex(line => line.startsWith('TOTAL')))
     const ticket = printer.out.join(' ').replace(/\s+/g, ' ')
-    expect(ticket).toContain('Documento no fiscal — no reemplaza la factura electrónica / documento equivalente POS')
-    expect(ticket.replace('no reemplaza la factura electrónica', '')).not.toMatch(/factura/i)
+
+    expect(ticket).toContain('Comprobante interno. No es factura ni documento equivalente.')
+    expect(ticket.replace('No es factura', '')).not.toMatch(/factura/i)
   })
 })
-
 
 describe('Ticket profesional: venta completa', () => {
   const full = {
@@ -96,17 +99,21 @@ describe('Ticket profesional: venta completa', () => {
   const render = (width: number, sale: any = full, currency?: string) => {
     const printer = fakePrinter()
     const r = new ReceiptPrinter(printer as never, { width, currency })
+
     r.printHeader(sale); r.printClient(sale); r.printSaleInfo(sale)
     r.printProducts(sale.products, { prices: sale.totals !== null, lines: sale.totals?.lines })
     if (sale.totals) r.printTotals(sale.totals)
     r.printFooter(sale.info.pCodeRef)
+
     return printer.out
   }
 
   it.each([32, 48])('%i columnas: nada desborda y los importes nunca se parten', (width) => {
     const out = render(width)
+
     expect(Math.max(...out.map(l => l.length))).toBeLessThanOrEqual(width)
     const ticket = out.join('\n')
+
     expect(ticket).toMatch(/^2 x Hamburguesa.*\s\$56\.000,00$/m)
     expect(ticket).toMatch(/^\s+\+ Papas\s+\$6\.000,00$/m)
     expect(ticket).toMatch(/^\s+\+ Salsa de ajo x2\s+\$2\.000,00$/m)
@@ -118,6 +125,7 @@ describe('Ticket profesional: venta completa', () => {
 
   it('etiquetas de cortesía y descuento, opciones, nota y ahorro exacto', () => {
     const ticket = render(48).join('\n')
+
     expect(ticket).toMatch(/^1 x Limonada de coco\s+\$0,00$/m)
     expect(ticket).toContain('[CORTESÍA] antes $9.000,00')
     expect(ticket).toMatch(/\[DESCUENTO\]\s+-\$1\.500,00$/m)
@@ -132,6 +140,7 @@ describe('Ticket profesional: venta completa', () => {
 
   it('pagos reales: método, recibido, cambio y referencia', () => {
     const ticket = render(48).join('\n')
+
     expect(ticket).toMatch(/^PAGOS$/m)
     expect(ticket).toMatch(/^Efectivo\s+\$100\.000$/m)
     expect(ticket).toMatch(/^\s+Recibido\s+\$120\.000$/m)
@@ -143,6 +152,7 @@ describe('Ticket profesional: venta completa', () => {
 
   it('venta antigua sin pagos registrados: solo el cambio de la cabecera', () => {
     const ticket = render(32, { ...full, totals: { ...full.totals, payments: [], change: 5000 } }).join('\n')
+
     expect(ticket).toMatch(/^Cambio\s+\$5\.000$/m)
     expect(ticket).not.toMatch(/^PAGOS?$/m)
   })
@@ -150,11 +160,12 @@ describe('Ticket profesional: venta completa', () => {
   it('comanda: sin precios ni totales, con opciones y nota', () => {
     const kitchen = { ...full, totals: null, info: { title: 'COMANDA', referenceLabel: 'Pedido N°', pCodeRef: '42' } }
     const ticket = render(32, kitchen).join('\n')
+
     expect(ticket).not.toContain('$')
     expect(ticket).toContain('COMANDA')
     expect(ticket).toContain('[CORTESÍA]')
     expect(ticket).toContain('- Tres cuartos')
-    expect(ticket).not.toContain('Documento no fiscal')
+    expect(ticket).not.toContain('Comprobante interno')
   })
 
   it.each([32, 42, 48])('configuración regional y alineación en %i columnas', width => {
@@ -162,6 +173,7 @@ describe('Ticket profesional: venta completa', () => {
     const receipt = new ReceiptPrinter(printer as never, {
       width, currency: 'COP', numberFormat: 'en-US', dateFormat: 'YYYY-MM-DD', timezone: 'America/Bogota'
     })
+
     receipt.printSaleInfo({ date: new Date('2026-12-02T02:15:00Z'), info: { pCodeRef: 'ABC123' } })
     receipt.printProducts(full.products.slice(0, 2), {
       lines: [{ quantity: 12.5, productGross: 1234.56 }, { quantity: 1, productGross: 1000 }]
@@ -170,8 +182,9 @@ describe('Ticket profesional: venta completa', () => {
 
     expect(printer.out.join('\n')).toMatch(/^Fecha:\s+2026-12-01 21:15$/m)
     const productRows = printer.out.filter(line => /Hamburguesa|Limonada/.test(line))
+
     expect(productRows.map(line => line.indexOf(' x '))).toEqual([4, 4])
-    expect(productRows[0]).toMatch(/12\.5 x Hamburguesa.*  \$1,234\.56$/)
+    expect(productRows[0]).toMatch(/12\.5 x Hamburguesa.* {2}\$1,234\.56$/)
     expect(productRows[1]).toMatch(/Limonada de(?: coco)? +\$1,000\.00$/)
     expect(productRows.every(line => line.length === width)).toBe(true)
     expect(printer.out.join('\n')).toMatch(/^Artículos\s+13\.5$/m)
@@ -179,10 +192,11 @@ describe('Ticket profesional: venta completa', () => {
     expect(Math.max(...printer.out.map(line => line.length))).toBeLessThanOrEqual(width)
   })
 
-  it('moneda de la tienda: COP sin centavos salvo que existan; USD con centavos', () => {
+  it('moneda de la tienda: COP sin centavos salvo que existan; un código antiguo se imprime como COP', () => {
     const cop = new ReceiptPrinter(fakePrinter() as never, { currency: 'COP' })
+
     expect(cop.formatMoney(20000)).toBe('$20.000')
     expect(cop.formatMoney(1900.5)).toBe('$1.900,50')
-    expect(new ReceiptPrinter(fakePrinter() as never, { currency: 'USD' }).formatMoney(1234.5)).toBe('$1,234.50')
+    expect(new ReceiptPrinter(fakePrinter() as never, { currency: 'USD' }).formatMoney(1234.5)).toBe('$1.234,50')
   })
 })

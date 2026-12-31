@@ -43,15 +43,25 @@ export type IStoreCreationAttributes = Optional<ICategoryProduct, 'idStore'>
  */
 export class SequelizeCategoryProductModel extends Model<ICategoryProduct, IStoreCreationAttributes> implements ICategoryProduct {
   public carProId!: string
+
   public idStore!: string
+
   public id?: string
+
   public pName!: string
+
   public ProDescription?: string
+
   public ProImage?: string | null
+
   public taxCode?: string | null
+
   public eaId?: string | null
+
   public pState?: number
+
   public createdAt?: Date
+
   public updatedAt?: Date
 }
 
@@ -121,8 +131,18 @@ export const CategoryProductColumns = {
     allowNull: true
   }
 }
+/**
+ * Sequelize toma el valor por defecto como hora de cada escritura: el fijo de `CategoryProductColumns`
+ * (que también usa la migración inicial) dejaba en todas las ediciones la hora de arranque del servidor.
+ */
+const now = () => new Date()
+
 SequelizeCategoryProductModel.init(
-  CategoryProductColumns,
+  {
+    ...CategoryProductColumns,
+    createdAt: { ...CategoryProductColumns.createdAt, defaultValue: now },
+    updatedAt: { ...CategoryProductColumns.updatedAt, defaultValue: now }
+  },
   {
     sequelize,
     modelName: CATEGORY_PRODUCT_MODEL,

@@ -20,10 +20,12 @@ export const dashboardResolvers = {
   Query: {
     dashboardComponents: async (_: GraphQLResolveInfo, _args: { id: string }, context: GraphQLContext) => {
       const services = DashboardComponentsServicesFactory(context?.restaurant ?? '')
+
       return await services.getAll.execute()
     },
     getLocalBackendIp: async (_: GraphQLResolveInfo, _args: { id: string }, context: GraphQLContext) => {
       const services = DashboardComponentsServicesFactory(context?.restaurant ?? '')
+
       return await services.getLocalBackendIp.execute()
     }
   },
@@ -31,6 +33,7 @@ export const dashboardResolvers = {
     createDashboardComponent: async (_: GraphQLResolveInfo, { input }: { input: DashboardComponentCreateInput }, context: GraphQLContext) => {
       const services = DashboardComponentsServicesFactory(context?.restaurant ?? '')
       const created = await services.create.execute(input)
+
       return {
         success: Boolean(created),
         message: created ? 'Dashboard component created' : 'Dashboard component not created',
@@ -41,11 +44,13 @@ export const dashboardResolvers = {
     },
     updateDashboardComponent: async (_: GraphQLResolveInfo, { input }: { input: [DashboardComponentUpdateInput] }, context: GraphQLContext) => {
       const services = DashboardComponentsServicesFactory(context?.restaurant ?? '')
+
       return await services.update.execute(input)
     },
     deleteDashboardComponent: async (_: GraphQLResolveInfo, { id }: { id: string }, context: GraphQLContext) => {
       const services = DashboardComponentsServicesFactory(context?.restaurant ?? '')
       const result = await services.delete.execute(id)
+
       return {
         success: result.success,
         message: result.message,

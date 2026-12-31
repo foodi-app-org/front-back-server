@@ -1,6 +1,10 @@
 import { assertFinancialPolicyProposal } from '@modules/accounting/domain/financial-policy'
+import {
+ BUYER_DOCUMENT_COMPONENT, BUYER_DOCUMENT_KEY, parseBuyerDocument
+} from '@modules/store_setup/domain/buyer-document'
 import { TAX_CODES } from '@modules/taxes/domain/tax-catalog'
 import { effectiveTaxActivity, TAX_ACTIVITIES } from '@modules/taxes/domain/tax-profile'
+import { STORE_CURRENCY } from '@shared/utils/money-format'
 
 import { ConfigurationScope } from './entities/app-configuration.entity'
 
@@ -23,7 +27,6 @@ const int = (min: number, max: number): Rule => ({ type: 'number', min, max, int
 const num = (min: number, max: number): Rule => ({ type: 'number', min, max })
 const oneOf = (...values: string[]): Rule => ({ type: 'enum', values })
 const text = (maxLength: number, pattern?: RegExp): Rule => ({ type: 'string', maxLength, pattern })
-
 const TIME = /^([01]\d|2[0-3]):[0-5]\d$/
 const ROUTE = /^\/[a-z0-9/_-]*$/i
 
@@ -31,14 +34,14 @@ export const CONFIGURATION_SCHEMAS: Record<string, { scope: ConfigurationScope, 
   StoreSettings: {
     scope: ConfigurationScope.STORE,
     keys: {
-      currency: oneOf('COP', 'USD', 'MXN', 'PEN', 'EUR'),
+      currency: oneOf(STORE_CURRENCY),
       numberFormat: oneOf('es-CO', 'en-US'),
       dateFormat: oneOf('DD/MM/YYYY', 'MM/DD/YYYY', 'YYYY-MM-DD'),
       timezone: text(64, /^[A-Za-z_]+\/[A-Za-z_]+$/),
       /** @deprecated Sin uso: el impuesto sale de la categoría (taxDefaultCode / producto.taxCode). */
       taxRate: num(0, 100),
       pricesIncludeTax: bool,
-      // Módulo de impuestos (modules/taxes). taxEnabled ausente = false: nada cambia hasta activarlo.
+      // Módulo de impuestos (modules/taxes). taxEnabled ausente = sin definir: no se calculan impuestos y un responsable de IVA o INC no puede cobrar (H-04).
       taxEnabled: bool,
       taxActivity: oneOf(...TAX_ACTIVITIES),
       taxDefaultCode: oneOf(...TAX_CODES),
@@ -109,10 +112,13 @@ export const CONFIGURATION_SCHEMAS: Record<string, { scope: ConfigurationScope, 
   }
 }
 
+/** Valor guardado → valor vigente: antes se podía elegir otra moneda; se lee como COP. */
+export const readStoredConfigurationValue = (componentName: string, key: string, value: unknown): unknown =>
+  componentName === 'StoreSettings' && key === 'currency' ? STORE_CURRENCY : value
+
 /** Generic limits for components without a schema. */
 export const MAX_SERIALIZED_VALUE_BYTES = 16 * 1024
 const NAME = /^[A-Za-z0-9_.:-]{1,120}$/
-
 const checkRule = (rule: Rule, value: unknown): string | null => {
   switch (rule.type) {
     case 'boolean':
@@ -121,11 +127,13 @@ const checkRule = (rule: Rule, value: unknown): string | null => {
       if (typeof value !== 'number' || !Number.isFinite(value)) return 'debe ser un número'
       if (rule.integer && !Number.isInteger(value)) return 'debe ser un número entero'
       if (value < rule.min || value > rule.max) return `debe estar entre ${rule.min} y ${rule.max}`
+
       return null
     case 'string':
       if (typeof value !== 'string') return 'debe ser un texto'
       if (value.length > rule.maxLength) return `admite máximo ${rule.maxLength} caracteres`
       if (rule.pattern && !rule.pattern.test(value)) return 'tiene un formato inválido'
+
       return null
     case 'enum':
       return typeof value === 'string' && rule.values.includes(value) ? null : 'no es una opción válida'
@@ -146,6 +154,7 @@ export const assertValidConfigurationValue = (input: {
   }
 
   let serialized: string | undefined
+
   try {
     serialized = JSON.stringify(input.value)
   } catch {
@@ -161,6 +170,16 @@ export const assertValidConfigurationValue = (input: {
   if (input.componentName === 'FinancialPolicies') {
     if (input.scope !== ConfigurationScope.STORE || input.key !== 'proposal') throw new Error('La propuesta financiera solo admite alcance STORE y llave proposal')
     assertFinancialPolicyProposal(input.value)
+
+    return
+  }
+
+  // D4: el documento del comprador es una declaración del propietario; una forma desconocida no puede quedar guardada.
+  if (input.componentName === BUYER_DOCUMENT_COMPONENT) {
+    if (input.scope !== ConfigurationScope.STORE || input.key !== BUYER_DOCUMENT_KEY || !parseBuyerDocument(input.value)) {
+      throw new Error('La declaración sobre el documento del comprador no es válida')
+    }
+
     return
   }
 
@@ -168,10 +187,12 @@ export const assertValidConfigurationValue = (input: {
     if (input.scope !== ConfigurationScope.USER || !/^shortcut_[A-Za-z0-9_-]{1,108}$/.test(input.key) || input.value !== true) {
       throw new Error('El acceso rápido debe guardarse como una preferencia personal válida')
     }
+
     return
   }
 
   const schema = CONFIGURATION_SCHEMAS[input.componentName]
+
   if (!schema) return
 
   if (schema.scope !== input.scope) {
@@ -179,11 +200,13 @@ export const assertValidConfigurationValue = (input: {
   }
 
   const rule = schema.keys[input.key]
+
   if (!rule) {
     throw new Error(`La llave ${input.key} no existe en ${input.componentName}`)
   }
 
   const problem = checkRule(rule, input.value)
+
   if (problem) {
     throw new Error(`El valor de ${input.key} ${problem}`)
   }

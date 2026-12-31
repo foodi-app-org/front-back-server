@@ -7,7 +7,6 @@ import { ChangeCategoryStateUseCase } from './change-category-state.use-case'
 
 const ID = 'cat-1'
 const category = (pState: number) => new ProductCategory({ carProId: ID, pName: 'Bebidas', pState })
-
 const buildRepository = (current: ProductCategory | null) => ({
   findById: jest.fn().mockResolvedValue(current),
   setState: jest.fn().mockResolvedValue(true)
@@ -24,18 +23,21 @@ describe('ChangeCategoryStateUseCase', () => {
 
   it('archiving twice is a no-op', async () => {
     const repository = buildRepository(category(-1))
+
     expect((await new ChangeCategoryStateUseCase(repository).archive(ID)).success).toBe(true)
     expect(repository.setState).not.toHaveBeenCalled()
   })
 
   it('restores an archived category as active', async () => {
     const repository = buildRepository(category(-1))
+
     expect((await new ChangeCategoryStateUseCase(repository).restore(ID)).success).toBe(true)
     expect(repository.setState).toHaveBeenCalledWith(ID, 1)
   })
 
   it('only restores archived categories', async () => {
     const repository = buildRepository(category(0))
+
     expect(await new ChangeCategoryStateUseCase(repository).restore(ID)).toEqual({ success: false, message: 'La categoría no está archivada.' })
     expect(repository.setState).not.toHaveBeenCalled()
   })

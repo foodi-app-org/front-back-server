@@ -1,8 +1,7 @@
+import { PRODUCT_MODEL_SOLD } from '@modules/products/infrastructure/db/sequelize/models/sequelize-product-sold.model'
 import { DataTypes, QueryInterface } from 'sequelize'
 
 import { columnsShoppingCart, SHOPPING_CART_MODEL } from '../../models/sequelize-shopping-cart.model'
-import { PRODUCT_MODEL_SOLD } from '@modules/products/infrastructure/db/sequelize/models/sequelize-product-sold.model'
-
 
 /**
  * Creates the `shopping cart` table in the provided schema.
@@ -33,7 +32,7 @@ export const up = async (
                     key: 'pId'
                 }
             }
-        },
+        }
     )
 }
 

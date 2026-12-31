@@ -1,14 +1,12 @@
 import { Sequelize } from 'sequelize'
-
+import { syncSaleCostRollup } from '@modules/inventory_valuation/infrastructure/persistence/sale-cost-rollup'
 import { partitionKeyOf, partitionSuffix } from '@shared/domain/partitioning/partition-key'
+import { isTenantSchemaOutdated } from '@shared/infrastructure/db/sequelize/migrations/tenant-runner'
 import connect, { sqliteFiles } from '@shared/infrastructure/db/sequelize/sequelize.connect'
 import { analyzeStaleTables } from '@shared/infrastructure/db/sequelize/sqlite-maintenance'
-import { isTenantSchemaOutdated } from '@shared/infrastructure/db/sequelize/migrations/tenant-runner'
 import { listStoreIds } from '@shared/infrastructure/db/sequelize/store-ids'
 import { sequelizeSqlPort } from '@shared/infrastructure/persistence/partitioning'
 import { LogInfo, LogWarning } from '@shared/utils/logger.utils'
-
-import { syncSaleCostRollup } from '@modules/inventory_valuation/infrastructure/persistence/sale-cost-rollup'
 
 import { compareSaleIndexAmounts } from '../../status_order/infrastructure/persistence/sale-index-amounts'
 import { syncSaleRollup } from './persistence/sale-rollup'
@@ -47,6 +45,7 @@ export interface SaleMaintenance {
 
 const positive = (raw: string | undefined, fallback: number): number => {
   const value = Number(raw)
+
   return raw !== undefined && Number.isFinite(value) && value >= 0 ? value : fallback
 }
 
@@ -82,11 +81,13 @@ export function startSaleMaintenance (options: SaleMaintenanceOptions = {}): Sal
     if (options.db) return options.db
     if (!ownReader) {
       const file = sqliteFiles()?.database
+
       if (!file) return db
       ownReader = new Sequelize({ dialect: 'sqlite', storage: file, logging: false, pool: { max: 1, min: 0 } })
       await ownReader.query('PRAGMA query_only = 1')
       await ownReader.query('PRAGMA busy_timeout = 5000')
     }
+
     return ownReader
   }
   const results: Record<string, SaleTotalsReconciliation & { indexMismatches: number }> = {}
@@ -94,7 +95,6 @@ export function startSaleMaintenance (options: SaleMaintenanceOptions = {}): Sal
   let rolling: Promise<void> | null = null
   let reconciling: Promise<typeof results> | null = null
   const live = async (): Promise<string[]> => (await stores()).filter(store => !isTenantSchemaOutdated(store))
-
   const rollup = (): Promise<void> => {
     if (stopped) return Promise.resolve()
     rolling ??= (async () => {
@@ -110,9 +110,9 @@ export function startSaleMaintenance (options: SaleMaintenanceOptions = {}): Sal
         }
       }
     })().catch(error => { LogWarning(`[sale-rollup] ${message(error)}`) }).finally(() => { rolling = null })
+
     return rolling
   }
-
   const reconcile = (): Promise<typeof results> => {
     if (stopped) return Promise.resolve(results)
     reconciling ??= (async () => {
@@ -121,8 +121,10 @@ export function startSaleMaintenance (options: SaleMaintenanceOptions = {}): Sal
         try {
           const read = await reader()
           const result = await reconcileSaleTotals(db, store, read)
+
           if (!result) continue
           const mismatches = await compareSaleIndexAmounts(sequelizeSqlPort(store, null, read))
+
           results[store] = { ...result, indexMismatches: mismatches.length }
           if (result.differences.length) {
             LogWarning(`[sale-totals] ${store}: contadores corregidos (${result.differences.length} diferencias): ${JSON.stringify(result.differences.slice(0, 5))}`)
@@ -134,8 +136,10 @@ export function startSaleMaintenance (options: SaleMaintenanceOptions = {}): Sal
           LogWarning(`[sale-totals] ${store}: conciliación fallida: ${message(error)}`)
         }
       }
+
       return results
     })().finally(() => { reconciling = null })
+
     return reconciling
   }
 
@@ -143,7 +147,10 @@ export function startSaleMaintenance (options: SaleMaintenanceOptions = {}): Sal
     return { rollup: async () => undefined, reconcile: async () => results, last: () => results, stop: async () => undefined }
   }
   const timers: Array<ReturnType<typeof setInterval> | ReturnType<typeof setTimeout>> = []
-  const unref = <T extends { unref?: () => unknown }>(timer: T): T => { timer.unref?.(); return timer }
+  const unref = <T extends { unref?: () => unknown }>(timer: T): T => { timer.unref?.()
+
+ return timer }
+
   if (settings.rollupMs > 0) timers.push(unref(setInterval(() => { void rollup() }, settings.rollupMs)))
   if (settings.reconcileMs > 0) {
     timers.push(unref(setTimeout(() => {

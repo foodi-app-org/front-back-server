@@ -1,8 +1,9 @@
 import type { TransactionPort } from '@modules/cash_management/domain/repositories/cash.repository'
-
 import connect from '@shared/infrastructure/db/sequelize/sequelize.connect'
 
-import { hasKardexRollup, kardexMonths, type KardexMonth } from '../persistence/kardex-rollup'
+import {
+ hasKardexRollup, type KardexMonth,kardexMonths
+} from '../persistence/kardex-rollup'
 
 /**
  * Kardex reads used by the inventory resolvers. The physical kardex table is named only here

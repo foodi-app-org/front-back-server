@@ -71,6 +71,7 @@ export class UpdateModuleOrderUseCase {
           path: [`input[${index}].mId`],
           message: 'mId es requerido.'
         })
+
         return
       }
 
@@ -79,6 +80,7 @@ export class UpdateModuleOrderUseCase {
           path: [`input[${index}].mPriority`],
           message: 'mPriority debe ser un número válido mayor o igual a 0.'
         })
+
         return
       }
 
@@ -89,6 +91,7 @@ export class UpdateModuleOrderUseCase {
           path: [`input[${index}].mId`],
           message: `mId duplicado: ${mId}.`
         })
+
         return
       }
 

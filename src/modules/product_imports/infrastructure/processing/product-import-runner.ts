@@ -1,12 +1,11 @@
-import type { PubSub } from 'graphql-subscriptions'
-
 import type { DomainEvent, DomainSubscriber } from '@shared/domain/EventBus'
 import { MigrationFolder } from '@shared/infrastructure/db/sequelize/migrations/umzug.config'
 import { models } from '@shared/infrastructure/db/sequelize/orm/models'
 import { eventBus } from '@shared/infrastructure/event-bus'
 import { LogDanger } from '@shared/utils/logger.utils'
+import type { PubSub } from 'graphql-subscriptions'
 
-import { ProductImportProcessor, type ProcessorOptions } from '../../application/product-import.processor'
+import { type ProcessorOptions,ProductImportProcessor } from '../../application/product-import.processor'
 import type { ImportJobRecord } from '../../application/product-import.service'
 import { SequelizeProductImportRepository } from '../repositories/sequelize-product-import.repository'
 import { SequelizeImportWriter } from './sequelize-import-writer'
@@ -66,13 +65,16 @@ export function enqueueProductImport (storeId: string, jobId: string): void {
   const run = async (): Promise<void> => {
     if (!started) return
     const result = await createProductImportProcessor(storeId).run(jobId)
+
     if (result !== null) return
     const job = await new SequelizeProductImportRepository(storeId).getJob(jobId)
+
     if (job && (job.status === 'QUEUED' || job.status === 'PROCESSING')) setTimeout(() => { enqueueProductImport(storeId, jobId) }, RETRY_MS).unref?.()
   }
   const next = (chains.get(storeId) ?? Promise.resolve()).then(run).catch(error => {
     LogDanger(`[product-import] job ${jobId} of store ${storeId}: ${error instanceof Error ? error.message : String(error)}`)
   })
+
   chains.set(storeId, next)
 }
 
@@ -82,6 +84,7 @@ export function startProductImportProcessor (): () => void {
   void (async () => {
     try {
       const stores = await models.Store.schema(MigrationFolder.Public).findAll({ attributes: ['idStore'], raw: true }) as unknown as Array<{ idStore?: string | null }>
+
       for (const store of stores) {
         if (!store.idStore) continue
         try {
@@ -94,5 +97,6 @@ export function startProductImportProcessor (): () => void {
       LogDanger(`[product-import] could not resume pending jobs: ${error instanceof Error ? error.message : String(error)}`)
     }
   })()
+
   return () => { started = false }
 }

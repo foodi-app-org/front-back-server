@@ -50,17 +50,20 @@ export function planInventoryEntry (origin: InventoryEntryOrigin, units: number,
   if (origin === 'OPENING') {
     if (isCosted(layer)) throw new InventoryEntryError('INVENTORY_ENTRY_ALREADY_COSTED', 'Este producto ya tiene costo. Registra las unidades como compra, conteo o preparación.')
     if (unitCostMinor === null || unitCostMinor <= 0n) throw new InventoryEntryError('INVENTORY_ENTRY_COST_REQUIRED', 'Indica cuánto te costó cada unidad')
+
     return { ...given(unitCostMinor), existingValueMinor: unitCostMinor * BigInt(layer.qtyOnHand) }
   }
   if (isCosted(layer)) {
     if (origin === 'PRODUCTION' && unitCostMinor !== null) return given(unitCostMinor)
     // Sobrante, o preparación sin costo indicado: promedio vigente, prorrateado sobre el valor total (sin arrastrar redondeo).
     const value = divHalfUp(layer.valueMinor! * qty, BigInt(layer.qtyOnHand))
+
     return { unitCostMinor: divHalfUp(layer.valueMinor!, BigInt(layer.qtyOnHand)), valueMinor: value, existingValueMinor: 0n }
   }
   if (unitCostMinor === null) return { unitCostMinor: null, valueMinor: null, existingValueMinor: 0n }
   if (layer.qtyOnHand > 0) {
     throw new InventoryEntryError('INVENTORY_ENTRY_OPENING_REQUIRED', `Hay ${layer.qtyOnHand} unidades sin costo. Registra primero su costo o deja estas unidades sin costo.`)
   }
+
   return given(unitCostMinor)
 }

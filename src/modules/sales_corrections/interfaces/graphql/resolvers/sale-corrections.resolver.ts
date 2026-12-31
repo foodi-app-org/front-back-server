@@ -1,5 +1,4 @@
 import { GraphQLError } from 'graphql'
-
 import { authorizedCash, sessionActor } from '@modules/cash_management/infrastructure/validators/cash-access'
 import { asGraphql } from '@modules/sales_refunds/interfaces/graphql/resolvers/sale-refunds.resolver'
 import { models } from '@shared/infrastructure/db/sequelize/orm/models'
@@ -7,7 +6,10 @@ import type { GraphQLContext } from '@shared/types/context'
 
 import { LatestOnly } from '../../../application/latest-only'
 import type { CorrectionInput } from '../../../application/use-cases/manage-sale-corrections.usecase'
-import { CorrectionError, type CorrectionQuote, type CorrectionStatus, requestExpired, type SaleCorrection } from '../../../domain/sale-correction'
+import { type CatalogStatus, unitKey } from '../../../domain/correction-work'
+import {
+ CorrectionError, type CorrectionQuote, type CorrectionStatus, requestExpired, type SaleCorrection
+} from '../../../domain/sale-correction'
 import { saleVersionLinks } from '../../../infrastructure/queries/sale-version-links'
 import { SaleCorrectionsFactory } from '../../../main/factories/sale-corrections.factory'
 
@@ -65,6 +67,7 @@ const quoteView = (quote: CorrectionQuote, context: GraphQLContext) => ({
   ...quote, registerName: quote.originalSession.registerName, originalSessionStatus: quote.originalSession.status, drawerName: quote.drawerName ?? quote.originalSession.registerName, changes: quote.changes ?? [],
   profitDeltaMinor: seesProfit(context) ? quote.profitDeltaMinor : null
 })
+const catalogView = (status: CatalogStatus | undefined) => ({ catalogState: status?.state ?? null, image: status?.image ?? null })
 
 type Resolve<T> = (correction: SaleCorrection, args: unknown, context: GraphQLContext) => T
 
@@ -80,11 +83,14 @@ export const saleCorrectionsResolvers = {
   },
   Query: {
     saleForCorrection: async (_: unknown, args: { saleReference: string }, context: GraphQLContext) => await guarded(async () => {
-      const { sale, payment, methods, ownSessions, originalSession, open, versions } = await corrections(context).open(args.saleReference)
+      const { sale, payment, methods, catalog, ownSessions, originalSession, open, versions } = await corrections(context).open(args.saleReference)
 
       return {
         saleReference: sale.reference, soldAt: sale.createdAt.toISOString(), netMinor: sale.netMinor.toString(), discountMinor: sale.discountMinor.toString(),
-        discountType: sale.discount?.type ?? null, discountValue: sale.discount?.value ?? null, lines: sale.lines.map(({ terms, ...line }) => ({ ...line, unitPrice: terms.unitPrice })),
+        discountType: sale.discount?.type ?? null, discountValue: sale.discount?.value ?? null, lines: sale.lines.map(({ terms, ...line }) => ({
+          ...line, unitPrice: terms.unitPrice, ...catalogView(catalog.get(unitKey({ unitType: 'PRODUCT', unitId: line.productId }))),
+          extras: line.extras.map(extra => ({ ...extra, ...catalogView(catalog.get(unitKey({ unitType: 'EXTRA', unitId: extra.extraId }))) }))
+        })),
         paymentMethodId: payment?.payId ?? null, paymentMethodName: payment?.methodNameSnapshot ?? null, paymentKind: payment?.paymentKind ?? null, settledMinor: payment ? String(payment.settlementAmountMinor) : null,
         registerName: originalSession?.registerName ?? null, sessionId: originalSession?.id ?? null, sessionStatus: originalSession?.status ?? null, sessionMine: originalSession?.mine ?? false, ownSessions, methods, open, versions
       }
@@ -102,7 +108,7 @@ export const saleCorrectionsResolvers = {
   Mutation: {
     requestSaleCorrection: async (_: unknown, args: { input: CorrectionInput & { reasonCode: string, reason: string, quoteHash: string, idempotencyKey: string } }, context: GraphQLContext) =>
       await guarded(async () => await corrections(context).request(args.input)),
-    approveSaleCorrection: async (_: unknown, args: { input: { id: string, quoteHash: string, login?: string | null, password: string } }, context: GraphQLContext) =>
+    approveSaleCorrection: async (_: unknown, args: { input: { id: string, quoteHash: string, login?: string | null, password?: string | null, identityProof?: string | null } }, context: GraphQLContext) =>
       await guarded(async () => await corrections(context).approve(args.input)),
     rejectSaleCorrection: async (_: unknown, args: { id: string, reason: string }, context: GraphQLContext) => await guarded(async () => await corrections(context).reject(args)),
     applySaleCorrection: async (_: unknown, args: { id: string, moneyConfirmed: boolean }, context: GraphQLContext) => await guarded(async () => await corrections(context).apply(args))

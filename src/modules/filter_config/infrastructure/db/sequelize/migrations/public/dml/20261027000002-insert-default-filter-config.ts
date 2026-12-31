@@ -1,5 +1,6 @@
 import { QueryInterface } from 'sequelize'
 import { v4 as uuidv4 } from 'uuid'
+
 import { FILTER_CONFIG_MODEL } from '../../../../../repositories/sequelize-filter-config.model'
 
 /**
@@ -89,6 +90,7 @@ export const up = async (
   schemaName: string
 ): Promise<void> => {
   const now = new Date()
+
   await queryInterface.bulkInsert(
     { schema: schemaName, tableName: FILTER_CONFIG_MODEL },
     [

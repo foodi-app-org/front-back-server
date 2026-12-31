@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+
 import { QueryInterface } from 'sequelize'
 
 import { removeTenantPrefix } from '../../../../../../../shared/utils/tenant.utils'
@@ -11,7 +12,6 @@ const typesDescription = {
   DAMAGED: 'Damaged Goods',
   TRANSIT: 'In Transit'
 }
-
 const types = Object.keys(typesDescription)
 
 /**
@@ -37,7 +37,6 @@ export const up = async (
       createdAt: now,
       updatedAt: now
     }))
-
     const tablesDataWithIds = stockLocation.map((data) => ({
       ...data,
       idStore

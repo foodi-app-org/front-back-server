@@ -1,7 +1,9 @@
 import type { QueryInterface, Sequelize } from 'sequelize'
 
-import { ensureUniqueIndex, partialIndexNames, type UniqueIndexSpec } from '../../../../../../../shared/infrastructure/db/sequelize/migrations/unique-index'
 import { isExpectedDdlConflict } from '../../../../../../../shared/infrastructure/db/sequelize/migrations/lock-retry'
+import {
+ ensureUniqueIndex, partialIndexNames, type UniqueIndexSpec
+} from '../../../../../../../shared/infrastructure/db/sequelize/migrations/unique-index'
 import { LogDanger } from '../../../../../../../shared/utils/logger.utils'
 import { STATUS_ORDER_MODEL } from '../../models/sequelize-status_orders.model'
 
@@ -24,6 +26,7 @@ export const pCodeRefUniqueSpec = (db: Sequelize, schema: string): UniqueIndexSp
   const sqlite = db.getDialect() === 'sqlite'
   const table = sqlite ? `"${schema}.${STATUS_ORDER_MODEL}"` : `"${schema}"."${STATUS_ORDER_MODEL}"`
   const sqliteName = `${schema}.${PCODEREF_UNIQUE_INDEX}`
+
   return {
     schema,
     table: STATUS_ORDER_MODEL,
@@ -39,9 +42,11 @@ export const pCodeRefUniqueSpec = (db: Sequelize, schema: string): UniqueIndexSp
       const indexes = await db.getQueryInterface().showIndex({ tableName: STATUS_ORDER_MODEL, schema }) as Array<{ name: string, unique?: boolean, fields?: Array<{ attribute?: string } | string> }>
       const candidates = indexes.filter(ix => ix.unique === true && (sqlite || valid.get(ix.name) === true) &&
         (ix.fields ?? []).map(f => typeof f === 'string' ? f : f.attribute).join(',') === 'pCodeRef')
+
       if (candidates.length === 0) return false
       // N36: un UNIQUE parcial (WHERE …) no garantiza la clave de idempotencia.
       const partial = await partialIndexNames(db, schema, STATUS_ORDER_MODEL)
+
       return candidates.some(ix => !partial.has(ix.name))
     }
   }

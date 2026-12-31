@@ -18,12 +18,15 @@ export type NetSaleFinancials = {
   cancelledRefundCount: number
 }
 const MAX = 9007199254740991n
+
 function amount(value: unknown): bigint {
   if (typeof value !== 'string' || !/^(0|[1-9]\d*)$/.test(value)) {
     throw new Error('REFUND_FINANCIAL_AMOUNT_INVALID')
   }
   const n = BigInt(value)
+
   if (n > MAX) throw new Error('REFUND_FINANCIAL_AMOUNT_RANGE')
+
   return n
 }
 
@@ -42,12 +45,14 @@ export function projectNetSaleFinancials(
   let pendingRefundCount = 0
   let cancelledRefundCount = 0
   const ids = new Set<string>()
+
   for (const refund of refunds) {
     if (refund.saleId !== saleId || !refund.id || ids.has(refund.id)) {
       throw new Error('REFUND_FINANCIAL_SCOPE_MISMATCH')
     }
     ids.add(refund.id)
     const minor = amount(refund.amountMinor)
+
     switch (refund.status) {
       case 'COMPLETED':
         if (!refund.confirmedAt) throw new Error('REFUND_FINANCIAL_CONFIRMATION_MISSING')
@@ -67,6 +72,7 @@ export function projectNetSaleFinancials(
     }
   }
   if (confirmed + pending > original) throw new Error('REFUND_FINANCIAL_OVERALLOCATED')
+
   return {
     saleId,
     originalMerchandiseMinor: original.toString(),

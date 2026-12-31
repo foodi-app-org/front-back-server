@@ -1,12 +1,13 @@
-import { toStoredUtcFormat } from '@shared/utils/period-range.utils'
 import { QueryTypes } from 'sequelize'
-
 import { SALE_DELIVERY_MODEL } from '@modules/delivery/infrastructure/db/sequelize/models/sequelize-sale-delivery.model'
 import type { CancellationOperationPhase } from '@modules/sales_cancellations/domain/cancellation-operation'
 import connect from '@shared/infrastructure/db/sequelize/sequelize.connect'
 import { sequelizeSqlPort } from '@shared/infrastructure/persistence/partitioning'
+import { toStoredUtcFormat } from '@shared/utils/period-range.utils'
 
-import type { BucketAssigner, CourierCostSource, MetricRange } from '../../domain/metrics/metric-sources'
+import type {
+ BucketAssigner, CourierCostSource, MetricRange
+} from '../../domain/metrics/metric-sources'
 import { type CourierAcc, emptyCourier } from '../../domain/metrics/metric-types'
 import { hasLedgerTable } from './ledger-entry-flow'
 

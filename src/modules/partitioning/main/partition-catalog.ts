@@ -1,5 +1,7 @@
-import { PartitionCatalog, PartitionRouter, PartitionRegistry, PartitionLifecycle, PartitionHealthCheck } from '@shared/infrastructure/persistence/partitioning'
 import { saleHistoryGroup } from '@modules/status_order/infrastructure/persistence/sale-history.partitions'
+import {
+ PartitionCatalog, PartitionHealthCheck,PartitionLifecycle, PartitionRegistry, PartitionRouter
+} from '@shared/infrastructure/persistence/partitioning'
 
 /**
  * Composition root of partitioning: the groups each module declares, and the services built on them.

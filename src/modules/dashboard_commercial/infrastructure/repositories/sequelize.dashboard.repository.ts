@@ -1,71 +1,77 @@
-import {
-  saleViewsForTenant, salesTotalsInRange, SALE_SLOT_MS, perPartitionSql, salePartitionKeys, salePartitionSubset, saleTimestampSql,
-  type SalePartitionTables
-} from '../../../status_order/infrastructure/persistence/sale-history.views'
-
 import { QueryTypes } from 'sequelize'
 
-import { CATEGORY_PRODUCT_MODEL } from '../../../category_products/infrastructure/db/sequelize/models/sequelize-model'
-import { CLIENTS_TABLE } from '../../../clients/infrastructure/db/sequelize/models/sequelize-table.model'
-import { PRODUCT_MODEL } from '../../../products/infrastructure/db/sequelize/models/sequelize-product.model'
-import { ORDER_STATUS_TYPE_MODEL } from '../../../status_order_types/infrastructure/db/sequelize/models/sequelize-status_orders_types.model'
-import { MigrationFolder } from '../../../../shared/infrastructure/db/sequelize/migrations/umzug.config'
-import { removeTenantPrefix } from '../../../../shared/utils/tenant.utils'
-import { GetSalesIndicatorsUseCase } from '../../../sales/application/use-cases/get-sales-indicators.usecase'
-import type { SalesIndicators } from '../../../sales/domain/sales-indicators'
-import { SequelizeSalesFactsRepository } from '../../../sales/infrastructure/repositories/sequelize-sales-facts.repository'
-import { rollupCategories, rollupProductBuckets, rollupSlots, rollupStatusCounts } from '../../../sales/infrastructure/persistence/sale-rollup'
 import { zonedMonthStartsMs } from '../../../../shared/domain/zoned-calendar'
+import { MigrationFolder } from '../../../../shared/infrastructure/db/sequelize/migrations/umzug.config'
 import { models } from '../../../../shared/infrastructure/db/sequelize/orm/models'
 import {
+  createBucketKeyResolver,
   enumerateBuckets,
-  getBucketKey,
   getBucketStatus,
   getPreviousPeriodRange,
   resolveGranularity,
   toStoredUtcFormat
 } from '../../../../shared/utils/period-range.utils'
+import { removeTenantPrefix } from '../../../../shared/utils/tenant.utils'
+import { CATEGORY_PRODUCT_MODEL } from '../../../category_products/infrastructure/db/sequelize/models/sequelize-model'
+import { CLIENTS_TABLE } from '../../../clients/infrastructure/db/sequelize/models/sequelize-table.model'
+import { StoreImportSettings } from '../../../product_imports/infrastructure/repositories/sequelize-import-catalog.reader'
+import { PRODUCT_MODEL } from '../../../products/infrastructure/db/sequelize/models/sequelize-product.model'
+import { GetSalesIndicatorsUseCase } from '../../../sales/application/use-cases/get-sales-indicators.usecase'
+import type { SalesIndicators } from '../../../sales/domain/sales-indicators'
 import { divideHalfUp } from '../../../sales/domain/sales-indicators'
+import {
+ rollupCategories, rollupProductBuckets, rollupSlots, rollupStatusCounts
+} from '../../../sales/infrastructure/persistence/sale-rollup'
+import {
+ isCorrectionRefundSql, type PeriodCorrection, periodCorrections
+} from '../../../sales/infrastructure/queries/period-corrections'
+import { SequelizeSalesFactsRepository } from '../../../sales/infrastructure/repositories/sequelize-sales-facts.repository'
+import {
+perPartitionSql, SALE_SLOT_MS, salePartitionKeys, salePartitionSubset, type SalePartitionTables,
+salesTotalsInRange, saleTimestampSql,
+  saleViewsForTenant
+} from '../../../status_order/infrastructure/persistence/sale-history.views'
+import { ORDER_STATUS_TYPE_MODEL } from '../../../status_order_types/infrastructure/db/sequelize/models/sequelize-status_orders_types.model'
+import { RECENT_ORDERS_SORT_ALLOWLIST } from '../../application/filters.validator'
+import {
+ buildKpiMetric, revenueExcludingTaxMinor, roundMoney, toMinor
+} from '../../application/kpi.math'
 import { computeMetrics } from '../../domain/metrics/metric-engine'
 import { resolveMetrics } from '../../domain/metrics/metric-registry'
 import type { MetricSources } from '../../domain/metrics/metric-sources'
-import { createCostMetricSource } from '../metrics/cost-metric-source'
-import { createCourierCostSource } from '../metrics/courier-cost-source'
-import { createDeliveryIncomeSource } from '../metrics/delivery-income-source'
-import { createPurchaseMetricSource } from '../metrics/purchase-metric-source'
-import { StoreImportSettings } from '../../../product_imports/infrastructure/repositories/sequelize-import-catalog.reader'
-import { readProductOriginProfitability } from '../metrics/product-origin-profitability'
-import { readProductProfitability } from '../metrics/product-profitability-reader'
-import { readProductProfitabilityTrend, readUnprofitableProducts } from '../metrics/product-profitability-trend'
-import { type ProfitabilityDeps, readProfitability } from '../metrics/profitability-reader'
-import { createSalesMetricSource } from '../metrics/sales-metric-source'
-import { createWriteOffMetricSource } from '../metrics/write-off-metric-source'
-import { buildKpiMetric, revenueExcludingTaxMinor, roundMoney, toMinor } from '../../application/kpi.math'
-import { RECENT_ORDERS_SORT_ALLOWLIST } from '../../application/filters.validator'
 import {
   CategorySalesSlice,
   DashboardFilter,
   DashboardSummary,
   IDashboardCommercialRepository,
-  ProductSalesByMonth,
-  ProductProfitabilityView,
   ProductOriginProfitability, ProductProfitabilityTrendPoint,
-  UnprofitableProducts,
-  ZonedMonthRange,
+  ProductProfitabilityView,
+  ProductSalesByMonth,
   ProfitabilityDimension,
   ProfitabilityPage,
   ProfitabilityQuery,
-  RecentOrdersPage,
   RecentOrderRow,
+  RecentOrdersPage,
   SalesByCategory,
   SalesTrend,
   TopProductSale,
-  TrendPoint
+  TrendPoint,
+  UnprofitableProducts,
+  ZonedMonthRange
 } from '../../domain/types'
+import { createCostMetricSource } from '../metrics/cost-metric-source'
+import { createCourierCostSource } from '../metrics/courier-cost-source'
+import { createDeliveryIncomeSource } from '../metrics/delivery-income-source'
+import { readProductOriginProfitability } from '../metrics/product-origin-profitability'
+import { readProductProfitability } from '../metrics/product-profitability-reader'
+import { readProductProfitabilityTrend, readUnprofitableProducts } from '../metrics/product-profitability-trend'
+import { type ProfitabilityDeps, readProfitability } from '../metrics/profitability-reader'
+import { createPurchaseMetricSource } from '../metrics/purchase-metric-source'
+import { createSalesMetricSource } from '../metrics/sales-metric-source'
+import { createWriteOffMetricSource } from '../metrics/write-off-metric-source'
 
 /** A concluded order (CONCLUIDA) has `order_status_types.state = 4`. */
 const ORDER_STATE_CONCLUDED = 4
-
 /** Partition keys are internal identifiers inlined in SQL (registry-validated; checked again here). */
 const PARTITION_KEY_PATTERN = /^[A-Za-z0-9_]{1,16}$/
 
@@ -108,13 +114,10 @@ const CLIENT_STATE_ACTIVE = 1
 /** Active product state (`product_models.pState = 1`). */
 
 const PRODUCT_STATE_ACTIVE = 1
-
 /** Hard cap for the top-products ranking. */
 const TOP_PRODUCTS_LIMIT = 10
-
 /** Category bucket used when a product has no category. */
 const UNCATEGORIZED = 'Sin categoría'
-
 /** Completed refund status (`sale_refunds.status`). */
 const REFUND_STATUS_COMPLETED = 'COMPLETED'
 
@@ -146,7 +149,7 @@ type RefundEvent = {
   taxMinor: bigint
 }
 
-type RevenueEvents = { sales: SaleEvent[]; refunds: RefundEvent[] }
+type RevenueEvents = { sales: SaleEvent[]; refunds: RefundEvent[]; corrections: PeriodCorrection[] }
 
 /** Exact bucket accumulator; converted to major units once, on output. */
 type BucketMinor = {
@@ -159,16 +162,16 @@ type BucketMinor = {
   orders: number
   units: number
   refundCount: number
+  corrections: bigint
+  correctionCount: number
 }
 
 const emptyBucket = (): BucketMinor => ({
-  gross: 0n, refunds: 0n, discounts: 0n, tax: 0n, tips: 0n, delivery: 0n, orders: 0, units: 0, refundCount: 0
+  gross: 0n, refunds: 0n, discounts: 0n, tax: 0n, tips: 0n, delivery: 0n, orders: 0, units: 0, refundCount: 0, corrections: 0n, correctionCount: 0
 })
-
 /** Integer minor units from a SQL integer (number, string or null); null → 0. */
 const sqlMinor = (value: number | string | null | undefined): bigint =>
   value === null || value === undefined || value === '' ? 0n : BigInt(String(value).split('.')[0])
-
 /**
  * Normalizes a DB `createdAt` value into an ISO-8601 UTC string.
  */
@@ -180,7 +183,6 @@ const normalizeToIso = (value: string | Date): string => {
     .replace(' ', 'T')
     .replace(' +00:00', 'Z')
     .replace('+00:00', 'Z')
-
   const parsed = new Date(normalized)
 
   return Number.isNaN(parsed.getTime())
@@ -231,6 +233,7 @@ implements IDashboardCommercialRepository {
   /** Query port over this tenant's tables, for the partition helpers of the sale history. */
   private port () {
     const sequelize = this.getSequelize()
+
     return {
       query: async (sql: string, params?: Record<string, unknown>) =>
         await sequelize.query(sql, { type: QueryTypes.SELECT, replacements: params ?? {} }) as never[],
@@ -332,7 +335,8 @@ implements IDashboardCommercialRepository {
    * Completed refunds of CONCLUDED sales, confirmed within a half-open range.
    * Accounting only applies to concluded sales; the other order states are
    * internal to the store and never carry money. A pending or cancelled
-   * refund is not read here: it never reduces confirmed revenue.
+   * refund is not read here: it never reduces confirmed revenue. The internal refund of a content
+   * correction is not a customer refund either: see `periodCorrections`.
    */
   private async loadRefundsInRange(
     startAt: string,
@@ -361,6 +365,7 @@ implements IDashboardCommercialRepository {
         AND t."state" = :concluded
         AND r."confirmedAt" >= :startAt
         AND r."confirmedAt" < :endAt
+        AND NOT ${isCorrectionRefundSql(this.table('sale_corrections'), 'r."id"')}
       `,
       {
         type: QueryTypes.SELECT,
@@ -388,17 +393,18 @@ implements IDashboardCommercialRepository {
     startAt: string,
     endAt: string
   ): Promise<RevenueEvents> {
-    const [sales, refunds] = await Promise.all([
+    const [sales, refunds, corrections] = await Promise.all([
       this.loadOrdersInRange(startAt, endAt),
-      this.loadRefundsInRange(startAt, endAt)
+      this.loadRefundsInRange(startAt, endAt),
+      periodCorrections(this.port(), removeTenantPrefix(this.tenant), { startAt, endAt })
     ])
-    return { sales, refunds }
+
+    return { sales, refunds, corrections }
   }
 
   /** Counts active catalog products as of now (no temporal dimension). */
   private async countCatalogProducts(): Promise<number> {
     const sequelize = this.getSequelize()
-
     const rows = await sequelize.query<{
       total: number | string | null
     }>(
@@ -431,7 +437,6 @@ implements IDashboardCommercialRepository {
   ): Promise<number> {
     const sequelize = this.getSequelize()
     const scoped = Boolean(startAt && endAt)
-
     const rows = await sequelize.query<{
       total: number | string | null
     }>(
@@ -477,7 +482,6 @@ implements IDashboardCommercialRepository {
       startAt: filter.startAt,
       endAt: filter.endAt
     }
-
     const granularity = resolveGranularity(range, filter.granularity)
     const map = new Map<string, BucketMinor>()
 
@@ -486,22 +490,24 @@ implements IDashboardCommercialRepository {
       map.set(key, emptyBucket())
     }
 
+    const keyOf = createBucketKeyResolver(granularity, filter.timezone)
     const bucketOf = (instant: string | Date): BucketMinor | null => {
-      const key = getBucketKey(
-        typeof instant === 'string' ? normalizeToIso(instant) : instant,
-        granularity,
-        filter.timezone
-      )
+      const key = keyOf(new Date(typeof instant === 'string' ? normalizeToIso(instant) : instant).getTime())
+
       if (!key) return null
       const existing = map.get(key)
+
       if (existing) return existing
       const created = emptyBucket()
+
       map.set(key, created)
+
       return created
     }
 
     for (const sale of events.sales) {
       const bucket = bucketOf(sale.createdAt)
+
       if (!bucket) continue
       bucket.gross += sale.originalMinor
       bucket.discounts += sale.discountMinor
@@ -514,10 +520,25 @@ implements IDashboardCommercialRepository {
 
     for (const refund of events.refunds) {
       const bucket = bucketOf(refund.confirmedAt)
+
       if (!bucket) continue
       bucket.refunds += refund.amountMinor
       bucket.tax -= refund.taxMinor
       bucket.refundCount += 1
+    }
+
+    // The replaced version of a corrected sale leaves the gross figures; the version in force is already in `sales`.
+    for (const correction of events.corrections) {
+      const bucket = bucketOf(correction.confirmedAt)
+
+      if (!bucket) continue
+      bucket.gross -= correction.amountMinor
+      bucket.discounts -= correction.discountMinor
+      bucket.tax -= correction.taxMinor
+      bucket.orders -= 1
+      bucket.units -= correction.units
+      bucket.corrections += correction.newMinor - correction.amountMinor
+      bucket.correctionCount += 1
     }
 
     const cop = SequelizeDashboardCommercialRepository.cop
@@ -536,6 +557,8 @@ implements IDashboardCommercialRepository {
         delivery: cop(sum.delivery),
         unitsSold: sum.units,
         averageTicket: cop(divideHalfUp(sum.gross, BigInt(sum.orders))),
+        corrections: cop(sum.corrections),
+        correctionCount: sum.correctionCount,
         status: getBucketStatus(bucket, granularity, filter.timezone, now)
       }))
 
@@ -581,7 +604,7 @@ implements IDashboardCommercialRepository {
         fromMs: Date.parse(startAt),
         toMs: Date.parse(endAt),
         statusIds,
-        sums: `SUM(CAST(ROUND(100 * (COALESCE(o."taxIncludedTotal", 0) + COALESCE(o."taxAddedTotal", 0))) AS BIGINT)) AS "taxMinor"`
+        sums: 'SUM(CAST(ROUND(100 * (COALESCE(o."taxIncludedTotal", 0) + COALESCE(o."taxAddedTotal", 0))) AS BIGINT)) AS "taxMinor"'
       })),
       sequelize.query<{ taxMinor: number | string | null }>(
         `
@@ -607,6 +630,7 @@ implements IDashboardCommercialRepository {
       )
     ])
     const sold = sales.reduce((sum, row) => sum + toMinor(row.taxMinor as never), 0n)
+
     return sold - toMinor(refunds[0]?.taxMinor)
   }
 
@@ -617,7 +641,6 @@ implements IDashboardCommercialRepository {
       startAt: filter.startAt,
       endAt: filter.endAt
     }, filter.timezone)
-
     const [
       currentOrders,
       currentBoth,
@@ -642,7 +665,6 @@ implements IDashboardCommercialRepository {
     ])
     const cop = SequelizeDashboardCommercialRepository.cop
     const current = currentBoth.atClose
-
     const { points } = this.bucketTrend(
       currentOrders,
       filter
@@ -732,14 +754,12 @@ implements IDashboardCommercialRepository {
       startAt: filter.startAt,
       endAt: filter.endAt
     }, filter.timezone)
-
     const [events, previousEvents, both] = await Promise.all([
       this.loadRevenueEvents(filter.startAt, filter.endAt),
       this.loadRevenueEvents(previous.startAt, previous.endAt),
       this.indicatorsAtCloseAndNow(filter.startAt, filter.endAt)
     ])
     const totals = both.atClose
-
     const { points, granularity } = this.bucketTrend(events, filter, now)
     // Same granularity as the current series so both align by index.
     const { points: previousPoints } = this.bucketTrend(
@@ -747,12 +767,11 @@ implements IDashboardCommercialRepository {
       { ...filter, startAt: previous.startAt, endAt: previous.endAt, granularity },
       now
     )
-
     const cop = SequelizeDashboardCommercialRepository.cop
     const sum = (pick: (event: SaleEvent) => bigint): bigint =>
       events.sales.reduce((total, sale) => total + pick(sale), 0n)
-    const refundedTax = events.refunds.reduce((total, refund) => total + refund.taxMinor, 0n)
-
+    const replaced = (pick: (correction: PeriodCorrection) => bigint): bigint => events.corrections.reduce((total, correction) => total + pick(correction), 0n)
+    const refundedTax = events.refunds.reduce((total, refund) => total + refund.taxMinor, 0n) + replaced(correction => correction.taxMinor)
     // Sin métricas pedidas: `extra` es null y la respuesta es la de siempre (sin consultas adicionales).
     const extra = definitions.length
       ? await computeMetrics({
@@ -781,12 +800,14 @@ implements IDashboardCommercialRepository {
       totalGrossOrders: totals.grossSalesCount,
       averageTicket: cop(totals.averageTicketMinor),
       currentNetAverageTicket: cop(both.now.averageTicketMinor),
-      totalDiscounts: cop(sum(sale => sale.discountMinor)),
+      totalDiscounts: cop(sum(sale => sale.discountMinor) - replaced(correction => correction.discountMinor)),
       totalTaxes: cop(sum(sale => sale.taxMinor) - refundedTax),
       totalTips: cop(sum(sale => sale.tipMinor)),
       totalDelivery: cop(sum(sale => sale.deliveryMinor)),
-      totalUnitsSold: events.sales.reduce((total, sale) => total + sale.units, 0),
+      totalUnitsSold: events.sales.reduce((total, sale) => total + sale.units, 0) - events.corrections.reduce((total, correction) => total + correction.units, 0),
       totalRefundCount: totals.refundCount,
+      totalCorrectedSales: totals.correctedSalesCount,
+      totalCorrections: cop(totals.correctionsAmountMinor),
       pendingRefunds: cop(totals.pendingRefundAmountMinor),
       cancelledOrders: totals.cancelledSalesCount,
       partiallyRefundedOrders: totals.partiallyRefundedSalesCount,
@@ -853,6 +874,7 @@ implements IDashboardCommercialRepository {
       // Mismo margen objetivo que la importación de productos (app_configurations, alcance STORE).
       targetMarginPct: async () => {
         const bps = await new StoreImportSettings(storeId).targetMarginBps()
+
         return bps === null ? null : Number(bps) / 100
       }
     }
@@ -929,7 +951,6 @@ implements IDashboardCommercialRepository {
     filter: DashboardFilter
   ): Promise<SalesByCategory> {
     const sequelize = this.getSequelize()
-
     // Sold merchandise per category from the sale rollup, in cents: each sale's net is split among
     // its categories by largest remainder, so the categories add up exactly to the sales' net.
     const [sold, refunded] = await Promise.all([
@@ -946,7 +967,6 @@ implements IDashboardCommercialRepository {
         replacements: { concluded: ORDER_STATE_CONCLUDED, ...SequelizeDashboardCommercialRepository.refundBounds(filter) }
       }))
     ])
-
     // Sold lines keep the category id they were sold with; it is resolved against the catalog now
     // (a deleted category falls into "Sin categoría", as before).
     const ids = sold.map(row => row.categoryId).filter(id => id !== '')
@@ -955,16 +975,20 @@ implements IDashboardCommercialRepository {
         `SELECT "carProId", "pName" FROM ${this.table(CATEGORY_PRODUCT_MODEL)} WHERE "carProId" IN (:ids)`,
         { type: QueryTypes.SELECT, replacements: { ids } })
       : []).map(row => [row.carProId, row.pName]))
-
     const byCategory = new Map<string, { categoryId: string | null, categoryName: string | null, cents: bigint, units: number }>()
     const add = (categoryId: string | null, categoryName: string | null, cents: bigint, units: number): void => {
       const key = categoryId ?? ''
       const acc = byCategory.get(key)
-      if (acc) { acc.cents += cents; acc.units += units; acc.categoryName ??= categoryName; return }
+
+      if (acc) { acc.cents += cents; acc.units += units; acc.categoryName ??= categoryName
+
+ return }
       byCategory.set(key, { categoryId, categoryName, cents, units })
     }
+
     for (const row of sold) {
       const known = row.categoryId !== '' && names.has(row.categoryId)
+
       add(known ? row.categoryId : null, known ? names.get(row.categoryId) ?? null : null, row.netMinor, row.units)
     }
     // Refund amounts are integer cents (amountMinor / 100 in SQL): back to cents without loss.
@@ -976,14 +1000,12 @@ implements IDashboardCommercialRepository {
       revenue: SequelizeDashboardCommercialRepository.cop(row.cents),
       units: row.units
     }))
-
     const totalRevenue = roundMoney(
       slicesRaw.reduce(
         (acc, item) => acc + item.revenue,
         0
       )
     )
-
     const slices: CategorySalesSlice[] = slicesRaw
       .map((item) => ({
         ...item,
@@ -1036,7 +1058,9 @@ implements IDashboardCommercialRepository {
     const bucketOfSlot = (slot: number): number | null => {
       if (slot < thresholds[0] || slot >= thresholds[12]) return null
       let month = 1
+
       while (slot >= thresholds[month]) month++
+
       return month
     }
     const bucket = (slot: string): string =>
@@ -1046,12 +1070,15 @@ implements IDashboardCommercialRepository {
     const sold = await rollupProductBuckets(port, {
       fromMs: thresholds[0] * SALE_SLOT_MS, toMs: thresholds[12] * SALE_SLOT_MS, statusIds: concludedIds, productId, bucket, bucketOfSlot
     })
-
     const refundStart = new Date(starts[0]).toISOString()
     const refundEnd = new Date(starts[12]).toISOString()
     const refundKeys = await salePartitionKeys(port, { refundsFrom: refundStart, refundsTo: refundEnd })
     const refundsSql = await perPartitionSql(port, refundKeys, p => `
-        SELECT r."confirmedAt" AS "confirmedAt", COALESCE(ri."quantity", 0) AS "units"
+        SELECT r."confirmedAt" AS "confirmedAt", COALESCE(ri."quantity", 0) AS "units",
+          CASE WHEN ${isCorrectionRefundSql(this.table('sale_corrections'), 'r."id"')} THEN 1 ELSE 0 END AS "correction",
+          COALESCE(ri."amountMinor", 0) - CASE WHEN COALESCE(l."taxIncluded", 1) = 1 THEN 0 ELSE COALESCE(ri."taxAmountMinor", 0) END AS "netMinor",
+          CASE WHEN COALESCE(l."free", false) THEN 0 ELSE CAST(ROUND(100 * (COALESCE(l."unitPrice", 0) * COALESCE(l."quantity", 1)
+            + (SELECT COALESCE(SUM(COALESCE(e."unitPrice", 0) * COALESCE(e."quantity", 1)), 0) FROM ${p.extra} e WHERE e."lineNo" = l."lineNo"))) AS BIGINT) END AS "grossMinor"
         FROM ${this.table('sale_refunds')} r
         INNER JOIN ${this.table('sale_refund_items')} ri ON ri."refundId" = r."id"
         INNER JOIN ${p.index} ro ON ro."saleId" = r."saleId" AND ro."partitionKey" = '${p.key}'
@@ -1059,19 +1086,32 @@ implements IDashboardCommercialRepository {
         INNER JOIN ${p.line} l ON l."lineId" = ri."shoppingCartId"
         WHERE r."status" = :completed AND rt."state" = :concluded
           AND r."confirmedAt" >= :refundStart AND r."confirmedAt" < :refundEnd
-          AND l."productId" = :productId`, 'SELECT NULL AS "confirmedAt", NULL AS "units" WHERE 1 = 0')
-    const refunds = await this.getSequelize().query<{ confirmedAt: unknown, units: number | string | null }>(refundsSql, {
+          AND l."productId" = :productId`, 'SELECT NULL AS "confirmedAt", NULL AS "units", 0 AS "correction", 0 AS "netMinor", 0 AS "grossMinor" WHERE 1 = 0')
+    const refunds = await this.getSequelize().query<{ confirmedAt: unknown, units: number | string | null, correction: number | string, netMinor: number | string, grossMinor: number | string }>(refundsSql, {
       type: QueryTypes.SELECT,
       replacements: { productId, completed: REFUND_STATUS_COMPLETED, concluded: ORDER_STATE_CONCLUDED, refundStart, refundEnd }
     })
     const refundedUnits = Array.from({ length: 12 }, () => 0)
+    // The replaced version of a corrected sale leaves what was sold; it is not a customer refund.
+    const replaced = Array.from({ length: 12 }, () => ({ units: 0, grossMinor: 0n, netMinor: 0n }))
+
     for (const refund of refunds) {
       const value = refund.confirmedAt
       const date = new Date(typeof value === 'string' && !value.includes('T') ? value.replace(' ', 'T').replace(/ ?([+-]\d\d):?(\d\d)$/, '$1:$2') : value as string | number | Date)
       const ms = date.getTime()
+
       if (Number.isNaN(ms) || ms < starts[0] || ms >= starts[12]) continue
       let month = 1
+
       while (ms >= starts[month]) month++
+      if (Number(refund.correction) === 1) {
+        const acc = replaced[month - 1]
+
+        acc.units += Number(refund.units ?? 0)
+        acc.grossMinor += sqlMinor(refund.grossMinor)
+        acc.netMinor += sqlMinor(refund.netMinor)
+        continue
+      }
       refundedUnits[month - 1] += Number(refund.units ?? 0)
     }
     const money = (value: bigint): number => Number(value) / 100
@@ -1082,7 +1122,10 @@ implements IDashboardCommercialRepository {
       timezone,
       isPartial: Date.now() < starts[12],
       months: Array.from({ length: 12 }, (_, index) => {
-        const totals = sold.get(index + 1) ?? { units: 0, grossMinor: 0n, netMinor: 0n }
+        const all = sold.get(index + 1) ?? { units: 0, grossMinor: 0n, netMinor: 0n }
+        const gone = replaced[index]
+        const totals = { units: all.units - gone.units, grossMinor: all.grossMinor - gone.grossMinor, netMinor: all.netMinor - gone.netMinor }
+
         return {
           month: index + 1,
           unitsSold: totals.units,
@@ -1099,16 +1142,13 @@ implements IDashboardCommercialRepository {
     filter: DashboardFilter
   ): Promise<TopProductSale[]> {
     const sequelize = this.getSequelize()
-
     const categoryClause = filter.categoryIds?.length
       ? 'AND "catId" IN (:categoryIds)'
       : ''
-
     const orderByColumn =
       filter.sortBy === 'revenue'
         ? 'revenue'
         : 'unitsSold'
-
     const scope = await this.periodScope(filter.startAt, filter.endAt)
     // Per partition: product and extra revenue grouped by parent product, each receiving its
     // proportional share of the order discount (an order and its lines share a partition).
@@ -1163,7 +1203,6 @@ implements IDashboardCommercialRepository {
       GROUP BY pb."productName", pb."catId"
       HAVING SUM(pb."grossRevenue") > 0 OR SUM(pb."units") > 0`,
     'SELECT NULL AS "idProduct", NULL AS "productName", NULL AS "image", NULL AS "catId", 0 AS "unitsSold", 0 AS "revenue" WHERE 1 = 0')
-
     const rows = await sequelize.query<{
       idProduct: string | null
       productName: string | null
@@ -1279,8 +1318,8 @@ implements IDashboardCommercialRepository {
     // Substring of the code (existing criterion). LIKE wildcards typed by the user match literally.
     const search = term ? `%${term.toLowerCase().replace(/[\\%_]/g, char => `\\${char}`)}%` : null
     const searchClause = search ? 'AND LOWER(i."pCodeRef") LIKE :search ESCAPE \'\\\'' : ''
-
     let total: number | null = null
+
     if (!search) {
       const rolled = await rollupStatusCounts(port, { fromMs, toMs })
 

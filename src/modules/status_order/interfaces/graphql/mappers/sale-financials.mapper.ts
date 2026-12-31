@@ -1,4 +1,6 @@
-import { formatMinor, minor, moneyNumber, type computePersistedSaleTotals } from 'exact-cart-totals'
+import {
+ type computePersistedSaleTotals,formatMinor, minor, moneyNumber
+} from 'exact-cart-totals'
 
 type FinancialResult = ReturnType<typeof computePersistedSaleTotals>
 /** TAX-2.3: taxEngineVersion ≥ 1 → fiscal totals come from the persisted header, never from the catalog. */
@@ -15,6 +17,7 @@ const numeric = (value: unknown): number => moneyNumber(minor(value))
 
 export const mapLegacyTotals = (rows: FinancialResult['totals']) => rows.map(row => {
   const unit: Unit = row.key === 'globalDiscountPercent' ? 'PERCENT' : 'MONEY'
+
   return {
     ...row,
     value: String(row.value),
@@ -43,6 +46,7 @@ export function mapSaleFinancials(financials: FinancialResult, header: Header) {
   const versioned = Number(header.taxEngineVersion ?? 0) >= 1
   const taxIncluded = versioned ? numeric(header.taxIncludedTotal ?? 0) : 0
   const taxAdded = versioned ? numeric(header.taxAddedTotal ?? 0) : 0
+
   if (trustedBreakdown && calculated) {
     summary.push(summaryRow('productGross', 'Productos', calculated.productGross, 'ADD'))
     summary.push(summaryRow('totalExtras', 'Complementos', calculated.totalExtras, 'ADD'))
@@ -66,6 +70,7 @@ export function mapSaleFinancials(financials: FinancialResult, header: Header) {
   if (delivery > 0) summary.push(summaryRow('delivery', 'Domicilio cobrado en POS', delivery, 'ADD'))
   // These are informational; they must not be added to the receipt twice.
   const settlement = financials.settlement
+
   if (settlement?.classification === 'CLASSIFIED') {
     if (minor(settlement.externalCharge!) > 0n) {
       // THIRD_PARTY_DIRECT: the customer pays the provider directly. It is not collected by the POS, so it never
@@ -79,6 +84,7 @@ export function mapSaleFinancials(financials: FinancialResult, header: Header) {
   }
   if (tip > 0) summary.push(summaryRow('tip', 'Propina', tip, 'ADD'))
   summary.push(summaryRow('payableTotal', 'Total a pagar', payableTotal, 'TOTAL'))
+
   return {
     source, valid, issues, gross, discountAmount, netTotal, delivery, tip, payableTotal, change,
     currency: 'COP',

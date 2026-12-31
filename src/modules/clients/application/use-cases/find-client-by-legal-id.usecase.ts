@@ -27,6 +27,7 @@ export class FindClientByLegalIdUseCase {
     try {
       // Persist in repository
       const data = await this.clientsRepository.findByLegalId(legalId)
+
       return {
         success: true,
         message: 'Client found successfully',

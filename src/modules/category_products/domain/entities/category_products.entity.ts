@@ -20,15 +20,25 @@ export interface ProductCategoryProps {
 
 export class ProductCategory {
   public readonly id?: string
+
   public readonly idStore?: string
+
   public readonly carProId?: string
+
   public readonly ProImage?: string | null
+
   public readonly taxCode?: string | null
+
   public readonly eaId?: string | null
+
   public readonly pName: string
+
   public readonly ProDescription?: string
+
   public readonly pState: number
+
   public readonly createdAt: Date
+
   public readonly updatedAt: Date
 
   /**

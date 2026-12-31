@@ -12,10 +12,8 @@ import { DataTypes, type QueryInterface } from 'sequelize'
  */
 const SESSIONS = 'table_sessions'
 const LINKS = 'table_session_tables'
-
 const missingTable = (error: unknown): boolean =>
   /no description found|no such table|does not exist|unknown table/i.test(error instanceof Error ? error.message : String(error))
-
 const describe = async (qi: QueryInterface, table: { schema: string; tableName: string }): Promise<Record<string, unknown> | null> => {
   try {
     return await qi.describeTable(table) as Record<string, unknown>
@@ -24,7 +22,6 @@ const describe = async (qi: QueryInterface, table: { schema: string; tableName: 
     throw error
   }
 }
-
 const prefix = (schemaName: string): string => `tsg_${createHash('sha256').update(schemaName).digest('hex').slice(0, 12)}`
 
 export async function up (qi: QueryInterface, schemaName: string): Promise<void> {
@@ -34,6 +31,7 @@ export async function up (qi: QueryInterface, schemaName: string): Promise<void>
   const ix = prefix(schemaName)
   // Checked before the transaction: describeTable runs on its own connection (SQLite would block).
   const sessionColumns = await describe(qi, sessions)
+
   if (sessionColumns === null) return // Tenant without table sessions yet: its creation migration runs first.
   const hasLinks = (await describe(qi, links)) !== null
 
@@ -61,7 +59,9 @@ export async function down (qi: QueryInterface, schemaName: string): Promise<voi
   if (schemaName === 'public') return
   const sessions = { tableName: SESSIONS, schema: schemaName }
   const links = { tableName: LINKS, schema: schemaName }
+
   if ((await describe(qi, links)) !== null) await qi.dropTable(links)
   const columns = await describe(qi, sessions)
+
   if (columns !== null && 'mergedIntoSessionId' in columns) await qi.removeColumn(sessions, 'mergedIntoSessionId')
 }

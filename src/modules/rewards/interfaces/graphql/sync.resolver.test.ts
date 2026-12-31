@@ -1,11 +1,13 @@
 /** @jest-environment node */
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+
 import { makeExecutableSchema } from '@graphql-tools/schema'
-import { graphql } from 'graphql'
-import { Sequelize } from 'sequelize'
 import connect from '@shared/infrastructure/db/sequelize/sequelize.connect'
 import { getTenantName } from '@shared/utils/tenant.utils'
+import { graphql } from 'graphql'
+import { Sequelize } from 'sequelize'
+
 import { up as migrateSync } from '../../infrastructure/db/sequelize/migrations/ddl/20261205150000-rewards-sync'
 import { syncResolvers } from './sync.resolver'
 
@@ -40,12 +42,15 @@ describe('Rewards installation provisioning GraphQL', () => {
     expect((await execute(register, 'owner')).errors?.[0]?.extensions.code).toBe('FORBIDDEN')
     expect((await execute(register, 'operator', 'store-a', ['read'])).errors?.[0]).toBeDefined()
     const issued = (await execute(register, 'operator')).data?.registerRewardsSyncInstallation as { installationId: string; token: string }
+
     expect(issued.token.length).toBeGreaterThanOrEqual(43)
     const rows = (await execute(list, 'operator')).data?.rewardsSyncInstallations as Array<Record<string, unknown>>
+
     expect(rows).toEqual([{ installationId: issued.installationId, label: 'Caja 1', status: 'ACTIVE', watermark: null }])
     expect(JSON.stringify(rows)).not.toContain(issued.token)
     expect((await execute(list, 'operator', 'store-b')).data?.rewardsSyncInstallations).toEqual([])
     const revoke = 'mutation($id: ID!) { revokeRewardsSyncInstallation(installationId: $id) }'
+
     expect((await execute(revoke, 'operator', 'store-b', ['read', 'update'], { id: issued.installationId })).errors?.[0]?.message).toBe('REWARDS_SYNC_INSTALLATION_NOT_FOUND')
     expect((await execute(revoke, 'operator', 'store-a', ['read', 'update'], { id: issued.installationId })).data).toEqual({ revokeRewardsSyncInstallation: true })
   })

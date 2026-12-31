@@ -19,7 +19,9 @@ export class SequelizeUserSecurityRepository implements UserSecurityRepository {
 
   async get (userId: string): Promise<UserSecurityState> {
     const row = await this.model().findOne({ where: { userId }, raw: true }) as UserSecurityState | null
+
     if (!row) return { ...DEFAULT_SECURITY_STATE }
+
     return {
       authVersion: Number(row.authVersion) || 0,
       passwordSetAt: row.passwordSetAt ? new Date(row.passwordSetAt) : null,
@@ -34,6 +36,7 @@ export class SequelizeUserSecurityRepository implements UserSecurityRepository {
       { authVersion: Sequelize.literal('"authVersion" + 1') as unknown as number },
       { where: { userId } }
     )
+
     return (await this.get(userId)).authVersion
   }
 

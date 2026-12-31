@@ -6,7 +6,6 @@ import { CategoryProductRepository } from '../../domain/repositories/category_pr
 import { CATEGORY_TAX_FORBIDDEN_MESSAGE, UpdateProductCategoryUseCase } from './update-product-category.use-case'
 
 const ID = 'cat-1'
-
 const buildRepository = (duplicate: ProductCategory | null = null, updated = true) => ({
   getByName: jest.fn().mockResolvedValue(duplicate),
   update: jest.fn().mockResolvedValue(updated)
@@ -37,6 +36,13 @@ describe('UpdateProductCategoryUseCase', () => {
     expect(repository.update).not.toHaveBeenCalled()
   })
 
+  it('si el nombre lo tiene una archivada dice dónde está', async () => {
+    const other = new ProductCategory({ carProId: 'cat-2', pName: 'Bebidas', pState: -1 })
+    const result = await new UpdateProductCategoryUseCase(buildRepository(other)).execute({ carProId: ID, pName: 'Bebidas' })
+
+    expect(result).toEqual({ success: false, message: 'Ya existe una categoría archivada con este nombre. Restáurala desde «Archivadas» o usa otro nombre.' })
+  })
+
   it.each([
     [{ pName: 'x' }, 'El nombre debe tener entre 2 y 120 caracteres.'],
     [{ pName: 'Bebidas', ProDescription: 'a'.repeat(1001) }, 'La descripción no puede superar los 1000 caracteres.'],
@@ -56,7 +62,9 @@ describe('UpdateProductCategoryUseCase', () => {
   describe('R5.01/R5.02 impuesto y actividad de la categoría', () => {
     const withFiscal = (taxCode: string | null = null, eaId: string | null = null) => {
       const repository = buildRepository()
+
       ;(repository as unknown as { findById: jest.Mock }).findById = jest.fn().mockResolvedValue(new ProductCategory({ carProId: ID, pName: 'Comidas', pState: 1, taxCode, eaId }))
+
       return repository
     }
     const storeActivity = jest.fn(async (eaId: string) => eaId === 'ea-5611')
@@ -65,6 +73,7 @@ describe('UpdateProductCategoryUseCase', () => {
       const repository = withFiscal('IVA_19', null)
       const result = await new UpdateProductCategoryUseCase(repository, storeActivity)
         .execute({ carProId: ID, pName: 'Comidas', taxCode: '  ', eaId: 'ea-5611' }, { canEditTax: true })
+
       expect(result.success).toBe(true)
       expect(repository.update).toHaveBeenCalledWith(ID, { pName: 'Comidas', ProDescription: '', taxCode: null, eaId: 'ea-5611' })
     })
@@ -72,9 +81,11 @@ describe('UpdateProductCategoryUseCase', () => {
     it('sin permiso rechaza un cambio efectivo, pero acepta reenviar los mismos valores', async () => {
       const repository = withFiscal('INC_8', 'ea-5611')
       const denied = await new UpdateProductCategoryUseCase(repository, storeActivity).execute({ carProId: ID, pName: 'Comidas', taxCode: 'IVA_19' })
+
       expect(denied).toEqual({ success: false, message: CATEGORY_TAX_FORBIDDEN_MESSAGE })
       expect(repository.update).not.toHaveBeenCalled()
       const same = await new UpdateProductCategoryUseCase(repository, storeActivity).execute({ carProId: ID, pName: 'Comidas', taxCode: 'INC_8', eaId: 'ea-5611' })
+
       expect(same.success).toBe(true)
       expect(repository.update).toHaveBeenCalledWith(ID, { pName: 'Comidas', ProDescription: '' })
     })
@@ -82,6 +93,7 @@ describe('UpdateProductCategoryUseCase', () => {
     it('rechaza código desconocido y actividad ajena a la tienda', async () => {
       const repository = withFiscal()
       const useCase = new UpdateProductCategoryUseCase(repository, storeActivity)
+
       await expect(useCase.execute({ carProId: ID, pName: 'Comidas', taxCode: 'IVA_99' }, { canEditTax: true }))
         .resolves.toEqual({ success: false, message: 'La categoría de impuesto no es válida.' })
       await expect(useCase.execute({ carProId: ID, pName: 'Comidas', eaId: 'ea-otra' }, { canEditTax: true }))

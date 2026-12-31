@@ -1,5 +1,6 @@
 // File: modules/stock/adapters/PubSubEventAdapter.ts
 import { PubSub } from 'graphql-subscriptions'
+
 import { IEventPublisher } from '../domain/ports/IEventPublisher'
 
 /**

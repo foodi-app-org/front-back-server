@@ -20,6 +20,7 @@ export class SaleHistoryReader {
 
   async locate (sql: SqlPort, by: { pCodeRef?: string, saleId?: string }): Promise<SaleLocation | null> {
     const [field, value] = by.saleId ? ['saleId', by.saleId] : ['pCodeRef', by.pCodeRef]
+
     if (!value) return null
     const [row] = await sql.query<Row>(`SELECT "saleId","pCodeRef","partitionKey","saleNo" FROM ${sql.table('sale_index')} WHERE "${field}" = :value`, { value })
 
@@ -29,10 +30,12 @@ export class SaleHistoryReader {
   /** The sale header in the shape of the former `orders_statuses` row (state comes from sale_index). */
   async header (sql: SqlPort, by: { pCodeRef?: string, saleId?: string }): Promise<Row | null> {
     const location = await this.locate(sql, by)
+
     if (!location) return null
     const sale = await partitionRouter.forKey(sql, 'sale', location.partitionKey)
     const [row] = await sql.query<Row>(`SELECT s.*, i."idStatus", i."boardStatusId", i."pSState", i."updatedAtMs"
       FROM ${sale} s JOIN ${sql.table('sale_index')} i ON i."saleId" = s."saleId" WHERE s."saleNo" = :saleNo`, { saleNo: location.saleNo })
+
     if (!row) return null
 
     return toHeader(row, this.idStore)
@@ -44,6 +47,7 @@ export class SaleHistoryReader {
       .map(logical => partitionRouter.forKey(sql, logical, location.partitionKey)))
     const [header] = await sql.query<Row>(`SELECT "shoppingCartRefCode","pCodeRef","createdAtMs" FROM ${await partitionRouter.forKey(sql, 'sale', location.partitionKey)} WHERE "saleNo" = :saleNo`, { saleNo: location.saleNo })
     const lines = await sql.query<Row>(`SELECT * FROM ${line} WHERE "saleNo" = :saleNo ORDER BY "lineNo"`, { saleNo: location.saleNo })
+
     if (lines.length === 0) return []
     const lineNos = lines.map(row => Number(row.lineNo))
     const extras = await sql.query<Row>(`SELECT * FROM ${extra} WHERE "lineNo" IN (:lineNos) ORDER BY "extraNo"`, { lineNos })
@@ -54,7 +58,9 @@ export class SaleHistoryReader {
     const at = fromMs(header?.createdAtMs)
     const group = <K extends string>(rows: Row[], key: K): Map<number, Row[]> => {
       const map = new Map<number, Row[]>()
+
       for (const row of rows) map.set(Number(row[key]), [...(map.get(Number(row[key])) ?? []), row])
+
       return map
     }
     const extrasByLine = group(extras, 'lineNo')

@@ -12,14 +12,17 @@ const requests = new WeakMap<object, Map<string, Promise<unknown>>>()
 
 export function memoPerRequest<T> (context: object, namespace: string, key: string, load: () => Promise<T>): Promise<T> {
   let entries = requests.get(context)
+
   if (!entries) {
     entries = new Map()
     requests.set(context, entries)
   }
   const id = `${namespace}\u0000${key}`
   const cached = entries.get(id)
+
   if (cached) return cached as Promise<T>
   const pending = load()
+
   entries.set(id, pending)
   pending.catch(() => { if (entries.get(id) === pending) entries.delete(id) })
 

@@ -4,19 +4,25 @@
  * neto de 2408/2495 del diario (SQL real del diario sobre SQLite en memoria).
  */
 import { randomUUID } from 'node:crypto'
-import { up as freezeTaxFamily } from '@modules/status_order/infrastructure/db/sequelize/migrations/ddl/20261201165000-freeze-tax-family'
-import { QueryTypes, Sequelize } from 'sequelize'
 
-import type { TransactionPort } from '@modules/cash_management/domain/repositories/cash.repository'
-import { ensureAccountingSchema } from '@modules/accounting/infrastructure/accounting-schema'
+import { QueryTypes, Sequelize } from 'sequelize'
 import { conceptMovementsMinor } from '@modules/accounting/application/accounting-queries'
-import { TAX_PAYABLE_FAMILIES, TAX_RECONCILIATION_EXPLANATION, TAX_RECONCILIATION_SHARED_ACCOUNT_WARNING, buildTaxReport, reconcileTaxReport, type TaxLedgerMovement, type TaxPayableConcept } from '../domain/tax-report'
-import { TAX_REPORT_TABLES, queryTaxReport, readTaxLedgerMovements, readTaxTimingRows } from './tax-report.query'
+import { ensureAccountingSchema } from '@modules/accounting/infrastructure/accounting-schema'
+import type { TransactionPort } from '@modules/cash_management/domain/repositories/cash.repository'
+import { up as freezeTaxFamily } from '@modules/status_order/infrastructure/db/sequelize/migrations/ddl/20261201165000-freeze-tax-family'
+
+import {
+ buildTaxReport, reconcileTaxReport, TAX_PAYABLE_FAMILIES, TAX_RECONCILIATION_EXPLANATION, TAX_RECONCILIATION_SHARED_ACCOUNT_WARNING, type TaxLedgerMovement, type TaxPayableConcept
+} from '../domain/tax-report'
+import {
+ queryTaxReport, readTaxLedgerMovements, readTaxTimingRows,TAX_REPORT_TABLES
+} from './tax-report.query'
 
 // Conexión sqlite real en memoria: los modelos que importa tax-report.query necesitan define().
 jest.mock('@shared/infrastructure/db/sequelize/sequelize.connect', () => {
   const { Sequelize: Real } = jest.requireActual('sequelize')
   const shared = new Real({ dialect: 'sqlite', storage: ':memory:', logging: false })
+
   return { __esModule: true, default: () => shared, connect: () => shared }
 })
 
@@ -27,7 +33,6 @@ const TABLES = {
   views: { orders: `(SELECT *, CAST(round((julianday("createdAt") - 2440587.5) * 86400000) AS INTEGER) AS "createdAtMs" FROM "${T}.orders_statuses")`, sold: `"${T}.product_models_sold"`, taxLines: `"${T}.sale_tax_lines"` }
 }
 const STORE = 'store1'
-
 const sales = [
   { taxCode: 'IVA_19', taxKind: 'PERCENT', rate: 19, base: '30000.00', tax: '5700.00', saleCount: 2 },
   { taxCode: 'INC_8', taxKind: 'PERCENT', rate: 8, base: '5000.00', tax: '400.00', saleCount: 1 },
@@ -38,6 +43,7 @@ const refunds = [{ taxCode: 'IVA_19', taxKind: 'PERCENT', rate: 19, base: '3333.
 describe('R3.03 bolsa separada del INC', () => {
   it('fila y total por familia BOLSA (DIAN 22) aparte del INC 8%', () => {
     const report = buildTaxReport({ from: '2026-11-01', to: '2026-11-30', sales, refunds })
+
     expect(report.rows.map(r => [r.taxCode, r.family, r.netTax])).toEqual([
       ['INC_8', 'INC', 400], ['INC_BOLSA', 'BOLSA', 132], ['IVA_19', 'IVA', 5066.67]
     ])
@@ -60,10 +66,12 @@ describe('R3.03 conciliación con contabilidad', () => {
   const post = async (date: string, lines: Array<[string, number, number]>) => {
     entryNo += 1
     const id = `E${entryNo}`
+
     await db.query(`INSERT INTO "${T}.journal_entries" ("id","idStore","number","sourceType","sourceId","requestHash","accountingDate",
       "description","currency","status","createdBy","createdAt","postedAt") VALUES (?,?,?,'TEST',?,?,?,'t','COP','POSTED','u','x','x')`,
     { replacements: [id, STORE, entryNo, id, 'h'.repeat(64), date] })
     let lineNo = 0
+
     for (const [concept, debit, credit] of lines) {
       lineNo += 1
       await db.query(`INSERT INTO "${T}.journal_entry_lines" ("id","idStore","entryId","lineNo","accountId","debitMinor","creditMinor")
@@ -93,11 +101,13 @@ describe('R3.03 conciliación con contabilidad', () => {
 
   it('impuesto neto del reporte = movimiento neto de 2408 (IVA) y 2495 (INC + bolsas) del periodo', async () => {
     const movements = await ledger()
+
     expect(movements).toEqual([
       { concept: 'TAX_PAYABLE_INC', accountCode: '2495', netCreditMinor: 53200n },
       { concept: 'TAX_PAYABLE_VAT', accountCode: '2408', netCreditMinor: 506667n }
     ])
     const report = buildTaxReport({ from: '2026-11-01', to: '2026-11-30', sales, refunds })
+
     expect(reconcileTaxReport(report, movements)).toEqual({
       balanced: true,
       explanation: null,
@@ -115,6 +125,7 @@ describe('R3.03 conciliación con contabilidad', () => {
       sales: [...sales, { taxCode: 'IVA_19', taxKind: 'PERCENT', rate: 19, base: '1000.00', tax: '190.00', saleCount: 1 }]
     })
     const result = reconcileTaxReport(report, await ledger())
+
     expect(result.balanced).toBe(false)
     expect(result.explanation).toBe(TAX_RECONCILIATION_EXPLANATION)
     expect(result.lines.map(l => [l.concept, l.reportNetTax, l.ledgerNetTax, l.difference])).toEqual([
@@ -124,6 +135,7 @@ describe('R3.03 conciliación con contabilidad', () => {
 
   it('sin asientos en el diario: todo el impuesto del reporte queda como diferencia', () => {
     const report = buildTaxReport({ from: 'a', to: 'b', sales: [sales[2]] })
+
     expect(reconcileTaxReport(report, []).lines).toEqual([
       expect.objectContaining({ concept: 'TAX_PAYABLE_VAT', accountCode: null, reportNetTax: 0, ledgerNetTax: 0, difference: 0 }),
       expect.objectContaining({ concept: 'TAX_PAYABLE_INC', accountCode: null, reportNetTax: 132, ledgerNetTax: 0, difference: 132 })
@@ -158,6 +170,7 @@ describe('H6 venta y pago en periodos distintos / C4 cuenta compartida (SQLite r
     await q(`INSERT INTO "${T}.sale_payments" VALUES (?, 'S1', 'COLLECTION', 'CONFIRMED', '2026-11-01T05:10:00.000Z')`, [STORE])
     // Asiento del cobro: accountingDate = businessDate(confirmedAt) = 2026-11-01.
     const vat = (await db.query<{ accountId: string }>(`SELECT "accountId" FROM "${T}.accounting_mappings" WHERE "concept"='TAX_PAYABLE_VAT'`, { type: QueryTypes.SELECT }))[0].accountId
+
     await q(`INSERT INTO "${T}.journal_entries" ("id","idStore","number","sourceType","sourceId","requestHash","accountingDate",
       "description","currency","status","createdBy","createdAt","postedAt") VALUES ('P1',?,1,'SALE_PAYMENT','P1',?,'2026-11-01','t','COP','POSTED','u','x','x')`, [STORE, 'h'.repeat(64)])
     await q(`INSERT INTO "${T}.journal_entry_lines" ("id","idStore","entryId","lineNo","accountId","debitMinor","creditMinor") VALUES ('P1-1',?,'P1',1,?,0,190000)`, [STORE, vat])
@@ -168,11 +181,13 @@ describe('H6 venta y pago en periodos distintos / C4 cuenta compartida (SQLite r
 
   const reconcile = async (from: string, to: string) => {
     const report = await queryTaxReport(db, T, STORE, from, to, TABLES)
+
     return reconcileTaxReport(report, await readTaxLedgerMovements(tx, STORE, from, to), await readTaxTimingRows(tx, STORE, from, to, TABLES))
   }
 
   it('octubre: reporte 1.900 / diario 0 explicado por el cobro en noviembre', async () => {
     const result = await reconcile('2026-10-01', '2026-10-31')
+
     expect(result.explanation).toBe(TAX_RECONCILIATION_EXPLANATION)
     expect(result.explanation).toMatch(/cobradas en otro periodo/)
     expect(result.lines.map(l => [l.concept, l.reportNetTax, l.ledgerNetTax, l.difference, l.timingAdjustment, l.unexplainedDifference])).toEqual([
@@ -182,6 +197,7 @@ describe('H6 venta y pago en periodos distintos / C4 cuenta compartida (SQLite r
 
   it('noviembre: reporte 0 / diario 1.900 explicado por la venta de octubre', async () => {
     const result = await reconcile('2026-11-01', '2026-11-30')
+
     expect(result.lines.map(l => [l.concept, l.reportNetTax, l.ledgerNetTax, l.difference, l.timingAdjustment, l.unexplainedDifference])).toEqual([
       ['TAX_PAYABLE_VAT', 0, 1900, -1900, -1900, 0], ['TAX_PAYABLE_INC', 0, 0, 0, 0, 0]
     ])
@@ -189,6 +205,7 @@ describe('H6 venta y pago en periodos distintos / C4 cuenta compartida (SQLite r
 
   it('octubre-noviembre: venta y cobro dentro del periodo, sin ajuste', async () => {
     const result = await reconcile('2026-10-01', '2026-11-30')
+
     expect(result.balanced).toBe(true)
     expect(result.lines[0]).toMatchObject({ difference: 0, timingAdjustment: 0, unexplainedDifference: 0 })
   })
@@ -203,15 +220,18 @@ describe('H6 venta y pago en periodos distintos / C4 cuenta compartida (SQLite r
     await q(`INSERT INTO "${T}.sale_refund_items" VALUES ('R2', ?, 'IVA_19', 19, 10000000, 1900000)`, [STORE])
     // Diario: el cobro acredita 2408 y la devolución lo debita.
     const vat = (await db.query<{ accountId: string }>(`SELECT "accountId" FROM "${T}.accounting_mappings" WHERE "concept"='TAX_PAYABLE_VAT'`, { type: QueryTypes.SELECT }))[0].accountId
+
     for (const [id, n, debit, credit] of [['P2', 2, 0, 1900000], ['R2', 3, 1900000, 0]] as const) {
       await q(`INSERT INTO "${T}.journal_entries" ("id","idStore","number","sourceType","sourceId","requestHash","accountingDate",
         "description","currency","status","createdBy","createdAt","postedAt") VALUES (?,?,?,'TEST',?,?,'2026-12-10','t','COP','POSTED','u','x','x')`, [id, STORE, n, id, 'h'.repeat(64)])
       await q(`INSERT INTO "${T}.journal_entry_lines" ("id","idStore","entryId","lineNo","accountId","debitMinor","creditMinor") VALUES (?,?,?,1,?,?,?)`, [`${id}-1`, STORE, id, vat, debit, credit])
     }
     const report = await queryTaxReport(db, T, STORE, '2026-12-01', '2026-12-31', TABLES)
+
     expect(report.rows).toEqual([])
     expect(report.totals.netTax).toBe(0)
     const result = await reconcile('2026-12-01', '2026-12-31')
+
     expect(result.balanced).toBe(true)
     expect(result.lines.map(l => [l.concept, l.reportNetTax, l.ledgerNetTax, l.difference, l.timingAdjustment, l.unexplainedDifference])).toEqual([
       ['TAX_PAYABLE_VAT', 0, 0, 0, 0, 0], ['TAX_PAYABLE_INC', 0, 0, 0, 0, 0]
@@ -222,6 +242,7 @@ describe('H6 venta y pago en periodos distintos / C4 cuenta compartida (SQLite r
     expect((await reconcile('2026-11-01', '2026-11-30')).warning).toBeNull()
     await q(`UPDATE "${T}.accounting_mappings" SET "accountId"=(SELECT "accountId" FROM "${T}.accounting_mappings" WHERE "concept"='TAX_PAYABLE_VAT') WHERE "concept"='TAX_PAYABLE_INC'`)
     const result = await reconcile('2026-11-01', '2026-11-30')
+
     expect(result.lines.map(l => [l.accountCode, l.ledgerNetTax])).toEqual([['2408', 1900], ['2408', 1900]])
     expect(result.warning).toBe(TAX_RECONCILIATION_SHARED_ACCOUNT_WARNING)
   })

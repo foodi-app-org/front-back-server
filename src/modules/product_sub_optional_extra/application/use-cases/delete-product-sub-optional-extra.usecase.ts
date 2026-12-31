@@ -1,7 +1,6 @@
 import { findDuplicateOption, StateProductSubOptionalExtra } from '../../domain/entities/product-sub-optional-extra.entity'
 import { IProductSubOptionalExtraRepo } from '../../domain/repositories/product-optional-extra.repository'
 
-
 interface DeleteProductOptionalInput {
     code: string
     state?: StateProductSubOptionalExtra
@@ -14,7 +13,6 @@ export interface UseCaseResponse<T = unknown> {
     data?: T | null
     errors?: { message: string; path?: string }[]
 }
-
 
 /**
  * Use case for creating or updating optional product extras
@@ -31,7 +29,6 @@ export class DeleteExtFoodSubsOptionalUseCase {
                 return { success: false, message: 'Indica si quieres eliminar o restaurar la opción.', data: null }
             }
             const code = String(input.code)
-
             // Igual que en la edición: exCode primero, luego clave primaria (el flag no es fiable).
             const existing = await this.repo.findByExCode(code) ?? await this.repo.finByopSubExPid(code)
 
@@ -47,6 +44,7 @@ export class DeleteExtFoodSubsOptionalUseCase {
             // Restaurar no puede dejar dos opciones iguales activas en el mismo grupo.
             if (nextState === active) {
                 const siblings = await this.repo.getAllByExtraCode(String(existing.exCodeOptionExtra ?? '')) ?? []
+
                 if (findDuplicateOption(siblings, String(existing.OptionalSubProName ?? ''), String(existing.opSubExPid))) {
                     return { success: false, message: `«${existing.OptionalSubProName}» ya está activa en este grupo; no se puede restaurar otra igual.`, data: null }
                 }
@@ -56,6 +54,7 @@ export class DeleteExtFoodSubsOptionalUseCase {
                 updatedAt: new Date(),
                 state: nextState
             })
+
             if (!updated) {
                 return { success: false, message: 'No fue posible eliminar la opción.', data: null }
             }

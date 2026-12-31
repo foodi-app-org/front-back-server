@@ -1,5 +1,3 @@
-
-
 import { MigrationFolder } from '../../../../shared/infrastructure/db/sequelize/migrations/umzug.config'
 import { getTenantName } from '../../../../shared/utils/tenant.utils'
 import { AddDashboardComponentUseCase } from '../../application/use-cases/add-dashboard-component.usecase'
@@ -14,7 +12,6 @@ const dashboardComponentsRepository = new SequelizeDashboardComponentsRepository
 export const DashboardComponentsServicesPublic = {
     getAll: new GetAllDashboardComponentsUseCase(dashboardComponentsRepository)
 }
-
 
 export const DashboardComponentsServicesFactory = (tenant: string) => {
     const moduleRepository = new SequelizeDashboardComponentsRepository(getTenantName(tenant))

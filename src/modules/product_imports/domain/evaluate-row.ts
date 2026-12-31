@@ -3,7 +3,7 @@ import type { TaxProfile } from '@modules/taxes/domain/tax-profile'
 
 import {
   ADJUST_REASON_MAX, type CatalogCategory, type CatalogProduct, type CatalogSupplier, CATEGORY_NAME_MAX, CATEGORY_NAME_MIN, type CostLayer, error,
-  foldName, type ImportAction, type ImportDocument, type ImportField, IMPORT_FIELDS, type Issue, type MatchReason,
+  foldName, IMPORT_FIELDS, type ImportAction, type ImportDocument, type ImportField, type Issue, type MatchReason,
   type NormalizedRow, PURCHASE_DESTINATIONS, type RowDecisions, type RowEvaluation, type RowKind, type RowMatch, type StockMode, warning
 } from './product-import'
 import { computeRowProfit, type TaxTreatment } from './profitability'
@@ -21,11 +21,13 @@ export const supplierSkuKey = (supplierId: string, supplierSku: string): string 
 
 const pushTo = <K, V>(map: Map<K, V[]>, key: K, value: V): void => {
   const list = map.get(key)
+
   if (list) { if (!list.includes(value)) list.push(value) } else map.set(key, [value])
 }
 
 export function buildCatalogIndex (products: readonly CatalogProduct[], supplierLinks: ReadonlyArray<{ supplierId: string, supplierSku: string, productId: string }> = []): CatalogIndex {
   const index: CatalogIndex = { byId: new Map(), byBarcode: new Map(), bySku: new Map(), byName: new Map(), bySupplierSku: new Map() }
+
   for (const product of products) {
     if (index.byId.has(product.id)) continue
     index.byId.set(product.id, product)
@@ -35,18 +37,22 @@ export function buildCatalogIndex (products: readonly CatalogProduct[], supplier
   }
   for (const link of supplierLinks) {
     const product = index.byId.get(link.productId)
+
     if (product) pushTo(index.bySupplierSku, supplierSkuKey(link.supplierId, link.supplierSku), product)
   }
+
   return index
 }
 
 export interface CategoryIndex { byId: Map<string, CatalogCategory>, byName: Map<string, CatalogCategory[]> }
 export function buildCategoryIndex (categories: readonly CatalogCategory[]): CategoryIndex {
   const index: CategoryIndex = { byId: new Map(), byName: new Map() }
+
   for (const category of categories) {
     index.byId.set(category.id, category)
     pushTo(index.byName, foldName(category.name), category)
   }
+
   return index
 }
 
@@ -54,12 +60,14 @@ export interface SupplierIndex { byId: Map<string, CatalogSupplier>, byKey: Map<
 /** Un proveedor se reconoce por nombre, nombre comercial o número de documento. */
 export function buildSupplierIndex (suppliers: readonly CatalogSupplier[]): SupplierIndex {
   const index: SupplierIndex = { byId: new Map(), byKey: new Map() }
+
   for (const supplier of suppliers) {
     index.byId.set(supplier.id, supplier)
     for (const key of new Set([foldName(supplier.name), foldName(supplier.tradeName), foldName(supplier.docNumber)])) {
       if (key !== '') pushTo(index.byKey, key, supplier)
     }
   }
+
   return index
 }
 
@@ -71,8 +79,10 @@ export function buildCodeIndex (rows: Iterable<{ rowNumber: number, barcode: str
   const keep = (map: Map<string, number>, code: string | null, rowNumber: number): void => {
     if (code === null) return
     const first = map.get(code)
+
     if (first === undefined || rowNumber < first) map.set(code, rowNumber)
   }
+
   for (const row of rows) {
     keep(index.barcode, row.barcode, row.rowNumber)
     keep(index.sku, row.sku, row.rowNumber)
@@ -87,6 +97,7 @@ export function buildCodeIndex (rows: Iterable<{ rowNumber: number, barcode: str
       uncoded: seen?.uncoded == null ? uncoded : uncoded === null ? seen.uncoded : Math.min(seen.uncoded, uncoded)
     })
   }
+
   return index
 }
 
@@ -116,7 +127,6 @@ export interface RowInput {
 
 const toMatch = (product: CatalogProduct, reason: MatchReason, exact: boolean): RowMatch =>
   ({ productId: product.id, name: product.name, sku: product.sku, barcode: product.barcode, reason, exact, stock: product.stock, salePrice: product.salePrice })
-
 const fiscalKey = (category: CatalogCategory | null | undefined): string => `${category?.taxCode ?? ''}|${category?.activityCode ?? ''}`
 
 /**
@@ -153,19 +163,21 @@ export function evaluateRow (input: RowInput, context: EvaluationContext): RowEv
   const { row, decisions, rowNumber } = input
   const issues: Issue[] = []
   let pending = false
-
   // Proveedor.
   let supplier: CatalogSupplier | null = null
   let unresolvedSupplier: string | null = null
   let supplierIssue: 'NONE' | 'MISSING' | 'UNKNOWN' = 'NONE'
+
   if (decisions.supplierId) {
     const chosen = context.suppliers.byId.get(decisions.supplierId)
+
     if (!chosen) issues.push(error('SUPPLIER_NOT_FOUND', 'supplier', 'El proveedor elegido ya no existe. Elige otro.'))
     else if (!chosen.active) issues.push(error('SUPPLIER_INACTIVE', 'supplier', `El proveedor «${chosen.name}» está archivado. Reactívalo o elige otro.`))
     else supplier = chosen
     if (!supplier) supplierIssue = 'UNKNOWN'
   } else if (row.supplier !== null) {
     const found = (context.suppliers.byKey.get(foldName(row.supplier)) ?? []).filter(candidate => candidate.active)
+
     if (found.length === 1) supplier = found[0]
     else { unresolvedSupplier = row.supplier; supplierIssue = 'UNKNOWN' }
   } else supplierIssue = 'MISSING'
@@ -174,36 +186,40 @@ export function evaluateRow (input: RowInput, context: EvaluationContext): RowEv
   const byBarcode = row.barcode !== null ? context.catalog.byBarcode.get(row.barcode) : undefined
   const bySku = row.sku !== null ? context.catalog.bySku.get(row.sku) : undefined
   const matches: RowMatch[] = []
+
   if (byBarcode) matches.push(toMatch(byBarcode, 'BARCODE', true))
   if (bySku && bySku.id !== byBarcode?.id) matches.push(toMatch(bySku, 'SKU', true))
   const exact = matches.length
   const candidate = (product: CatalogProduct, reason: MatchReason): void => {
     if (!matches.some(match => match.productId === product.id)) matches.push(toMatch(product, reason, false))
   }
+
   if (supplier && row.supplierSku !== null) {
     for (const product of context.catalog.bySupplierSku.get(supplierSkuKey(supplier.id, row.supplierSku)) ?? []) candidate(product, 'SUPPLIER_SKU')
   }
   if (row.name !== null) for (const product of context.catalog.byName.get(foldName(row.name)) ?? []) candidate(product, 'NAME')
   const candidates = matches.length - exact
-
   const duplicateOf = [
     row.barcode !== null ? { field: 'barcode', first: context.codes.barcode.get(row.barcode) } : null,
     row.sku !== null ? { field: 'sku', first: context.codes.sku.get(row.sku) } : null
   ].find(entry => entry !== null && entry.first !== undefined && entry.first < rowNumber) ?? null
-
   let kind: RowKind = 'NEW'
+
   if (duplicateOf) kind = 'DUPLICATE_IN_FILE'
   else if (exact === 1) kind = 'EXISTING'
   else if (exact === 2 || candidates > 0) kind = 'AMBIGUOUS'
 
   // Producto destino: el que eligió el usuario o el único que el código identifica.
   let target: CatalogProduct | null = exact === 1 ? context.catalog.byId.get(matches[0].productId) ?? null : null
+
   if (decisions.matchProductId) {
     const chosen = context.catalog.byId.get(decisions.matchProductId)
+
     if (!chosen) {
       issues.push(error('MATCH_NOT_FOUND', null, 'El producto elegido ya no existe en el catálogo. Elige otro.'))
     } else {
       const other = matches.find(match => match.exact && match.productId !== chosen.id)
+
       if (other) issues.push(error('MATCH_CONFLICT', other.reason === 'BARCODE' ? 'barcode' : 'sku', `El código de esta fila pertenece a otro producto: «${other.name}». Corrige el código o elige ese producto.`))
       candidate(chosen, 'MANUAL')
       target = chosen
@@ -217,9 +233,11 @@ export function evaluateRow (input: RowInput, context: EvaluationContext): RowEv
     documentKey: null, adjustReason: null, currentStock: target?.stock ?? null, resultingStock: target?.stock ?? null, unitsIn: 0, issues: [], profit: null,
     unresolvedCategory: null, unresolvedSupplier: null
   }
+
   if (decisions.action === 'SKIP') return skipped
 
   let action: ImportAction
+
   if (duplicateOf) {
     issues.push(error('DUPLICATE_IN_FILE', duplicateOf.field, `Este código ya aparece en la fila ${duplicateOf.first} del archivo. Deja una sola fila, corrige el código u omite esta.`))
     action = target ? 'UPDATE' : 'CREATE'
@@ -243,6 +261,7 @@ export function evaluateRow (input: RowInput, context: EvaluationContext): RowEv
   } else action = 'CREATE'
 
   const inactive = target && target.state !== 1 ? target : (!target ? matches.map(match => context.catalog.byId.get(match.productId)).find(product => product && product.state !== 1) : null)
+
   if (inactive) issues.push(warning('MATCH_INACTIVE', null, `«${inactive.name}» está ${inactive.state === -1 ? 'archivado' : 'inactivo'} en tu catálogo.`))
 
   const creating = action === 'CREATE'
@@ -260,6 +279,7 @@ export function evaluateRow (input: RowInput, context: EvaluationContext): RowEv
   // Los errores de formato de una celda que no se va a escribir no bloquean la fila.
   for (const issue of input.formatIssues) {
     const field = issue.field === null ? undefined : FIELD_OF_CELL[issue.field]
+
     if (field === undefined || writes(field) || !active) issues.push(issue)
   }
   const formatFailed = (cell: string): boolean => input.formatIssues.some(issue => issue.field === cell)
@@ -286,8 +306,10 @@ export function evaluateRow (input: RowInput, context: EvaluationContext): RowEv
   let category: CatalogCategory | null = null
   let createCategory = false
   let unresolvedCategory: string | null = null
+
   if (active && writes('CATEGORY')) {
     const sameName = row.category !== null ? context.categories.byName.get(foldName(row.category)) ?? [] : []
+
     if (decisions.categoryId) {
       category = context.categories.byId.get(decisions.categoryId) ?? null
       if (!category) issues.push(error('CATEGORY_NOT_FOUND', 'category', 'La categoría elegida ya no existe. Elige otra.'))
@@ -310,9 +332,9 @@ export function evaluateRow (input: RowInput, context: EvaluationContext): RowEv
     }
   }
   const saleCategory = writes('CATEGORY') ? category : (target?.categoryId ? context.categories.byId.get(target.categoryId) ?? null : null)
-
   // Impuesto: fijarlo (o cambiarlo moviendo de categoría) exige el permiso fiscal; solo bloquea esta fila.
   const NO_TAX_PERMISSION = 'No tienes permiso para definir impuestos. Deja el impuesto vacío para usar el de la categoría o el del comercio, o pide al propietario que haga esta importación.'
+
   if (active && writes('TAX')) {
     if (row.taxCode !== null && !context.canManageTax) issues.push(error('TAX_PERMISSION', 'taxCode', NO_TAX_PERMISSION))
     else if (row.taxCode === null && updateFields.includes('TAX') && !formatFailed('taxCode')) issues.push(error('TAX_REQUIRED', 'taxCode', 'Pediste actualizar el impuesto, pero la fila no lo trae.'))
@@ -322,6 +344,7 @@ export function evaluateRow (input: RowInput, context: EvaluationContext): RowEv
     issues.push(error('TAX_PERMISSION', 'category', 'Mover el producto a esta categoría cambia su impuesto y no tienes permiso para eso. Pide al propietario que haga el cambio.'))
   }
   let tax: TaxTreatment
+
   try {
     const resolved = resolveLineTax({
       product: { taxCode: writes('TAX') ? row.taxCode : target?.taxCode ?? null, priceIncludesTax: target?.priceIncludesTax ?? null },
@@ -329,6 +352,7 @@ export function evaluateRow (input: RowInput, context: EvaluationContext): RowEv
       store: context.taxProfile,
       at: context.at
     })
+
     tax = resolved ? { kind: 'TAX', tax: resolved } : { kind: 'NONE' }
   } catch (caught) {
     if (!(caught instanceof TaxResolutionError)) throw caught
@@ -388,6 +412,7 @@ export function evaluateRow (input: RowInput, context: EvaluationContext): RowEv
   if (stockMode === 'PURCHASE') {
     documentKey = (decisions.documentKey ?? '').trim() || null
     const document = documentKey === null ? undefined : context.documents.get(documentKey)
+
     if (documentKey === null) issues.push(error('PURCHASE_DOCUMENT_REQUIRED', null, 'Indica a qué factura del proveedor pertenece esta compra.'))
     else if (!document) issues.push(error('PURCHASE_DOCUMENT_UNKNOWN', null, `Faltan los datos de la factura «${documentKey}».`))
     else if (supplier && document.supplierId !== supplier.id) issues.push(error('PURCHASE_DOCUMENT_SUPPLIER', null, `La factura «${documentKey}» es de otro proveedor.`))
@@ -396,11 +421,13 @@ export function evaluateRow (input: RowInput, context: EvaluationContext): RowEv
       issues.push(error('PURCHASE_TAX_REQUIRED', 'purchaseTaxCode', 'Indica el impuesto de compra de esta línea de la factura (por ejemplo IVA 19%, IVA 5% o Excluido de IVA).'))
     }
     const destination = decisions.purchaseDestination ?? null
+
     if (destination !== null && !PURCHASE_DESTINATIONS.includes(destination)) issues.push(error('PURCHASE_DESTINATION_INVALID', null, 'La destinación de la compra no es válida.'))
   }
 
   // Proveedor: solo hace falta para una compra o para vincularlo. Sin resolver, la fila espera la decisión (no se bloquea).
   const supplierNeeded = active && (stockMode === 'PURCHASE' || explicit === 'PURCHASE' || decisions.linkSupplier === true)
+
   if (active && supplierIssue !== 'NONE' && !decisions.supplierId) {
     if (supplierNeeded) {
       pending = true
@@ -423,12 +450,14 @@ export function evaluateRow (input: RowInput, context: EvaluationContext): RowEv
   const profit = active
     ? computeRowProfit({ salePrice, unitCost: row.unitCost, purchaseCostMinor: stockMode === 'PURCHASE' ? input.purchaseCostMinor : null, units: rowUnits, tax, layer: target ? context.layers.get(target.id) ?? null : null, targetMarginBps: context.targetMarginBps })
     : null
+
   if (profit?.status === 'LOSS') issues.push(warning('COST_ABOVE_PRICE', 'unitCost', 'El costo es mayor que el precio de venta sin impuestos: cada unidad se vendería con pérdida.'))
   if (updating && !pending && updateFields.length === 0 && stockMode === 'NONE' && !linkSupplier && !issues.some(issue => issue.level === 'ERROR')) {
     issues.push(warning('NO_CHANGES', null, 'Esta fila no cambia nada del producto ni de sus existencias.'))
   }
 
   const blocked = issues.some(issue => issue.level === 'ERROR')
+
   return {
     kind,
     state: blocked ? 'BLOCKED' : pending ? 'NEEDS_DECISION' : 'READY',

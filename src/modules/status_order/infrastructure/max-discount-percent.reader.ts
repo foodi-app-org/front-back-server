@@ -11,5 +11,6 @@ export const loadMaxDiscountPercent = async (idStore: string): Promise<number> =
   const rows = await AppConfigurationServices.getAll.execute({
     scope: ConfigurationScope.STORE, ownerId: idStore, componentName: 'StoreSettings', limit: 200, offset: 0
   }) as unknown as Array<{ key: string, value: unknown }>
+
   return parseMaxDiscountPercent((Array.isArray(rows) ? rows : []).find(item => item?.key === 'maxDiscountPercent')?.value)
 }

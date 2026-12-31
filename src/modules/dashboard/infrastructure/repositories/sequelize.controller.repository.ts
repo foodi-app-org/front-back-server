@@ -1,9 +1,8 @@
-
-import { getLocalIpv4 } from '../../../../shared/utils/network.utils'
 import { Op } from 'sequelize'
 
 import { MigrationFolder } from '../../../../shared/infrastructure/db/sequelize/migrations/umzug.config'
 import { models } from '../../../../shared/infrastructure/db/sequelize/orm/models'
+import { getLocalIpv4 } from '../../../../shared/utils/network.utils'
 import {
   DashboardComponents, DashboardComponentUpdateInput
 } from '../../domain/entities/dashboard-components.entity'
@@ -12,16 +11,17 @@ import {
   DashboardComponentsRepository
 } from '../../domain/repositories/dashboard-components.repository'
 
-
 export class SequelizeDashboardComponentsRepository implements DashboardComponentsRepository {
   private readonly tenant: string = MigrationFolder.Public
 
   constructor(tenant: string) {
     this.tenant = tenant ?? MigrationFolder.Public
   }
+
   async getAll(): Promise<DashboardComponents[] | null> {
     try {
       const dashboardComponents = await models.DashboardComponents.schema(this.tenant).findAll()
+
       return dashboardComponents
     } catch (e) {
       if (e instanceof Error) {
@@ -30,6 +30,7 @@ export class SequelizeDashboardComponentsRepository implements DashboardComponen
       throw new Error(String(e))
     }
   }
+
   async update(input: DashboardComponentUpdateInput[]): Promise<DashboardComponents[] | null> {
     try {
       const ids = input.map(c => c.id)
@@ -54,6 +55,7 @@ export class SequelizeDashboardComponentsRepository implements DashboardComponen
           title: prevCoordinates.title,
           id: component.name
         }
+
         return {
           ...component.get({ plain: true }),
           ...updatedData,
@@ -61,19 +63,19 @@ export class SequelizeDashboardComponentsRepository implements DashboardComponen
           coordinates
         }
       })
+
       console.log('🚀 ~ SequelizeDashboardComponentsRepository ~ update ~ mappedComponents:', mappedComponents)
       // Update the components in the database
-      await Promise.all(mappedComponents.map(component => {
-        return models.DashboardComponents.schema(this.tenant).update(component, {
+      await Promise.all(mappedComponents.map(component => models.DashboardComponents.schema(this.tenant).update(component, {
           where: { id: component.id }
-        })
-      }))
+        })))
       const updatedTitles = input.map(c => c.title).filter((t): t is string => typeof t === 'string')
       const updatedComponents = await models.DashboardComponents.schema(this.tenant).findAll({
         where: {
           title: { [Op.in]: updatedTitles }
         }
       })
+
       return updatedComponents
     } catch (e) {
       if (e instanceof Error) {
@@ -82,13 +84,13 @@ export class SequelizeDashboardComponentsRepository implements DashboardComponen
       throw new Error(String(e))
     }
   }
+
   async create(input: DashboardComponentCreateInput): Promise<DashboardComponents | null> {
     try {
       const coords = input.coordinates ?? {}
       // The `name` column stores the component key (e.g. "Goal", "Devices"),
       // which is how `update`/`delete` and the frontend mapper identify it.
       const name = coords.name ?? coords.id ?? input.title ?? ''
-
       const created = await models.DashboardComponents.schema(this.tenant).create({
         idStore: input.idStore ?? '',
         title: input.title ?? coords.title ?? '',
@@ -115,6 +117,7 @@ export class SequelizeDashboardComponentsRepository implements DashboardComponen
       throw new Error(String(e))
     }
   }
+
   async delete(id: string): Promise<{ success: boolean; message?: string; id?: string }> {
     try {
       // The instance id sent by the client is stored in the `name` column
@@ -138,6 +141,7 @@ export class SequelizeDashboardComponentsRepository implements DashboardComponen
       throw new Error(String(e))
     }
   }
+
   async getLocalBackendIp(): Promise<string | null> {
     return getLocalIpv4() ?? 'localhost'
   }

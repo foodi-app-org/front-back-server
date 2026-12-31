@@ -1,5 +1,6 @@
-import type { InvitationMessage } from '../../domain/ports/invitation-delivery.port'
 import { BRAND_NAME } from '@shared/constants/brand'
+
+import type { InvitationMessage } from '../../domain/ports/invitation-delivery.port'
 
 // es-CO ends with "p. m."; trailing dots are trimmed so sentences can follow.
 const formatDate = (date: Date): string => new Intl.DateTimeFormat('es-CO', {
@@ -7,7 +8,6 @@ const formatDate = (date: Date): string => new Intl.DateTimeFormat('es-CO', {
   timeStyle: 'short',
   timeZone: 'America/Bogota'
 }).format(date).replace(/\.+$/, '')
-
 const escapeHtml = (value: string): string => value
   .replace(/&/g, '&amp;')
   .replace(/</g, '&lt;')

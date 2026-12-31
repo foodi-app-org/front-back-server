@@ -1,4 +1,6 @@
-import { validateRewardRule, type MetricDefinition, type RewardRule } from './rule-engine'
+import {
+ type MetricDefinition, type RewardRule,validateRewardRule
+} from './rule-engine'
 
 /**
  * Official progression program of the platform. It is data, versioned and published centrally:
@@ -89,14 +91,17 @@ const oneOf = <T extends string>(list: readonly T[], value: unknown): value is T
 /** Rejects programs that reference unknown metrics, unknown achievements or inconsistent levels. */
 export function validateProgram(input: unknown, metrics: ReadonlyMap<string, MetricDefinition>): ProgramDefinition {
   const fail = (reason: string): never => { throw new Error(`REWARDS_PROGRAM_INVALID:${reason}`) }
+
   if (!input || typeof input !== 'object') fail('ROOT')
   const p = input as ProgramDefinition
+
   if (!CODE.test(String(p.code)) || !text(p.name, 80) || p.currency !== 'COP') fail('HEADER')
   if (!Array.isArray(p.levels) || p.levels.length < 1 || p.levels.length > 20) fail('LEVELS')
   if (!Array.isArray(p.achievements) || p.achievements.length > 200) fail('ACHIEVEMENTS')
   if (!Array.isArray(p.features) || p.features.length > 50) fail('FEATURES')
 
   const achievementCodes = new Set<string>()
+
   for (const a of p.achievements) {
     if (!CODE.test(String(a.code)) || achievementCodes.has(a.code)) fail(`ACHIEVEMENT_CODE:${a?.code}`)
     achievementCodes.add(a.code)
@@ -113,6 +118,7 @@ export function validateProgram(input: unknown, metrics: ReadonlyMap<string, Met
   }
 
   const featureKeys = new Set<string>()
+
   for (const f of p.features) {
     if (!CODE.test(String(f.key)) || featureKeys.has(f.key)) fail(`FEATURE_KEY:${f?.key}`)
     featureKeys.add(f.key)
@@ -120,6 +126,7 @@ export function validateProgram(input: unknown, metrics: ReadonlyMap<string, Met
       !text(f.actionLabel, 40) || typeof f.actionHref !== 'string' || !/^\/[a-z0-9/_-]*$/i.test(f.actionHref) ||
       !oneOf(FEATURE_DURATIONS, f.duration) || !oneOf(REVOCATION_POLICIES, f.revocation)) fail(`FEATURE:${f.key}`)
     const unlocker = p.achievements.find(a => a.code === f.unlockedBy)
+
     if (!unlocker || unlocker.status !== 'ACTIVE' || !unlocker.unlocks.includes(f.key)) fail(`FEATURE_UNLOCK:${f.key}`)
     if ((f.duration === 'TIME_LIMITED' || f.duration === 'CAMPAIGN_DURATION') && !(Number.isSafeInteger(f.durationDays) && (f.durationDays as number) > 0)) fail(`FEATURE_DURATION:${f.key}`)
   }
@@ -130,17 +137,20 @@ export function validateProgram(input: unknown, metrics: ReadonlyMap<string, Met
 
   const levelCodes = new Set<string>()
   const thresholds = new Set<string>()
+
   for (const l of p.levels) {
     if (!CODE.test(String(l.code)) || levelCodes.has(l.code) || !text(l.name, 40) || !text(l.description, 160) || !XP.test(String(l.minXp)) ||
       thresholds.has(l.minXp) || !COLOR.test(String(l.color)) || !text(l.icon, 40) || !oneOf(RARITIES, l.rarity) || !Array.isArray(l.requires)) fail(`LEVEL:${l?.code}`)
     for (const code of l.requires) {
       const required = p.achievements.find(a => a.code === code)
+
       if (!required || required.status !== 'ACTIVE') fail(`LEVEL_REQUIRES:${l.code}`)
     }
     levelCodes.add(l.code)
     thresholds.add(l.minXp)
   }
   if (!p.levels.some(l => l.minXp === '0' && l.requires.length === 0)) fail('LEVEL_BASE')
+
   return { ...p, levels: sortLevels(p.levels) }
 }
 
@@ -167,20 +177,25 @@ export function projectProgramLevel(levels: readonly ProgramLevel[], xp: string,
   const balance = BigInt(xp)
   let index = 0
   const required = new Set<string>()
+
   for (let i = 0; i < sorted.length; i++) {
     sorted[i].requires.forEach(code => required.add(code))
     const satisfied = [...required].every(code => earned.has(code))
+
     if (BigInt(sorted[i].minXp) <= balance && satisfied) index = i
     else break
   }
   const current = sorted[index]
   const next = sorted[index + 1] ?? null
+
   if (!next) return { current, next, remainingXp: null, missingRequirements: [], progressBasisPoints: 10_000 }
   const span = BigInt(next.minXp) - BigInt(current.minXp)
   const done = balance - BigInt(current.minXp)
   const clamped = done < 0n ? 0n : done > span ? span : done
   const missing = new Set<string>()
+
   for (const level of sorted.slice(0, index + 2)) level.requires.forEach(code => { if (!earned.has(code)) missing.add(code) })
+
   return {
     current, next,
     remainingXp: (BigInt(next.minXp) > balance ? BigInt(next.minXp) - balance : 0n).toString(),

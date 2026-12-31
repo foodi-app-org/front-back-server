@@ -120,7 +120,6 @@ export const STORE_MENU: ModuleSeed[] = [
  */
 export const up = async (queryInterface: QueryInterface, schemaName: string): Promise<void> => {
   const modulesWithNested = STORE_MENU
-
   // Assign IDs and stringify globalConfig for database storage
   const modulesWithIds = modulesWithNested.map(m => ({
     ...m,
@@ -128,10 +127,8 @@ export const up = async (queryInterface: QueryInterface, schemaName: string): Pr
     mState: 1,
     globalConfig: JSON.stringify(m.globalConfig || {}) // stringify here
   }))
-
   // Prepare for bulk insert
   const modulesToInsert = modulesWithIds.map(({ submodules, ...moduleFields }) => moduleFields)
-
   const submodulesToInsert = modulesWithIds.flatMap(m =>
     (m.submodules || []).map(sm => ({
       ...sm,

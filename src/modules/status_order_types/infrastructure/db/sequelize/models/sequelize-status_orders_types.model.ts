@@ -42,15 +42,25 @@ export type IScheduleStoreCreationAttributes = Optional<IScheduleStoreAttributes
  */
 export class SequelizeStatusOrderTypesModel extends Model<IScheduleStoreAttributes, IScheduleStoreCreationAttributes> implements IScheduleStoreAttributes {
   declare idStatus?: string
+
   declare name: string
+
   declare description: string
+
   declare color: string
+
   declare backgroundColor: string
+
   declare state: number
+
   declare active: boolean
+
   declare priority: number
+
   declare boardSort?: string | null
+
   declare readonly createdAt: Date
+
   declare readonly updatedAt: Date
 }
 

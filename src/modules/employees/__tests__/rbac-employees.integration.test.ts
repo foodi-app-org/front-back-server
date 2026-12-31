@@ -1,7 +1,9 @@
 /** @jest-environment node */
-import { createTenantSandbox } from '../../cash_management/__tests__/support/tenant-sandbox'
 import { MemoryRateLimitStore, RateLimiter } from '../../../shared/infrastructure/security/rate-limiter'
-import { clearAccessLocks, clearLoginAttempts, LOGIN_EMAIL_LIMIT, readAccessLocks } from '../../auth/infrastructure/services/access-locks'
+import {
+ clearAccessLocks, clearLoginAttempts, LOGIN_EMAIL_LIMIT, readAccessLocks
+} from '../../auth/infrastructure/services/access-locks'
+import { createTenantSandbox } from '../../cash_management/__tests__/support/tenant-sandbox'
 
 /**
  * RBAC + empleados + invitaciones sobre SQLite con migraciones reales.
@@ -11,7 +13,6 @@ const STORE_A = 'rbac-store-a'
 const STORE_B = 'rbac-store-b'
 const OWNER_A = 'owner-a'
 const OWNER_B = 'owner-b'
-
 const sandbox = createTenantSandbox(STORE_A, { id: OWNER_A })
 
 jest.setTimeout(180_000)
@@ -35,64 +36,62 @@ let app: {
   WhatsappSessionsService: any
   modulesResolvers: any
 }
-
 const gatewayState = new Map<string, string>()
 const sentWhatsapp: Array<{ session: string, phone: string, message: string }> = []
 const sentEmails: Array<{ to: string, html: string }> = []
-
 const fakeGateway = {
   start: async (id: string) => {
     gatewayState.set(id, gatewayState.get(id) ?? 'qr_pending')
+
     return { status: gatewayState.get(id), qr: gatewayState.get(id) === 'ready' ? null : 'QR-DATA', phone: null }
   },
   status: async (id: string) => ({ status: gatewayState.get(id) ?? 'disconnected', qr: null, phone: gatewayState.get(id) === 'ready' ? '573001112233' : null }),
   send: async (session: string, phone: string, message: string) => {
     if (gatewayState.get(session) !== 'ready') return { ok: false, reason: 'SESSION_NOT_READY', message: 'no listo' }
     sentWhatsapp.push({ session, phone, message })
+
     return { ok: true }
   },
-  logout: async (id: string) => { gatewayState.set(id, 'disconnected'); return { ok: true as const, remote: 'confirmed' as const } }
-}
+  logout: async (id: string) => { gatewayState.set(id, 'disconnected')
 
+ return { ok: true as const, remote: 'confirmed' as const } }
+}
 const fakeEmail = { send: async (input: { to: string, html: string }) => { sentEmails.push(input) } }
 const fakeHasher = { hash: async (v: string) => `h:${v}`, compare: async (v: string, h: string) => h === `h:${v}` }
-
 const ctx = (userId: string | null, store: string | null): Ctx => ({ User: userId ? { id: userId } : null, restaurant: store })
-
 const expectCode = async (promise: Promise<unknown>, code: string) => {
   await expect(promise).rejects.toMatchObject({ extensions: expect.objectContaining({ code }) })
 }
-
 const tokenFrom = (text: string): string => {
   const match = /invitation\/([^\s"<]+)/.exec(text)
+
   if (!match) throw new Error('No se encontró el enlace de invitación')
+
   return decodeURIComponent(match[1])
 }
-
 let roleCashier: string
 let roleManager: string
 let roleSuperadminA: string
-
 const createRole = async (store: string, name: string, permissions: Record<string, string[]>) => {
   const role = await app.models.Role.schema(app.tenant(store)).create({
     idStore: store, name, priority: 5, state: 1, permissions
   })
+
   return role.idRole as string
 }
-
 const createActiveEmployee = async (store: string, userId: string, idRole: string, status = 'ACTIVE') => {
   await app.models.User.schema('public').create({ id: userId, email: `${userId}@test.local`, name: userId })
     .catch(() => undefined)
+
   return await app.Employee.schema(app.tenant(store)).create({
     idStore: store, idUser: userId, idRole, status, eState: 1, eEmail: `${userId}@test.local`
   })
 }
-
 let lockClock = Date.parse('2026-12-02T10:00:00Z')
 const lockLimiter = new RateLimiter(() => lockClock, new MemoryRateLimitStore())
-
 const employeesService = async (userId: string, store: string, now?: () => Date) => {
   const access = await app.loadAccess(ctx(userId, store))
+
   return new app.EmployeesService({
     access,
     gateway: fakeGateway,
@@ -145,6 +144,7 @@ beforeAll(async () => {
     orders: ['read', 'create', 'update', 'cancel'], products: ['read'], employees: ['read', 'create', 'update'], roles: ['read'], whatsapp: ['read']
   })
   const superadmin = await app.models.Role.schema(app.tenant(STORE_A)).findOne({ where: { name: 'SUPERADMIN' } })
+
   roleSuperadminA = superadmin.idRole
 
   await createActiveEmployee(STORE_A, 'cashier-1', roleCashier)
@@ -179,14 +179,17 @@ describe('Custodia de caja al quitar acceso', () => {
     const shift = await operations.open(input)
     const owner = await employeesService(OWNER_A, STORE_A)
     const roles = new SequelizeRolesRepository(app.tenant(STORE_A), STORE_A)
+
     await expectCode(owner.setStatus([employee.eId], 'SUSPENDED'), 'CASH_SHIFT_ACTIVE')
     await expectCode(owner.remove([employee.eId]), 'CASH_SHIFT_ACTIVE')
     await expectCode(owner.updateRole(employee.eId, roleCashier), 'CASH_SHIFT_ACTIVE')
     await expect(roles.removeMany([roleId])).rejects.toMatchObject({ code: 'CASH_SHIFT_ACTIVE' })
 
     const closing = await operations.begin(shift.id, shift.version)
+
     await operations.count({ sessionId: shift.id, phase: 'CLOSING', version: closing.version, details, idempotencyKey: 'custody-count' })
     const counted = await operations.getSession(shift.id)
+
     await operations.finalize({
       sessionId: shift.id, version: counted.version, retained: '50000.00',
       confirmedTransfer: false, idempotencyKey: 'custody-finalize'
@@ -199,12 +202,14 @@ describe('Custodia de caja al quitar acceso', () => {
 describe('Migraciones', () => {
   it('el propietario tiene membresía ACTIVE con SUPERADMIN y el menú incluye Empleados', async () => {
     const owner = await app.Employee.schema(app.tenant(STORE_A)).findOne({ where: { idUser: OWNER_A } })
+
     expect(owner).toMatchObject({ status: 'ACTIVE', idRole: roleSuperadminA })
 
     const subs = await sandbox.db.connect().query(
       `SELECT "smPath","view" FROM "${app.tenant(STORE_A)}.sub_modules" WHERE "smPath" LIKE 'management%'`,
       { type: 'SELECT' }
     ) as Array<{ smPath: string, view: string }>
+
     expect(subs.map(s => s.view).sort()).toEqual(['employees', 'roles'])
   })
 })
@@ -215,10 +220,12 @@ describe('Regresión: fechas en roles tras las migraciones', () => {
       `SELECT typeof("createdAt") AS tc, typeof("updatedAt") AS tu FROM "${app.tenant(STORE_A)}.roles"`,
       { type: 'SELECT' }
     ) as Array<{ tc: string, tu: string }>
+
     expect(rows.every(row => row.tc === 'text' && row.tu === 'text')).toBe(true)
 
     const { rolesResolvers } = require('@modules/roles/interfaces/graphql/resolvers/roles.resolver')
     const result = await rolesResolvers.Query.getRoles({}, { page: 1, max: 25 }, ctx(OWNER_A, STORE_A))
+
     expect(result.data.map((role: { name: string }) => role.name)).toContain('SUPERADMIN')
   })
 })
@@ -238,6 +245,7 @@ describe('Autorización por operación', () => {
 
   it('el cajero puede vender pero no anular, ni ver caja, ni administrar roles', async () => {
     const c = ctx('cashier-1', STORE_A)
+
     await expect(app.enforcePolicy(app.M.createOrder, c)).resolves.toBeUndefined()
     await expect(app.enforcePolicy(app.Q.productFoods, c)).resolves.toBeUndefined()
     await expect(app.enforcePolicy(app.Q.getFinancialPaymentMethods, c)).resolves.toBeUndefined()
@@ -273,6 +281,7 @@ describe('Autorización por operación', () => {
 
   it('un rol desactivado revoca el acceso inmediatamente', async () => {
     const temp = await createRole(STORE_A, 'TEMPORAL', { orders: ['read'] })
+
     await createActiveEmployee(STORE_A, 'temp-1', temp)
     await expect(app.enforcePolicy(app.Q.getAllSalesStore, ctx('temp-1', STORE_A))).resolves.toBeUndefined()
 
@@ -285,35 +294,42 @@ describe('Configuraciones por alcance', () => {
   it('un cajero guarda sus preferencias (USER) pero no las de la tienda (STORE)', async () => {
     const { appConfigurationResolvers } = require('@modules/app_configurations/interfaces/graphql/resolvers/app-configuration.resolver')
     const c = ctx('cashier-1', STORE_A)
+
     await app.enforcePolicy(app.M.upsertConfiguration, c)
 
     const mine = await appConfigurationResolvers.Mutation.upsertConfiguration({}, {
       input: { scope: 'USER', componentName: 'AppShell', key: 'theme', value: 'dark' }
     }, c)
+
     expect(mine.success).toBe(true)
 
     const store = await appConfigurationResolvers.Mutation.upsertConfiguration({}, {
       input: { scope: 'STORE', componentName: 'AppShell', key: 'theme', value: 'dark' }
     }, c)
+
     expect(store.success).toBe(false)
   })
 
   it('la configuración general (STORE) es exclusiva del propietario aunque el rol tenga settings:update', async () => {
     const { appConfigurationResolvers } = require('@modules/app_configurations/interfaces/graphql/resolvers/app-configuration.resolver')
     const roleSettings = await createRole(STORE_A, 'AJUSTES', { settings: ['read', 'update'] })
+
     await createActiveEmployee(STORE_A, 'settings-1', roleSettings)
     const input = { scope: 'STORE', componentName: 'StoreSettings', key: 'taxRate', value: 19 }
-
     const employeeCtx = ctx('settings-1', STORE_A)
+
     await app.enforcePolicy(app.M.upsertConfiguration, employeeCtx)
     expect((employeeCtx.access as { isOwner?: boolean } | undefined)?.isOwner).toBe(false)
     const employee = await appConfigurationResolvers.Mutation.upsertConfiguration({}, { input }, employeeCtx)
+
     expect(employee.success).toBe(false)
     expect(employee.message).toMatch(/propietario/)
 
     const ownerCtx = ctx(OWNER_A, STORE_A)
+
     await app.enforcePolicy(app.M.upsertConfiguration, ownerCtx)
     const owner = await appConfigurationResolvers.Mutation.upsertConfiguration({}, { input }, ownerCtx)
+
     expect(owner.success).toBe(true)
     expect(owner.data.value).toBe(19)
   })
@@ -321,15 +337,17 @@ describe('Configuraciones por alcance', () => {
   it('valida tipo, rango y llaves de los componentes conocidos', async () => {
     const { appConfigurationResolvers } = require('@modules/app_configurations/interfaces/graphql/resolvers/app-configuration.resolver')
     const owner = ctx(OWNER_A, STORE_A)
+
     await app.enforcePolicy(app.M.upsertConfiguration, owner)
     const upsert = (input: Record<string, unknown>) =>
       appConfigurationResolvers.Mutation.upsertConfiguration({}, { input }, owner)
-
     const rejected = async (input: Record<string, unknown>, message: RegExp) => {
       const result = await upsert(input)
+
       expect(result.success).toBe(false)
       expect(result.message).toMatch(message)
     }
+
     await rejected({ scope: 'STORE', componentName: 'StoreSettings', key: 'taxRate', value: 'abc' }, /número/)
     await rejected({ scope: 'STORE', componentName: 'StoreSettings', key: 'taxRate', value: 150 }, /entre 0 y 100/)
     await rejected({ scope: 'STORE', componentName: 'StoreSettings', key: 'inventada', value: true }, /no existe/)
@@ -337,10 +355,12 @@ describe('Configuraciones por alcance', () => {
     expect((await upsert({ scope: 'USER', componentName: 'UserPreferences', key: 'quietHoursFrom', value: '25:00' })).success).toBe(false)
 
     const mine = await upsert({ scope: 'USER', componentName: 'UserPreferences', key: 'startPage', value: '/sales' })
+
     expect(mine.success).toBe(true)
 
     // Read back decodes top-level strings (no '"/sales"').
     const read = await appConfigurationResolvers.Query.getConfigurations({}, { scope: 'USER', componentName: 'UserPreferences' }, owner)
+
     expect(read.find((item: { key: string }) => item.key === 'startPage')?.value).toBe('/sales')
   })
 })
@@ -348,18 +368,23 @@ describe('Configuraciones por alcance', () => {
 describe('Menú lateral desde el backend', () => {
   const menuFor = async (userId: string) => {
     const c = ctx(userId, STORE_A)
+
     await app.loadAccess(c)
     const modules = await app.modulesResolvers.Query.modules({}, {}, c)
     const result: Record<string, string[]> = {}
+
     for (const module of modules) {
       const subs = await app.modulesResolvers.Type.Module.subModules(module, {}, c)
+
       result[module.dataValues.mPath] = subs.map((s: any) => (s.dataValues ?? s).smPath)
     }
+
     return result
   }
 
   it('el cajero solo ve Ventas (sin devoluciones) y Catálogo de productos', async () => {
     const menu = await menuFor('cashier-1')
+
     expect(Object.keys(menu).sort()).toEqual(['orders', 'products'])
     expect(menu.orders).not.toContain('finance/refunds')
     expect(menu.products).not.toContain('categories')
@@ -367,6 +392,7 @@ describe('Menú lateral desde el backend', () => {
 
   it('el gerente ve Usuarios y roles con ambos submódulos', async () => {
     const menu = await menuFor('manager-1')
+
     expect(menu.management.sort()).toEqual(['management?tab=employees', 'management?tab=roles'])
   })
 })
@@ -384,25 +410,31 @@ describe('Ciclo de vida de invitaciones', () => {
     expect(sentEmails.at(-1)?.to).toBe('ana@example.com')
 
     const token = tokenFrom(sentEmails.at(-1)!.html)
+
     expect(token).toBe(decodeURIComponent(delivery.inviteUrl.split('/invitation/')[1]))
 
     // El token nunca se guarda en claro.
     const stored = await app.Invitation.schema(app.tenant(STORE_A)).findOne({ where: { eId } })
+
     expect(stored.tokenHash).not.toContain(token.split('.')[1])
 
     const preview = await acceptance().preview(token)
+
     expect(preview).toMatchObject({ storeName: 'Tienda de prueba', roleName: 'CAJERO', status: 'SENT', accountExists: false })
     expect(preview.email).toBe('an•••@example.com')
 
     // Sin acceso antes de aceptar.
     const result = await acceptance().accept(token, { password: 'secreta123' })
+
     expect(result).toMatchObject({ success: true, idStore: STORE_A })
 
     const user = await app.models.User.schema('public').findOne({ where: { email: 'ana@example.com' }, raw: true })
+
     await expect(app.enforcePolicy(app.M.createOrder, ctx(user.id, STORE_A))).resolves.toBeUndefined()
     await expectCode(app.enforcePolicy(app.M.cancelUnpaidSaleOrder, ctx(user.id, STORE_A)), 'FORBIDDEN')
 
     const index = await app.Membership.schema('public').findOne({ where: { userId: user.id, idStore: STORE_A } })
+
     expect(index.status).toBe('ACTIVE')
 
     // Same account retrying is idempotent; anyone else is rejected.
@@ -423,14 +455,17 @@ describe('Ciclo de vida de invitaciones', () => {
   it('la reparación mueve store_memberships sin esquema a public (SQLite)', async () => {
     const db = sandbox.db.connect()
     const migration = require('@modules/employees/infrastructure/db/sequelize/migrations/public/ddl/20261129150210-fix-store-memberships-schema')
-    await db.query(`CREATE TABLE IF NOT EXISTS "store_memberships" ("id" TEXT PRIMARY KEY, "userId" TEXT, "idStore" TEXT, "eId" TEXT, "status" TEXT, "createdAt" TEXT, "updatedAt" TEXT)`)
+
+    await db.query('CREATE TABLE IF NOT EXISTS "store_memberships" ("id" TEXT PRIMARY KEY, "userId" TEXT, "idStore" TEXT, "eId" TEXT, "status" TEXT, "createdAt" TEXT, "updatedAt" TEXT)')
     await db.query(`INSERT INTO "store_memberships" VALUES ('legacy-1','legacy-user','${STORE_A}','legacy-e','ACTIVE','2026-11-29 00:00:00.000 +00:00','2026-11-29 00:00:00.000 +00:00')`)
 
     await migration.up(db.getQueryInterface(), 'public')
 
-    const legacy = await db.query(`SELECT name FROM sqlite_master WHERE type='table' AND name='store_memberships'`, { type: 'SELECT' })
+    const legacy = await db.query('SELECT name FROM sqlite_master WHERE type=\'table\' AND name=\'store_memberships\'', { type: 'SELECT' })
+
     expect(legacy).toHaveLength(0)
     const moved = await app.Membership.schema('public').findOne({ where: { userId: 'legacy-user' } })
+
     expect(moved?.status).toBe('ACTIVE')
   })
 
@@ -449,13 +484,13 @@ describe('Ciclo de vida de invitaciones', () => {
     const service = await employeesService(OWNER_A, STORE_A)
     const { eId, delivery } = await service.invite({ name: 'Caro', email: 'caro@example.com', idRole: roleCashier, channel: 'EMAIL' })
     const first = decodeURIComponent(delivery.inviteUrl.split('/invitation/')[1])
-
     const resent = await service.resend(eId, 'EMAIL')
     const second = decodeURIComponent(resent.inviteUrl.split('/invitation/')[1])
 
     await expectCode(acceptance().accept(first, { password: 'secreta123' }), 'INVITATION_INVALID')
 
     const later = new app.InvitationAcceptanceService(fakeHasher, () => new Date(Date.now() + 100 * 3600_000))
+
     await expectCode(later.accept(second, { password: 'secreta123' }), 'INVITATION_EXPIRED')
     expect((await later.preview(second)).status).toBe('EXPIRED')
   })
@@ -464,16 +499,19 @@ describe('Ciclo de vida de invitaciones', () => {
     const service = await employeesService(OWNER_A, STORE_A)
     const input = { name: 'Nueva invitación', email: 'volver-a-invitar@example.com', idRole: roleCashier, channel: 'EMAIL' as const }
     const initial = await service.invite(input)
+
     await service.revokeInvitation(initial.eId)
     await expectCode(service.resend(initial.eId, 'EMAIL'), 'EMPLOYEE_ALREADY_ACTIVE')
 
     const replacement = await service.invite(input)
+
     expect(replacement.eId).toBe(initial.eId)
     expect(replacement.delivery.inviteUrl).not.toBe(initial.delivery.inviteUrl)
     expect((await service.list({ search: input.email })).data).toEqual([
       expect.objectContaining({ eId: initial.eId, status: 'INVITED' })
     ])
     const originalToken = decodeURIComponent(initial.delivery.inviteUrl.split('/invitation/')[1])
+
     await expectCode(acceptance().accept(originalToken, { password: 'secreta123' }), 'INVITATION_INVALID')
   })
 
@@ -483,6 +521,7 @@ describe('Ciclo de vida de invitaciones', () => {
 
     await service.resend(eId, 'EMAIL', null, '+57 321 784 8482')
     const row = await app.Employee.schema(app.tenant(STORE_A)).findOne({ where: { eId } })
+
     expect(row.ePhone).toBe('573217848482')
 
     await expectCode(service.resend(eId, 'EMAIL', null, '12'), 'BAD_USER_INPUT')
@@ -516,6 +555,7 @@ describe('Ciclo de vida de invitaciones', () => {
   it('el enlace usa http y un host enlazable (IP LAN vía nip.io) en desarrollo', async () => {
     const service = await employeesService(OWNER_A, STORE_A)
     const { delivery } = await service.invite({ name: 'Iván', email: 'ivan@example.com', idRole: roleCashier, channel: 'EMAIL' })
+
     expect(delivery.inviteUrl).toMatch(/^http:\/\/(\d{1,3}(-\d{1,3}){3}\.nip\.io|\d{1,3}(\.\d{1,3}){3}|localhost):3000\/invitation\//)
   })
 
@@ -526,8 +566,10 @@ describe('Ciclo de vida de invitaciones', () => {
     const gates = require('@shared/infrastructure/authorization/feature-gates')
     let state = 'RESTRICTED'
     const asked: Array<[string, string]> = []
+
     gates.registerFeatureAccessChecker(async (store: string, feature: string) => {
       asked.push([store, feature])
+
       return state === 'RESTRICTED' ? { allowed: false, state } : { allowed: true }
     })
     try {
@@ -535,6 +577,7 @@ describe('Ciclo de vida de invitaciones', () => {
       expect(asked).toEqual([[STORE_A, 'employees.invite']]) // the inviting store, never the caller's header
       // Nothing is deleted: the invitation stays pending and no account was created.
       const pending = await app.Invitation.schema(app.tenant(STORE_A)).findOne({ where: { eId } })
+
       expect(pending.status).not.toBe('ACCEPTED')
       expect(await app.models.User.schema('public').findOne({ where: { email: 'iris@example.com' } })).toBeNull()
       state = 'PROVISIONAL'
@@ -547,6 +590,7 @@ describe('Ciclo de vida de invitaciones', () => {
   it('revocar una invitación impide aceptarla', async () => {
     const service = await employeesService(OWNER_A, STORE_A)
     const { eId, delivery } = await service.invite({ name: 'Eva', email: 'eva@example.com', idRole: roleCashier, channel: 'EMAIL' })
+
     await service.revokeInvitation(eId)
     await expectCode(acceptance().accept(decodeURIComponent(delivery.inviteUrl.split('/invitation/')[1]), { password: 'secreta123' }), 'INVITATION_INVALID')
   })
@@ -558,6 +602,7 @@ describe('Ciclo de vida de invitaciones', () => {
       email: { send: async () => { throw new Error('SMTP caído') } }
     })
     const { delivery } = await failing.invite({ name: 'Fede', email: 'fede@example.com', idRole: roleCashier, channel: 'EMAIL' })
+
     expect(delivery).toMatchObject({ status: 'FAILED', error: 'SMTP caído' })
     await expect(acceptance().accept(decodeURIComponent(delivery.inviteUrl.split('/invitation/')[1]), { password: 'secreta123' }))
       .resolves.toMatchObject({ success: true })
@@ -567,10 +612,12 @@ describe('Ciclo de vida de invitaciones', () => {
 describe('Reglas de asignación y administración', () => {
   it('nadie puede asignar SUPERADMIN ni un rol con más permisos que los propios', async () => {
     const owner = await employeesService(OWNER_A, STORE_A)
+
     await expectCode(owner.invite({ name: 'Xavier', email: 'x@example.com', idRole: roleSuperadminA, channel: 'EMAIL' }), 'ROLE_NOT_ASSIGNABLE')
 
     const finance = await createRole(STORE_A, 'CONTADOR', { finance: ['read', 'approve'] })
     const manager = await employeesService('manager-1', STORE_A)
+
     await expectCode(manager.invite({ name: 'Yolanda', email: 'y@example.com', idRole: finance, channel: 'EMAIL' }), 'ROLE_NOT_ASSIGNABLE')
     await expect(manager.invite({ name: 'Zoe', email: 'z@example.com', idRole: roleCashier, channel: 'EMAIL' })).resolves.toBeTruthy()
   })
@@ -583,6 +630,7 @@ describe('Reglas de asignación y administración', () => {
     await expectCode(owner.setStatus([byUser[OWNER_A]], 'SUSPENDED'), 'FORBIDDEN')
 
     const manager = await employeesService('manager-1', STORE_A)
+
     await expectCode(manager.setStatus([byUser['manager-1']], 'SUSPENDED'), 'FORBIDDEN')
 
     await expect(owner.setStatus([byUser['cashier-1']], 'SUSPENDED')).resolves.toBe(1)
@@ -596,11 +644,11 @@ describe('Reglas de asignación y administración', () => {
     const manager = await employeesService('manager-1', STORE_A)
     const ownerEmail = `${OWNER_A}@test.local`
     const managerEmail = 'manager-1@test.local'
-
     const ownerView = (await owner.list({})).data
     const managerView = (await manager.list({})).data
     const ownerRow = ownerView.find(row => row.email === ownerEmail)!
     const managerRow = managerView.find(row => row.email === managerEmail)!
+
     expect(ownerRow).toMatchObject({ isSelf: true, isOwner: true })
     expect(managerRow).toMatchObject({ isSelf: true, isOwner: false })
     expect(managerView.find(row => row.eId === ownerRow.eId)).toMatchObject({ isSelf: false, isOwner: true })
@@ -614,16 +662,19 @@ describe('Reglas de asignación y administración', () => {
 
   it('bloqueo por reintentos: se ve en el listado con su hora de fin y solo el dueño lo quita', async () => {
     const email = 'cashier-1@test.local'
+
     for (let i = 0; i < LOGIN_EMAIL_LIMIT.limit; i++) await lockLimiter.consume(`login:email:${email}`, LOGIN_EMAIL_LIMIT.limit, LOGIN_EMAIL_LIMIT.windowMs)
 
     const owner = await employeesService(OWNER_A, STORE_A)
     const rowOf = async (svc: any) => (await svc.list({})).data.find((row: any) => row.email === email)
     const locked = await rowOf(owner)
+
     expect(locked.accessLocks).toEqual([{ reason: 'PASSWORD_ATTEMPTS', retryAt: new Date(lockClock + LOGIN_EMAIL_LIMIT.windowMs) }])
     // Otro empleado sin intentos: sin bloqueos.
     expect((await owner.list({})).data.find((row: any) => row.email === 'manager-1@test.local').accessLocks).toEqual([])
 
     const manager = await employeesService('manager-1', STORE_A)
+
     await expectCode(manager.unlockAccess(locked.eId), 'FORBIDDEN')
     expect((await rowOf(owner)).accessLocks).toHaveLength(1)
 
@@ -636,14 +687,59 @@ describe('Reglas de asignación y administración', () => {
     expect((await rowOf(owner)).accessLocks).toEqual([])
   })
 
+  it('invitar un correo ajeno no deja ver ni quitar sus bloqueos: solo cuando la persona ya se unió', async () => {
+    const email = 'manager-1@test.local'; const key = `login:email:${email}`
+
+    for (let i = 0; i < LOGIN_EMAIL_LIMIT.limit; i++) await lockLimiter.consume(key, LOGIN_EMAIL_LIMIT.limit, LOGIN_EMAIL_LIMIT.windowMs)
+    const outsider = await employeesService(OWNER_B, STORE_B)
+    const row = await app.Employee.schema(app.tenant(STORE_B)).create({ idStore: STORE_B, status: 'INVITED', eState: 1, eEmail: email })
+    const blocked = async () => (await lockLimiter.peek(key, LOGIN_EMAIL_LIMIT.limit, LOGIN_EMAIL_LIMIT.windowMs)).blocked
+
+    expect((await outsider.list({})).data.find((item: any) => item.email === email)!.accessLocks).toEqual([])
+    await expect(outsider.unlockAccess(row.eId)).resolves.toBe(0)
+    await row.update({ status: 'REVOKED', idUser: 'manager-1' }); await expect(outsider.unlockAccess(row.eId)).resolves.toBe(0)
+    expect(await blocked()).toBe(true)
+
+    await row.update({ status: 'ACTIVE', idUser: null }); await expect(outsider.unlockAccess(row.eId)).resolves.toBe(0); await row.update({ idUser: 'manager-1' })
+
+    // Suspendido sigue siendo de su equipo.
+    await row.update({ status: 'SUSPENDED' }); await expect(outsider.unlockAccess(row.eId)).resolves.toBe(1); expect(await blocked()).toBe(false)
+    await row.destroy()
+  })
+
+  it('aceptar una invitación gasta los intentos de inicio de sesión de la cuenta: el enlace no sirve para adivinar la clave', async () => {
+    const { authRateLimiter } = require('@shared/infrastructure/security/rate-limiter')
+    const { employeesResolvers } = require('@modules/employees/interfaces/graphql/resolvers/employees.resolver')
+    const { BcryptEncrypterService } = require('@modules/auth/infrastructure/services/encrypter.service')
+    const { SequelizeUserSecurityRepository } = require('@modules/auth/infrastructure/repositories/sequelize-user-security.repository')
+    const email = 'victima@example.com'; const key = `login:email:${email}`
+
+    await app.models.User.schema('public').create({ id: 'victima', email, name: 'Víctima', password: await new BcryptEncrypterService().hash('la-de-verdad') })
+    await new SequelizeUserSecurityRepository().markPasswordSet('victima', new Date())
+    const { delivery } = await (await employeesService(OWNER_A, STORE_A)).invite({ name: 'Víctima', email, idRole: roleCashier, channel: 'EMAIL' })
+    const token = decodeURIComponent(delivery.inviteUrl.split('/invitation/')[1])
+    const accept = async (password: string) => await employeesResolvers.Mutation.acceptEmployeeInvitation(null, { token, password }, ctx(null, null))
+
+    for (let i = 0; i < LOGIN_EMAIL_LIMIT.limit; i++) await expectCode(accept(`intento-${i}`), 'ACCOUNT_EXISTS_WRONG_PASSWORD')
+    // Agotados, ni la clave correcta entra: no se puede saber si se acertó. El inicio de sesión comparte el tope.
+    await expectCode(accept('la-de-verdad'), 'RATE_LIMITED')
+    expect((await authRateLimiter.peek(key, LOGIN_EMAIL_LIMIT.limit, LOGIN_EMAIL_LIMIT.windowMs)).blocked).toBe(true)
+
+    await authRateLimiter.clear([key]); await expectCode(accept('otra-mala'), 'ACCOUNT_EXISTS_WRONG_PASSWORD')
+    await expect(accept('la-de-verdad')).resolves.toMatchObject({ success: true })
+    expect(await authRateLimiter.consume(key, LOGIN_EMAIL_LIMIT.limit, LOGIN_EMAIL_LIMIT.windowMs)).toMatchObject({ remaining: LOGIN_EMAIL_LIMIT.limit - 1 })
+  })
+
   it('el listado pierde el bloqueo al limpiar los intentos y un desbloqueo tardío no afecta la cuenta', async () => {
     const email = 'cashier-1@test.local'
     const key = `login:email:${email}`
+
     for (let i = 0; i < LOGIN_EMAIL_LIMIT.limit; i++) await lockLimiter.consume(key, LOGIN_EMAIL_LIMIT.limit, LOGIN_EMAIL_LIMIT.windowMs)
 
     const owner = await employeesService(OWNER_A, STORE_A)
     const employee = async () => (await owner.list({})).data.find(row => row.email === email)!
     const locked = await employee()
+
     expect(locked.accessLocks).toHaveLength(1)
 
     await clearLoginAttempts(email, lockLimiter)
@@ -659,6 +755,7 @@ describe('Reglas de asignación y administración', () => {
   it('el listado de un comercio no muestra empleados de otro', async () => {
     const ownerB = await employeesService(OWNER_B, STORE_B)
     const { data } = await ownerB.list({})
+
     expect(data.every((row: any) => !String(row.email).includes('example.com'))).toBe(true)
   })
 })
@@ -668,26 +765,31 @@ describe('Sesiones de WhatsApp multi-tenant', () => {
     const ownerAccess = await app.loadAccess(ctx(OWNER_A, STORE_A))
     const ownerWa = new app.WhatsappSessionsService(ownerAccess, fakeGateway)
     const linked = await ownerWa.link('USER')
+
     expect(linked).toMatchObject({ scope: 'USER', status: 'qr_pending', qr: 'QR-DATA', canManage: true })
 
     const managerAccess = await app.loadAccess(ctx('manager-1', STORE_A))
     const managerWa = new app.WhatsappSessionsService(managerAccess, fakeGateway)
+
     await expectCode(managerWa.get(linked.id), 'FORBIDDEN')
     await expectCode(managerWa.disconnect(linked.id), 'FORBIDDEN')
     expect((await managerWa.listSenders()).find((s: any) => s.id === linked.id)).toBeUndefined()
 
     // Otro comercio tampoco la ve aunque conozca el id.
     const ownerBAccess = await app.loadAccess(ctx(OWNER_B, STORE_B))
+
     await expectCode(new app.WhatsappSessionsService(ownerBAccess, fakeGateway).get(linked.id), 'FORBIDDEN')
   })
 
   it('el WhatsApp del comercio requiere whatsapp:update para vincular y no expone el QR a quien solo lo usa', async () => {
     const managerAccess = await app.loadAccess(ctx('manager-1', STORE_A))
+
     await expectCode(new app.WhatsappSessionsService(managerAccess, fakeGateway).link('STORE'), 'FORBIDDEN')
 
     const ownerAccess = await app.loadAccess(ctx(OWNER_A, STORE_A))
     const store = await new app.WhatsappSessionsService(ownerAccess, fakeGateway).link('STORE')
     const seenByManager = await new app.WhatsappSessionsService(managerAccess, fakeGateway).get(store.id)
+
     expect(seenByManager).toMatchObject({ canManage: false, qr: null })
   })
 
@@ -700,20 +802,24 @@ describe('Sesiones de WhatsApp multi-tenant', () => {
     )
 
     const session = await app.WhatsappSession.schema(app.tenant(STORE_A)).findOne({ where: { scope: 'USER', ownerUserId: OWNER_A } })
+
     gatewayState.set(session.remoteSessionId, 'ready')
 
     const { eId, delivery } = await owner.invite({
       name: 'Gabo', email: 'gabo@example.com', phone: '3001234567', idRole: roleCashier, channel: 'WHATSAPP', sender: 'USER'
     })
+
     expect(delivery).toMatchObject({ status: 'SENT', channel: 'WHATSAPP', senderType: 'USER' })
     expect(sentWhatsapp.at(-1)).toMatchObject({ session: session.remoteSessionId, phone: '573001234567' })
     expect(tokenFrom(sentWhatsapp.at(-1)!.message)).toContain(`${STORE_A}.`)
 
     const [record] = await owner.history(eId)
+
     expect(record).toMatchObject({ channel: 'WHATSAPP', senderType: 'USER', recipient: '573001234567', status: 'SENT' })
 
     // El gerente no puede enviar desde "Mi WhatsApp" del propietario: usa el suyo (no vinculado).
     const manager = await employeesService('manager-1', STORE_A)
+
     await expectCode(
       manager.invite({ name: 'Hugo', email: 'hugo@example.com', phone: '3007654321', idRole: roleCashier, channel: 'WHATSAPP', sender: 'USER' }),
       'SENDER_NOT_AVAILABLE'
@@ -724,9 +830,9 @@ describe('Sesiones de WhatsApp multi-tenant', () => {
 describe('Revocación en tiempo real', () => {
   const published: Array<{ userId: string, idStore: string, kind: string, reason: string }> = []
   const events = { publish: async (event: any) => { published.push(event) } }
-
   const serviceWithEvents = async (userId: string) => {
     const access = await app.loadAccess(ctx(userId, STORE_A))
+
     return new app.EmployeesService({
       access, gateway: fakeGateway, whatsapp: new app.WhatsappSessionsService(access, fakeGateway), email: fakeEmail, events
     })
@@ -754,9 +860,11 @@ describe('Revocación en tiempo real', () => {
     const { accessTopic } = require('@shared/infrastructure/realtime/access-events')
     const pubsub = new PubSub()
     const role = await createRole(STORE_A, 'TEMPORADA', { orders: ['read'] })
+
     await createActiveEmployee(STORE_A, 'season-1', role)
 
     const received: any[] = []
+
     await pubsub.subscribe(accessTopic('season-1'), (payload: any) => received.push(payload.accessChanged))
 
     await notifyRoleMembers(pubsub, STORE_A, [role], 'REVOKED', 'ROLE_DISABLED')
@@ -776,19 +884,21 @@ describe('Revocación en tiempo real', () => {
     const token = new JwtTokenService().generate({ sub: 'cashier-1', email: 'c@test.local', name: 'c' })
     const iterator = await accessChanged.subscribe({}, { storeId: STORE_A }, { pubsub, connectionParams: { authorization: `Bearer ${token}` } })
     const next = iterator.next()
-
     const publisher = pubsubAccessEvents(pubsub)
+
     await publisher.publish({ userId: 'manager-1', idStore: STORE_A, kind: 'REVOKED', reason: 'SUSPENDED' }) // otro usuario
     await publisher.publish({ userId: 'cashier-1', idStore: STORE_B, kind: 'REVOKED', reason: 'SUSPENDED' }) // otra tienda
     await publisher.publish({ userId: 'cashier-1', idStore: STORE_A, kind: 'REVOKED', reason: 'SUSPENDED' })
 
     const { value } = await next
+
     expect(value.accessChanged).toMatchObject({ idStore: STORE_A, kind: 'REVOKED', reason: 'SUSPENDED' })
     await iterator.return?.()
   })
 
   it('myAccessStatus distingue suspendido, retirado, dueño y ajeno', async () => {
     const { accessStatusOf } = require('@shared/infrastructure/authorization/access-resolver')
+
     expect(await accessStatusOf(OWNER_A, STORE_A)).toBe('OWNER')
     expect(await accessStatusOf('suspended-1', STORE_A)).toBe('SUSPENDED')
     expect(await accessStatusOf('waiter-1', STORE_A)).toBe('REVOKED')
@@ -805,7 +915,6 @@ describe('Invitaciones sin enlace: unirse a un comercio o crear el propio (/merc
   }
   const acceptance = (now?: () => Date) => new app.InvitationAcceptanceService(fakeHasher, now, fakeSecurity)
   const PendingIndex = () => require('@modules/employees/infrastructure/db/sequelize/models/sequelize-pending-invitation.model').SequelizePendingInvitationModel.schema('public')
-
   const googleAccount = async (id: string, email: string, isVerified = true) => {
     await app.models.User.schema('public').create({ id, email, name: id, password: 'h:random' })
     if (isVerified) verified.add(id)
@@ -814,11 +923,13 @@ describe('Invitaciones sin enlace: unirse a un comercio o crear el propio (/merc
   it('el invitado que entra con Google (sin enlace) ve la invitación y la acepta desde la sesión', async () => {
     const service = await employeesService(OWNER_A, STORE_A)
     const { eId } = await service.invite({ name: 'Leo', email: 'Leo@Example.com', idRole: roleCashier, channel: 'EMAIL' })
+
     expect(await PendingIndex().count({ where: { email: 'leo@example.com' } })).toBe(1)
 
     await googleAccount('leo-google', 'leo@example.com')
 
     const list = (await acceptance().listForAccount('leo-google')).items
+
     expect(list).toEqual([expect.objectContaining({ idStore: STORE_A, eId, storeName: 'Tienda de prueba', roleName: 'CAJERO' })])
 
     await expect(acceptance().acceptForAccount('leo-google', STORE_A, eId)).resolves.toMatchObject({ success: true, idStore: STORE_A })
@@ -833,6 +944,7 @@ describe('Invitaciones sin enlace: unirse a un comercio o crear el propio (/merc
   it('sin correo verificado no se listan ni se aceptan invitaciones sin el enlace', async () => {
     const service = await employeesService(OWNER_A, STORE_A)
     const { eId } = await service.invite({ name: 'Uma', email: 'uma@example.com', idRole: roleCashier, channel: 'EMAIL' })
+
     await googleAccount('uma-unverified', 'uma@example.com', false)
 
     expect((await acceptance().listForAccount('uma-unverified')).items).toEqual([])
@@ -844,6 +956,7 @@ describe('Invitaciones sin enlace: unirse a un comercio o crear el propio (/merc
   it('otra cuenta no puede aceptar una invitación ajena aunque conozca idStore y eId', async () => {
     const service = await employeesService(OWNER_A, STORE_A)
     const { eId } = await service.invite({ name: 'Ivo', email: 'ivo@example.com', idRole: roleCashier, channel: 'EMAIL' })
+
     await googleAccount('mallory', 'mallory@example.com')
 
     expect((await acceptance().listForAccount('mallory')).items).toEqual([])
@@ -855,14 +968,17 @@ describe('Invitaciones sin enlace: unirse a un comercio o crear el propio (/merc
   it('revocadas y vencidas no se listan; revocar limpia el índice', async () => {
     const service = await employeesService(OWNER_A, STORE_A)
     const revoked = await service.invite({ name: 'Rita', email: 'rita@example.com', idRole: roleCashier, channel: 'EMAIL' })
+
     await googleAccount('rita-google', 'rita@example.com')
     await service.revokeInvitation(revoked.eId)
     expect(await PendingIndex().count({ where: { email: 'rita@example.com' } })).toBe(0)
     expect((await acceptance().listForAccount('rita-google')).items).toEqual([])
 
     const expiring = await service.invite({ name: 'Eva', email: 'eva@example.com', idRole: roleCashier, channel: 'EMAIL' })
+
     await googleAccount('eva-google', 'eva@example.com')
     const later = () => new Date(Date.now() + 30 * 24 * 3600_000)
+
     expect((await acceptance(later).listForAccount('eva-google')).items).toEqual([])
     await expectCode(acceptance(later).acceptForAccount('eva-google', STORE_A, expiring.eId), 'INVITATION_EXPIRED')
   })
@@ -873,6 +989,7 @@ describe('Invitaciones sin enlace: unirse a un comercio o crear el propio (/merc
     const otherRole = await createRole(STORE_B, 'VENTAS', { orders: ['read'] })
     const otherService = await employeesService(OWNER_B, STORE_B)
     const other = await otherService.invite({ name: 'Owen', email: 'owen@example.com', idRole: otherRole, channel: 'EMAIL' })
+
     await googleAccount('owen-google', 'owen@example.com')
     await app.models.Store.schema('public').create({
       idStore: 'owen-store', id: 'owen-google', storeName: 'Tienda Owen', deliveryTimeMinutes: 0,
@@ -888,9 +1005,11 @@ describe('Invitaciones sin enlace: unirse a un comercio o crear el propio (/merc
     })))
 
     const firstPage = await acceptance().listForAccount('owen-google')
+
     expect(firstPage.items).toEqual([])
     expect(firstPage.nextPage).toBe(1)
     const secondPage = await acceptance().listForAccount('owen-google', firstPage.nextPage ?? 0)
+
     expect(secondPage.items).toEqual(expect.arrayContaining([
       expect.objectContaining({ idStore: STORE_A, eId, roleName: 'CAJERO' }),
       expect.objectContaining({ idStore: STORE_B, eId: other.eId, roleName: 'VENTAS' })
@@ -904,6 +1023,7 @@ describe('Invitaciones sin enlace: unirse a un comercio o crear el propio (/merc
 
     const { listUserStores } = require('@shared/infrastructure/authorization/access-resolver')
     const stores = await listUserStores('owen-google')
+
     expect(stores).toEqual(expect.arrayContaining([
       expect.objectContaining({ idStore: 'owen-store', isOwner: true }),
       expect.objectContaining({ idStore: STORE_A, isOwner: false, roleName: 'CAJERO' }),
@@ -914,6 +1034,7 @@ describe('Invitaciones sin enlace: unirse a un comercio o crear el propio (/merc
   it('el propietario no puede invitarse a su propio comercio', async () => {
     const owner = await app.models.User.schema('public').findOne({ where: { id: OWNER_A }, raw: true })
     const service = await employeesService(OWNER_A, STORE_A)
+
     await expectCode(service.invite({ name: 'Yo', email: owner.email, idRole: roleCashier, channel: 'EMAIL' }), 'BAD_USER_INPUT')
   })
 
@@ -922,6 +1043,7 @@ describe('Invitaciones sin enlace: unirse a un comercio o crear el propio (/merc
     await expectCode(app.enforcePolicy(app.M.acceptMyInvitation, ctx(null, null)), 'UNAUTHENTICATED')
     await expect(app.enforcePolicy(app.Q.myPendingInvitations, ctx('cashier-1', null))).resolves.toBeUndefined()
     const guard = require('@modules/auth/infrastructure/services/temporary-session.guard')
+
     expect(guard.TEMPORARY_SESSION_DENYLIST.has('myPendingInvitations')).toBe(true)
     expect(guard.TEMPORARY_SESSION_DENYLIST.has('acceptMyInvitation')).toBe(true)
   })
@@ -931,14 +1053,15 @@ describe('Registro de comercio', () => {
   it('el dueño es siempre la cuenta en sesión, nunca el correo enviado por el cliente', async () => {
     await app.models.User.schema('public').create({ id: 'victim-1', email: 'victim@example.com', name: 'Victim' })
     const { StoreServicesPublic } = require('@modules/store/infrastructure/services')
-
     // Sin sesión no se crea nada aunque el correo exista.
     const anonymous = await StoreServicesPublic.create.execute(
       { storeName: 'Robada', emailStore: 'victim@example.com', storePhone: '3000000003', catStore: '' }, null
     )
+
     expect(anonymous).toMatchObject({ success: false, code: 'USER_NOT_FOUND' })
     expect(await app.models.Store.schema('public').count({ where: { id: 'victim-1' } })).toBe(0)
     const victim = await app.models.User.schema('public').findOne({ where: { id: 'victim-1' }, raw: true })
+
     expect(victim.idStore ?? null).toBeNull()
   })
 })
@@ -946,10 +1069,12 @@ describe('Registro de comercio', () => {
 describe('Tiempo real de caja: membresía en cada evento', () => {
   const tokenFor = (sub: string) => {
     const { JwtTokenService } = require('@modules/auth/infrastructure/services/jwt-token.service')
+
     return `Bearer ${new JwtTokenService().generate({ sub, email: `${sub}@test.local`, name: sub })}`
   }
   const subscribeCash = async (sub: string, storeId: string, pubsub: unknown) => {
     const { cashManagementChanged } = require('@modules/cash_management/interfaces/graphql/subscriptions/cash.subscription')
+
     return await cashManagementChanged.subscribe({}, { storeId }, {
       pubsub, connectionParams: { authorization: tokenFor(sub), restaurant: storeId }
     })
@@ -958,10 +1083,12 @@ describe('Tiempo real de caja: membresía en cada evento', () => {
   it('el dueño de otro comercio (o un exempleado) no puede escuchar la caja ajena', async () => {
     const { PubSub } = require('graphql-subscriptions')
     const pubsub = new PubSub()
+
     await expect(subscribeCash(OWNER_B, STORE_A, pubsub)).rejects.toBeTruthy()
     await expect(subscribeCash('suspended-1', STORE_A, pubsub)).rejects.toBeTruthy()
     // Su propio comercio sí.
     const own = await subscribeCash(OWNER_B, STORE_B, pubsub)
+
     expect((await own.next()).value.cashManagementChanged.kind).toBe('READY')
     await own.return?.()
   })
@@ -972,8 +1099,8 @@ describe('Tiempo real de caja: membresía en cada evento', () => {
     const pubsub = new PubSub()
     const role = await createRole(STORE_A, 'CAJA-RT', { finance: ['read'], orders: ['read', 'create'] })
     const employee = await createActiveEmployee(STORE_A, 'cash-rt-1', role)
-
     const iterator = await subscribeCash('cash-rt-1', STORE_A, pubsub)
+
     expect((await iterator.next()).value.cashManagementChanged.kind).toBe('READY')
 
     await employee.update({ status: 'SUSPENDED' })
@@ -986,7 +1113,6 @@ describe('Tiempo real de caja: membresía en cada evento', () => {
 describe('Eliminar comercio (V0, V1, V2)', () => {
   const STORE_X = 'del-store-x'
   const OWNER_X = 'del-owner-x'
-
   const makeStore = async (idStore: string, ownerId: string) => {
     await app.models.User.schema('public').create({ id: ownerId, email: `${ownerId}@test.local`, name: ownerId, idStore })
       .catch(() => undefined)
@@ -994,6 +1120,7 @@ describe('Eliminar comercio (V0, V1, V2)', () => {
       idStore, id: ownerId, storeName: idStore, deliveryTimeMinutes: 0, emailStore: `${ownerId}@test.local`, storePhone: '3000000009'
     })
     const { getTenantName } = require('@shared/utils/tenant.utils')
+
     await (await sandbox.db.umzug.createUmzugMigrator(getTenantName(idStore))).up()
   }
   const deleteStore = (args: { idStore?: string }, context: Ctx) =>
@@ -1003,6 +1130,7 @@ describe('Eliminar comercio (V0, V1, V2)', () => {
 
   it('V0: el dueño de otro comercio no puede borrar un comercio ajeno pasando su id', async () => {
     const result = await deleteStore({ idStore: STORE_X }, ctx(OWNER_B, STORE_B))
+
     expect(result).toMatchObject({ success: false })
     expect(await app.models.Store.schema('public').count({ where: { idStore: STORE_X } })).toBe(1)
     expect(await app.models.Store.schema('public').count({ where: { idStore: STORE_B } })).toBe(1)
@@ -1011,6 +1139,7 @@ describe('Eliminar comercio (V0, V1, V2)', () => {
   it('V0: con el comercio ajeno como activo, el caso de uso exige ser el dueño', async () => {
     const { StoreServicesPublic } = require('@modules/store/infrastructure/services')
     const result = await StoreServicesPublic.delete.execute(STORE_X, OWNER_B)
+
     expect(result).toMatchObject({ success: false })
     expect(await app.models.Store.schema('public').count({ where: { idStore: STORE_X } })).toBe(1)
   })
@@ -1018,30 +1147,37 @@ describe('Eliminar comercio (V0, V1, V2)', () => {
   it('V1+V2: el dueño borra su comercio; su cuenta y la de sus empleados siguen, y se limpia todo lo del comercio', async () => {
     // Empleado de X que además es empleado de A; invitación pendiente en X.
     const role = await createRole(STORE_X, 'CAJA-X', { orders: ['read', 'create'] })
+
     await createActiveEmployee(STORE_X, 'cashier-1', role)
     await app.Membership.schema('public').create({ userId: 'cashier-1', idStore: STORE_X, eId: 'e-x', status: 'ACTIVE' })
     const service = await employeesService(OWNER_X, STORE_X)
+
     await service.invite({ name: 'Pia', email: 'pia@example.com', idRole: role, channel: 'EMAIL' })
 
     const result = await deleteStore({}, ctx(OWNER_X, STORE_X))
+
     expect(result).toMatchObject({ success: true, storesDeleted: 1, usersDeleted: 0 })
 
     // V1: las cuentas no se borran; el dueño queda sin comercio asignado.
     const owner = await app.models.User.schema('public').findOne({ where: { id: OWNER_X }, raw: true })
+
     expect(owner).toBeTruthy()
     expect(owner.idStore ?? null).toBeNull()
     expect(await app.models.User.schema('public').count({ where: { id: 'cashier-1' } })).toBe(1)
 
     // V2: nada del comercio queda en public ni en el tenant.
     const PendingIndex = require('@modules/employees/infrastructure/db/sequelize/models/sequelize-pending-invitation.model').SequelizePendingInvitationModel
+
     expect(await app.Membership.schema('public').count({ where: { idStore: STORE_X } })).toBe(0)
     expect(await PendingIndex.schema('public').count({ where: { idStore: STORE_X } })).toBe(0)
     const [tables] = await sandbox.db.connect().query(`SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'tenant_${STORE_X}.%'`)
+
     expect(tables).toEqual([])
 
     // El empleado conserva su acceso al otro comercio.
     await expect(app.enforcePolicy(app.M.createOrder, ctx('cashier-1', STORE_A))).resolves.toBeUndefined()
     const { listUserStores } = require('@shared/infrastructure/authorization/access-resolver')
+
     expect((await listUserStores('cashier-1')).map((s: { idStore: string }) => s.idStore)).not.toContain(STORE_X)
   })
 })
@@ -1049,16 +1185,19 @@ describe('Eliminar comercio (V0, V1, V2)', () => {
 describe('Límite de invitaciones (V6)', () => {
   const limited = async (limits: { storePerHour: number, whatsappPerHour: number, personPerHour: number }) => {
     const access = await app.loadAccess(ctx(OWNER_B, STORE_B))
+
     return new app.EmployeesService({
       access, gateway: fakeGateway, whatsapp: new app.WhatsappSessionsService(access, fakeGateway), email: fakeEmail, limits
     })
   }
   let roleB: string
+
   beforeAll(async () => { roleB = await createRole(STORE_B, 'CAJA-B', { orders: ['read', 'create'] }) })
 
   it('reenviar a la misma persona más de lo permitido por hora se rechaza con un mensaje claro', async () => {
     const service = await limited({ storePerHour: 100, whatsappPerHour: 100, personPerHour: 2 })
     const { eId } = await service.invite({ name: 'Rosa', email: 'rosa@example.com', idRole: roleB, channel: 'EMAIL' })
+
     await service.resend(eId, 'EMAIL')
     await expect(service.resend(eId, 'EMAIL')).rejects.toMatchObject({
       extensions: { code: 'RATE_LIMITED' },
@@ -1069,6 +1208,7 @@ describe('Límite de invitaciones (V6)', () => {
   it('el comercio no puede superar su límite por hora (cuenta envíos y reenvíos)', async () => {
     const used = await app.Invitation.schema(app.tenant(STORE_B)).count({ where: { idStore: STORE_B } })
     const service = await limited({ storePerHour: used + 1, whatsappPerHour: 100, personPerHour: 100 })
+
     await service.invite({ name: 'Uno', email: 'uno-b@example.com', idRole: roleB, channel: 'EMAIL' })
     await expectCode(service.invite({ name: 'Dos', email: 'dos-b@example.com', idRole: roleB, channel: 'EMAIL' }), 'RATE_LIMITED')
     // No se creó nada para el envío rechazado.
@@ -1080,11 +1220,13 @@ describe('Límite de invitaciones (V6)', () => {
     const employee = await app.Employee.schema(app.tenant(STORE_B)).create({
       idStore: STORE_B, name: 'Wen', eEmail: 'wen@example.com', ePhone: '573001234567', idRole: roleB, status: 'INVITED', eState: 1
     })
+
     await app.Invitation.schema(app.tenant(STORE_B)).create({
       eId: employee.eId, idStore: STORE_B, tokenHash: 'h-wa-1', channel: 'WHATSAPP', senderType: 'USER', recipient: '573001234567',
       status: 'SENT', expiresAt: new Date(Date.now() + 3600_000), createdBy: OWNER_B
     })
     const service = await limited({ storePerHour: 100, whatsappPerHour: 1, personPerHour: 100 })
+
     // Sin sesión de WhatsApp lista: si el límite no se revisara primero, el error sería SENDER_NOT_AVAILABLE.
     await expectCode(service.resend(employee.eId, 'WHATSAPP'), 'RATE_LIMITED')
     // El correo sigue disponible.
@@ -1093,6 +1235,7 @@ describe('Límite de invitaciones (V6)', () => {
 
   it('los límites por defecto son 30 por comercio, 15 por WhatsApp y 3 por persona por hora', () => {
     const { invitationLimits } = require('@modules/employees/application/employees.service')
+
     expect(invitationLimits({})).toEqual({ storePerHour: 30, whatsappPerHour: 15, personPerHour: 3 })
     expect(invitationLimits({ INVITE_LIMIT_STORE_PER_HOUR: '50', INVITE_LIMIT_PERSON_PER_HOUR: '0' })).toMatchObject({ storePerHour: 50, personPerHour: 3 })
   })
@@ -1106,6 +1249,7 @@ describe('Transferir la propiedad del comercio (F1)', () => {
       idStore, id: ownerId, storeName, deliveryTimeMinutes: 0, emailStore: `${ownerId}@test.local`, storePhone: '3000000010'
     })
     const { getTenantName } = require('@shared/utils/tenant.utils')
+
     await (await sandbox.db.umzug.createUmzugMigrator(getTenantName(idStore))).up()
   }
   const events: Array<{ userId: string, kind: string, reason: string }> = []
@@ -1124,6 +1268,7 @@ describe('Transferir la propiedad del comercio (F1)', () => {
     const STORE = 'own-val'
     let cashierEId: string
     let roleCaja: string
+
     beforeAll(async () => {
       await makeStore(STORE, 'own-val-owner', 'Tienda Val')
       roleCaja = await createRole(STORE, 'CAJA', { orders: ['read', 'create'] })
@@ -1139,6 +1284,7 @@ describe('Transferir la propiedad del comercio (F1)', () => {
 
     it('exige escribir el nombre exacto del comercio y confirmar la identidad', async () => {
       const service = await ownership('own-val-owner', STORE)
+
       await expectCode(service.transfer({ eId: cashierEId, confirmStoreName: 'Otra', password: 'x' }), 'BAD_USER_INPUT')
       await expectCode(service.transfer({ eId: cashierEId, confirmStoreName: 'tienda val' }), 'INVALID_CREDENTIALS')
       await expectCode((await ownership('own-val-owner', STORE, badProof)).transfer({ eId: cashierEId, confirmStoreName: 'Tienda Val', password: 'mala' }), 'INVALID_CREDENTIALS')
@@ -1148,6 +1294,7 @@ describe('Transferir la propiedad del comercio (F1)', () => {
     it('el nuevo dueño debe ser un empleado activo, no uno mismo, y no dueño de otro comercio', async () => {
       const service = await ownership('own-val-owner', STORE)
       const suspended = await app.Employee.schema(app.tenant(STORE)).findOne({ where: { idUser: 'own-val-suspended' } })
+
       await expectCode(service.transfer({ eId: suspended.eId, confirmStoreName: 'Tienda Val', password: 'x' }), 'BAD_USER_INPUT')
       await expectCode(service.transfer({ eId: 'no-existe', confirmStoreName: 'Tienda Val', password: 'x' }), 'BAD_USER_INPUT')
 
@@ -1160,6 +1307,7 @@ describe('Transferir la propiedad del comercio (F1)', () => {
 
     it('el dueño anterior no puede quedarse con SUPERADMIN (reservado al dueño)', async () => {
       const superadmin = await app.models.Role.schema(app.tenant(STORE)).findOne({ where: { name: 'SUPERADMIN' } })
+
       await expectCode((await ownership('own-val-owner', STORE)).transfer({ eId: cashierEId, previousOwnerRole: superadmin.idRole, confirmStoreName: 'Tienda Val', password: 'x' }), 'ROLE_NOT_ASSIGNABLE')
       expect(await owner(STORE)).toBe('own-val-owner')
     })
@@ -1171,6 +1319,7 @@ describe('Transferir la propiedad del comercio (F1)', () => {
         create: async () => { throw new Error('fallo simulado') },
         destroy: async () => { throw new Error('fallo simulado') }
       } as never)
+
       try {
         await expect((await ownership('own-val-owner', STORE)).transfer({ eId: cashierEId, confirmStoreName: 'Tienda Val', password: 'x' })).rejects.toThrow('fallo simulado')
       } finally {
@@ -1178,27 +1327,33 @@ describe('Transferir la propiedad del comercio (F1)', () => {
       }
       expect(await owner(STORE)).toBe('own-val-owner')
       const cashier = await app.Employee.schema(app.tenant(STORE)).findOne({ where: { eId: cashierEId } })
+
       expect(cashier.idRole).toBe(roleCaja)
       const newOwnerUser = await app.models.User.schema('public').findOne({ where: { id: 'own-val-cashier' }, raw: true })
+
       expect(newOwnerUser.idStore ?? null).toBeNull()
     })
   })
 
   it('transfiere y el dueño anterior se queda como empleado con el rol elegido', async () => {
     const STORE = 'own-keep'
+
     await makeStore(STORE, 'own-keep-owner', 'Tienda Keep')
     const roleCaja = await createRole(STORE, 'CAJA', { orders: ['read', 'create'] })
     const roleGerente = await createRole(STORE, 'GERENTE', { orders: ['read', 'create', 'update', 'cancel'], employees: ['read'] })
     const target = await createActiveEmployee(STORE, 'own-keep-next', roleCaja)
+
     events.length = 0; audit.length = 0
 
     const result = await (await ownership('own-keep-owner', STORE)).transfer({
       eId: target.eId, previousOwnerRole: roleGerente, confirmStoreName: 'Tienda Keep', password: 'x'
     })
+
     expect(result).toMatchObject({ success: true, idStore: STORE, newOwner: { userId: 'own-keep-next' }, previousOwnerKeepsAccess: true })
 
     // Propiedad: tabla pública + correo del comercio.
     const store = await app.models.Store.schema('public').findOne({ where: { idStore: STORE }, raw: true })
+
     expect(store).toMatchObject({ id: 'own-keep-next', emailStore: 'own-keep-next@test.local' })
 
     // Permisos: el nuevo dueño tiene acceso total (puede borrar el comercio); el anterior ya no.
@@ -1207,13 +1362,16 @@ describe('Transferir la propiedad del comercio (F1)', () => {
     // El anterior trabaja con el rol GERENTE: puede anular ventas, pero no administrar roles.
     await expect(app.enforcePolicy(app.M.cancelUnpaidSaleOrder, ctx('own-keep-owner', STORE))).resolves.toBeUndefined()
     const previousAccess = await app.loadAccess(ctx('own-keep-owner', STORE))
+
     expect(previousAccess).toMatchObject({ isOwner: false, role: { name: 'GERENTE' } })
 
     // Cuentas y "mis comercios".
     const users = app.models.User.schema('public')
+
     expect((await users.findOne({ where: { id: 'own-keep-next' }, raw: true })).idStore).toBe(STORE)
     expect((await users.findOne({ where: { id: 'own-keep-owner' }, raw: true })).idStore ?? null).toBeNull()
     const { listUserStores } = require('@shared/infrastructure/authorization/access-resolver')
+
     expect(await listUserStores('own-keep-next')).toEqual([expect.objectContaining({ idStore: STORE, isOwner: true, roleName: null })])
     expect(await listUserStores('own-keep-owner')).toEqual([expect.objectContaining({ idStore: STORE, isOwner: false, roleName: 'GERENTE' })])
 
@@ -1226,23 +1384,28 @@ describe('Transferir la propiedad del comercio (F1)', () => {
 
     // El nuevo dueño no puede ser suspendido ni modificado por el anterior (ahora gerente).
     const asManager = await employeesService('own-keep-owner', STORE)
+
     await expect(asManager.setStatus([target.eId], 'SUSPENDED')).rejects.toBeTruthy()
   })
 
   it('transfiere y el dueño anterior queda sin acceso al comercio', async () => {
     const STORE = 'own-out'
+
     await makeStore(STORE, 'own-out-owner', 'Tienda Out')
     const roleCaja = await createRole(STORE, 'CAJA', { orders: ['read', 'create'] })
     const target = await createActiveEmployee(STORE, 'own-out-next', roleCaja)
+
     events.length = 0
 
     const result = await (await ownership('own-out-owner', STORE)).transfer({ eId: target.eId, confirmStoreName: '  tienda out ', password: 'x' })
+
     expect(result).toMatchObject({ success: true, previousOwnerKeepsAccess: false })
 
     expect(await app.loadAccess(ctx('own-out-owner', STORE))).toBeNull()
     await expectCode(app.enforcePolicy(app.M.createOrder, ctx('own-out-owner', STORE)), 'TENANT_ACCESS_DENIED')
     await expect(app.enforcePolicy(app.M.createOrder, ctx('own-out-next', STORE))).resolves.toBeUndefined()
     const { listUserStores } = require('@shared/infrastructure/authorization/access-resolver')
+
     expect(await listUserStores('own-out-owner')).toEqual([])
     expect(events).toEqual(expect.arrayContaining([
       expect.objectContaining({ userId: 'own-out-owner', kind: 'REVOKED', reason: 'OWNERSHIP_TRANSFERRED' })
@@ -1250,11 +1413,13 @@ describe('Transferir la propiedad del comercio (F1)', () => {
 
     // El nuevo dueño puede devolverle el acceso invitándolo de nuevo como empleado normal.
     const asNewOwner = await employeesService('own-out-next', STORE)
+
     await expect(asNewOwner.invite({ name: 'Ex dueño', email: 'own-out-owner@test.local', idRole: roleCaja, channel: 'EMAIL' })).resolves.toMatchObject({ eId: expect.any(String) })
   })
 
   it('por GraphQL: exige ser el dueño y una contraseña real de su cuenta', async () => {
     const STORE = 'own-gql'
+
     await makeStore(STORE, 'own-gql-owner', 'Tienda GQL')
     const roleCaja = await createRole(STORE, 'CAJA', { orders: ['read', 'create'] })
     const target = await createActiveEmployee(STORE, 'own-gql-next', roleCaja)
@@ -1276,6 +1441,7 @@ describe('Auditoría de acciones sobre empleados (F3)', () => {
   const realAudit = () => require('@modules/auth/infrastructure/services/security-audit.service').securityAudit
   const audited = async (userId: string, now?: () => Date) => {
     const access = await app.loadAccess(ctx(userId, STORE))
+
     return new app.EmployeesService({ access, gateway: fakeGateway, whatsapp: new app.WhatsappSessionsService(access, fakeGateway), email: fakeEmail, audit: realAudit(), now })
   }
   const { listEmployeeActivity } = require('@modules/employees/application/employee-activity')
@@ -1284,6 +1450,7 @@ describe('Auditoría de acciones sobre empleados (F3)', () => {
     await app.models.User.schema('public').create({ id: OWNER, email: 'audit-owner@test.local', name: 'Dueña Auditoría', idStore: STORE })
     await app.models.Store.schema('public').create({ idStore: STORE, id: OWNER, storeName: 'Tienda Audit', deliveryTimeMinutes: 0, emailStore: 'audit-owner@test.local', storePhone: '3000000011' })
     const { getTenantName } = require('@shared/utils/tenant.utils')
+
     await (await sandbox.db.umzug.createUmzugMigrator(getTenantName(STORE))).up()
     roleCaja = await createRole(STORE, 'CAJA', { orders: ['read', 'create'] })
     roleGerente = await createRole(STORE, 'GERENTE', { orders: ['read', 'create', 'update'], employees: ['read'] })
@@ -1292,8 +1459,10 @@ describe('Auditoría de acciones sobre empleados (F3)', () => {
   it('registra el ciclo completo de un empleado: quién, qué, a quién y cuándo', async () => {
     const service = await audited(OWNER)
     const { eId } = await service.invite({ name: 'Lía', email: 'lia@example.com', idRole: roleCaja, channel: 'EMAIL' })
+
     await service.resend(eId, 'EMAIL')
     const token = tokenFrom(sentEmails.at(-1)!.html)
+
     await new app.InvitationAcceptanceService(fakeHasher, undefined, undefined, realAudit()).accept(token, { password: 'secreta123' })
     await service.updateRole(eId, roleGerente)
     await service.setStatus([eId], 'SUSPENDED')
@@ -1301,6 +1470,7 @@ describe('Auditoría de acciones sobre empleados (F3)', () => {
     await service.remove([eId])
 
     const { data, total } = await listEmployeeActivity(STORE, { eId })
+
     expect(total).toBe(7)
     expect([...data.map((item: { type: string }) => item.type)].sort()).toEqual([
       'EMPLOYEE_INVITATION_ACCEPTED',
@@ -1313,10 +1483,13 @@ describe('Auditoría de acciones sobre empleados (F3)', () => {
     ])
     // Más reciente primero (acciones en el mismo milisegundo pueden empatar).
     const times = data.map((item: { at: Date }) => item.at.getTime())
+
     expect(times).toEqual([...times].sort((a, b) => b - a))
     const roleChange = data.find((item: { type: string }) => item.type === 'EMPLOYEE_ROLE_CHANGED')
+
     expect(roleChange).toMatchObject({ actorName: 'Dueña Auditoría', employeeName: 'Lía', employeeEmail: 'lia@example.com', details: { from: 'CAJA', to: 'GERENTE' } })
     const accepted = data.find((item: { type: string }) => item.type === 'EMPLOYEE_INVITATION_ACCEPTED')
+
     expect(accepted).toMatchObject({ details: { channel: 'EMAIL', method: 'link' } })
     expect(data.find((item: { type: string }) => item.type === 'EMPLOYEE_INVITED')).toMatchObject({ details: { role: 'CAJA', channel: 'EMAIL', delivery: 'SENT' } })
   })
@@ -1325,19 +1498,23 @@ describe('Auditoría de acciones sobre empleados (F3)', () => {
     const { SequelizeSecurityEventModel } = require('@modules/auth/infrastructure/db/sequelize/models/sequelize-session-audit.models')
     const rows = await SequelizeSecurityEventModel.schema('public').findAll({ where: { idStore: STORE }, raw: true })
     const text = JSON.stringify(rows)
+
     expect(text).not.toMatch(/invitation\/|secreta123|token|https?:\/\//i)
   })
 
   it('el historial del comercio no muestra acciones de otro comercio', async () => {
     const service = await employeesService(OWNER_A, STORE_A)
+
     await service.invite({ name: 'Ajeno', email: 'ajeno-audit@example.com', idRole: roleCashier, channel: 'EMAIL' })
     const { data } = await listEmployeeActivity(STORE, { max: 100 })
+
     expect(data.some((item: { employeeEmail: string | null }) => item.employeeEmail === 'ajeno-audit@example.com')).toBe(false)
   })
 
   it('pagina el historial (lo más reciente primero)', async () => {
     const first = await listEmployeeActivity(STORE, { max: 3, page: 1 })
     const second = await listEmployeeActivity(STORE, { max: 3, page: 2 })
+
     expect(first.data).toHaveLength(3)
     expect(second.data[0].at.getTime()).toBeLessThanOrEqual(first.data[2].at.getTime())
     expect(first.total).toBe(second.total)
@@ -1349,6 +1526,7 @@ describe('Auditoría de acciones sobre empleados (F3)', () => {
       access, gateway: fakeGateway, whatsapp: new app.WhatsappSessionsService(access, fakeGateway), email: fakeEmail,
       audit: { record: async () => { throw new Error('auditoría caída') } }
     })
+
     await expect(service.invite({ name: 'Sin audit', email: 'sin-audit@example.com', idRole: roleCaja, channel: 'EMAIL' })).resolves.toMatchObject({ eId: expect.any(String) })
   })
 
@@ -1366,11 +1544,13 @@ describe('Auditoría de acciones sobre empleados (F3)', () => {
     expect(await employeesResolvers.Query.employee(null, { eId: invited.eId }, otherContext)).toBeNull()
 
     const subject = await employeesResolvers.Query.employeeActivity(null, { eId: invited.eId }, context)
+
     expect(subject.data).toEqual([expect.objectContaining({ type: 'EMPLOYEE_INVITED', employeeName: 'Ficha' })])
     expect(await employeesResolvers.Query.employeeActivity(null, { eId: invited.eId, performedBy: true }, context))
       .toEqual({ data: [], total: 0 })
 
     const performed = await employeesResolvers.Query.employeeActivity(null, { eId: ownerRow.eId, performedBy: true }, context)
+
     expect(performed.data).toEqual(expect.arrayContaining([expect.objectContaining({ eId: invited.eId, actorName: 'Dueña Auditoría' })]))
     expect(performed.data.every((event: { actorName: string }) => event.actorName === 'Dueña Auditoría')).toBe(true)
     await expectCode(employeesResolvers.Query.employeeActivity(null, { eId: ownerRow.eId, performedBy: true }, otherContext), 'EMPLOYEE_NOT_FOUND')
@@ -1391,6 +1571,7 @@ describe('Auditoría de acciones sobre empleados (F3)', () => {
     await expectCode(employeesResolvers.Query.employeeCashSessions(null, { eId: ownedRow.eId }, context), 'FORBIDDEN')
 
     const ownerAccess = await app.loadAccess(ctx(OWNER, STORE))
+
     await expectCode(employeesResolvers.Query.employeeSalesAnalytics(null, { eId: ownedRow.eId, days: 7 },
       { ...ctx(OWNER, STORE), access: ownerAccess }), 'EMPLOYEE_NOT_FOUND')
     await expectCode(employeesResolvers.Query.employeeCashSession(null, { eId: ownedRow.eId, sessionId: 'turno' },
@@ -1416,6 +1597,7 @@ describe('Invitaciones: intercalaciones entre invitar, reenviar, revocar y acept
   // Límites propios: el comercio compartido de la suite ya agotó los 30 envíos por hora y aquí no se prueban.
   const racing = async () => {
     const access = await app.loadAccess(ctx(OWNER_A, STORE_A))
+
     return new app.EmployeesService({
       access, gateway: fakeGateway, whatsapp: new app.WhatsappSessionsService(access, fakeGateway), email: fakeEmail,
       limits: { storePerHour: 10_000, whatsappPerHour: 10_000, personPerHour: 10_000 }
@@ -1434,6 +1616,7 @@ describe('Invitaciones: intercalaciones entre invitar, reenviar, revocar y acept
     // Sin sesión vinculada el remitente tampoco está disponible: la prueba no depende de las anteriores.
     const key = session?.remoteSessionId as string | undefined
     const before = key ? gatewayState.get(key) : undefined
+
     if (key) gatewayState.set(key, 'disconnected')
     try {
       await expectCode(
@@ -1451,9 +1634,11 @@ describe('Invitaciones: intercalaciones entre invitar, reenviar, revocar y acept
     const owner = await racing()
     const spy = whileSending(async () => {
       const employee = await employeeOf('fv05a@example.com')
+
       await expect((await racing()).revokeInvitation(employee.eId)).resolves.toBe(true)
     })
     const { eId, delivery } = await owner.invite({ name: 'Revocada En Vuelo', email: 'fv05a@example.com', idRole: roleCashier, channel: 'EMAIL' })
+
     spy.mockRestore()
     expect((await invitationsOf(eId)).map(row => row.status)).toEqual(['REVOKED'])
     expect(delivery.status).toBe('REVOKED')
@@ -1468,6 +1653,7 @@ describe('Invitaciones: intercalaciones entre invitar, reenviar, revocar y acept
       await expect(acceptance().accept(token, { password: 'secreta123', name: 'Rápida' })).resolves.toMatchObject({ success: true })
     })
     const { eId } = await owner.invite({ name: 'Aceptada En Vuelo', email: 'fv05b@example.com', idRole: roleCashier, channel: 'EMAIL' })
+
     spy.mockRestore()
     expect((await invitationsOf(eId)).map(row => row.status)).toEqual(['ACCEPTED'])
     expect((await employeeOf('fv05b@example.com')).status).toBe('ACTIVE')
@@ -1484,13 +1670,16 @@ describe('Invitaciones: intercalaciones entre invitar, reenviar, revocar y acept
     // La revocación ya leyó al empleado como INVITED; antes de su primera escritura el invitado acepta.
     const spy = jest.spyOn(app.Employee, 'findOne').mockImplementation(async function (this: unknown, ...args: unknown[]) {
       const found = await original.apply(this, args)
+
       if (!fired) {
         fired = true
         await expect(acceptance().accept(token, { password: 'secreta123' })).resolves.toMatchObject({ success: true })
       }
+
       return found
     })
     let outcome: unknown
+
     try { outcome = await owner.revokeInvitation(eId) } catch (error) { outcome = error } finally { spy.mockRestore() }
     expect(outcome).toMatchObject({ extensions: expect.objectContaining({ code: 'EMPLOYEE_ALREADY_ACTIVE' }) })
     expect((await employeeOf('fv06@example.com')).status).toBe('ACTIVE')
@@ -1505,9 +1694,11 @@ describe('Invitaciones: intercalaciones entre invitar, reenviar, revocar y acept
     const originalHash = fakeHasher.hash
     const spy = jest.spyOn(fakeHasher, 'hash').mockImplementationOnce(async value => {
       await expect(owner.revokeInvitation(eId)).resolves.toBe(true)
+
       return await originalHash(value)
     })
     let outcome: unknown
+
     try { outcome = await acceptance().accept(token, { password: 'secreta123' }) } catch (error) { outcome = error } finally { spy.mockRestore() }
     expect(outcome).not.toMatchObject({ success: true })
     expect((await employeeOf('fv06b@example.com')).status).toBe('REVOKED')
@@ -1523,9 +1714,11 @@ describe('Invitaciones: intercalaciones entre invitar, reenviar, revocar y acept
     const spy = jest.spyOn(fakeHasher, 'hash').mockImplementationOnce(async value => {
       await owner.revokeInvitation(first.eId)
       await owner.invite({ name: 'Enlace Viejo', email: 'fv06c@example.com', idRole: roleCashier, channel: 'EMAIL' })
+
       return await originalHash(value)
     })
     let outcome: unknown
+
     try { outcome = await acceptance().accept(oldToken, { password: 'secreta123' }) } catch (error) { outcome = error } finally { spy.mockRestore() }
     expect(outcome).toMatchObject({ extensions: expect.objectContaining({ code: 'INVITATION_INVALID' }) })
     // Sigue invitado, sin cuenta asociada, y solo vale el enlace nuevo.
@@ -1544,8 +1737,10 @@ describe('Invitaciones: intercalaciones entre invitar, reenviar, revocar y acept
         fired = true
         await (await racing()).resend(eId, 'EMAIL')
       }
+
       return await original.apply(this, args)
     })
+
     try { await owner.resend(eId, 'EMAIL') } finally { spy.mockRestore() }
     expect(live(await invitationsOf(eId))).toHaveLength(1)
   })
@@ -1557,12 +1752,16 @@ describe('Invitaciones: intercalaciones entre invitar, reenviar, revocar y acept
   const interleaveCreate = (forced: Array<Record<string, unknown>>, at: 'before' | 'after', during: () => Promise<void>) => {
     const original = app.Invitation.create
     let calls = 0
+
     return jest.spyOn(app.Invitation, 'create').mockImplementation(async function (this: unknown, ...args: unknown[]) {
       const index = calls++
       const values = { ...(args[0] as Record<string, unknown>), ...(forced[index] ?? {}) }
+
       if (index === 0 && at === 'before') await during()
       const created = await original.apply(this, [values, ...args.slice(1)])
+
       if (index === 0 && at === 'after') await during()
+
       return created
     })
   }
@@ -1578,6 +1777,7 @@ describe('Invitaciones: intercalaciones entre invitar, reenviar, revocar y acept
     // El de fuera ya revocó las anteriores; el otro reenvío se completa y después el de fuera crea la suya (más nueva).
     const spy = interleaveCreate([{ createdAt: later(20) }, { createdAt: later(10) }], 'before', async () => { await (await racing()).resend(eId, 'EMAIL') })
     let delivery: { status: string } | undefined
+
     try { delivery = await owner.resend(eId, 'EMAIL') } finally { spy.mockRestore() }
     expect((await rowsOf(eId)).map(row => row.status)).toEqual(['REVOKED', 'REVOKED', 'SENT'])
     expect(delivery?.status).toBe('SENT')
@@ -1591,6 +1791,7 @@ describe('Invitaciones: intercalaciones entre invitar, reenviar, revocar y acept
     // El de fuera ya insertó su invitación; antes de su siguiente sentencia el otro reenvío (más nuevo) se completa.
     const spy = interleaveCreate([{ createdAt: later(10) }, { createdAt: later(20) }], 'after', async () => { await (await racing()).resend(eId, 'EMAIL') })
     let delivery: { status: string } | undefined
+
     try { delivery = await owner.resend(eId, 'EMAIL') } finally { spy.mockRestore() }
     expect((await rowsOf(eId)).map(row => row.status)).toEqual(['REVOKED', 'REVOKED', 'SENT'])
     expect(delivery?.status).toBe('REVOKED')
@@ -1604,6 +1805,7 @@ describe('Invitaciones: intercalaciones entre invitar, reenviar, revocar y acept
     // El otro reenvío se completa entero antes de que aterrice el INSERT del de fuera, que lleva una fecha anterior.
     const spy = interleaveCreate([{ createdAt: later(10) }, { createdAt: later(20) }], 'before', async () => { await (await racing()).resend(eId, 'EMAIL') })
     let delivery: { status: string } | undefined
+
     try { delivery = await owner.resend(eId, 'EMAIL') } finally { spy.mockRestore() }
     expect((await rowsOf(eId)).map(row => row.status)).toEqual(['REVOKED', 'REVOKED', 'SENT'])
     expect(delivery?.status).toBe('REVOKED')
@@ -1619,8 +1821,10 @@ describe('Invitaciones: intercalaciones entre invitar, reenviar, revocar y acept
     const emails = sentEmails.length
     const createdAt = later(10)
     const spy = interleaveCreate([{ createdAt, idInvitation: outer }, { createdAt, idInvitation: inner }], 'before', async () => { await (await racing()).resend(eId, 'EMAIL') })
+
     try { await owner.resend(eId, 'EMAIL') } finally { spy.mockRestore() }
     const alive = live(await rowsOf(eId)) as Array<{ status: string, idInvitation: string }>
+
     expect(alive.map(row => row.idInvitation)).toEqual([outer > inner ? outer : inner])
     expect(sentEmails.length - emails).toBe(sent)
   })
@@ -1635,13 +1839,16 @@ describe('Invitaciones: intercalaciones entre invitar, reenviar, revocar y acept
     // La nueva invitación ya leyó al empleado como INVITED; antes de su escritura el invitado acepta.
     const spy = jest.spyOn(app.Employee, 'findOne').mockImplementation(async function (this: unknown, ...args: unknown[]) {
       const found = await original.apply(this, args)
+
       if (!fired) {
         fired = true
         await expect(acceptance().accept(token, { password: 'secreta123' })).resolves.toMatchObject({ success: true })
       }
+
       return found
     })
     let outcome: unknown
+
     try {
       outcome = await owner.invite({ name: 'Otro Nombre', email: 'h2@example.com', idRole: roleManager, channel: 'EMAIL' })
     } catch (error) { outcome = error } finally { spy.mockRestore() }
@@ -1657,6 +1864,7 @@ describe('Invitaciones: intercalaciones entre invitar, reenviar, revocar y acept
     const { eId, delivery } = await owner.invite({ name: 'Token Ocupado', email: 'h1@example.com', idRole: roleCashier, channel: 'EMAIL' })
     const token = decodeURIComponent(delivery.inviteUrl.split('/invitation/')[1])
     const spy = jest.spyOn(app.Invitation, 'update').mockImplementationOnce(async () => { throw new Error('SQLITE_BUSY: database is locked') })
+
     try {
       await expect(acceptance().accept(token, { password: 'secreta123' })).rejects.toThrow('SQLITE_BUSY')
     } finally { spy.mockRestore() }
@@ -1671,12 +1879,15 @@ describe('Invitaciones: intercalaciones entre invitar, reenviar, revocar y acept
   const afterFirstEmployeeRead = (during: () => Promise<void>) => {
     const original = app.Employee.findOne
     let fired = false
+
     return jest.spyOn(app.Employee, 'findOne').mockImplementation(async function (this: unknown, ...args: unknown[]) {
       const found = await original.apply(this, args)
+
       if (!fired) {
         fired = true
         await during()
       }
+
       return found
     })
   }
@@ -1690,6 +1901,7 @@ describe('Invitaciones: intercalaciones entre invitar, reenviar, revocar y acept
       await expect(acceptance().accept(token, { password: 'secreta123' })).resolves.toMatchObject({ success: true })
     })
     let delivery: { status: string } | undefined
+
     try { delivery = await owner.resend(first.eId, 'EMAIL') } finally { spy.mockRestore() }
     expect(delivery?.status).toBe('ACCEPTED')
     expect(sentEmails.length).toBe(emails)
@@ -1706,6 +1918,7 @@ describe('Invitaciones: intercalaciones entre invitar, reenviar, revocar y acept
       await expect((await racing()).revokeInvitation(first.eId)).resolves.toBe(true)
     })
     let delivery: { status: string } | undefined
+
     try { delivery = await owner.resend(first.eId, 'EMAIL') } finally { spy.mockRestore() }
     expect(delivery?.status).toBe('REVOKED')
     expect(sentEmails.length).toBe(emails)
@@ -1731,6 +1944,7 @@ describe('Invitaciones: intercalaciones entre invitar, reenviar, revocar y acept
       updateSpy = jest.spyOn(app.Invitation, 'update').mockImplementationOnce(async function (this: unknown, ...args: unknown[]) {
         reached()
         await gate
+
         return await originalUpdate.apply(this, args)
       })
       accepting = acceptance().accept(token, { password: 'secreta123' }).catch((error: unknown) => error)
@@ -1738,6 +1952,7 @@ describe('Invitaciones: intercalaciones entre invitar, reenviar, revocar y acept
     })
     let delivery: { status: string } | undefined
     let outcome: unknown
+
     try {
       delivery = await owner.resend(first.eId, 'EMAIL')
       release()
@@ -1759,6 +1974,7 @@ describe('Invitaciones: intercalaciones entre invitar, reenviar, revocar y acept
     const owner = await racing()
     const { eId, delivery } = await owner.invite({ name: 'A Medias', email: 'h7@example.com', idRole: roleCashier, channel: 'EMAIL' })
     const token = decodeURIComponent(delivery.inviteUrl.split('/invitation/')[1])
+
     // Estado atascado: el reclamo del empleado quedó escrito y el consumo del token no.
     await app.models.User.schema('public').create({ id: 'h7-user', email: 'h7@example.com', name: 'A Medias', password: 'h:secreta123' })
     await app.Employee.schema(app.tenant(STORE_A)).update({ status: 'ACTIVE', idUser: 'h7-user', acceptedAt: new Date() }, { where: { eId } })
@@ -1776,9 +1992,11 @@ describe('Invitaciones: intercalaciones entre invitar, reenviar, revocar y acept
   it('H7: la misma aceptación a medias se completa desde la sesión de esa cuenta (sin enlace), no desde otra', async () => {
     const owner = await racing()
     const { eId } = await owner.invite({ name: 'A Medias Sesión', email: 'h7b@example.com', idRole: roleCashier, channel: 'EMAIL' })
+
     await app.models.User.schema('public').create({ id: 'h7b-user', email: 'h7b@example.com', name: 'A Medias Sesión', password: 'h:random' })
     const verifiedSecurity = { get: async () => ({ authVersion: 0, passwordSetAt: null, emailVerifiedAt: new Date() }), markPasswordSet: async () => undefined, markEmailVerified: async () => undefined }
     const bySession = () => new app.InvitationAcceptanceService(fakeHasher, undefined, verifiedSecurity)
+
     await app.Employee.schema(app.tenant(STORE_A)).update({ status: 'ACTIVE', idUser: 'otra-cuenta', acceptedAt: new Date() }, { where: { eId } })
     await expectCode(bySession().acceptForAccount('h7b-user', STORE_A, eId), 'INVITATION_INVALID')
     expect((await invitationsOf(eId)).map(row => row.status)).toEqual(['SENT'])
@@ -1803,16 +2021,20 @@ describe('Invitaciones: intercalaciones entre invitar, reenviar, revocar y acept
         fired = true
         second = await withAudit().accept(token, { password: 'secreta123' }).catch((error: unknown) => error)
       }
+
       return await original.apply(this, args)
     })
     let first: unknown
+
     try { first = await withAudit().accept(token, { password: 'secreta123' }).catch((error: unknown) => error) } finally { spy.mockRestore() }
     expect(fired).toBe(true)
     expect(second).toMatchObject({ success: true })
     expect(first).toMatchObject({ success: true })
     const employee = await employeeOf('h9@example.com')
+
     expect(employee.status).toBe('ACTIVE')
     const account = await app.models.User.schema('public').findOne({ where: { email: 'h9@example.com' }, raw: true }) as { id: string }
+
     expect(employee.idUser).toBe(account.id)
     expect((await invitationsOf(eId)).map(row => row.status)).toEqual(['ACCEPTED'])
     expect(audit.record.mock.calls.filter(([event]) => event.type === 'EMPLOYEE_INVITATION_ACCEPTED')).toHaveLength(1)
@@ -1822,15 +2044,18 @@ describe('Invitaciones: intercalaciones entre invitar, reenviar, revocar y acept
   it('H8: con tres invitaciones del mismo createdAt, la sesión encuentra la vigente (id mayor) y no una revocada', async () => {
     const owner = await racing()
     const { eId } = await owner.invite({ name: 'Empate Sesión', email: 'h8@example.com', idRole: roleCashier, channel: 'EMAIL' })
+
     await app.models.User.schema('public').create({ id: 'h8-user', email: 'h8@example.com', name: 'Empate Sesión', password: 'h:random' })
     const table = app.Invitation.schema(app.tenant(STORE_A))
     const current = await table.findOne({ where: { eId }, raw: true }) as Record<string, unknown>
+
     // Tres con el mismo `createdAt`: la vigente lleva el id mayor y es la última insertada; las otras dos, revocadas.
     await table.update({ idInvitation: '00000000-0000-4000-8000-000000000801', status: 'REVOKED' }, { where: { eId } })
     await table.create({ ...current, idInvitation: 'eeeeeeee-0000-4000-8000-000000000802', tokenHash: 'h8-revocada-2', status: 'REVOKED' })
     await table.create({ ...current, idInvitation: 'ffffffff-0000-4000-8000-0000000008ff', tokenHash: 'h8-vigente', status: 'SENT' })
     const verifiedSecurity = { get: async () => ({ authVersion: 0, passwordSetAt: null, emailVerifiedAt: new Date() }), markPasswordSet: async () => undefined, markEmailVerified: async () => undefined }
     const bySession = () => new app.InvitationAcceptanceService(fakeHasher, undefined, verifiedSecurity)
+
     expect((await bySession().listForAccount('h8-user')).items).toEqual([expect.objectContaining({ idStore: STORE_A, eId })])
     await expect(bySession().acceptForAccount('h8-user', STORE_A, eId)).resolves.toMatchObject({ success: true })
     expect(live(await rowsOf(eId))).toEqual([])

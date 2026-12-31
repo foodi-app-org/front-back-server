@@ -1,46 +1,46 @@
-import { saleVersionLinks } from '@modules/sales_corrections/infrastructure/queries/sale-version-links'
+import { SequelizeCashRepository } from '@modules/cash_management/infrastructure/repositories/sequelize-cash.repository'
 import { ClientServicesTenantFactory } from '@modules/clients/main/factories/roles-services.factory'
+import { readSaleDeliveryTerms } from '@modules/delivery/application/read-sale-delivery-terms'
 import { saleReceiptDocument } from '@modules/electronic_invoicing/main/sale-receipt-document'
-import { EscposNetworkPrinterAdapter } from '@modules/pos_print_core/infrastructure/adapters/escpos-usb-printer.adapter'
-import { ShoppingCartServicesTenantFactory } from '@modules/shopping/main/factories/shopping.factories'
-import { StatusOrderServicesTenantFactory } from '@modules/status_order/infrastructure/services'
-import { StoreServicesTenantFactory } from '@modules/store/main/factories/store-services.factory'
-import { loadReceiptSettings } from '@modules/pos_print_core/infrastructure/receipt-settings.reader'
-import { storeReceiptLayout } from '@modules/pos_print_core/infrastructure/adapters/helpers/store-receipt-layout'
-import { GraphQLContext } from '@shared/types/context'
-import { requirePermission } from '@shared/infrastructure/authorization/authorize'
-import { WhatsappSessionsService } from '@modules/whatsapp_sessions/application/whatsapp-sessions.service'
-import { getWhatsappGateway } from '@modules/whatsapp_sessions/infrastructure/gateway'
-import { WhatsappSessionScope } from '@modules/whatsapp_sessions/infrastructure/db/sequelize/models/sequelize-whatsapp-session.model'
+import { listPaymentEvidence } from '@modules/payments/application/use-cases/register-sale-payment'
+import { computeSaleReceiptTotals, type ReceiptSaleHeader } from '@modules/pos_print_core/application/sale-receipt-totals'
 import {
   createHourlyLimiter,
-  SendSaleReceiptWhatsappUseCase,
-  type ReceiptSenderScope
+  type ReceiptSenderScope,
+  SendSaleReceiptWhatsappUseCase
 } from '@modules/pos_print_core/application/use-cases/send-sale-receipt-whatsapp.usecase'
-import type { WhatsappReceiptData, WhatsappReceiptSettlement } from '@modules/pos_print_core/domain/services/whatsapp-receipt.service'
-import { SalesServicesFactory } from '@modules/sales/infrastructure/services'
-import { settleSale } from '@modules/sales/domain/sale-settlement'
-import { toFiniteNumber } from '@shared/utils/money-format'
+import { PRINT_FAILURE_MESSAGES, type PrintFailure } from '@modules/pos_print_core/domain/print-failure'
 import { receiptCourtesySavings, resolveReceiptLine } from '@modules/pos_print_core/domain/services/receipt-lines'
-import { readSaleDeliveryTerms } from '@modules/delivery/application/read-sale-delivery-terms'
-import { computeSaleReceiptTotals, type ReceiptSaleHeader } from '@modules/pos_print_core/application/sale-receipt-totals'
-import { hasTaxSnapshot } from '@modules/taxes/domain/sale-tax-snapshot'
-import { readSaleTaxSummary } from '@modules/status_order/infrastructure/queries/sale-tax-summary'
-import { LogWarning } from '@shared/utils/logger.utils'
-import { SequelizeCashRepository } from '@modules/cash_management/infrastructure/repositories/sequelize-cash.repository'
-import { listPaymentEvidence } from '@modules/payments/application/use-cases/register-sale-payment'
+import type { WhatsappReceiptData, WhatsappReceiptSettlement } from '@modules/pos_print_core/domain/services/whatsapp-receipt.service'
+import { EscposNetworkPrinterAdapter } from '@modules/pos_print_core/infrastructure/adapters/escpos-usb-printer.adapter'
 import type { ReceiptPayment } from '@modules/pos_print_core/infrastructure/adapters/helpers/receipt-printer'
+import { storeReceiptLayout } from '@modules/pos_print_core/infrastructure/adapters/helpers/store-receipt-layout'
+import { loadReceiptSettings } from '@modules/pos_print_core/infrastructure/receipt-settings.reader'
+import { settleSale } from '@modules/sales/domain/sale-settlement'
+import { SalesServicesFactory } from '@modules/sales/infrastructure/services'
+import { saleVersionLinks } from '@modules/sales_corrections/infrastructure/queries/sale-version-links'
+import { ShoppingCartServicesTenantFactory } from '@modules/shopping/main/factories/shopping.factories'
+import { readSaleTaxSummary } from '@modules/status_order/infrastructure/queries/sale-tax-summary'
+import { StatusOrderServicesTenantFactory } from '@modules/status_order/infrastructure/services'
+import { StoreServicesTenantFactory } from '@modules/store/main/factories/store-services.factory'
+import { hasTaxSnapshot } from '@modules/taxes/domain/sale-tax-snapshot'
+import { WhatsappSessionsService } from '@modules/whatsapp_sessions/application/whatsapp-sessions.service'
+import { WhatsappSessionScope } from '@modules/whatsapp_sessions/infrastructure/db/sequelize/models/sequelize-whatsapp-session.model'
+import { getWhatsappGateway } from '@modules/whatsapp_sessions/infrastructure/gateway'
+import { requirePermission } from '@shared/infrastructure/authorization/authorize'
+import { GraphQLContext } from '@shared/types/context'
+import { LogWarning } from '@shared/utils/logger.utils'
+import { toFiniteNumber } from '@shared/utils/money-format'
 
 const printer = new EscposNetworkPrinterAdapter()
-
 /** The receipt is still useful without its electronic document: a read failure never blocks it. */
 const loadFiscalDocument = async (idStore: string, saleRef: string) => {
   try { return await saleReceiptDocument(idStore, saleRef) } catch (error) {
     LogWarning(`Receipt fiscal document unavailable for ${saleRef}: ${(error as Error).message}`)
+
     return null
   }
 }
-
 /**
  * Coerces a value into a finite number for totals computation.
  * Returns the provided fallback when the value is an object, null,
@@ -52,11 +52,12 @@ const toSafeNumber = (value: unknown, fallback: number): number => {
   }
   if (typeof value === 'string') {
     const parsed = Number(value.replace(/[, ]+/g, ''))
+
     return Number.isFinite(parsed) ? parsed : fallback
   }
+
   return fallback
 }
-
 /**
  * Normalizes the numeric fields consumed by computeCartTotals
  * (extraPrice, quantity on extras; discount on the product) so that
@@ -66,8 +67,10 @@ const sanitizeShoppingNumbers = (carts: any[]): any[] => {
   if (!Array.isArray(carts)) {
     return carts
   }
+
   return carts.map((cart) => {
     const products = cart?.products
+
     if (!products || typeof products !== 'object') {
       return cart
     }
@@ -75,10 +78,12 @@ const sanitizeShoppingNumbers = (carts: any[]): any[] => {
       if (!Array.isArray(extras)) {
         return extras
       }
+
       return extras.map((extra) => {
         if (!extra || typeof extra !== 'object') {
           return extra
         }
+
         return {
           ...extra,
           extraPrice: toSafeNumber((extra as any).extraPrice, 0),
@@ -86,6 +91,7 @@ const sanitizeShoppingNumbers = (carts: any[]): any[] => {
         }
       })
     }
+
     return {
       ...cart,
       products: {
@@ -97,8 +103,6 @@ const sanitizeShoppingNumbers = (carts: any[]): any[] => {
     }
   })
 }
-
-
 /**
  * Datos de una venta del comercio (carrito, tienda, cliente y totales exactos).
  * Compartido por la impresión del ticket y el envío de la factura por WhatsApp.
@@ -116,6 +120,7 @@ const loadSaleSnapshot = async (idStore: string, saleId: string) => {
     message: 'Error al obtener la venta',
     data: null
   }
+
   if (success === false || !data) {
     throw new Error(message || 'Error al obtener la venta')
   }
@@ -125,33 +130,30 @@ const loadSaleSnapshot = async (idStore: string, saleId: string) => {
     shoppingCartRefCode,
     stPId
   } = data as { id?: string | null, createdAt?: Date | null, shoppingCartRefCode?: string | null, stPId?: string | null }
-
   const shoppingServices = ShoppingCartServicesTenantFactory(idStore)
   const shopping = await shoppingServices.getAllByRefCode.execute(String(shoppingCartRefCode ?? ''), saleId)
   const servicesStore = StoreServicesTenantFactory(idStore)
   const servicesClient = ClientServicesTenantFactory(idStore)
   const store = await servicesStore.findById.execute(idStore)
   const client = await servicesClient.findById.execute(String(clientId || idStore))
-
   const safeShopping = sanitizeShoppingNumbers(shopping as any[])
-
   // TAX-2.6: what was charged (persisted header + tax snapshot), never the legacy recomputation
   // that added ProductSold.vat on top and read `discount` as a percentage.
   const deliveryTerms = await readSaleDeliveryTerms(idStore, saleId, stPId)
   const header = { ...(data as ReceiptSaleHeader), ...deliveryTerms }
   const taxSummary = hasTaxSnapshot(header) && stPId ? await readSaleTaxSummary(idStore, String(stPId)) : null
   const totals = computeSaleReceiptTotals(header, (shopping ?? []) as unknown as Array<Record<string, unknown>>, taxSummary)
+
   if (!totals.valid) LogWarning(`Receipt financial reconciliation: ${totals.issues.join(', ')}`)
 
   return { createdAt: createdAt ?? null, store, client, safeShopping, totals, change: header.change ?? null }
 }
-
 const fromMinor = (value: unknown): number | null => {
   if (value === null || value === undefined || value === '') return null
   const n = Number(value)
+
   return Number.isFinite(n) ? n / 100 : null
 }
-
 /**
  * Confirmed collections of the sale (sale_payments) for the ticket: method, amount, cash tendered,
  * change and authorization reference. Legacy sales without rows print only the header change.
@@ -159,6 +161,7 @@ const fromMinor = (value: unknown): number | null => {
 const loadReceiptPayments = async (idStore: string, saleRef: string): Promise<ReceiptPayment[]> => {
   try {
     const rows = await new SequelizeCashRepository(idStore).read(tx => listPaymentEvidence(tx, idStore, saleRef))
+
     return rows
       .filter(p => p.direction === 'COLLECTION' && p.status === 'CONFIRMED')
       .map(p => ({
@@ -170,12 +173,11 @@ const loadReceiptPayments = async (idStore: string, saleRef: string): Promise<Re
       }))
   } catch (error) {
     LogWarning(`Receipt payments unavailable for ${saleRef}: ${(error as Error).message}`)
+
     return []
   }
 }
-
 const minorToAmount = (value: bigint): number => Number(value) / 100
-
 /**
  * Estado financiero de la venta con la misma derivación que el detalle de la
  * orden (sale_refunds + estado del pedido). Si no se puede leer, el comprobante
@@ -183,8 +185,10 @@ const minorToAmount = (value: bigint): number => Number(value) / 100
  */
 const loadReceiptSettlement = async (idStore: string, saleRef: string): Promise<WhatsappReceiptSettlement | null> => {
   const [facts] = await SalesServicesFactory(idStore).facts.byReferences([saleRef])
+
   if (!facts) return null
   const settlement = settleSale(facts)
+
   return {
     state: settlement.state,
     refundPending: settlement.refundPending,
@@ -195,7 +199,6 @@ const loadReceiptSettlement = async (idStore: string, saleRef: string): Promise<
     lastRefundAt: settlement.lastRefundAt
   }
 }
-
 /**
  * Comprobante de WhatsApp con los mismos datos e importes que el ticket impreso:
  * líneas liquidadas por exact-cart-totals (precio vendido, no el del catálogo),
@@ -204,6 +207,7 @@ const loadReceiptSettlement = async (idStore: string, saleRef: string): Promise<
  */
 const loadWhatsappReceipt = async (idStore: string, saleId: string): Promise<WhatsappReceiptData | null> => {
   let snapshot: Awaited<ReturnType<typeof loadSaleSnapshot>>
+
   try {
     snapshot = await loadSaleSnapshot(idStore, saleId)
   } catch {
@@ -221,7 +225,6 @@ const loadWhatsappReceipt = async (idStore: string, saleId: string): Promise<Wha
   const storeData = (store ?? {}) as Record<string, string | null | undefined>
   const clientData = ((client as { data?: Record<string, string | null | undefined> } | null)?.data ?? {})
   const clientName = [clientData.clientName, clientData.clientLastName].filter(Boolean).join(' ').trim()
-
   const lines = (Array.isArray(safeShopping) ? safeShopping : []).map((shop: unknown, index: number) => resolveReceiptLine(shop, details[index]))
 
   return {
@@ -278,23 +281,25 @@ const loadWhatsappReceipt = async (idStore: string, saleId: string): Promise<Wha
     showUnitPrice: settings.showUnitPrice
   }
 }
-
 const RECEIPTS_PER_HOUR = Number(process.env.RECEIPT_WHATSAPP_PER_HOUR ?? 60)
 const allowReceipt = createHourlyLimiter(Number.isFinite(RECEIPTS_PER_HOUR) && RECEIPTS_PER_HOUR > 0 ? RECEIPTS_PER_HOUR : 60)
 
 export const printResolvers = {
   Mutation: {
     printSaleTicket: async (_: any, { saleId }: { saleId: string }, context: GraphQLContext) => {
-      try { 
+      try {
         const idStore = context.restaurant ?? ''
         const { createdAt, store, client, safeShopping, totals, change } = await loadSaleSnapshot(idStore, saleId)
         const pCodeRef = saleId
+
         try {
           const { mkdir, writeFile } = await import('fs/promises')
           const { join } = await import('path')
           const outDir = join(process.cwd(), 'tmp', 'pos_print_core')
+
           await mkdir(outDir, { recursive: true })
           const filePath = join(outDir, `sale-totals-${pCodeRef}.json`)
+
           await writeFile(filePath, JSON.stringify(safeShopping, null, 2), 'utf8')
         } catch {
           // ignore file save errors
@@ -312,17 +317,21 @@ export const printResolvers = {
         }
         // Owner receipt settings (paper, header, footer, logo, copies).
         const settings = await loadReceiptSettings(idStore)
+        let failure: PrintFailure = 'UNKNOWN'
         const successPrinted = await printer.print(sale, {
           ...await storeReceiptLayout(idStore, settings),
-          role: 'receipt'
+          role: 'receipt',
+          onFailure: reason => { failure = reason }
         })
+
         if (!successPrinted) {
           return {
             success: false,
-            message: 'Error al imprimir el ticket',
+            message: PRINT_FAILURE_MESSAGES[failure],
             data: null
           }
         }
+
         return {
           success: true,
           message: settings.copies > 1
@@ -331,7 +340,10 @@ export const printResolvers = {
           data: null
         }
       } catch (err) {
-        return { success: false, message: (err as Error).message }
+        // The cause may carry SQL or paths: only the log has it.
+        console.error('printSaleTicket:', err)
+
+        return { success: false, message: 'No se pudo preparar el comprobante, así que no se envió a la impresora. Inténtalo de nuevo.' }
       }
     },
     sendSaleReceiptWhatsapp: async (
@@ -347,11 +359,13 @@ export const printResolvers = {
         loadSale: code => loadWhatsappReceipt(access.idStore, code),
         resolveSender: async scope => {
           const resolved = await sessions.resolveSender(scope === 'STORE' ? WhatsappSessionScope.STORE : WhatsappSessionScope.USER)
+
           return { remoteSessionId: resolved.row?.remoteSessionId ?? null, ready: resolved.ready }
         },
         gateway,
         allow: () => allowReceipt(access.idStore)
       })
+
       return useCase.execute({ saleCode: saleId, phone, sender })
     }
   }

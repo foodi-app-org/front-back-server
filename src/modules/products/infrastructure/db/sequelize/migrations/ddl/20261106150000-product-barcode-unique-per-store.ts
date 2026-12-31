@@ -1,8 +1,8 @@
 import { QueryInterface } from 'sequelize'
 
 import {
-  PRODUCT_MODEL,
-  PRODUCT_BARCODE_UNIQUE_INDEX
+  PRODUCT_BARCODE_UNIQUE_INDEX,
+  PRODUCT_MODEL
 } from '../../models/sequelize-product.model'
 
 /**
@@ -47,6 +47,7 @@ export const up = async (
       const fields = (idx.fields ?? []).map((f) => f?.attribute)
       const isSingleBarcode =
         fields.length === 1 && fields[0] === 'ProBarCode'
+
       // No tocar el compuesto nuevo aunque incluya ProBarCode.
       return idx.unique && isSingleBarcode && idx.name !== PRODUCT_BARCODE_UNIQUE_INDEX
     })
@@ -87,6 +88,7 @@ export const up = async (
     })
   } catch (error) {
     const message = error instanceof Error ? error.message.toLowerCase() : String(error)
+
     // Índice ya presente: no-op idempotente.
     if (message.includes('already exists') || message.includes('duplicate key name')) {
       return
@@ -100,6 +102,7 @@ export const up = async (
         `${schemaName}.${PRODUCT_MODEL}: existen valores duplicados (idStore, ProBarCode). ` +
         `Depura y re-ejecuta. Original: ${error instanceof Error ? error.message : String(error)}`
       )
+
       return
     }
     throw error

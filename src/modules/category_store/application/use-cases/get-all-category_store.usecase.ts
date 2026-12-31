@@ -1,7 +1,5 @@
-
 import { CategoryStore } from '../../domain/entities/category_store.entity'
 import { CategoryStoreRepository } from '../../domain/repositories/category_store.repository'
-
 
 export class FindAllCategoryStoreUseCase {
   constructor(

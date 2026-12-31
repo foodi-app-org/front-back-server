@@ -1,7 +1,5 @@
-
 import { ShoppingCart } from '../../domain/entities/shopping.entity'
 import { ShoppingCartRepository } from '../../domain/repositories/shopping.repository'
-
 
 /**
  * Use case responsible for creating a ShoppingCart.
@@ -18,9 +16,11 @@ export class GetAllByCodeRefShoppingCartTypeUseCase {
    */
   async execute(shoppingCartRefCode: string, pCodeRef: string): Promise<ShoppingCart[] | null> {
     const shopping = await this.shoppingCartRepository.getAllByRefCode(shoppingCartRefCode, pCodeRef)
+
     if (!shopping) {
       return null
     }
+
     return shopping
   }
 }

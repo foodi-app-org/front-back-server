@@ -20,13 +20,12 @@ describe('Opciones eliminadas — integración SQLite', () => {
     ;({ ProductSubOptionalServicesTenantFactory } = await import('../main/factories/product-optional-extra-services.factory'))
     const { models } = sandbox.db
     const tenant = sandbox.db.tenant
+
     for (const pId of ['p1', 'p2']) {
       await models.Product.schema(tenant).create({ pId, pName: pId, pCode: pId, pState: 1, sTateLogistic: 1, ProPrice: 1000, stock: 0, manageStock: false } as never)
     }
-    const group = (opExPid: string, pId: string, name: string, code: string, state = 1) => models.ProductOptionalExtra.schema(tenant).create({
-      opExPid, pId, idStore: STORE, OptionalProName: name, code, state, required: 0, numbersOptionalOnly: 1 } as never)
-    const option = (opSubExPid: string, pId: string, name: string, code: string, state: number) => models.ProductSubOptionalExtra.schema(tenant).create({
-      opSubExPid, pId, idStore: STORE, OptionalSubProName: name, exCodeOptionExtra: code, exCode: `ex-${opSubExPid}`, state } as never)
+    const group = (opExPid: string, pId: string, name: string, code: string, state = 1) => models.ProductOptionalExtra.schema(tenant).create({ opExPid, pId, idStore: STORE, OptionalProName: name, code, state, required: 0, numbersOptionalOnly: 1 } as never)
+    const option = (opSubExPid: string, pId: string, name: string, code: string, state: number) => models.ProductSubOptionalExtra.schema(tenant).create({ opSubExPid, pId, idStore: STORE, OptionalSubProName: name, exCodeOptionExtra: code, exCode: `ex-${opSubExPid}`, state } as never)
 
     await group('g-tomar', 'p1', 'De tomar', 'C-TOMAR')
     await group('g-borrado', 'p1', 'Salsas', 'C-SALSAS', 0)
@@ -42,8 +41,10 @@ describe('Opciones eliminadas — integración SQLite', () => {
 
   it('lista solo las opciones desactivadas del producto, con el nombre y estado de su grupo', async () => {
     const result = await services().getDeletedByProductId.execute('p1')
+
     expect(result.success).toBe(true)
     const rows = result.data as Array<{ opSubExPid: string, groupName: string | null, groupState: number | null }>
+
     expect(rows.map(row => row.opSubExPid).sort()).toEqual(['o-coco', 'o-papaya', 'o-picante'])
     expect(rows.find(row => row.opSubExPid === 'o-coco')).toMatchObject({ groupName: 'De tomar', groupState: 1 })
     expect(rows.find(row => row.opSubExPid === 'o-picante')).toMatchObject({ groupName: 'Salsas', groupState: 0 })
@@ -56,16 +57,20 @@ describe('Opciones eliminadas — integración SQLite', () => {
 
   it('restaurar una opción cuyo nombre ya está activo en el grupo se rechaza y no cambia nada', async () => {
     const result = await services().delete.execute({ code: 'o-coco', state: 0 })
+
     expect(result.success).toBe(false)
     expect(result.message).toMatch(/ya está activa en este grupo/)
     const still = (await services().getDeletedByProductId.execute('p1')).data as Array<{ opSubExPid: string }>
+
     expect(still.map(row => row.opSubExPid)).toContain('o-coco')
   })
 
   it('restaurar una opción sin duplicados la reactiva y deja de estar en la lista de eliminadas', async () => {
     const result = await services().delete.execute({ code: 'o-papaya', state: 0 })
+
     expect(result.success).toBe(true)
     const rows = (await services().getDeletedByProductId.execute('p1')).data as Array<{ opSubExPid: string }>
+
     expect(rows.map(row => row.opSubExPid)).not.toContain('o-papaya')
   })
 })

@@ -1,27 +1,27 @@
+import { authorizeCashSubscriber, authorizeSubscription } from '@modules/cash_management/infrastructure/validators/cash-access'
 import { cashManagementChanged } from '@modules/cash_management/interfaces/graphql/subscriptions/cash.subscription'
-import { accessChanged } from '@shared/infrastructure/realtime/access-changed.subscription'
-import { authorizeCashSubscriber } from '@modules/cash_management/infrastructure/validators/cash-access'
-import { tableActivity } from '@modules/tables/interfaces/graphql/subscriptions/table-activity.subscription'
-import { pendingSalesActivity } from '@modules/pending_sales/interfaces/graphql/subscriptions/pending-sales-activity.subscription'
-import { inventoryAvailability } from '@modules/stock/interfaces/graphql/subscriptions/inventory-availability.subscription'
-import { productImportProgress } from '@modules/product_imports/interfaces/graphql/subscriptions/product-import-progress.subscription'
-import { supplierImportProgress } from '@modules/supplier_imports/interfaces/graphql/subscriptions/supplier-import-progress.subscription'
 import { devicePaired } from '@modules/device_pairing/infrastructure/realtime/device-paired'
 import { employeeSignedIn } from '@modules/device_pairing/infrastructure/realtime/employee-sign-in'
 import { orderNotificationsChanged } from '@modules/order_notifications/interfaces/graphql/subscriptions/order-notifications-changed.subscription'
+import { pendingSalesActivity } from '@modules/pending_sales/interfaces/graphql/subscriptions/pending-sales-activity.subscription'
+import { productImportProgress } from '@modules/product_imports/interfaces/graphql/subscriptions/product-import-progress.subscription'
+import { inventoryAvailability } from '@modules/stock/interfaces/graphql/subscriptions/inventory-availability.subscription'
+import { supplierImportProgress } from '@modules/supplier_imports/interfaces/graphql/subscriptions/supplier-import-progress.subscription'
+import { tableActivity } from '@modules/tables/interfaces/graphql/subscriptions/table-activity.subscription'
 import { whatsappSessionChanged } from '@modules/whatsapp_sessions/interfaces/graphql/subscriptions/whatsapp-session-changed.subscription'
-import { QUERY_POLICIES } from '@shared/infrastructure/authorization/operation-policies'
-import { enforcePolicy } from '@shared/infrastructure/authorization/authorize'
-import { LogWarning } from '@shared/utils/logger.utils'
-import type { GraphQLContext } from '@shared/types/context'
 import { SocketEvents } from '@shared/constants/socket-events'
+import { enforcePolicy } from '@shared/infrastructure/authorization/authorize'
+import { QUERY_POLICIES } from '@shared/infrastructure/authorization/operation-policies'
+import { accessChanged } from '@shared/infrastructure/realtime/access-changed.subscription'
+import { authorizedEvents } from '@shared/infrastructure/realtime/authorized-events'
+import type { GraphQLContext } from '@shared/types/context'
+import { LogWarning } from '@shared/utils/logger.utils'
 import {
   GraphQLError,
+  GraphQLInt,
   GraphQLObjectType,
   GraphQLSchema,
-  GraphQLString,
-  GraphQLInt
-} from 'graphql'
+  GraphQLString} from 'graphql'
 import {
   PubSub,
   withFilter
@@ -35,8 +35,6 @@ import GraphQLJSON from 'graphql-type-json'
  *   hello: String
  * }
  * type Subscription {
- *   greetings: String
- *   increment: Int
  *   newStoreOrder(idStore: String!): Order
  * }
  */
@@ -65,7 +63,6 @@ const newStoreOrderIterator = withFilter(
           (payload, variables) => {
             // @ts-ignore
             const order = payload?.newStoreOrder
-
             const matches = Boolean(
               order &&
               variables?.idStore &&
@@ -87,7 +84,6 @@ type SocketContext = { pubsub: PubSub; connectionParams?: Record<string, unknown
 /** Tenant the socket authenticated for (connectionParams.restaurant); '' when absent. */
 const socketStore = (context: SocketContext | undefined): string =>
   typeof context?.connectionParams?.restaurant === 'string' ? context.connectionParams.restaurant : ''
-
 /**
  * RT-06-01: the full check (JWT, session version, membership, policy) runs once in `subscribe`. The
  * socket keeps its connect-time token (15 min TTL), so per event only the membership + permission of
@@ -99,22 +95,25 @@ const membershipCache = new Map<string, { allowed: boolean; at: number }>()
 const stillAuthorized = async (userId: string, idStore: string, policy: (typeof QUERY_POLICIES)[string]): Promise<boolean> => {
   const key = `${userId}\u0000${idStore}\u0000${JSON.stringify(policy)}`
   const cached = membershipCache.get(key)
+
   if (cached && Date.now() - cached.at < MEMBERSHIP_TTL_MS) return cached.allowed
   try {
     await enforcePolicy(policy, { User: { id: userId }, restaurant: idStore } as GraphQLContext)
     membershipCache.set(key, { allowed: true, at: Date.now() })
+
     return true
   } catch (error) {
     if (error instanceof GraphQLError) {
       membershipCache.set(key, { allowed: false, at: Date.now() })
+
       return false
     }
     // Infrastructure failure (not a denial): drop this event, do not cache, and leave a trace.
     LogWarning(`[ws] evento descartado: no se pudo verificar el acceso de ${userId} en ${idStore}: ${error instanceof Error ? error.message : String(error)}`)
+
     return false
   }
 }
-
 const STOCK_POLICY = QUERY_POLICIES.inventoryAvailability
 const REPORT_JOB_POLICY = QUERY_POLICIES.downloadReport
 
@@ -148,23 +147,6 @@ export const wsSchema = new GraphQLSchema({
       employeeSignedIn,
       // Pairing codes of the store redeemed (settings:read).
       devicePaired,
-      greetings: {
-        type: GraphQLString,
-        subscribe: async function* () {
-          for (const hi of ['Hi', 'Bonjour', 'Hola', 'Ciao', 'Zdravo']) {
-            yield { greetings: hi }
-          }
-        }
-      },
-      increment: {
-        type: GraphQLInt,
-        subscribe: async function* () {
-          for (let i = 1; i <= Infinity; i++) {
-            yield { increment: i }
-            await new Promise(res => setTimeout(res, 1000)) // cada 1s
-          }
-        }
-      },
       newStoreOrder: {
         type: new GraphQLObjectType({
           name: 'Order',
@@ -181,11 +163,13 @@ export const wsSchema = new GraphQLSchema({
         },
 
         // It had no authorization: any socket could listen to any store's orders by
-        // sending its id. Same contract, now with token + membership + orders.read.
+        // sending its id. Same contract, now with token + membership + orders.read,
+        // checked again for every order: a dismissed employee stops receiving.
         subscribe: async (root: unknown, args: { idStore: string }, context: { pubsub: PubSub; connectionParams?: Record<string, unknown> }, info: unknown) => {
-          await authorizeCashSubscriber(context?.connectionParams, args?.idStore, QUERY_POLICIES.newStoreOrder)
+          const { recheck } = await authorizeSubscription(context?.connectionParams, args?.idStore, QUERY_POLICIES.newStoreOrder)
+          const orders = await newStoreOrderIterator(root, args, context, info as never)
 
-          return newStoreOrderIterator(root, args, context, info as never)
+          return authorizedEvents(orders, recheck, order => order)
         }
       },
       StockUpdatedById: {
@@ -210,11 +194,14 @@ export const wsSchema = new GraphQLSchema({
           return withFilter(
             (_: unknown, __: unknown, ctx: SocketContext | undefined) => {
               if (!ctx?.pubsub) throw new Error('pubsub not available')
+
               return ctx.pubsub.asyncIterableIterator(SocketEvents.STOCK_UPDATED_BY_ID)
             },
             async (payload: any, variables: any) => {
               const event = payload?.[SocketEvents.STOCK_UPDATED_BY_ID]
+
               if (!variables?.pId || !event || event.pId !== variables.pId || event.idStore !== idStore) return false
+
               return await stillAuthorized(userId, idStore, STOCK_POLICY)
             }
           )(root, args, context, info as never)
@@ -241,11 +228,14 @@ export const wsSchema = new GraphQLSchema({
           return withFilter(
             (_: unknown, __: unknown, ctx: SocketContext | undefined) => {
               if (!ctx?.pubsub) throw new Error('pubsub not available')
+
               return ctx.pubsub.asyncIterableIterator(SocketEvents.ALL_STOCK_UPDATED)
             },
             async (payload: any, variables: any) => {
               const event = payload?.[SocketEvents.ALL_STOCK_UPDATED]
+
               if (!variables?.idStore || !event || event.idStore !== variables.idStore) return false
+
               return await stillAuthorized(userId, variables.idStore, STOCK_POLICY)
             }
           )(root, args, context, info as never)
@@ -284,11 +274,14 @@ export const wsSchema = new GraphQLSchema({
           return withFilter(
             (_: unknown, __: unknown, ctx: SocketContext | undefined) => {
               if (!ctx?.pubsub) throw new Error('pubsub not available')
+
               return ctx.pubsub.asyncIterableIterator(SocketEvents.REPORT_JOB_UPDATED)
             },
             async (payload: any, variables: any) => {
               const event = payload?.[SocketEvents.REPORT_JOB_UPDATED]
+
               if (!variables?.jobId || !event || event.jobId !== variables.jobId || event.idStore !== idStore || event.idUser !== userId) return false
+
               return await stillAuthorized(userId, idStore, REPORT_JOB_POLICY)
             }
           )(root, args, context, info as never)

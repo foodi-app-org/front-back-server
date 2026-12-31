@@ -1,6 +1,8 @@
 import { isTaxCode } from '@modules/taxes/domain/tax-catalog'
 
-import { CategoryChanges, CategoryProductRepository } from '../../domain/repositories/category_products.repository'
+import {
+ CategoryChanges, CategoryProductRepository, duplicateCategoryMessage
+} from '../../domain/repositories/category_products.repository'
 
 export interface UpdateProductCategoryInput {
   carProId: string
@@ -22,9 +24,9 @@ const nullableText = (value: unknown): string | null | undefined | false => {
   if (value === undefined) return undefined
   if (value === null) return null
   if (typeof value !== 'string') return false
+
   return value.trim() || null
 }
-
 const text = (value: unknown): string => String(value ?? '')
 const FIELDS = ['pName', 'ProDescription', 'taxCode', 'eaId'] as const
 
@@ -49,6 +51,7 @@ export class UpdateProductCategoryUseCase {
       return { success: false, message: 'La categoría es obligatoria.' }
     }
     const pName = typeof rawName === 'string' ? rawName.trim().replace(/\s+/g, ' ') : ''
+
     if (pName.length < 2 || pName.length > 120) {
       return { success: false, message: 'El nombre debe tener entre 2 y 120 caracteres.' }
     }
@@ -56,24 +59,30 @@ export class UpdateProductCategoryUseCase {
       return { success: false, message: 'La descripción no es válida.' }
     }
     const ProDescription = rawDescription?.trim() ?? ''
+
     if (ProDescription.length > 1000) {
       return { success: false, message: 'La descripción no puede superar los 1000 caracteres.' }
     }
     const taxCode = nullableText(rawTaxCode)
+
     if (taxCode === false || (taxCode != null && !isTaxCode(taxCode))) {
       return { success: false, message: 'La categoría de impuesto no es válida.' }
     }
     const eaId = nullableText(rawEaId)
+
     if (eaId === false) return { success: false, message: 'La actividad económica no es válida.' }
 
     try {
       const duplicate = await this.repository.getByName(pName)
+
       if (duplicate && duplicate.carProId !== carProId) {
-        return { success: false, message: 'Ya existe una categoría con este nombre.' }
+        return { success: false, message: duplicateCategoryMessage(duplicate.pState) }
       }
       const fiscal: { taxCode?: string | null, eaId?: string | null } = {}
+
       if (taxCode !== undefined || eaId !== undefined) {
         const existing = await this.repository.findById(carProId)
+
         if (!existing) return { success: false, message: 'La categoría no existe.' }
         // R2.08 aplicado a la categoría: solo un cambio EFECTIVO exige el permiso (reenviar lo mismo, no).
         if (taxCode !== undefined && taxCode !== (existing.taxCode ?? null)) fiscal.taxCode = taxCode
@@ -85,6 +94,7 @@ export class UpdateProductCategoryUseCase {
       }
       if (expected) return await this.guardedUpdate(carProId, { pName, ProDescription, ...fiscal }, expected)
       const updated = await this.repository.update(carProId, { pName, ProDescription, ...fiscal })
+
       return updated
         ? { success: true, message: 'Categoría actualizada correctamente.' }
         : { success: false, message: 'La categoría no existe.' }
@@ -92,17 +102,21 @@ export class UpdateProductCategoryUseCase {
       return { success: false, message: 'No fue posible actualizar la categoría.' }
     }
   }
+
   /** Guarda solo lo que la persona cambió respecto a lo que veía; dos cambios de campos distintos conviven. */
   private async guardedUpdate (carProId: string, wanted: CategoryChanges, expected: NonNullable<UpdateProductCategoryInput['expected']>): Promise<UpdateProductCategoryResponse> {
     const changed = FIELDS.filter(field => wanted[field] !== undefined && (expected[field] === undefined || text(wanted[field]) !== text(expected[field])))
     const pick = (source: CategoryChanges | typeof expected): CategoryChanges =>
       Object.fromEntries(changed.filter(field => source[field] !== undefined).map(field => [field, source[field]]))
     const saved = { success: true, message: 'Categoría actualizada correctamente.' }
+
     if (changed.length > 0 && await this.repository.update(carProId, pick(wanted), pick(expected))) return saved
     const current = await this.repository.findById(carProId)
+
     if (!current) return { success: false, message: 'La categoría no existe.' }
     // Repetir lo ya guardado no es un choque.
     if (changed.every(field => text(current[field]) === text(wanted[field]))) return saved
+
     return { success: false, message: `Otra persona cambió esta categoría mientras la editabas: ahora es «${current.pName}». Ciérrala, revisa cómo quedó y vuelve a editarla.` }
   }
 }

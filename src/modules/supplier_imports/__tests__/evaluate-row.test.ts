@@ -1,3 +1,7 @@
+import { buildMunicipalityIndex } from '@modules/geolocations/domain/services/municipality-search'
+import { DEPARTMENTS, PLACES as CATALOG } from '@shared/constants/places'
+
+import { placeOptions } from '../application/import-files'
 import {
  evaluateRow, type EvaluationContext, findMunicipalities, indexPlaces, parseDocument, sanitizeRaw
 } from '../domain/evaluate-row'
@@ -86,6 +90,19 @@ describe('municipio', () => {
     expect(found('Cartagena')).toEqual(['13001', '18150'])
     expect(found('5001')).toEqual(['05001'])
     expect(found('Macondo')).toEqual([])
+  })
+  it('cada municipio de la lista de la plantilla se reconoce sin dudas con el catálogo real', () => {
+    const catalog = indexPlaces(buildMunicipalityIndex(
+      CATALOG.map(row => ({ cityCode: String(row.ctId), name: row.municipio })), DEPARTMENTS.map(row => ({ code: String(row.c_digo_dane_del_departamento), name: row.departamento }))
+    ))
+    const options = placeOptions(catalog)
+    const resolved = options.map(([name, department]) => [findMunicipalities(catalog, name, department), findMunicipalities(catalog, name, null)])
+
+    expect(options.length).toBeGreaterThan(1000)
+    expect(new Set(options.map(([name]) => name)).size).toBe(options.length)
+    expect(options.filter((_, index) => resolved[index].some(({ sure }) => !sure))).toEqual([])
+    expect(new Set(resolved.map(([{ options: [place] }]) => place.code)).size).toBe(options.length)
+    for (const [text, code] of [['Barranquilla', '08001'], ['Cali', '76001'], ['Santa Marta', '47001']]) expect(findMunicipalities(catalog, text, null)).toMatchObject({ sure: true, options: [{ code }] })
   })
   it('con duda espera la decisión y la respeta', () => {
     expect(run({ ...NEW, municipality: 'Armenia' })).toMatchObject({ state: 'NEEDS_DECISION', municipalityPending: 'Armenia', municipalityOptions: [{ code: '05059' }, { code: '63001' }] })

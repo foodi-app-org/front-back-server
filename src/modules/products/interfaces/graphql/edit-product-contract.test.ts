@@ -1,5 +1,7 @@
 /** @jest-environment node */
-import { buildASTSchema, GraphQLObjectType, parse, validate } from 'graphql'
+import {
+ buildASTSchema, GraphQLObjectType, parse, validate
+} from 'graphql'
 
 import { typeDefs } from '../../../../shared/infrastructure/graphql/typeDefs'
 
@@ -21,6 +23,7 @@ describe('Contrato de productos, complementos y recetas', () => {
   it('los argumentos nuevos son opcionales: un cliente anterior sigue funcionando', () => {
     const fields = (schema.getType('Mutation') as GraphQLObjectType).getFields()
     const optional = (name: string, arg: string) => String(fields[name].args.find(item => item.name === arg)?.type)
+
     expect([optional('saveProductRecipe', 'expectedVersion'), optional('removeProductRecipe', 'expectedVersion'), optional('deleteExtraProduct', 'confirmOpenAccounts')]).toEqual(['Int', 'Int', 'Boolean'])
   })
 })

@@ -1,6 +1,7 @@
 import type { QueryInterface } from 'sequelize'
-import { cashDDL, table } from '../cash-schema'
+
 import { cashDialect, schemaPort } from '../cash-migration-port'
+import { cashDDL, table } from '../cash-schema'
 
 const TYPE = 'TIP_PAYOUT'
 
@@ -20,30 +21,39 @@ export async function up (q: QueryInterface, schema: string): Promise<void> {
   const db = q.sequelize
   const d = cashDialect(db)
   const physical = table(d, schema, 'cash_movements')
+
   await db.transaction(async tx => {
     const port = schemaPort(db, tx)
+
     if (d === 'postgres') {
       const checks = await port.query<{ name: string, definition: string }>(
         `SELECT c.conname AS name, pg_get_constraintdef(c.oid) AS definition FROM pg_constraint c
          JOIN pg_class t ON t.oid = c.conrelid JOIN pg_namespace n ON n.oid = t.relnamespace
          WHERE n.nspname = :schema AND t.relname = 'cash_movements' AND c.contype = 'c'`, { schema })
+
       if (checks.length === 0) return
       const typeCheck = checks.find(c => c.definition.includes('SALE_CASH') && c.definition.includes('CLOSING_TRANSFER'))
+
       if (!typeCheck || typeCheck.definition.includes(TYPE)) return
       const allowed = allowedTypes(d, schema)
+
       await port.exec(`ALTER TABLE ${physical} DROP CONSTRAINT "${typeCheck.name}"`)
       await port.exec(`ALTER TABLE ${physical} ADD CONSTRAINT "${typeCheck.name}" CHECK ("type" IN (${allowed}))`)
+
       return
     }
     const current = await port.query<{ sql: string }>('SELECT sql FROM sqlite_master WHERE type = \'table\' AND name = :name', { name: `${schema}.cash_movements` })
+
     if (current.length === 0 || current[0].sql.includes(`'${TYPE}'`)) return
     const createSql = cashDDL(d, schema).find(s => s.startsWith(`CREATE TABLE ${physical} `))
     const indexSql = cashDDL(d, schema).filter(s => / ON "[^"]*\.cash_movements"\(/.test(s))
+
     if (!createSql) throw new Error('CASH_MIGRATION_DDL_MISSING: cash_movements')
     const legacy = table(d, schema, 'cash_movements_pre_tip_payout')
     const columns = (await port.query<{ name: string }>('SELECT name FROM pragma_table_info(:name)', { name: `${schema}.cash_movements` }))
       .map(c => `"${c.name}"`).join(',')
     const [{ n: before }] = await port.query<{ n: number }>(`SELECT count(*) AS n FROM ${physical}`)
+
     // Renombrar sin reescribir referencias de otras tablas (no hay) ni dejar la FK propia apuntando al nombre temporal.
     await port.exec('PRAGMA legacy_alter_table = ON')
     try {
@@ -52,12 +62,14 @@ export async function up (q: QueryInterface, schema: string): Promise<void> {
       await port.exec(createSql)
       await port.exec(`INSERT INTO ${physical} (${columns}) SELECT ${columns} FROM ${legacy}`)
       const [{ n: after }] = await port.query<{ n: number }>(`SELECT count(*) AS n FROM ${physical}`)
+
       if (Number(after) !== Number(before)) throw new Error(`CASH_MIGRATION_ROWCOUNT: ${before} → ${after}`)
       // La FK propia (originalMovementId, ON DELETE RESTRICT) quedó apuntando a la copia: con foreign_keys=ON
       // (no se puede apagar dentro de la transacción) el DROP fallaría. Se vacía la copia de hojas hacia raíces.
       for (let pending = Number(before); pending > 0;) {
         await port.exec(`DELETE FROM ${legacy} WHERE "id" NOT IN (SELECT "originalMovementId" FROM ${legacy} WHERE "originalMovementId" IS NOT NULL)`)
         const [{ n }] = await port.query<{ n: number }>(`SELECT count(*) AS n FROM ${legacy}`)
+
         if (Number(n) === pending) throw new Error('CASH_MIGRATION_REVERSAL_CYCLE')
         pending = Number(n)
       }
@@ -73,7 +85,9 @@ export async function up (q: QueryInterface, schema: string): Promise<void> {
 function allowedTypes (d: 'sqlite' | 'postgres', schema: string): string {
   const createSql = cashDDL(d, schema).find(s => s.startsWith(`CREATE TABLE ${table(d, schema, 'cash_movements')} `)) ?? ''
   const match = createSql.match(/"type" VARCHAR\(24\) NOT NULL CHECK\("type" IN \(([^)]*)\)\)/)
+
   if (!match || !match[1].includes(`'${TYPE}'`)) throw new Error('CASH_MIGRATION_DDL_MISSING: cash_movements.type')
+
   return match[1]
 }
 

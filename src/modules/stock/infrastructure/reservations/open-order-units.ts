@@ -34,19 +34,25 @@ export const committedToOrders = (reserved: number, blocked: number): number => 
  */
 export const loadOpenOrderUnits = async (tx: TransactionPort, storeId: string, pIds?: readonly string[]): Promise<Map<string, number>> => {
   const units = new Map<string, number>()
+
   if (pIds !== undefined && pIds.length === 0) return units
   const wanted = pIds === undefined ? null : new Set(pIds)
+
   if (await tenantTableExists(tx, 'table_session_items') && await tenantTableExists(tx, 'table_sessions')) {
     const params: Record<string, unknown> = { store: storeId }
-    const only = pIds === undefined ? '' : `AND i."pId" IN (${pIds.map((id, index) => { params[`p${index}`] = id; return `:p${index}` }).join(',')})`
+    const only = pIds === undefined ? '' : `AND i."pId" IN (${pIds.map((id, index) => { params[`p${index}`] = id
+
+ return `:p${index}` }).join(',')})`
     const rows = await tx.query<Row>(`SELECT i."pId",SUM(i."quantity") AS "units" FROM ${tx.table('table_session_items')} AS i
       JOIN ${tx.table('table_sessions')} AS s ON s."sessionId"=i."sessionId"
       WHERE i."idStore"=:store AND i."status"='ACTIVE' AND s."status" IN ('OPEN','PAYMENT_PENDING') ${only} GROUP BY i."pId"`, params)
+
     for (const row of rows) units.set(String(row.pId), Number(row.units ?? 0))
   }
   if (await tenantTableExists(tx, 'pending_sales')) {
     const orders = await tx.query<Row>(`SELECT "snapshot" FROM ${tx.table('pending_sales')}
       WHERE "idStore"=:store AND "status" IN ('PENDING','IN_PROGRESS')`, { store: storeId })
+
     for (const order of orders) {
       for (const [pId, quantity] of pendingOrderProducts(order.snapshot)) {
         if (wanted === null || wanted.has(pId)) units.set(pId, (units.get(pId) ?? 0) + quantity)

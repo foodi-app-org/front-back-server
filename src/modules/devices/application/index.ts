@@ -1,1 +1,1 @@
-export * from  './use-cases/create-devices-store.usecase'
+export * from './use-cases/create-devices-store.usecase'

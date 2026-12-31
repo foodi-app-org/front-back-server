@@ -47,25 +47,45 @@ export type IUserCreationAttributes = Optional<IUserAttributes, 'id' | 'createdA
  */
 export class SequelizeUserModel extends Model<IUserAttributes, IUserCreationAttributes> implements IUserAttributes {
   declare id: string
+
   declare associateStore?: object
+
   declare name: string
+
   declare idRole?: string
+
   declare username?: string
+
   declare lastName?: string
+
   declare email: string
+
   declare avatar?: string
+
   declare uToken?: string
+
   declare uPhoNum?: string
+
   declare ULocation?: string
+
   declare upLat?: string
+
   declare uState?: number
+
   declare idStore?: string
+
   declare upLon?: string
+
   declare upIdeDoc?: string
+
   declare siteWeb?: string
+
   declare description?: string
+
   declare password: string
+
   declare readonly createdAt: Date
+
   declare readonly updatedAt: Date
 }
 

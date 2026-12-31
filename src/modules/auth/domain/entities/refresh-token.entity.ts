@@ -26,13 +26,21 @@ export class RefreshTokenEntity {
   constructor(private readonly props: RefreshTokenProps) {}
 
   get id(): string { return this.props.id }
+
   get userId(): string { return this.props.userId }
+
   get familyId(): string { return this.props.familyId }
+
   get tokenHash(): string { return this.props.tokenHash }
+
   get expiresAt(): Date { return this.props.expiresAt }
+
   get absoluteExpiresAt(): Date { return this.props.absoluteExpiresAt }
+
   get revokedAt(): Date | null | undefined { return this.props.revokedAt }
+
   get revokedReason(): string | null | undefined { return this.props.revokedReason }
+
   get replacedByHash(): string | null | undefined { return this.props.replacedByHash }
 
   /** A token is active when it has not been revoked and has not expired. */
@@ -40,6 +48,7 @@ export class RefreshTokenEntity {
     if (this.props.revokedAt) { return false }
     if (this.props.expiresAt.getTime() <= now.getTime()) { return false }
     if (this.props.absoluteExpiresAt.getTime() <= now.getTime()) { return false }
+
     return true
   }
 

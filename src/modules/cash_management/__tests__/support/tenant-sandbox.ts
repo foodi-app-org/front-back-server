@@ -14,6 +14,7 @@ import path from 'node:path'
 export function createTenantSandbox (store: string, owner: { id: string }) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'foodi-it-'))
   const pg = process.env.TEST_DB === 'postgres' ? postgresTarget() : null
+
   process.env.DIALECT_DB = pg ? 'postgres' : 'sqlite'
   process.env.PATH_EXTERNAL_OS = path.relative(os.homedir(), dir)
   if (pg) {
@@ -40,6 +41,7 @@ export function createTenantSandbox (store: string, owner: { id: string }) {
   return {
     get db () {
       if (!db) throw new Error('Call setup() first')
+
       return db
     },
     /** Permite aislar una DDL de módulo sin desactivar la creación de la base ni el esquema del comercio. */
@@ -83,12 +85,15 @@ export function assertSandboxHost (url: URL, env: NodeJS.ProcessEnv = process.en
 function postgresTarget () {
   if (!process.env.DATABASE_URL) throw new Error('TEST_DB=postgres requires DATABASE_URL')
   const url = new URL(process.env.DATABASE_URL)
+
   assertSandboxHost(url)
   const database = `foodi_it_${process.pid}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`
   const admin = async (sql: string): Promise<void> => {
     const { Sequelize } = require('sequelize') as typeof import('sequelize')
     const conn = new Sequelize(url.toString(), { dialect: 'postgres', logging: false })
+
     try { await conn.query(sql) } finally { await conn.close() }
   }
+
   return { url, database, admin }
 }

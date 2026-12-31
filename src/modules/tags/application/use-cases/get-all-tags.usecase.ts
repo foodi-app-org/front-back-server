@@ -1,7 +1,5 @@
-
 import { ShoppingCartPagination } from '../../domain/entities/tags.entity'
 import { TagProductRepository } from '../../domain/repositories/tags.repository'
-
 
 /**
  * Use case to fetch all tags with pagination
@@ -18,9 +16,11 @@ export class GetAllTagsUseCase {
     try {
 
     const result = await this.tagRepository.getAll(idStore)
+
     return result ?? null
     } catch (error) {
       console.error('Error in GetAllTagsUseCase:', error)
+
       return {
         success: false,
         message: 'Error while retrieving tags',

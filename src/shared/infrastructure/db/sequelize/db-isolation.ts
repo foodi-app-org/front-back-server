@@ -15,6 +15,7 @@ export const SKIP_DOTENV_ENV = 'POS_SKIP_DOTENV'
 
 export class DbIsolationError extends Error {
   readonly code = 'POS_DB_ISOLATION_VIOLATION'
+
   constructor (message: string) {
     super(message)
     this.name = 'DbIsolationError'
@@ -28,12 +29,14 @@ export const shouldLoadDotenv = (env: Env = process.env): boolean => env[SKIP_DO
 /** true si `target` es `root` o está debajo de él (rutas resueltas; sin seguir enlaces). */
 export function isInside (root: string, target: string): boolean {
   const relative = path.relative(path.resolve(root), path.resolve(target))
+
   return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative))
 }
 
 /** Lanza si hay aislamiento activo y el directorio de datos SQLite queda fuera del directorio autorizado. */
 export function assertIsolatedDataPath (dataDir: string, env: Env = process.env): void {
   const root = env[ISOLATION_ROOT_ENV]
+
   if (root === undefined || root === '') return
   if (!isInside(root, dataDir)) {
     throw new DbIsolationError(`Aislamiento: la base SQLite (${dataDir}) está fuera del directorio autorizado (${root}). No se abrió ni se creó nada.`)
@@ -43,8 +46,10 @@ export function assertIsolatedDataPath (dataDir: string, env: Env = process.env)
 /** Lanza si hay aislamiento activo y la base PostgreSQL no es la desechable declarada por el arnés. */
 export function assertIsolatedPostgres (database: string | undefined, env: Env = process.env): void {
   const root = env[ISOLATION_ROOT_ENV]
+
   if (root === undefined || root === '') return
   const allowed = env[ISOLATION_PG_ENV]
+
   if (!allowed || database !== allowed) {
     throw new DbIsolationError(`Aislamiento: la base PostgreSQL «${database ?? ''}» no es la base desechable autorizada. No se abrió ninguna conexión.`)
   }

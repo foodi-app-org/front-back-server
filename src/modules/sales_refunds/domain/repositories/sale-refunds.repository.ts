@@ -1,4 +1,6 @@
-import type { SaleRefund, SaleRefundItem, RefundStatus } from '../refund.entity'
+import type {
+ RefundStatus,SaleRefund, SaleRefundItem, SaleRefundLeg
+} from '../refund.entity'
 
 export interface SoldRefundLine {
   lineId: string
@@ -33,8 +35,10 @@ export interface RefundSaleSnapshot {
   taxEngineVersion?: number | null
   lines: SoldRefundLine[]
   payment: RefundOriginalPayment
+  /** Todos los pagos de una venta mixta; ausente si se pagó con un solo medio. */
+  payments?: RefundOriginalPayment[]
 }
-export type StoredRefund = SaleRefund & { items: SaleRefundItem[] }
+export type StoredRefund = SaleRefund & { items: SaleRefundItem[], legs?: SaleRefundLeg[] }
 
 /** Sesión de caja no cerrada, con su política ya resuelta (unidad de efectivo y conteo ciego). */
 export type RefundCashSessionInfo = {
@@ -65,7 +69,7 @@ export interface RefundWork {
   listSaleRefunds(saleId: string): Promise<StoredRefund[]>
   /** R-01: devoluciones externas pendientes del comercio, la más antigua primero (solo lectura). */
   listPendingRefunds(limit: number): Promise<PendingRefundSummary[]>
-  insertRefund(refund: SaleRefund, items: SaleRefundItem[]): Promise<void>
+  insertRefund(refund: SaleRefund, items: SaleRefundItem[], legs?: SaleRefundLeg[]): Promise<void>
   markCompleted(refundId: string, info: { paymentId: string; confirmedBy: string; confirmedAt: string; externalReference: string | null; confirmationKey: string | null; confirmationHash: string | null }): Promise<void>
   markCancelled(refundId: string, info: { cancelledBy: string; cancelledAt: string; cancelReason: string; cancelKey: string; cancelHash: string }): Promise<void>
   /** Cash movement and payment evidence inserted in SAME transaction. */
@@ -73,6 +77,11 @@ export interface RefundWork {
   settleCash(refund: SaleRefund, original: RefundOriginalPayment, actorId: string, physical?: (unitMinor: bigint) => bigint): Promise<string>
   /** Called ONLY after operator has verified actual external settlement. */
   settleExternal(refund: SaleRefund, original: RefundOriginalPayment, actorId: string, externalReference: string | null): Promise<string>
+  /**
+   * Venta mixta: mueve todos los tramos y los contabiliza en un solo asiento. El efectivo sale de la caja de quien pidió la
+   * devolución, aunque otra persona confirme la parte electrónica. Devuelve el pago del primer tramo.
+   */
+  settleLegs(refund: SaleRefund, payments: readonly RefundOriginalPayment[], legs: readonly SaleRefundLeg[], actorId: string, externalReference: string | null): Promise<string>
   /** Refund-specific RESTOCK transaction with refund IDs in stock_history meta. */
   restoreStock(refund: SaleRefund, line: SoldRefundLine, refundItem: SaleRefundItem, previouslyReservedQty: number): Promise<void>
   /**
@@ -86,6 +95,8 @@ export interface RefundWork {
   restockBlocks(units: readonly RestockUnit[]): Promise<RestockBlock[]>
   /** Moneda mínima vigente de una sesión de caja abierta del comercio. */
   cashUnit(sessionId: string): Promise<bigint>
+  /** Falla si esa persona no puede entregar este efectivo desde la sesión (operador, estado, denominación o saldo). No mueve dinero. */
+  assertCashDelivery(sessionId: string, actorId: string, amountMinor: bigint): Promise<void>
   /** Sesiones de caja no cerradas del comercio (getRefundCashOptions). */
   listActiveCashSessions(): Promise<RefundCashSessionInfo[]>
   /** Avisa tras el commit que el inventario cambió (el front refresca el catálogo). */

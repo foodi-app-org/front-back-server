@@ -1,8 +1,7 @@
-import { QueryTypes } from 'sequelize'
-
-import connect from '@shared/infrastructure/db/sequelize/sequelize.connect'
 import { partitionRouter } from '@modules/partitioning/main/partition-catalog'
+import connect from '@shared/infrastructure/db/sequelize/sequelize.connect'
 import type { SqlPort } from '@shared/infrastructure/persistence/partitioning'
+import { QueryTypes } from 'sequelize'
 
 /**
  * Read projections of the light sale history with the column names the reporting, tax, refund,
@@ -42,6 +41,7 @@ export interface SaleHistoryViews {
  */
 export const msOf = (param: string): string => `CAST(round((julianday(${param}) - 2440587.5) * 86400000) AS INTEGER)`
 const TEXT_AT = (ms: string): string => `strftime('%Y-%m-%d %H:%M:%f +00:00', ${ms} / 1000.0, 'unixepoch')`
+
 /** The projections' text "createdAt" of an epoch-ms column (same format, for queries over physical tables). */
 export const saleTimestampSql = TEXT_AT
 
@@ -56,11 +56,10 @@ export async function saleHistoryViews (sql: SqlPort, idStore: string, range?: S
     .map(table => table.partitionKey)
   // Inside each arm, so SQLite reads the quarter's createdAtMs index instead of filtering the union.
   const within = range ? ` WHERE s."createdAtMs" >= ${range.fromMs} AND s."createdAtMs" < ${range.toMs}` : ''
-  const store = `'${idStore.replace(/'/g, "''")}'`
+  const store = `'${idStore.replace(/'/g, '\'\'')}'`
   const index = sql.table('sale_index')
   const per = async (build: (t: (logical: string) => Promise<string>) => Promise<string>): Promise<string[]> =>
     Promise.all(keys.map(key => build(async logical => String(await partitionRouter.forKey(sql, logical, key)))))
-
   const orders = await per(async t => `SELECT s."saleId" AS "stPId", s."clientId" AS "id", ${store} AS "idStore", i."idStatus", i."boardStatusId", i."pSState",
       s."pCodeRef", s."shoppingCartRefCode", s."tableId", s."tableSessionId", s."tableNameSnapshot", s."tableSectionSnapshot", s."locationUser",
       s."totalProductsPrice", NULL AS "discount", s."discountType", s."discountValue", s."discountAmount", s."discountAppliedBy", s."netTotal",
@@ -99,7 +98,6 @@ export async function saleHistoryViews (sql: SqlPort, idStore: string, range?: S
   const boardHistory = await per(async t => `SELECT CAST(h."moveNo" AS TEXT) AS "id", ${store} AS "idStore", s."saleId" AS "stPId", s."pCodeRef",
       h."fromStatusId", h."toStatusId", h."movedBy", ${TEXT_AT('h."atMs"')} AS "createdAt"
     FROM ${await t('sale_board_history')} h JOIN ${await t('sale')} s ON s."saleNo" = h."saleNo"${within}`)
-
   // An empty projection keeps every column name, so queries stay valid for a tenant without sales.
   const none = (columns: string): string => `SELECT ${columns.split(',').map(c => `NULL AS "${c.trim()}"`).join(', ')} WHERE 0`
 
@@ -124,6 +122,7 @@ export async function saleHistoryViewsFor (idStore: string, query: SqlPort['quer
     exec: async (statement, params) => { await query(statement, params) },
     table: name => {
       if (!/^[a-z][a-z0-9_]{0,95}$/.test(name)) throw new Error(`Nombre de tabla inválido: ${name}`)
+
       return anchor.replace(/sale_index"$/, `${name}"`)
     }
   }
@@ -145,13 +144,16 @@ export async function soldUnitsOf (tx: { query: SqlPort['query'], table: (name: 
     table: name => anchor.replace(/sale_index"$/, `${name}"`)
   }
   const CHUNK = 5000
+
   for (let i = 0; i < saleIds.length; i += CHUNK) {
     const located = await sql.query<{ saleId: string, partitionKey: string, saleNo: number }>(
       `SELECT "saleId", "partitionKey", "saleNo" FROM ${anchor} WHERE "saleId" IN (:ids)`, { ids: saleIds.slice(i, i + CHUNK) })
     const byKey = new Map<string, Map<number, string>>()
+
     for (const row of located) {
       units.set(row.saleId, 0)
       const sales = byKey.get(row.partitionKey) ?? new Map<number, string>()
+
       sales.set(Number(row.saleNo), row.saleId)
       byKey.set(row.partitionKey, sales)
     }
@@ -159,6 +161,7 @@ export async function soldUnitsOf (tx: { query: SqlPort['query'], table: (name: 
       const lines = await partitionRouter.forKey(sql, 'sale_line', key)
       const rows = await sql.query<{ saleNo: number, units: number | string }>(
         `SELECT "saleNo", COALESCE(SUM("quantity"), 0) AS "units" FROM ${lines} WHERE "saleNo" IN (:nos) GROUP BY "saleNo"`, { nos: [...sales.keys()] })
+
       for (const row of rows) units.set(sales.get(Number(row.saleNo)) as string, Number(row.units))
     }
   }
@@ -197,6 +200,7 @@ export async function salesInRange (
     table: name => anchor.replace(/sale_index"$/, `${name}"`)
   }
   const out: SaleInRange[] = []
+
   for (const sale of await partitionRouter.forRange(sql, 'sale', new Date(range.fromMs), new Date(range.toMs))) {
     const lines = await partitionRouter.forKey(sql, 'sale_line', sale.partitionKey)
     const rows = await sql.query<SaleInRange>(
@@ -206,6 +210,7 @@ export async function salesInRange (
          FROM ${anchor} i JOIN ${sale} o ON o."saleNo" = i."saleNo"
         WHERE i."idStatus" IN (:statusIds) AND i."createdAtMs" >= :fromMs AND i."createdAtMs" < :toMs AND i."partitionKey" = :key`,
       { statusIds: [...range.statusIds], fromMs: range.fromMs, toMs: range.toMs, key: sale.partitionKey })
+
     for (const row of rows) out.push({ ...row, createdAtMs: Number(row.createdAtMs), soldUnits: Number(row.soldUnits) })
   }
 
@@ -229,6 +234,7 @@ export async function salesTotalsInRange (
     table: name => anchor.replace(/sale_index"$/, `${name}"`)
   }
   const out: Array<Record<string, unknown> & { idStatus: string, sales: number }> = []
+
   for (const sale of await partitionRouter.forRange(sql, 'sale', new Date(range.fromMs), new Date(range.toMs))) {
     const rows = await sql.query<Record<string, unknown> & { idStatus: string, sales: number | string }>(
       `SELECT i."idStatus" AS "idStatus", COUNT(*) AS "sales", ${range.sums}
@@ -237,6 +243,7 @@ export async function salesTotalsInRange (
           ${range.where ? `AND ${range.where}` : ''}
         GROUP BY i."idStatus"`,
       { statusIds: [...range.statusIds], fromMs: range.fromMs, toMs: range.toMs, key: sale.partitionKey })
+
     for (const row of rows) out.push({ ...row, sales: Number(row.sales) })
   }
 
@@ -254,6 +261,7 @@ export async function salePartitionKeys (
   const sql = portOf(tx)
   const keys = new Set<string>()
   const range = scope.all ? [null, null] : [scope.fromMs ?? null, scope.toMs ?? null]
+
   if (scope.all || range[0] !== null || range[1] !== null) {
     for (const t of await partitionRouter.forRange(sql, 'sale', range[0] === null ? null : new Date(range[0]), range[1] === null ? null : new Date(range[1]))) keys.add(t.partitionKey)
   }
@@ -261,6 +269,7 @@ export async function salePartitionKeys (
     const rows = await tx.query<{ partitionKey: string }>(
       `SELECT DISTINCT x."partitionKey" FROM ${tx.table('sale_refunds')} r JOIN ${tx.table('sale_index')} x ON x."saleId" = r."saleId"
         WHERE r."confirmedAt" >= :refundsFrom AND r."confirmedAt" < :refundsTo`, { refundsFrom: scope.refundsFrom, refundsTo: scope.refundsTo })
+
     for (const row of rows) keys.add(row.partitionKey)
   }
 
@@ -304,9 +313,11 @@ export async function salePartitionTables (
 ): Promise<SalePartitionTables[]> {
   const sql = portOf(tx)
   const out: SalePartitionTables[] = []
+
   for (const key of keys) {
     if (!/^[A-Za-z0-9_]+$/.test(key)) throw new Error(`Invalid partition key: ${key}`)
     const t = async (logical: string): Promise<string> => String(await partitionRouter.forKey(sql, logical, key))
+
     out.push({
       key,
       index: tx.table('sale_index'),
@@ -374,6 +385,7 @@ export function unionPerPartition (
 
 const portOf = (tx: { query: SqlPort['query'], table: (name: string) => string }): SqlPort => {
   const anchor = tx.table('sale_index')
+
   return {
     query: tx.query.bind(tx),
     exec: async (statement, params) => { await tx.query(statement, params) },
@@ -403,6 +415,7 @@ export async function salesBySlot (
     table: name => anchor.replace(/sale_index"$/, `${name}"`)
   }
   const out: Array<Record<string, unknown> & { slotMs: number, sales: number }> = []
+
   for (const sale of await partitionRouter.forRange(sql, 'sale', new Date(range.fromMs), new Date(range.toMs))) {
     const lines = await partitionRouter.forKey(sql, 'sale_line', sale.partitionKey)
     const units = `(SELECT COALESCE(SUM(l."quantity"), 0) FROM ${lines} l WHERE l."saleNo" = o."saleNo")`
@@ -412,6 +425,7 @@ export async function salesBySlot (
         WHERE i."idStatus" IN (:statusIds) AND i."partitionKey" = :key AND i."createdAtMs" >= :fromMs AND i."createdAtMs" < :toMs
         GROUP BY 1`,
       { statusIds: [...range.statusIds], fromMs: range.fromMs, toMs: range.toMs, key: sale.partitionKey })
+
     for (const { slot, ...row } of rows) out.push({ ...row, slotMs: Number(slot) * SALE_SLOT_MS, sales: Number(row.sales) })
   }
 
@@ -426,9 +440,11 @@ const cache = new WeakMap<object, Promise<SaleHistoryViews>>()
  */
 export function saleViewsOf (tx: { query: SqlPort['query'], table: (name: string) => string }): Promise<SaleHistoryViews> {
   let views = cache.get(tx)
+
   if (!views) {
     const anchor = tx.table('sale_index')
     const idStore = (/tenant_([^."]+)/.exec(anchor)?.[1]) ?? ''
+
     views = saleHistoryViewsFor(idStore, tx.query.bind(tx), tx.table.bind(tx))
     cache.set(tx, views)
   }
@@ -455,6 +471,7 @@ export function saleViewsForTenant (tenant: string): Promise<SaleHistoryViews> {
 export function saleViewsForTenantInRange (tenant: string, range: SaleViewRange): Promise<SaleHistoryViews> {
   const db = connect()
   const idStore = (/^tenant_(.+)$/.exec(tenant)?.[1]) ?? ''
+
   return saleHistoryViewsFor(idStore,
     async (sql: string, params?: Record<string, unknown>) => await db.query(sql, { type: QueryTypes.SELECT, replacements: params ?? {} }) as never[],
     name => `"${tenant}.${name}"`, range)

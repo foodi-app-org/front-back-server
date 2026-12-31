@@ -21,10 +21,8 @@ let controller: any
 let tokenService: any
 const audit: Array<{ type: string, userId?: string | null }> = []
 const notices: string[] = []
-
 const EMPLOYEE = 'link-employee' // cuenta usada como empleado, sin comercio propio
 const STRANGER = 'link-stranger'
-
 const service = (overrides: Record<string, unknown> = {}) => new AccountLinkService({
   accounts,
   identities: { findBySubject: async () => null, link: async (x: unknown) => x },
@@ -39,13 +37,20 @@ const service = (overrides: Record<string, unknown> = {}) => new AccountLinkServ
   notify: async (account: { email: string }) => { notices.push(account.email) },
   ...overrides
 })
-
 const mockRes = () => {
   const res: any = { statusCode: 0, body: null, cookies: [] as unknown[] }
-  res.status = (code: number) => { res.statusCode = code; return res }
-  res.json = (body: unknown) => { res.body = body; return res }
-  res.cookie = (...args: unknown[]) => { res.cookies.push(args); return res }
+
+  res.status = (code: number) => { res.statusCode = code
+
+ return res }
+  res.json = (body: unknown) => { res.body = body
+
+ return res }
+  res.cookie = (...args: unknown[]) => { res.cookies.push(args)
+
+ return res }
   res.clearCookie = () => res
+
   return res
 }
 const bearer = (sub: string, extra: Record<string, unknown> = {}) => ({
@@ -61,9 +66,11 @@ beforeAll(async () => {
   ;({ AccountLinkService, AccountLinkError } = require('@modules/auth/application/use-cases/account-link.use-case'))
   const { SequelizeUserSecurityRepository } = require('@modules/auth/infrastructure/repositories/sequelize-user-security.repository')
   const { SequelizeAccountRepository } = require('@modules/auth/infrastructure/repositories/sequelize-account.repository')
+
   security = new SequelizeUserSecurityRepository()
   accounts = new SequelizeAccountRepository()
   const { AuthController } = require('@modules/auth/interfaces/res/controllers/auth.controller')
+
   controller = new AuthController()
   tokenService = require('@modules/auth/infrastructure/services').AuthCollaborators.tokenService
 })
@@ -73,9 +80,11 @@ afterAll(() => sandbox.teardown())
 describe('Vincular cuentas', () => {
   it('con la contraseña de la otra cuenta: el empleado ve los comercios de su cuenta propietaria', async () => {
     const linked = await service().linkWithPassword(EMPLOYEE, `${OWNER}@test.local`, 'clave-dueno-123')
+
     expect(linked).toMatchObject({ userId: OWNER, stores: [expect.objectContaining({ idStore: STORE_OWN, isOwner: true })] })
 
     const list = await service().list(EMPLOYEE)
+
     expect(list.map((a: { userId: string }) => a.userId)).toEqual([OWNER])
     // Simétrico: desde la cuenta propietaria también se ve la de empleado.
     expect((await service().list(OWNER)).map((a: { userId: string }) => a.userId)).toEqual([EMPLOYEE])
@@ -118,6 +127,7 @@ describe('Endpoints de cambio de cuenta', () => {
 
   it('sin sesión, con sesión temporal o con token viejo se rechaza', async () => {
     let res = mockRes()
+
     await controller.switchAccount({ headers: {}, body: { userId: OWNER } }, res)
     expect(res.statusCode).toBe(401)
 
@@ -135,6 +145,7 @@ describe('Endpoints de cambio de cuenta', () => {
   it('una cuenta no vinculada no puede cambiar a otra', async () => {
     forgetAuthVersion(STRANGER)
     const res = mockRes()
+
     await controller.switchAccount({ headers: bearer(STRANGER, { av: await versionOf(STRANGER) }), body: { userId: OWNER } }, res)
     expect(res.statusCode).toBe(403)
     expect(res.body).toMatchObject({ code: 'NOT_LINKED' })
@@ -143,6 +154,7 @@ describe('Endpoints de cambio de cuenta', () => {
   it('vinculada: cambia a la cuenta propietaria con su propio token y su comercio', async () => {
     forgetAuthVersion(EMPLOYEE); forgetAuthVersion(OWNER)
     const res = mockRes()
+
     await controller.switchAccount({
       headers: bearer(EMPLOYEE, { av: await versionOf(EMPLOYEE) }), body: { userId: OWNER, idStore: STORE_OWN }, cookies: {}, ip: '127.0.0.1'
     }, res)
@@ -180,6 +192,7 @@ describe('Reautenticación al cambiar de cuenta (V4)', () => {
 
   it('iniciar sesión en la cuenta destino también cuenta como prueba fresca', async () => {
     const muchLater = () => new Date(Date.now() + 60 * 60_000)
+
     await expect(service({ now: muchLater }).assertLinked(EMPLOYEE, OWNER)).rejects.toMatchObject({ code: 'STEP_UP_REQUIRED' })
     await service({ now: muchLater }).recordAuthentication(OWNER)
     await expect(service({ now: muchLater }).assertLinked(EMPLOYEE, OWNER)).resolves.toMatchObject({ id: OWNER })
@@ -188,12 +201,13 @@ describe('Reautenticación al cambiar de cuenta (V4)', () => {
   it('el endpoint responde 403 STEP_UP_REQUIRED y rechaza una contraseña incorrecta de la cuenta destino', async () => {
     const { forgetAuthVersion } = require('@modules/auth/infrastructure/services/auth-version.service')
     const { SequelizeAccountLinkModel } = require('@modules/auth/infrastructure/db/sequelize/models/sequelize-account-link.model')
+
     // Envejece la prueba de OWNER.
     await SequelizeAccountLinkModel.schema('public').update({ proofAtA: new Date(0), proofAtB: new Date(0) }, { where: {} })
     forgetAuthVersion(EMPLOYEE)
     const headers = bearer(EMPLOYEE, { av: (await security.get(EMPLOYEE)).authVersion })
-
     let res = mockRes()
+
     await controller.switchAccount({ headers, body: { userId: OWNER }, cookies: {} }, res)
     expect(res.statusCode).toBe(403)
     expect(res.body).toMatchObject({ code: 'STEP_UP_REQUIRED' })
@@ -211,6 +225,7 @@ describe('Reautenticación al cambiar de cuenta (V4)', () => {
       identities: {
         findBySubject: async () => {
           await service().unlink(EMPLOYEE, OWNER)
+
           return null
         },
         link: async () => ({ userId: OWNER })
@@ -252,6 +267,7 @@ describe('Cambio de cuenta mediante el broker OIDC', () => {
 
   beforeAll(() => {
     const keys = generateKeyPairSync('rsa', { modulusLength: 2048 })
+
     privateKey = keys.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString()
     publicKey = keys.publicKey.export({ type: 'spki', format: 'pem' }).toString()
     process.env.AUTH_BROKER_ENABLED = 'true'
@@ -275,6 +291,7 @@ describe('Cambio de cuenta mediante el broker OIDC', () => {
     const transactionId = randomUUID()
     const oidcNonce = Buffer.from(randomUUID()).toString('base64url')
     const purpose = 'ACCOUNT_SWITCH'
+
     broker.pending.set(transactionId, {
       sessionFamilyId, installationId, purpose,
       actorUserId: EMPLOYEE, targetUserId: OWNER,
@@ -287,6 +304,7 @@ describe('Cambio de cuenta mediante el broker OIDC', () => {
       email, email_verified: true, name: 'Owner',
       transaction_id: transactionId, nonce: oidcNonce
     }, privateKey, { algorithm: 'RS256', expiresIn: '60s' })
+
     return { transactionId, assertion }
   }
 
@@ -300,6 +318,7 @@ describe('Cambio de cuenta mediante el broker OIDC', () => {
       ip: '127.0.0.1'
     }
     const res = mockRes()
+
     await controller.identityComplete(req, res)
 
     expect(res.statusCode).toBe(200)
@@ -308,6 +327,7 @@ describe('Cambio de cuenta mediante el broker OIDC', () => {
     expect(tokenService.verify(res.body.data.token).sub).toBe(OWNER)
 
     const replay = mockRes()
+
     await controller.identityComplete(req, replay)
     expect(replay.statusCode).toBe(404)
   })
@@ -320,6 +340,7 @@ describe('Cambio de cuenta mediante el broker OIDC', () => {
       cookies: refreshCookie(STRANGER, 'broker-test-family-stranger')
     }
     const res = mockRes()
+
     await controller.identityComplete(req, res)
     expect(res.statusCode).toBe(403)
     expect(broker.pending.has(proof.transactionId)).toBe(true)
@@ -335,6 +356,7 @@ describe('Cambio de cuenta mediante el broker OIDC', () => {
       ip: '127.0.0.1'
     }
     const res = mockRes()
+
     await controller.identityComplete(req, res)
 
     expect(res.statusCode).toBe(200)
@@ -352,6 +374,7 @@ describe('Cambio de cuenta mediante el broker OIDC', () => {
       cookies: refreshCookie(EMPLOYEE, 'another-session-family')
     }
     const res = mockRes()
+
     await controller.identityComplete(req, res)
     expect(res.statusCode).toBe(403)
     expect(broker.pending.has(proof.transactionId)).toBe(true)
@@ -365,6 +388,7 @@ describe('Cambio de cuenta mediante el broker OIDC', () => {
       get: () => 'http://localhost:3000'
     }
     const res = mockRes()
+
     await controller.identityStart(req, res)
     expect(res.statusCode).toBe(401)
   })
@@ -377,6 +401,7 @@ describe('Cambio de cuenta mediante el broker OIDC', () => {
       get: () => 'http://localhost:3000'
     }
     const res = mockRes()
+
     await controller.identityStart(req, res)
     expect(res.statusCode).toBe(400)
     expect(res.body).toEqual(expect.objectContaining({ success: false, code: 'INVITATION_INVALID' }))
@@ -388,6 +413,7 @@ describe('Cambio de cuenta mediante el broker OIDC', () => {
       authorizationUrl: 'https://auth-broker-service.vercel.app/authorize/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa?state=state',
       expiresAt: new Date(Date.now() + 60_000).toISOString()
     })
+
     try {
       const req = {
         headers: bearer(EMPLOYEE, { av: await versionOf(EMPLOYEE) }),
@@ -396,6 +422,7 @@ describe('Cambio de cuenta mediante el broker OIDC', () => {
         get: () => 'http://localhost:3000'
       }
       const res = mockRes()
+
       await controller.identityStart(req, res)
       expect(res.statusCode).toBe(201)
       expect(start).toHaveBeenCalledWith(expect.objectContaining({
@@ -409,6 +436,7 @@ describe('Cambio de cuenta mediante el broker OIDC', () => {
   it('clasifica una clave pública ausente como fallo de configuración, no como credencial inválida', async () => {
     const proof = transaction()
     const originalKey = process.env.AUTH_BROKER_SIGNING_PUBLIC_KEY
+
     delete process.env.AUTH_BROKER_SIGNING_PUBLIC_KEY
     try {
       const req = {
@@ -417,6 +445,7 @@ describe('Cambio de cuenta mediante el broker OIDC', () => {
         cookies: refreshCookie(EMPLOYEE)
       }
       const res = mockRes()
+
       await controller.identityComplete(req, res)
       expect(res.statusCode).toBe(503)
       expect(res.body.code).toBe('IDENTITY_BROKER_MISCONFIGURED')
@@ -435,6 +464,7 @@ describe('Cambio de cuenta mediante el broker OIDC', () => {
       cookies: refreshCookie(EMPLOYEE)
     }
     const res = mockRes()
+
     await controller.identityComplete(req, res)
     expect(res.statusCode).toBe(401)
     expect(res.body.code).toBe('INVALID_IDENTITY_ASSERTION')
@@ -446,6 +476,7 @@ describe('Cambio de cuenta mediante el broker OIDC', () => {
     const { LOGIN_EMAIL_LIMIT, readAccessLocks } = require('../infrastructure/services/access-locks')
     const email = 'broker-login@test.local'
     const key = `${LOGIN_EMAIL_LIMIT.name}:${email}`
+
     for (let i = 0; i < LOGIN_EMAIL_LIMIT.limit; i++) {
       await authRateLimiter.consume(key, LOGIN_EMAIL_LIMIT.limit, LOGIN_EMAIL_LIMIT.windowMs)
     }
@@ -453,6 +484,7 @@ describe('Cambio de cuenta mediante el broker OIDC', () => {
 
     const proof = transaction({ purpose: 'LOGIN', storeId: null }, email)
     const res = mockRes()
+
     await controller.identityComplete({ body: proof, headers: {} }, res)
 
     expect(res.statusCode).toBe(200)
@@ -464,6 +496,7 @@ describe('Cambio de cuenta mediante el broker OIDC', () => {
 describe('Token de acceso corto (V4)', () => {
   it('dura 15 minutos por defecto y es configurable dentro de límites', () => {
     const { accessTokenTtlSeconds, JwtTokenService } = require('@modules/auth/infrastructure/services/jwt-token.service')
+
     expect(accessTokenTtlSeconds({})).toBe(900)
     expect(accessTokenTtlSeconds({ ACCESS_TOKEN_TTL_SECONDS: '300' })).toBe(300)
     expect(accessTokenTtlSeconds({ ACCESS_TOKEN_TTL_SECONDS: '5' })).toBe(900)
@@ -471,6 +504,7 @@ describe('Token de acceso corto (V4)', () => {
 
     const jwtService = new JwtTokenService()
     const claims = jwtService.verify(jwtService.generate({ sub: 'u1', email: 'u1@test.local', name: 'u1' })) as { exp: number, iat: number }
+
     expect(claims.exp - claims.iat).toBe(900)
   })
 })
@@ -490,6 +524,7 @@ describe('Vencimiento del vínculo y aviso al entrar (V5)', () => {
   it('la lista muestra cuándo se vinculó y cuándo vence (90 días por defecto)', async () => {
     const [linked] = await service().list(EMPLOYEE)
     const lifetime = new Date(linked.expiresAt).getTime() - new Date(linked.linkedAt).getTime()
+
     expect(Math.round(lifetime / (24 * 60 * 60_000))).toBe(90)
   })
 
@@ -504,6 +539,7 @@ describe('Vencimiento del vínculo y aviso al entrar (V5)', () => {
 
   it('al entrar por el vínculo se avisa por correo a la cuenta destino, como máximo cada 12 h', async () => {
     const owner = await accounts.findById(OWNER)
+
     await withNotices().noticeSwitch(EMPLOYEE, owner)
     await withNotices().noticeSwitch(EMPLOYEE, owner) // inmediato: no repite
     expect(switchNotices).toEqual([{ to: `${OWNER}@test.local`, from: `${EMPLOYEE}@test.local` }])
@@ -516,6 +552,7 @@ describe('Vencimiento del vínculo y aviso al entrar (V5)', () => {
 describe('Correos de seguridad de vínculos', () => {
   it('están apagados por defecto y solo se encienden con ACCOUNT_LINK_EMAILS=true', () => {
     const { accountLinkEmailsEnabled } = require('@modules/auth/infrastructure/services')
+
     expect(accountLinkEmailsEnabled({})).toBe(false)
     expect(accountLinkEmailsEnabled({ ACCOUNT_LINK_EMAILS: '1' })).toBe(false)
     expect(accountLinkEmailsEnabled({ ACCOUNT_LINK_EMAILS: 'true' })).toBe(true)

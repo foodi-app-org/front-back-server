@@ -17,7 +17,6 @@ describe('Unidades en pedidos sin control de inventario — integración SQLite'
   let LocateCommitmentsUseCase: typeof import('../application/use-cases/locate-commitments.usecase').LocateCommitmentsUseCase
   let loadOpenOrderUnits: typeof import('../infrastructure/reservations/open-order-units').loadOpenOrderUnits
   let SequelizeCashRepository: typeof import('../../cash_management/infrastructure/repositories/sequelize-cash.repository').SequelizeCashRepository
-
   const table = (name: string) => `"${sandbox.db.tenant}.${name}"`
   const exec = async (query: string, replacements: Record<string, unknown> = {}) => { await sandbox.db.connect().query(query, { replacements }) }
   const catalog = {
@@ -51,12 +50,15 @@ describe('Unidades en pedidos sin control de inventario — integración SQLite'
     ;({ loadOpenOrderUnits } = await import('../infrastructure/reservations/open-order-units'))
     ;({ SequelizeCashRepository } = await import('../../cash_management/infrastructure/repositories/sequelize-cash.repository'))
     const { models } = await import('@shared/infrastructure/db/sequelize/orm/models')
+
     await models.Product.schema(sandbox.db.tenant).create({ pId: 'burger', pName: 'Hamburguesa', pCode: 'B1', pState: 1, sTateLogistic: 1, ProPrice: 17000, stock: 0, manageStock: false } as never)
     await models.Product.schema(sandbox.db.tenant).create({ pId: 'combo', pName: 'Combo', pCode: 'C1', pState: 1, sTateLogistic: 1, ProPrice: 1000, stock: 20, manageStock: true } as never)
     const now = new Date().toISOString()
+
     await exec(`INSERT INTO ${table('store_tables')} ("tableId","tableName","seats","section","tableState","createdAt","updatedAt")
       VALUES ('22222222-2222-4222-8222-222222222222','Mesa 2',4,'Salón',1,:now,:now)`, { now })
     const { session } = await tables().open({ tableId: '22222222-2222-4222-8222-222222222222' }, waiter)
+
     sessionId = session.sessionId
   })
   afterAll(() => sandbox.teardown())
@@ -71,11 +73,13 @@ describe('Unidades en pedidos sin control de inventario — integración SQLite'
     expect(await units([])).toEqual(new Map())
     // Sigue sin reservar: la disponibilidad no cambia de reglas.
     const [reservations] = await sandbox.db.connect().query(`SELECT "unitId" FROM ${table('inventory_reservations')} WHERE "unitId"='burger'`) as [unknown[], unknown]
+
     expect(reservations).toHaveLength(0)
   })
 
   it('suma los pedidos en espera activos y los deja de contar al cancelarlos', async () => {
     const pending = PendingSalesFactory(STORE)
+
     await pending.save({
       id: 'order_open_0001', ticket: 'ESP-O1', itemCount: 4, total: '68000', itemsSummary: 'Hamburguesa', customerName: 'Ana',
       snapshot: JSON.stringify({ products: [{ pId: 'burger', pName: 'Hamburguesa', ProQuantity: 4, ProPrice: 17000 }], values: {} })
@@ -83,6 +87,7 @@ describe('Unidades en pedidos sin control de inventario — integración SQLite'
     expect((await units()).get('burger')).toBe(7)
 
     const view = await locate('burger')
+
     expect(view).toMatchObject({ managed: false, inconsistent: false, totalOutstanding: 7, deniedOutstanding: 0 })
     expect(view.entries.find(entry => entry.source === 'TABLE')).toMatchObject({ outstanding: 3, access: 'ALLOWED', anomaly: null, detail: { tableName: 'Mesa 2' } })
     expect(view.entries.find(entry => entry.source === 'WAITLIST')).toMatchObject({ outstanding: 4, access: 'ALLOWED', detail: { ticket: 'ESP-O1', customerName: 'Ana' } })
@@ -90,6 +95,7 @@ describe('Unidades en pedidos sin control de inventario — integración SQLite'
     expect(await locate('combo')).toMatchObject({ managed: true, reserved: 2, totalOutstanding: 2 })
 
     const since = new Date().toISOString()
+
     await pending.remove('order_open_0001', 'cashier-1')
     expect((await units()).get('burger')).toBe(3)
     expect((await announced(since)).has('burger')).toBe(true)
@@ -98,6 +104,7 @@ describe('Unidades en pedidos sin control de inventario — integración SQLite'
   it('anular una línea descuenta y avisa del producto por la outbox', async () => {
     const [lines] = await sandbox.db.connect().query(`SELECT "itemId" FROM ${table('table_session_items')} WHERE "pId"='burger' AND "quantity"=2`) as [Array<{ itemId: string }>, unknown]
     const since = new Date().toISOString()
+
     await tables().voidItem({ sessionId, itemId: lines[0].itemId, reason: 'Error de carga' }, waiter)
 
     expect((await units()).get('burger')).toBe(1)
@@ -110,6 +117,7 @@ describe('Unidades en pedidos sin control de inventario — integración SQLite'
     const { InventoryLedger } = await import('../infrastructure/reservations/inventory-ledger')
     const published: Array<{ payload: { units: Array<{ unitId: string, openOrders?: number }> } }> = []
     const spy = jest.spyOn(eventBus, 'publish').mockImplementation(((event: never) => { published.push(event) }) as never)
+
     try {
       await new SequelizeCashRepository(STORE).transaction(async tx => { await new InventoryLedger(tx, STORE).enqueue([{ unitType: 'PRODUCT', unitId: 'burger' }, { unitType: 'PRODUCT', unitId: 'combo' }]) })
       // Un flush programado por la prueba anterior puede estar en curso: el relay repite al terminar, se espera a que salga lo encolado aquí.
@@ -126,6 +134,7 @@ describe('Unidades en pedidos sin control de inventario — integración SQLite'
 
   it('cancelar la cuenta deja el producto sin unidades en pedidos y lo avisa', async () => {
     const since = new Date().toISOString()
+
     await tables().cancel({ sessionId, reason: 'Se fueron' }, waiter, { canApprove: true } as never)
 
     expect((await units()).get('burger')).toBeUndefined()

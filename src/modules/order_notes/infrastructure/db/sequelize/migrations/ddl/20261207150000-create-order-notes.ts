@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+
 import { DataTypes, type QueryInterface } from 'sequelize'
 
 /** Append-only notes on a sale, with who wrote each one. Additive and tenant-scoped. */
@@ -6,6 +7,7 @@ export async function up (qi: QueryInterface, schemaName: string): Promise<void>
   if (schemaName === 'public') return
   const notes = { tableName: 'order_notes', schema: schemaName }
   const ix = 'ono_' + createHash('sha256').update(schemaName).digest('hex').slice(0, 12)
+
   await qi.sequelize.transaction(async transaction => {
     await qi.createTable(notes, {
       id: { type: DataTypes.STRING(36), primaryKey: true, allowNull: false },

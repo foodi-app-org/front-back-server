@@ -56,11 +56,13 @@ export class DeleteStoreUseCase {
       this.logger.info(`Executing DeleteStoreUseCase for store: ${idStore}`)
 
       const existing = await this.storeRepository.findById(idStore)
+
       if (!existing) {
         return { success: false, message: 'El comercio no existe.', idStore, storesDeleted: 0, usersDeleted: 0 }
       }
       if (!requesterId || String((existing as { id?: unknown }).id ?? '') !== requesterId) {
         this.logger.info(`Rejected deletion of store ${idStore}: requester is not the owner.`)
+
         return { success: false, message: 'Solo el propietario puede eliminar el comercio.', idStore, storesDeleted: 0, usersDeleted: 0 }
       }
 
@@ -71,6 +73,7 @@ export class DeleteStoreUseCase {
       )
 
       const message = 'Comercio eliminado. Tu cuenta sigue activa: puedes crear otro comercio o seguir en los comercios donde eres empleado.'
+
       return {
         success: true,
         // D6: la tienda ya no existe; solo falta limpiar datos internos (registrado para reintento).
@@ -82,7 +85,9 @@ export class DeleteStoreUseCase {
       }
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e)
+
       this.logger.error(`Error deleting store ${idStore}: ${message}`)
+
       // D6: el detalle interno (schemas, SQL) queda en el log; el usuario recibe un mensaje genérico.
       return {
         success: false,

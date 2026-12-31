@@ -43,19 +43,20 @@ describe('particiones administradas — integración SQLite', () => {
   const router = new PartitionRouter(catalog, registry)
   const lifecycle = new PartitionLifecycle(catalog, router, registry)
   const tenantTables = async (store = STORE): Promise<string[]> =>
-    (await sandbox.db.connect().query("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE :like", { type: 'SELECT', replacements: { like: `tenant_${store}.%` } }) as Array<{ name: string }>)
+    (await sandbox.db.connect().query('SELECT name FROM sqlite_master WHERE type = \'table\' AND name LIKE :like', { type: 'SELECT', replacements: { like: `tenant_${store}.%` } }) as Array<{ name: string }>)
       .map(row => row.name.slice(`tenant_${store}.`.length))
   const inTx = <T>(work: (sql: SqlPort) => Promise<T>, store = STORE): Promise<T> => inPartitionTransaction(store, sql => work(sql))
   const physical = async (store = STORE): Promise<string[]> =>
-    (await sandbox.db.connect().query("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE :like ORDER BY name", {
+    (await sandbox.db.connect().query('SELECT name FROM sqlite_master WHERE type = \'table\' AND name LIKE :like ORDER BY name', {
       type: 'SELECT', replacements: { like: `tenant_${store}.demo_sale%` }
     }) as Array<{ name: string }>).map(row => row.name.slice(`tenant_${store}.`.length))
-
   /** Lo que haría un repositorio: pide las tablas al enrutador y escribe; nunca nombra una partición. */
   const sell = (ref: string, at: string, lines: Array<[string, number]>, store = STORE): Promise<string> => inTx(async sql => {
     const tables = await router.forWrite(sql, 'demo_sale', new Date(at))
+
     await sql.exec(`INSERT INTO ${tables.demo_sale} ("ref", "atUtc", "total") VALUES (:ref, :at, :total)`, { ref, at, total: lines.reduce((sum, [, amount]) => sum + amount, 0) })
     const [{ saleNo }] = await sql.query<{ saleNo: number }>(`SELECT "saleNo" FROM ${tables.demo_sale} WHERE "ref" = :ref`, { ref })
+
     for (const [name, amount] of lines) await sql.exec(`INSERT INTO ${tables.demo_sale_line} ("saleNo", "name", "amount") VALUES (:saleNo, :name, :amount)`, { saleNo, name, amount })
 
     return tables.partitionKey
@@ -64,9 +65,11 @@ describe('particiones administradas — integración SQLite', () => {
   const totalBetween = (from: string | null, to: string | null): Promise<{ total: number, partitions: string[] }> => inTx(async sql => {
     const tables = await router.forRange(sql, 'demo_sale', from ? new Date(from) : null, to ? new Date(to) : null)
     let total = 0
+
     for (const table of tables) {
       const [row] = await sql.query<{ total: number | null }>(
         `SELECT sum("total") AS "total" FROM ${table} WHERE (:from IS NULL OR "atUtc" >= :from) AND (:to IS NULL OR "atUtc" < :to)`, { from, to })
+
       total += Number(row.total ?? 0)
     }
 
@@ -98,6 +101,7 @@ describe('particiones administradas — integración SQLite', () => {
     await inTx(sql => registry.activate(sql, 'demo_sale', 'QUARTER', new Date('2027-07-01T05:00:00.000Z')))
     await expect(inTx(async sql => {
       const tables = await router.forWrite(sql, 'demo_sale', new Date('2027-08-01T15:00:00.000Z'))
+
       await sql.exec(`INSERT INTO ${tables.demo_sale} ("ref", "atUtc", "total") VALUES ('T-fallida', '2027-08-01T15:00:00.000Z', 1)`)
       throw new Error('fallo después de crear la partición')
     })).rejects.toThrow('fallo después de crear la partición')
@@ -124,6 +128,7 @@ describe('particiones administradas — integración SQLite', () => {
 
   it('una clave guardada localiza su partición, y una que no existe no se inventa', async () => {
     const [row] = await inTx(async sql => sql.query<{ ref: string }>(`SELECT "ref" FROM ${await router.forKey(sql, 'demo_sale', '2027Q4')}`))
+
     expect(row.ref).toBe('T-5')
     await expect(inTx(sql => router.forKey(sql, 'demo_sale', '2031Q1'))).rejects.toMatchObject({ code: 'PARTITION_NOT_FOUND' })
     await expect(inTx(sql => router.forKey(sql, 'demo_sale', '2027Q4" --'))).rejects.toMatchObject({ code: 'INVALID_KEY' })
@@ -132,6 +137,7 @@ describe('particiones administradas — integración SQLite', () => {
   it('la integridad referencial se mantiene dentro de cada partición', async () => {
     await expect(inTx(async sql => {
       const tables = await router.forWrite(sql, 'demo_sale', new Date('2027-08-15T15:00:00.000Z'))
+
       await sql.exec(`INSERT INTO ${tables.demo_sale_line} ("saleNo", "name", "amount") VALUES (999999, 'huérfana', 1)`)
     })).rejects.toThrow(/FOREIGN KEY/i)
     // La referencia es única dentro de su partición.
@@ -144,6 +150,7 @@ describe('particiones administradas — integración SQLite', () => {
       sell('T-7', '2028-02-02T15:00:00.000Z', [['Combo', 15000]]),
       sell('T-8', '2028-02-03T15:00:00.000Z', [['Combo', 15000]])
     ])
+
     expect(keys).toEqual(['2028Q1', '2028Q1', '2028Q1'])
     expect(await totalBetween('2028-01-01T05:00:00.000Z', '2028-04-01T05:00:00.000Z')).toEqual({ total: 45000, partitions: ['2028Q1'] })
     expect(await inTx(sql => registry.list(sql, 'demo_sale'))).toHaveLength(4)
@@ -155,6 +162,7 @@ describe('particiones administradas — integración SQLite', () => {
     expect(await inTx(sql => registry.policy(sql, 'demo_sale'), OTHER)).toEqual({ granularity: 'NONE', activeFrom: null })
     expect((await totalBetween(null, null)).total).toBe(115000)
     const other = await inTx(async sql => sql.query<{ n: number }>(`SELECT count(*) AS "n" FROM ${await router.forKey(sql, 'demo_sale', 'ALL')}`), OTHER)
+
     expect(Number(other[0].n)).toBe(1)
   })
 
@@ -175,8 +183,10 @@ describe('particiones administradas — integración SQLite', () => {
     it('sella solo los períodos cerrados hace más de la gracia; la partición única nunca', async () => {
       expect(await inTx(sql => lifecycle.sealClosedPeriods(sql, new Date('2027-10-05T12:00:00.000Z')))).toEqual([])
       const sealed = await inTx(sql => lifecycle.sealClosedPeriods(sql, new Date('2027-10-20T12:00:00.000Z')))
+
       expect(sealed.sort()).toEqual(['demo_sale@2027Q3', 'demo_sale_line@2027Q3'])
       const record = await inTx(sql => registry.find(sql, 'demo_sale', '2027Q3'))
+
       expect(record).toMatchObject({ state: 'SEALED', rowCount: 1 })
       expect(record?.contentHash).toMatch(/^[0-9a-f]{64}$/)
       // Repetir no cambia nada (idempotente, reanudable).
@@ -196,6 +206,7 @@ describe('particiones administradas — integración SQLite', () => {
       expect(await sell('T-tarde', '2027-09-30T20:00:00.000Z', [['Café', 3000]])).toBe('2027Q3')
       expect(await inTx(sql => registry.find(sql, 'demo_sale', '2027Q3'))).toMatchObject({ state: 'OPEN', contentHash: null })
       const findings = await inTx(async sql => new PartitionHealthCheck(catalog, registry).check(sql, await tenantTables()))
+
       expect(findings.map(finding => `${finding.code}:${finding.logicalTable}@${finding.partitionKey}`).sort()).toEqual(['REOPENED:demo_sale@2027Q3', 'REOPENED:demo_sale_line@2027Q3'])
     })
 
@@ -203,6 +214,7 @@ describe('particiones administradas — integración SQLite', () => {
       await sandbox.db.connect().query(`CREATE TABLE "tenant_${STORE}.demo_sale_p_2031_q1" ("x" INTEGER)`)
       await sandbox.db.connect().query(`ALTER TABLE "tenant_${STORE}.demo_sale_line_p_2027_q4" RENAME TO "demo_tmp_renamed"`)
       const codes = (await inTx(async sql => new PartitionHealthCheck(catalog, registry).check(sql, await tenantTables()))).map(finding => `${finding.code}:${finding.detail}`)
+
       expect(codes).toEqual(expect.arrayContaining(['UNREGISTERED_PARTITION:demo_sale_p_2031_q1', 'REGISTERED_TABLE_MISSING:demo_sale_line_p_2027_q4']))
       await sandbox.db.connect().query(`DROP TABLE "tenant_${STORE}.demo_sale_p_2031_q1"`)
       await sandbox.db.connect().query(`ALTER TABLE "demo_tmp_renamed" RENAME TO "tenant_${STORE}.demo_sale_line_p_2027_q4"`)
@@ -221,17 +233,21 @@ describe('particiones administradas — integración SQLite', () => {
       const routerV3 = new PartitionRouter(catalogV3, registry)
       const lifecycleV3 = new PartitionLifecycle(catalogV3, routerV3, registry)
       const upgraded = await inTx(sql => lifecycleV3.upgradeTemplates(sql))
+
       expect(upgraded.filter(entry => entry.logicalTable === 'demo_sale').map(entry => entry.partitionKey).sort()).toEqual(['2027Q3', '2027Q4', '2028Q1', 'ALL'])
       expect(await inTx(sql => lifecycleV3.upgradeTemplates(sql))).toEqual([])
       const columns = (await sandbox.db.connect().query(`SELECT name FROM pragma_table_info('tenant_${STORE}.demo_sale_p_2027_q3')`, { type: 'SELECT' }) as Array<{ name: string }>).map(row => row.name)
+
       expect(columns).toEqual(expect.arrayContaining(['channel2', 'channel3']))
       expect(await inTx(async sql => new PartitionHealthCheck(catalogV3, registry).check(sql, await tenantTables()))).toEqual(
         expect.not.arrayContaining([expect.objectContaining({ code: 'TEMPLATE_BEHIND' })]))
       // Una partición nueva nace directamente con la versión vigente.
       const fresh = await inTx(sql => routerV3.forWrite(sql, 'demo_sale', new Date('2028-05-10T15:00:00.000Z')))
+
       expect(fresh.partitionKey).toBe('2028Q2')
       expect(await inTx(sql => registry.find(sql, 'demo_sale', '2028Q2'))).toMatchObject({ templateVersion: 3 })
       const freshColumns = (await sandbox.db.connect().query(`SELECT name FROM pragma_table_info('tenant_${STORE}.demo_sale_p_2028_q2')`, { type: 'SELECT' }) as Array<{ name: string }>).map(row => row.name)
+
       expect(freshColumns).toEqual(expect.arrayContaining(['channel2', 'channel3']))
       expect(() => new PartitionCatalog([{ ...v3, name: 'otro_grupo', tables: [{ name: 'otra_tabla', create: () => [] }] }])).toThrow('falta el paso de plantilla a la versión 2')
     })

@@ -5,7 +5,6 @@ import { request as httpsRequest } from 'https'
 
 import { LicensingError } from '../domain/license'
 import type { Jwks } from '../domain/permit'
-
 import type { DeviceIdentity } from './device-identity'
 
 /** Error answer of api_transactions: { error: { code, message } }. */
@@ -44,15 +43,18 @@ export interface BillingApi {
 export const serviceBase = (input: string): string => {
   const url = new URL(input)
   const local = url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)
+
   if ((!local && url.protocol !== 'https:') || url.username || url.password || url.search || url.hash) {
     throw new Error('Dirección del servicio de suscripciones no permitida')
   }
+
   return url.toString().replace(/\/+$/, '')
 }
 
 const MAX_BODY = 256 * 1024
 /** api_transactions accepts device tokens/proofs with at most 30 s of clock skew. */
 const MAX_CLOCK_SKEW_MS = 30_000
+
 export const CLOCK_SKEW_MESSAGE = 'La hora de este equipo está desfasada; corrígela para renovar la suscripción'
 
 /** The connection was never established: nothing was sent, so trying again cannot repeat an operation. */
@@ -101,6 +103,7 @@ const sendOnce = async (url: URL, method: 'GET' | 'POST', headers: Record<string
       }) as never
     }, response => {
       let text = ''
+
       response.setEncoding('utf8')
       response.on('error', fail)
       response.on('data', chunk => {
@@ -109,11 +112,13 @@ const sendOnce = async (url: URL, method: 'GET' | 'POST', headers: Record<string
       })
       response.on('end', () => {
         let json: unknown = null
+
         try { json = text ? JSON.parse(text) : null } catch { json = null }
         resolve({ status: response.statusCode ?? 502, json, date: typeof response.headers.date === 'string' ? response.headers.date : null })
       })
     })
     const connectTimer = setTimeout(() => req.destroy(new Error('connect timeout')), connectTimeoutMs)
+
     req.on('socket', socket => socket.once(secure ? 'secureConnect' : 'connect', () => {
       connected = true
       clearTimeout(connectTimer)
@@ -122,10 +127,10 @@ const sendOnce = async (url: URL, method: 'GET' | 'POST', headers: Record<string
     req.on('error', fail)
     req.end(payload)
   })
-
 /** Rotates through the host addresses while no connection is established; once connected it never repeats the request. */
 const send = async (url: URL, method: 'GET' | 'POST', headers: Record<string, string>, payload: string | undefined, timeoutMs: number, network: BillingNetwork): Promise<Answer> => {
   const addresses = await network.resolve(url.hostname.replace(/^\[|\]$/g, ''))
+
   if (addresses.length === 0) throw new ConnectError('sin direcciones')
   for (let attempt = 0; ; attempt++) {
     try {
@@ -140,14 +145,14 @@ const send = async (url: URL, method: 'GET' | 'POST', headers: Record<string, st
 export const createBillingClient = (baseUrl: string, options: Partial<BillingNetwork> = {}): BillingApi => {
   const network = { ...NETWORK, ...options }
   const base = serviceBase(baseUrl)
-
   const deviceToken = (identity: DeviceIdentity): string => {
     const now = Math.floor(Date.now() / 1000)
+
     return identity.signJws({ iss: identity.installationId, aud: 'billing', jti: randomUUID(), iat: now, exp: now + 120 })
   }
-
   const call = async <T>(method: 'GET' | 'POST', path: string, options: { body?: unknown, bearer?: string, idempotencyKey?: string, interactive?: boolean } = {}): Promise<T> => {
     let result: { status: number, json: unknown, date: string | null }
+
     try {
       result = await send(new URL(`${base}${path}`), method, {
         accept: 'application/json',
@@ -163,12 +168,15 @@ export const createBillingClient = (baseUrl: string, options: Partial<BillingNet
     if (result.status < 200 || result.status >= 300) {
       // A 401 with this clock far from the server's: the device token was rejected for its iat/exp, not its key.
       const serverTime = result.date ? Date.parse(result.date) : NaN
+
       if (result.status === 401 && Number.isFinite(serverTime) && Math.abs(Date.now() - serverTime) > MAX_CLOCK_SKEW_MS) {
         throw new LicensingError('CONFLICT', CLOCK_SKEW_MESSAGE)
       }
       const error = (result.json as { error?: { code?: unknown } } | null)?.error
+
       throw new BillingHttpError(result.status, typeof error?.code === 'string' ? error.code : null, 'El servicio de suscripciones rechazó la solicitud')
     }
+
     return result.json as T
   }
 

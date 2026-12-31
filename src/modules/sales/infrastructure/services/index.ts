@@ -3,10 +3,11 @@ import { getTenantName, removeTenantPrefix } from '../../../../shared/utils/tena
 import { GetSalesAmountTodayUseCase } from '../../application/use-cases/get-sales-amount-day.usecase'
 import { GetSalesCountUseCase } from '../../application/use-cases/get-sales-count.usecase'
 import { GetSalesIndicatorsUseCase } from '../../application/use-cases/get-sales-indicators.usecase'
-import { SequelizeSalesFactsRepository } from '../repositories/sequelize-sales-facts.repository'
 import { SequelizeSalesRepository } from '../repositories/sequelize.controller.repository'
+import { SequelizeSalesFactsRepository } from '../repositories/sequelize-sales-facts.repository'
 
 const salesRepository = new SequelizeSalesRepository(MigrationFolder.Public)
+
 export const SalesTypesServicesPublic = {
     getSalesCount: new GetSalesCountUseCase(salesRepository)
 }

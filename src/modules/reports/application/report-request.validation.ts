@@ -1,6 +1,6 @@
+import { DEFAULT_STORE_TIMEZONE } from '@modules/app_configurations/infrastructure/store-timezone.reader'
 import { DateTime } from 'luxon'
 
-import { DEFAULT_STORE_TIMEZONE } from '@modules/app_configurations/infrastructure/store-timezone.reader'
 import { findReportDefinition } from '../domain/catalog/report-catalog'
 import {
   ReportExportRequest,
@@ -13,6 +13,7 @@ import {
  */
 export class ReportValidationError extends Error {
   readonly path: string
+
   constructor(path: string, message: string) {
     super(message)
     this.name = 'ReportValidationError'
@@ -23,6 +24,7 @@ export class ReportValidationError extends Error {
 /** The actor lacks the data permission of one or more requested reports. */
 export class ReportForbiddenError extends Error {
   readonly reportIds: string[]
+
   constructor(reportIds: string[]) {
     super('No tienes permiso para exportar uno o más de los reportes seleccionados.')
     this.name = 'ReportForbiddenError'
@@ -34,7 +36,6 @@ export class ReportForbiddenError extends Error {
 const MAX_RANGE_DAYS = 400
 /** Maximum number of reports selectable in a single request. */
 const MAX_REPORTS = 25
-
 const DATE_RE = /^\d{4}-\d{2}-\d{2}/
 
 /**
@@ -61,6 +62,7 @@ export const validateExportRequest = (input: ReportExportRequest): ReportExportR
 
   for (const id of reportIds) {
     const def = findReportDefinition(id)
+
     if (!def) {
       throw new ReportValidationError('reportIds', `Reporte desconocido: ${id}.`)
     }
@@ -86,7 +88,6 @@ export const validateExportRequest = (input: ReportExportRequest): ReportExportR
   const timezone = input.timezone && DateTime.local().setZone(input.timezone).isValid
     ? input.timezone
     : DEFAULT_STORE_TIMEZONE
-
   const start = DateTime.fromISO(String(input.startDate).slice(0, 10), { zone: timezone }).startOf('day')
   const end = DateTime.fromISO(String(input.endDate).slice(0, 10), { zone: timezone }).startOf('day')
 
@@ -98,11 +99,13 @@ export const validateExportRequest = (input: ReportExportRequest): ReportExportR
   }
 
   const today = DateTime.now().setZone(timezone).startOf('day')
+
   if (start > today) {
     throw new ReportValidationError('startDate', 'La fecha inicial no puede estar en el futuro.')
   }
 
   const days = end.diff(start, 'days').days + 1
+
   if (days > MAX_RANGE_DAYS) {
     throw new ReportValidationError('endDate', `El rango no puede superar ${MAX_RANGE_DAYS} días.`)
   }
@@ -129,5 +132,6 @@ export const estimateWeight = (request: ReportExportRequest): number => {
   const start = DateTime.fromISO(request.startDate)
   const end = DateTime.fromISO(request.endDate)
   const days = Math.max(1, Math.round(end.diff(start, 'days').days) + 1)
+
   return request.reportIds.length * Math.ceil(days / 7)
 }

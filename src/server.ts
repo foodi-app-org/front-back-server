@@ -1,7 +1,13 @@
 // Primero: configuración no secreta del binario de escritorio (no hace nada fuera de pkg).
 import './configs/desktop-env.bootstrap'
+// Segundo: ningún error sale al registro con datos del comercio (backend.log se entrega a soporte).
+import './shared/infrastructure/runtime/guard-console'
+
 import { timingSafeEqual } from 'node:crypto'
+import fs from 'node:fs'
+import { createServer } from 'node:http'
 import { isIP } from 'node:net'
+import path from 'node:path'
 import { ApolloServer, HeaderMap } from '@apollo/server'
 import { ApolloServerPluginDrainHttpServer } from '@apollo/server/plugin/drainHttpServer'
 import {
@@ -9,82 +15,83 @@ import {
   ApolloServerPluginLandingPageProductionDefault
 } from '@apollo/server/plugin/landingPage/default'
 import { makeExecutableSchema } from '@graphql-tools/schema'
-import express from 'express'
-import { useServer } from 'graphql-ws/lib/use/ws'
 
-import { deviceSecretHash } from './modules/device_pairing/application/device-pairing.service'
-import { createServer } from 'node:http'
-import { WebSocketServer } from 'ws'
-import helmet from 'helmet'
+import cookieParser from 'cookie-parser'
+import { dataBackups } from '@modules/data_backups/main/data-backups.factory'
+import { CREDENTIAL_COMMAND, credentialCommandMain } from '@modules/electronic_invoicing/main/credential-command'
+import { startFiscal } from '@modules/electronic_invoicing/main/fiscal-worker'
+import { startOrderNotifications } from '@modules/order_notifications/infrastructure/dispatcher'
+import { productImportProgressSubscriber, startProductImportProcessor } from '@modules/product_imports/infrastructure/processing/product-import-runner'
+import { createPushNotificationsModule } from '@modules/push_notifications'
+import { bootstrapReportWorker } from '@modules/reports/main/report-worker.bootstrap'
+import { startRewardsAchievements } from '@modules/rewards/infrastructure/achievements-worker'
+import { startRewardsCampaigns } from '@modules/rewards/infrastructure/campaigns-worker'
+import { startRewardsReconciliation } from '@modules/rewards/infrastructure/reconcile-worker'
+import { startRewardsSync } from '@modules/rewards/infrastructure/sync/sync-worker'
+import { type SaleMaintenance,startSaleMaintenance } from '@modules/sales/infrastructure/sale-maintenance-worker'
+import { bootstrapCancellationRecovery } from '@modules/sales_cancellations/main/cancellation-recovery.bootstrap'
+import { startSupplierImportProcessor, supplierImportProgressSubscriber } from '@modules/supplier_imports/infrastructure/processing/supplier-import-runner'
+import { startWallet } from '@modules/wallet_payments/main/wallet-worker'
+import { outdatedTenants, runTenantMigrations } from '@shared/infrastructure/db/sequelize/migrations/tenant-runner'
+import { runPublicMigrations } from '@shared/infrastructure/db/sequelize/migrations/umzug.config'
+import connect from '@shared/infrastructure/db/sequelize/sequelize.connect'
+import { sqliteFiles } from '@shared/infrastructure/db/sequelize/sequelize.connect'
+import { startBackupSchedule } from '@shared/infrastructure/db/sequelize/sqlite-backup'
+import { acquireInstanceLock, releaseInstanceLock } from '@shared/infrastructure/db/sequelize/sqlite-instance-lock'
+import { type SqliteMaintenance,startSqliteMaintenance } from '@shared/infrastructure/db/sequelize/sqlite-maintenance'
+import { diagnoseSqliteSchema } from '@shared/infrastructure/db/sequelize/sqlite-schema-diagnostics'
+import { eventBus } from '@shared/infrastructure/event-bus'
+import { registerSubscribersFromModules } from '@shared/infrastructure/event-bus/registry'
+import { graphqlJsonParser } from '@shared/infrastructure/graphql/graphql-json-parser'
+import { bodyToString } from '@shared/utils/body-to-string'
+import { childEnv } from '@shared/utils/child-env'
+import { LogDanger, LogInfo, LogWarning } from '@shared/utils/logger.utils'
+import { config } from 'configs/app.config'
+import cors from 'cors'
+import type {
+ NextFunction,Request, Response
+} from 'express'
+import express from 'express'
+import { PubSub } from 'graphql-subscriptions'
 import { graphqlUploadExpress } from 'graphql-upload-ts'
-import { applyAuthorization } from './shared/infrastructure/authorization/authorize'
-import { getLocalIpv4, trustedLanOrigin } from './shared/utils/network.utils'
-import {
-  announceReady,
-  announceDbLocked,
-  bindHost,
-  runtimeHealth,
-  watchParent,
-  isOrchestrated,
-  listenPort,
-  runtimeAllowedOrigins,
-  createShutdown
-} from './shared/infrastructure/runtime/orchestration'
-import { listenWithLoopbackGuard } from './shared/infrastructure/runtime/listen'
-import resolvers from './shared/infrastructure/graphql/resolvers'
-import { typeDefs } from './shared/infrastructure/graphql/typeDefs'
-import { wsSchema } from './ws-schema'
+import { useServer } from 'graphql-ws/lib/use/ws'
+import helmet from 'helmet'
+import morgan from 'morgan'
+import { WebSocketServer } from 'ws'
+
 import { cashManagementChangedSubscriber } from './modules/cash_management/infrastructure/subscribers/cash-management-changed.subscriber'
+import { deviceSecretHash } from './modules/device_pairing/application/device-pairing.service'
 import { devicePairedSubscriber } from './modules/device_pairing/infrastructure/realtime/device-paired'
 import { employeeSignInSubscriber } from './modules/device_pairing/infrastructure/realtime/employee-sign-in'
-import { tableActivitySubscriber } from './modules/tables/infrastructure/subscribers/table-activity.subscriber'
+import { bootstrapPrintManager, stopPrintManager } from './modules/pos_print_manager'
 import {
   inventoryAvailabilitySubscriber,
   startInventoryOutboxSweeper
 } from './modules/stock/infrastructure/outbox/inventory-outbox.relay'
-import cors from 'cors'
-import cookieParser from 'cookie-parser'
-import routes from './shared/infrastructure/res/routes'
-import { createPushNotificationsModule } from '@modules/push_notifications'
-import morgan from 'morgan'
-import { context } from './shared/infrastructure/graphql/context'
-import { PubSub } from 'graphql-subscriptions'
+import { tableActivitySubscriber } from './modules/tables/infrastructure/subscribers/table-activity.subscriber'
 import { startWhatsappEventRelay, stopWhatsappEventRelay } from './modules/whatsapp_sessions/infrastructure/realtime/whatsapp-session-events'
-import fs from 'node:fs'
-import path from 'node:path'
-import { LogInfo, LogWarning } from '@shared/utils/logger.utils'
-import { config } from 'configs/app.config'
-import type { Request, Response, NextFunction } from 'express'
-import { bodyToString } from '@shared/utils/body-to-string'
-import { eventBus } from '@shared/infrastructure/event-bus'
-import { registerSubscribersFromModules } from '@shared/infrastructure/event-bus/registry'
-import { runPublicMigrations } from '@shared/infrastructure/db/sequelize/migrations/umzug.config'
-import connect from '@shared/infrastructure/db/sequelize/sequelize.connect'
-import { bootstrapReportWorker } from '@modules/reports/main/report-worker.bootstrap'
-import { runTenantMigrations } from '@shared/infrastructure/db/sequelize/migrations/tenant-runner'
-import { backupIsDue, backupSqlite, startBackupSchedule } from '@shared/infrastructure/db/sequelize/sqlite-backup'
-import { startSqliteMaintenance, type SqliteMaintenance } from '@shared/infrastructure/db/sequelize/sqlite-maintenance'
-import { acquireInstanceLock, releaseInstanceLock } from '@shared/infrastructure/db/sequelize/sqlite-instance-lock'
-import { diagnoseSqliteSchema } from '@shared/infrastructure/db/sequelize/sqlite-schema-diagnostics'
-import { graphqlJsonParser } from '@shared/infrastructure/graphql/graphql-json-parser'
-import { sqliteFiles } from '@shared/infrastructure/db/sequelize/sequelize.connect'
-import { bootstrapCancellationRecovery } from '@modules/sales_cancellations/main/cancellation-recovery.bootstrap'
-import { startRewardsReconciliation } from '@modules/rewards/infrastructure/reconcile-worker'
-import { CREDENTIAL_COMMAND, credentialCommandMain } from '@modules/electronic_invoicing/main/credential-command'
-import { startFiscal } from '@modules/electronic_invoicing/main/fiscal-worker'
-import { childEnv } from '@shared/utils/child-env'
-import { startOrderNotifications } from '@modules/order_notifications/infrastructure/dispatcher'
-import { startRewardsSync } from '@modules/rewards/infrastructure/sync/sync-worker'
-import { productImportProgressSubscriber, startProductImportProcessor } from '@modules/product_imports/infrastructure/processing/product-import-runner'
-import { startSupplierImportProcessor, supplierImportProgressSubscriber } from '@modules/supplier_imports/infrastructure/processing/supplier-import-runner'
-import { startRewardsAchievements } from '@modules/rewards/infrastructure/achievements-worker'
-import { startRewardsCampaigns } from '@modules/rewards/infrastructure/campaigns-worker'
-import { startSaleMaintenance, type SaleMaintenance } from '@modules/sales/infrastructure/sale-maintenance-worker'
-
-import { bootstrapPrintManager, stopPrintManager } from './modules/pos_print_manager'
+import { applyAuthorization } from './shared/infrastructure/authorization/authorize'
+import { context } from './shared/infrastructure/graphql/context'
+import resolvers from './shared/infrastructure/graphql/resolvers'
+import { typeDefs } from './shared/infrastructure/graphql/typeDefs'
+import routes from './shared/infrastructure/res/routes'
+import { listenWithLoopbackGuard } from './shared/infrastructure/runtime/listen'
+import {
+  announceDbLocked,
+  announceReady,
+  bindHost,
+  createShutdown,
+  isOrchestrated,
+  listenPort,
+  reportSchemaFailure,
+  runtimeAllowedOrigins,
+  runtimeHealth,
+  watchParent
+} from './shared/infrastructure/runtime/orchestration'
+import { getLocalIpv4, trustedLanOrigin } from './shared/utils/network.utils'
+import { wsSchema } from './ws-schema'
 
 const FLAG_PATH = path.join(__dirname, '.url_opened')
-
 const cleanup = () => {
   if (fs.existsSync(FLAG_PATH)) {
     fs.unlinkSync(FLAG_PATH)
@@ -105,13 +112,13 @@ let stopProductImports: (() => void) | undefined
 let stopSupplierImports: (() => void) | undefined
 let stopOrderNotifications: (() => Promise<void>) | undefined
 let stopFiscal: (() => Promise<void>) | undefined
+let stopWallet: (() => Promise<void>) | undefined
 let stopRewardsAchievements: (() => void) | undefined
 let stopRewardsCampaigns: (() => void) | undefined
 let saleMaintenance: SaleMaintenance | undefined
 let stopSqliteMaintenance: (() => Promise<void>) | undefined
 let sqliteMaintenance: SqliteMaintenance | undefined
 let stopSqliteBackups: (() => void) | undefined
-
 // Print jobs are drained (max 3 s) so a ticket is not cut mid-transfer.
 const shutdown = createShutdown({
   cleanup: () => {
@@ -128,8 +135,9 @@ const shutdown = createShutdown({
     stopRewardsAchievements?.()
     stopRewardsCampaigns?.()
     stopSqliteBackups?.()
+
     // Statistics are refreshed before the connections close; a failure never blocks the shutdown.
-    return Promise.all([stopPrintManager(), stopOrderNotifications?.(), stopFiscal?.(), saleMaintenance?.stop().catch(() => undefined), stopSqliteMaintenance?.().catch(() => undefined)])
+    return Promise.all([stopPrintManager(), stopOrderNotifications?.(), stopFiscal?.(), stopWallet?.(), saleMaintenance?.stop().catch(() => undefined), stopSqliteMaintenance?.().catch(() => undefined)])
   },
   exit: () => process.exit(),
   onTimeout: () => { console.error('⛔ Apagado forzado: el cierre no terminó a tiempo (consulta SQLite larga o tarea colgada)') }
@@ -153,12 +161,9 @@ process.on('unhandledRejection', (reason) => {
 })
 
 const schema = makeExecutableSchema({ typeDefs, resolvers: applyAuthorization(resolvers) })
-
 const isProd = process.env.NODE_ENV === 'production'
-
 const app = express()
 const httpServer = createServer(app)
-
 const server = new ApolloServer({
   schema,
   introspection: !isProd, // 👈 habilita introspección solo en dev
@@ -173,19 +178,22 @@ const server = new ApolloServer({
       : ApolloServerPluginLandingPageLocalDefault({
           headers: {
             'Content-Security-Policy':
-              "default-src 'self' https://embeddable-sandbox.cdn.apollographql.com/;"
+              'default-src \'self\' https://embeddable-sandbox.cdn.apollographql.com/;'
           },
           embed: true
         }) // 👈 Apollo Sandbox en dev
   ]
 })
+
 ;(async () => {
   // Desktop app: this same binary loads one fiscal credential and exits; it never becomes a server.
   if (process.argv[2] === CREDENTIAL_COMMAND) await credentialCommandMain(process.argv.slice(3))
   // One server per SQLite file (sqlite-instance-lock.ts): before anything opens the database.
   const lockedDatabase = sqliteFiles()?.database
+
   if (lockedDatabase) {
     const lock = acquireInstanceLock(lockedDatabase)
+
     if (!lock.acquired) {
       console.error(`⛔ Otro servidor (pid ${lock.owner?.pid ?? '?'}, desde ${lock.owner?.startedAt ?? '?'}) ya usa ${lockedDatabase}. ` +
         'Detenlo antes de iniciar este: dos servidores sobre la misma base impiden reiniciar el WAL.')
@@ -198,10 +206,12 @@ const server = new ApolloServer({
   }
   // Iniciar servidor de impresión en paralelo
   const printManagerReady = bootstrapPrintManager()
+
   // Exit with the desktop shell even if it crashes (no orphaned backend holding the port/DB).
   // Direct call: on Windows a self-sent SIGTERM kills without running handlers.
   watchParent(shutdown)
   const pubsub = new PubSub()
+
   eventBus.subscribe(cashManagementChangedSubscriber(pubsub))
   eventBus.subscribe(tableActivitySubscriber(pubsub))
   eventBus.subscribe(employeeSignInSubscriber(pubsub))
@@ -209,35 +219,37 @@ const server = new ApolloServer({
   eventBus.subscribe(inventoryAvailabilitySubscriber(pubsub))
   eventBus.subscribe(productImportProgressSubscriber(pubsub))
   eventBus.subscribe(supplierImportProgressSubscriber(pubsub))
+  // SQLite only: a verified backup before ANY schema change touches the file, public tables included
+  // (when none is recent and the file is small enough not to delay the start); then upkeep and daily
+  // backups in the background.
+  const sqlite = sqliteFiles()
+  const backups = dataBackups()
+  const backupLog = (result: { file: string, bytes: number, durationMs: number } | Error): void =>
+    LogInfo(result instanceof Error ? `SQLite backup failed: ${result.message}` : `SQLite backup ${result.file} (${result.bytes} bytes, ${result.durationMs} ms)`)
+
+  try {
+    await backups?.beforeStart(SQLITE_BLOCKING_BACKUP_MAX_BYTES)
+  } catch (error) {
+    LogDanger(`SQLite backup failed: ${error instanceof Error ? error.message : String(error)}`)
+  }
   // Ensure the `public.*` tables and their seed data exist before serving
   // requests. Idempotent: only pending migrations are applied. A failure here
-  // is logged but does not prevent the server from starting.
+  // does not prevent the server from starting: /api/runtime/health reports it.
   try {
     // Single awaited sync before migrations: some public seeds (e.g.
     // category_stores, filter_configs) depend on model-defined tables.
     await connect().sync()
     await runPublicMigrations()
   } catch (error) {
-    LogInfo('Public migrations failed on bootstrap: ' + (error as Error).message)
-  }
-  // SQLite only: a verified backup before tenant migrations touch the file (when none is recent and
-  // the file is small enough not to delay the start), then upkeep and daily backups in the background.
-  const sqlite = sqliteFiles()
-  const backupLog = (result: { file: string, bytes: number, durationMs: number } | Error): void =>
-    LogInfo(result instanceof Error ? `SQLite backup failed: ${result.message}` : `SQLite backup ${result.file} (${result.bytes} bytes, ${result.durationMs} ms)`)
-  if (sqlite) {
-    try {
-      const small = fs.existsSync(sqlite.database) && fs.statSync(sqlite.database).size <= SQLITE_BLOCKING_BACKUP_MAX_BYTES
-      if (small && backupIsDue(sqlite.backups, 24 * 60 * 60_000)) backupLog(await backupSqlite(sqlite.database, sqlite.backups))
-    } catch (error) {
-      backupLog(error instanceof Error ? error : new Error(String(error)))
-    }
+    reportSchemaFailure()
+    LogDanger('Public migrations failed on bootstrap: ' + (error as Error).message)
   }
   // Existing stores get new tenant tables (e.g. the order workflow) without being recreated.
   try {
     await runTenantMigrations()
   } catch (error) {
-    LogInfo('Tenant migrations failed on bootstrap: ' + (error as Error).message)
+    reportSchemaFailure()
+    LogDanger('Tenant migrations failed on bootstrap: ' + (error as Error).message)
   }
   // event subscribers rxjs
   registerSubscribersFromModules(path.resolve(__dirname, '..'), pubsub)
@@ -252,17 +264,21 @@ const server = new ApolloServer({
   // Only the Electron LAN gateway can supply the remote address used by auth
   // limits and employee audits. Direct local requests keep the socket address.
   const lanProxyKey = process.env.POS_LAN_PROXY_KEY
+
   if (lanProxyKey && process.env.POS_ORCHESTRATED === '1') {
     const expectedKey = Buffer.from(lanProxyKey)
+
     app.use((req, _res, next) => {
       const key = req.get('x-pos-lan-key')
       const ip = req.get('x-pos-lan-ip')
       const origin = req.get('x-pos-lan-origin')
+
       if (req.socket.remoteAddress === '127.0.0.1' && key && ip && isIP(ip) &&
           Buffer.byteLength(key) === expectedKey.length && timingSafeEqual(Buffer.from(key), expectedKey)) {
         Object.defineProperty(req, 'ip', { value: ip })
         // An invalid proxy origin is ignored; auth start then fails closed.
         const lanOrigin = trustedLanOrigin(origin)
+
         if (lanOrigin) Object.defineProperty(req, 'posLanOrigin', { value: lanOrigin })
       }
       next()
@@ -309,7 +325,9 @@ const server = new ApolloServer({
   // Liveness for the desktop shell (readiness, ownership of orphaned instances).
   app.get('/api/runtime/health', (_req, res) => {
     res.setHeader('Cache-Control', 'no-store')
-    res.json(runtimeHealth())
+    const health = runtimeHealth()
+
+    res.json(outdatedTenants().length > 0 ? { ...health, schema: 'failed' } : health)
   })
   // SQLite health for diagnostics: last WAL reading (frames waiting, stuck since).
   app.get('/api/runtime/sqlite', (_req, res) => {
@@ -327,11 +345,11 @@ const server = new ApolloServer({
       crossOriginEmbedderPolicy: false,
       contentSecurityPolicy: {
         directives: {
-          defaultSrc: ["'self'", 'https:', 'http:'],
-          imgSrc: ["'self'", 'data:', 'apollo-server-landing-page.cdn.apollographql.com'],
-          scriptSrc: ["'self'", 'https:', "'unsafe-inline'"],
-          styleSrc: ["'self'", 'https:', "'unsafe-inline'"],
-          frameSrc: ["'self'", 'sandbox.embed.apollographql.com']
+          defaultSrc: ['\'self\'', 'https:', 'http:'],
+          imgSrc: ['\'self\'', 'data:', 'apollo-server-landing-page.cdn.apollographql.com'],
+          scriptSrc: ['\'self\'', 'https:', '\'unsafe-inline\''],
+          styleSrc: ['\'self\'', 'https:', '\'unsafe-inline\''],
+          frameSrc: ['\'self\'', 'sandbox.embed.apollographql.com']
         }
       }
     })
@@ -356,12 +374,13 @@ const server = new ApolloServer({
     maxFileSize: 10 * 1024 * 1024, // 10 MB per file
     maxFiles: 8 // product gallery uploads up to 8 images per request
   })
-
   const graphqlBodyParser = (req: Request, res: Response, next: NextFunction) => {
     const contentType = req.headers['content-type'] ?? ''
+
     if (contentType.includes('multipart/form-data')) {
       return graphqlUpload(req, res, next)
     }
+
     return graphqlJson(req, res, next)
   }
 
@@ -371,7 +390,6 @@ const server = new ApolloServer({
     async (req: Request, res: Response, next: NextFunction) => {
       try {
         const isMultipart = (req.headers['content-type'] ?? '').includes('multipart/form-data')
-
         const headers = new HeaderMap(
           Object.entries(req.headers).map(([k, v]) => {
             // After graphqlUploadExpress runs, the body is already parsed into a
@@ -381,14 +399,13 @@ const server = new ApolloServer({
             if (isMultipart && k.toLowerCase() === 'content-type') {
               return [k, 'application/json']
             }
+
             return [k, Array.isArray(v) ? v.join(',') : (v ?? '')]
           })
         )
-
         // ensure search is built even if host missing
         const host = req.headers.host ?? `${config.server.HOST}:${config.server.port}`
         const search = new URL(req.url, `http://${host}`).search
-
         const response = await server.executeHTTPGraphQLRequest({
           httpGraphQLRequest: {
             method: req.method,
@@ -419,7 +436,6 @@ const server = new ApolloServer({
         }
 
         const raw = await bodyToString(response.body)
-
         // Determine content type from returned headers or content heuristics
         const ctCandidate = (() => {
           try {
@@ -432,12 +448,12 @@ const server = new ApolloServer({
                 | string
                 | undefined
             }
+
             return undefined
           } catch {
             return undefined
           }
         })()
-
         const contentType = ctCandidate?.toLowerCase()
 
         // If server says JSON or content looks like JSON -> send JSON
@@ -448,11 +464,13 @@ const server = new ApolloServer({
         ) {
           try {
             const parsed = raw.length ? JSON.parse(raw) : {}
+
             return res.status(response.status || 200).json(parsed)
           } catch {
             // Couldn't parse as JSON: send raw text (safe)
             LogInfo('GraphQL: failed JSON.parse; sending raw text')
             res.type('text/plain')
+
             return res.status(response.status || 200).send(raw)
           }
         }
@@ -460,14 +478,17 @@ const server = new ApolloServer({
         // If it's HTML (landing page / sandbox), return as text/html
         if (contentType?.includes('text/html') || raw.trim().startsWith('<')) {
           res.type('text/html')
+
           return res.status(response.status || 200).send(raw)
         }
 
         // Default fallback: text/plain
         res.type('text/plain')
+
         return res.status(response.status || 200).send(raw)
       } catch (err) {
         LogInfo('Error forwarding GraphQL request: ' + (err as Error).message)
+
         return next(err)
       }
     }
@@ -497,7 +518,6 @@ const server = new ApolloServer({
 
       context: async (ctx) => {
         const params = ctx.connectionParams as ConnectionParams | undefined
-
         // The handshake carries the browser's cookies (same host): the device cookie identifies the
         // browser for device events (revocation) without trusting connection params.
         const cookieHeader = String((ctx.extra as { request?: { headers?: { cookie?: string } } } | undefined)?.request?.headers?.cookie ?? '')
@@ -552,11 +572,11 @@ const server = new ApolloServer({
 
   const requestedPort = listenPort(config.server.port)
   const host = bindHost()
-
   // Bind first, then report the effective port. A busy port is a startup
   // failure: the launcher owns the fallback policy (PORT=0 retries internally
   // only when [::1]:<port> belongs to another program).
   const { port: PORT, guard } = await listenWithLoopbackGuard(httpServer, requestedPort, host)
+
   listeners.push(httpServer)
   if (guard) listeners.push(guard)
   httpServer.on('error', (error) => console.error('❌ HTTP server error:', error.message))
@@ -570,7 +590,10 @@ const server = new ApolloServer({
       .catch(error => LogInfo(`SQLite schema diagnostics failed: ${(error as Error).message}`))
     sqliteMaintenance = startSqliteMaintenance(connect(), { onError: message => LogInfo(message), onWarning: message => LogWarning(message) })
     stopSqliteMaintenance = sqliteMaintenance.stop
-    stopSqliteBackups = startBackupSchedule(sqlite.database, sqlite.backups, { onResult: backupLog })
+    stopSqliteBackups = startBackupSchedule(sqlite.database, sqlite.backups, {
+      onCheck: async () => { await backups?.check() },
+      onResult: backupLog
+    })
   }
   stopRewardsReconciliation = startRewardsReconciliation()
   stopRewardsSync = startRewardsSync()
@@ -582,6 +605,8 @@ const server = new ApolloServer({
   stopOrderNotifications = startOrderNotifications(pubsub)
   // Electronic invoicing: issues and transmits what earlier runs left pending. Idle until a store enables it.
   stopFiscal = startFiscal()
+  // Verified QR charges: resumes the ones a crash or a closed window left open.
+  stopWallet = startWallet(pubsub)
   stopRewardsAchievements = startRewardsAchievements()
   stopRewardsCampaigns = startRewardsCampaigns()
   // Sale aggregates (rollup refresh, counter reconciliation): background only, never on a sale or a read.
@@ -610,6 +635,7 @@ const server = new ApolloServer({
 
     // 👉 Leer si ya se abrió la URL
     const alreadyOpened = fs.existsSync(FLAG_PATH)
+
     if (isOrchestrated()) {
       // Desktop shell: never open a browser from the bundled backend.
     } else if (!alreadyOpened) {

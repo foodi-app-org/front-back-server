@@ -1,5 +1,5 @@
-import { getTenantName } from '@shared/utils/tenant.utils'
 import { PubSub } from 'graphql-subscriptions'
+import { getTenantName } from '@shared/utils/tenant.utils'
 
 import { ReportJob } from '../domain/types'
 import { SequelizeReportJobRepository } from '../infrastructure/repositories/sequelize-report-job.repository'
@@ -40,12 +40,19 @@ export class ReportQueueService {
   private static instance: ReportQueueService | null = null
 
   private pubsub: PubSub | null = null
+
   private notifier: ReportNotificationService | null = null
+
   private readonly tenants = new Set<string>()
+
   private running = 0
+
   private timer: NodeJS.Timeout | null = null
+
   private readonly concurrency: number
+
   private readonly storage = new ReportStorageService()
+
   private lastCleanupAt = 0
 
   private constructor(concurrency: number) {
@@ -62,6 +69,7 @@ export class ReportQueueService {
     if (!ReportQueueService.instance) {
       ReportQueueService.instance = new ReportQueueService(concurrency)
     }
+
     return ReportQueueService.instance
   }
 
@@ -108,15 +116,18 @@ export class ReportQueueService {
    */
   async recoverAll(): Promise<number> {
     let recovered = 0
+
     for (const tenant of this.tenants) {
       try {
         const repo = new SequelizeReportJobRepository(tenant)
+
         recovered += await repo.recoverInterrupted()
       } catch {
         // Ignore tenants whose table does not exist yet.
       }
     }
     await this.cleanupExpired()
+
     return recovered
   }
 
@@ -126,6 +137,7 @@ export class ReportQueueService {
    */
   private async cleanupExpired(): Promise<void> {
     const now = Date.now()
+
     if (now - this.lastCleanupAt < CLEANUP_INTERVAL_MS) return
     this.lastCleanupAt = now
 
@@ -133,6 +145,7 @@ export class ReportQueueService {
       try {
         const repo = new SequelizeReportJobRepository(tenant)
         const expiredFiles = await repo.expireOverdue(new Date())
+
         for (const fileName of expiredFiles) {
           await this.storage.remove(fileName)
         }
@@ -160,8 +173,10 @@ export class ReportQueueService {
     try {
       const repo = new SequelizeReportJobRepository(tenant)
       const claimed = await repo.claimNextPending(job.id)
+
       if (!claimed) return (await repo.findById(job.id)) ?? job
       const processor = new ReportJobProcessor(repo, notifier)
+
       return await processor.process(claimed)
     } finally {
       this.running--
@@ -183,6 +198,7 @@ export class ReportQueueService {
       try {
         const repo = new SequelizeReportJobRepository(tenant)
         const job = await repo.claimNextPending()
+
         if (!job) {
           this.running--
           continue
@@ -207,11 +223,13 @@ export class ReportQueueService {
     // The processor emits `report:started` itself (and claimNextPending already
     // set the row to PROCESSING), so we do not publish a duplicate event here.
     const processor = new ReportJobProcessor(repo, this.requireNotifier())
+
     await processor.process(job)
   }
 
   private requireNotifier(): ReportNotificationService {
     if (!this.notifier) throw new Error('ReportQueueService not started: missing PubSub')
+
     return this.notifier
   }
 }

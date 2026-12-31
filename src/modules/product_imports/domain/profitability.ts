@@ -1,10 +1,13 @@
 import { computeLineTax, formatMinor, minor } from 'exact-cart-totals'
-
 import type { ResolvedLineTax } from '@modules/taxes/domain/resolve-line-tax'
 import { TAX_CATALOG, TAX_CODES } from '@modules/taxes/domain/tax-catalog'
 
-import { divideHalfUp, formatBasisPoints, formatSignedMinor } from './money'
-import { type CostLayer, foldName, type ImportAction, type ProfitStatus, type RowKind, type RowProfit, type RowState, type StockMode } from './product-import'
+import {
+ divideHalfUp, formatBasisPoints, formatSignedMinor
+} from './money'
+import {
+ type CostLayer, foldName, type ImportAction, type ProfitStatus, type RowKind, type RowProfit, type RowState, type StockMode
+} from './product-import'
 
 /**
  * Tratamiento tributario de la venta del producto: NONE = el motor no aplica impuesto (comercio sin impuestos
@@ -38,21 +41,23 @@ export function computeRowProfit (input: ProfitInput): RowProfit {
   const priceMinor = input.salePrice === null ? null : minor(input.salePrice, 'salePrice')
   const purchaseCostMinor = units > 0n ? input.purchaseCostMinor ?? null : null
   const costMinor = purchaseCostMinor !== null ? divideHalfUp(purchaseCostMinor, units) : input.unitCost === null ? null : minor(input.unitCost, 'unitCost')
-
   let baseMinor: bigint | null = null
   let taxMinor: bigint | null = null
   let taxCode: string | null = null
   let taxLabel: string | null = null
   let taxRate: string | null = null
   let priceIncludesTax: boolean | null = null
+
   if (priceMinor !== null && input.tax.kind === 'NONE') {
     baseMinor = priceMinor
     taxMinor = 0n
     taxLabel = NO_TAX_LABEL
   } else if (priceMinor !== null && input.tax.kind === 'TAX') {
     const { tax } = input.tax
+
     try {
       const line = computeLineTax(formatMinor(priceMinor), { code: tax.code, kind: tax.kind, rate: tax.rate, amountPerUnit: tax.amountPerUnit ?? null, included: tax.included }, 1)
+
       baseMinor = line.baseMinor
       taxMinor = line.amountMinor
       taxCode = tax.code
@@ -68,8 +73,10 @@ export function computeRowProfit (input: ProfitInput): RowProfit {
 
   const layerValued = input.layer !== null && input.layer.valueMinor !== null && input.layer.qtyOnHand > 0
   let valuedMinor: bigint | null = costMinor
+
   if (layerValued && input.layer && input.layer.valueMinor !== null) {
     const onHand = BigInt(input.layer.qtyOnHand)
+
     // Promedio ponderado tras la entrada; sin costo en la fila el promedio vigente no cambia.
     valuedMinor = costMinor === null
       ? divideHalfUp(input.layer.valueMinor, onHand)
@@ -78,8 +85,8 @@ export function computeRowProfit (input: ProfitInput): RowProfit {
 
   const grossMinor = baseMinor !== null && costMinor !== null ? baseMinor - costMinor : null
   const marginBps = grossMinor !== null && baseMinor !== null && baseMinor > 0n ? divideHalfUp(grossMinor * 10_000n, baseMinor) : null
-
   let status: ProfitStatus = 'UNKNOWN'
+
   if (grossMinor !== null && marginBps !== null) {
     if (grossMinor < 0n) status = 'LOSS'
     else if (grossMinor === 0n) status = 'ZERO'
@@ -163,7 +170,6 @@ export interface SummaryFacts {
 }
 
 const signedMinor = (text: string): bigint => (text.startsWith('-') ? -minor(text.slice(1), 'amount') : minor(text, 'amount'))
-
 const countNames = (names: Map<string, NameCount>): NameCount[] =>
   [...names.values()].sort((a, b) => b.rows - a.rows || a.name.localeCompare(b.name, 'es'))
 
@@ -197,6 +203,7 @@ export function summarizeImport (rows: Iterable<SummaryFacts>, targetMarginBps: 
     if (name === null) return
     const key = foldName(name)
     const entry = names.get(key) ?? { name, rows: 0 }
+
     entry.rows += 1
     names.set(key, entry)
   }
@@ -217,16 +224,19 @@ export function summarizeImport (rows: Iterable<SummaryFacts>, targetMarginBps: 
     if (row.action === 'CREATE') count.create += 1
     if (row.action === 'UPDATE') count.update += 1
     const entering = row.stockMode === 'OPENING' || row.stockMode === 'PURCHASE' ? row.unitsIn : 0
+
     unitsIn += entering
     if (row.stockMode === 'PURCHASE' && row.documentKey) documents.add(row.documentKey)
     if (row.createCategory && row.category !== null) newCategories.add(foldName(row.category))
     if (row.linkSupplier) supplierLinks += 1
 
     const profit = row.profit
+
     if (!profit || profit.status === 'UNKNOWN') count.unknown += 1
     if (!profit) continue
     if (profit.status === 'LOSS') count.loss += 1
     const units = BigInt(entering)
+
     // En una compra el total es exacto; el costo por unidad redondeado perdería centavos.
     if (row.stockMode === 'PURCHASE' && profit.investment !== null) investment += signedMinor(profit.investment)
     else if (profit.unitCost !== null) investment += signedMinor(profit.unitCost) * units
@@ -234,6 +244,7 @@ export function summarizeImport (rows: Iterable<SummaryFacts>, targetMarginBps: 
     if (profit.saleBase !== null && profit.taxAmount !== null) {
       const key = profit.taxCode ?? ''
       const bucket = buckets.get(key) ?? { taxCode: profit.taxCode, label: profit.taxLabel ?? NO_TAX_LABEL, rows: 0, base: 0n, tax: 0n }
+
       bucket.rows += 1
       bucket.base += signedMinor(profit.saleBase) * units
       bucket.tax += signedMinor(profit.taxAmount) * units
@@ -242,6 +253,7 @@ export function summarizeImport (rows: Iterable<SummaryFacts>, targetMarginBps: 
     if (profit.status !== 'UNKNOWN' && profit.grossProfitUnit !== null && profit.saleBase !== null) {
       const gross = signedMinor(profit.grossProfitUnit)
       const base = signedMinor(profit.saleBase)
+
       computable += 1
       potentialProfit = (potentialProfit ?? 0n) + gross * units
       lotBase += base * units
@@ -253,6 +265,7 @@ export function summarizeImport (rows: Iterable<SummaryFacts>, targetMarginBps: 
 
   const [gross, base] = lotBase > 0n ? [lotGross, lotBase] : [unitGross, unitBase]
   const order = (code: string | null): number => (code === null ? TAX_CODES.length : (TAX_CODES as readonly string[]).indexOf(code))
+
   return {
     totalRows: count.total,
     newRows: count.NEW,

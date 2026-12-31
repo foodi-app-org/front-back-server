@@ -2,7 +2,9 @@ import { zonedWallToUtcMs, zoneOffsetMs } from '@shared/domain/zoned-calendar'
 
 import { createSaleCostStore } from '../../../inventory_valuation/infrastructure/persistence/create-sale-cost-store'
 import { isUnprofitable } from '../../domain/metrics/profitability-engine'
-import type { ProductProfitabilityTrendPoint, UnprofitableProducts, ZonedMonthRange } from '../../domain/types'
+import type {
+ ProductProfitabilityTrendPoint, UnprofitableProducts, ZonedMonthRange
+} from '../../domain/types'
 import { computeProfitability, type ProfitabilityDeps } from './profitability-reader'
 
 const money = (minor: bigint | null): number | null => minor === null ? null : Number(minor) / 100
@@ -84,7 +86,9 @@ export async function readUnprofitableProducts (deps: ProfitabilityDeps, range: 
     .sort((a, b) => {
       const pa = a.profit ?? 0n
       const pb = b.profit ?? 0n
+
       if (pa !== pb) return pa < pb ? -1 : 1
+
       return (a.marginPct ?? 0) - (b.marginPct ?? 0) || a.key.localeCompare(b.key)
     })
   const page = flagged.slice(0, limit)

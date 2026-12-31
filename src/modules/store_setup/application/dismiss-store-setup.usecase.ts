@@ -7,6 +7,7 @@ export class DismissStoreSetupUseCase {
     if (!idStore) throw new Error('El comercio es requerido')
     if (!actorId) throw new Error('No fue posible identificar al usuario autenticado')
     await this.writer.dismiss(idStore, actorId)
+
     return { success: true, message: 'Configuración inicial pospuesta' }
   }
 }

@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+
 import type { QueryInterface } from 'sequelize'
 
 import { settlementColumns } from '../../models/sequelize-supplier-payment.models'
@@ -10,10 +11,8 @@ import { settlementColumns } from '../../models/sequelize-supplier-payment.model
  */
 const TABLE = 'supplier_payments'
 const indexName = (schema: string): string => `pur_${createHash('sha256').update(schema).digest('hex').slice(0, 12)}_sp_settle`
-
 const missingTable = (error: unknown): boolean =>
   /no description found|no such table|does not exist|unknown table|no table/i.test(error instanceof Error ? error.message : String(error))
-
 const describe = async (qi: QueryInterface, table: { tableName: string, schema: string }): Promise<Record<string, unknown> | null> => {
   try {
     return await qi.describeTable(table)
@@ -22,7 +21,6 @@ const describe = async (qi: QueryInterface, table: { tableName: string, schema: 
     throw error
   }
 }
-
 const hasIndex = async (qi: QueryInterface, table: { tableName: string, schema: string }): Promise<boolean> =>
   (await qi.showIndex(table) as Array<{ name: string }>).some(index => index.name === indexName(table.schema))
 
@@ -30,6 +28,7 @@ export async function up (qi: QueryInterface, schemaName: string): Promise<void>
   if (schemaName === 'public') return
   const table = { tableName: TABLE, schema: schemaName }
   const columns = await describe(qi, table)
+
   if (!columns) return
   for (const [name, definition] of Object.entries(settlementColumns)) {
     if (!(name in columns)) await qi.addColumn(table, name, definition)
@@ -41,6 +40,7 @@ export async function down (qi: QueryInterface, schemaName: string): Promise<voi
   if (schemaName === 'public') return
   const table = { tableName: TABLE, schema: schemaName }
   const columns = await describe(qi, table)
+
   if (!columns) return
   if (await hasIndex(qi, table)) await qi.removeIndex(table, indexName(schemaName))
   for (const name of Object.keys(settlementColumns)) {

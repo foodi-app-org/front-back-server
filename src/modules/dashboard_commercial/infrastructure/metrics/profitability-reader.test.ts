@@ -2,6 +2,7 @@
 const mockRollupProducts = jest.fn()
 const mockExtras = jest.fn()
 const mockRecipes = jest.fn()
+
 jest.mock('../../../sales/infrastructure/persistence/sale-rollup', () => ({
   rollupSlots: jest.fn(async () => []),
   rollupCategories: jest.fn(async () => []),
@@ -72,11 +73,13 @@ describe('computeProfitability', () => {
 
   it('con productId filtra ingreso, devoluciones y costo, y la fila coincide con la de la tabla completa', async () => {
     const full = await computeProfitability(deps(), RANGE, 'PRODUCT')
+
     mockRollupProducts.mockResolvedValue([{ productId: 'cafe', netMinor: 4_000n, units: 2 }])
     const one = await computeProfitability(deps(), RANGE, 'PRODUCT', 'cafe')
 
     expect(mockRollupProducts).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ productId: 'cafe' }))
     const [sql, options] = query.mock.calls[query.mock.calls.length - 1] as [string, { replacements: Record<string, unknown> }]
+
     expect(sql).toContain('AND l."productId" = :productId')
     expect(String(query.mock.calls[0][0])).not.toContain(':productId')
     expect(options.replacements.productId).toBe('cafe')
@@ -110,8 +113,10 @@ describe('computeProfitability', () => {
 
   it('por categoría: vender más unidades de las costeadas deja el costo incompleto, aunque los complementos sumen unidades', async () => {
     const { rollupCategories } = jest.requireMock('../../../sales/infrastructure/persistence/sale-rollup')
+
     rollupCategories.mockResolvedValueOnce([{ categoryId: 'bebidas', netMinor: 9_000n, units: 5 }])
     const base = deps()
+
     ;(base.store as unknown as { categoryTotals: jest.Mock }).categoryTotals.mockResolvedValue([{ categoryId: 'bebidas', kind: 'SALE', qty: 6, costMinor: 1_000n, unknownQty: 0, extraQty: 4 }])
     const { rows } = await computeProfitability(base, RANGE, 'CATEGORY')
 

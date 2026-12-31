@@ -1,13 +1,11 @@
 import { QueryInterface } from 'sequelize'
-
-import { 
-  COUNTRIES_MODEL, 
-  StateCountriesEnum, 
-  IStatusOrderStoreAttributes
-} from '../../../models/sequelize-countries.model'
-
 import { v4 as uuidv4 } from 'uuid'
 
+import {
+  COUNTRIES_MODEL,
+  IStatusOrderStoreAttributes,
+  StateCountriesEnum
+} from '../../../models/sequelize-countries.model'
 
 /**
  * Inserts default country records into the `countries` table. Each record includes a unique ID, name, calling code, default status, and state. The function also handles errors gracefully by logging them and rethrowing for further handling.
@@ -28,38 +26,37 @@ export const up = async (
         cName: 'Colombia',
         cCalCod: '57',
         default: true,
-        cState: StateCountriesEnum.ACTIVE,
+        cState: StateCountriesEnum.ACTIVE
       },
       {
         cId: uuidv4(),
         cName: 'Ecuador',
         cCalCod: '593',
         default: false,
-        cState: StateCountriesEnum.ACTIVE,
+        cState: StateCountriesEnum.ACTIVE
       },
-      { 
+      {
         cId: uuidv4(),
         cName: 'Peru',
         cCalCod: '51',
         default: false,
-        cState: StateCountriesEnum.ACTIVE,
+        cState: StateCountriesEnum.ACTIVE
       },
       {
         cId: uuidv4(),
         cName: 'Mexico',
         cCalCod: '52',
         default: false,
-        cState: StateCountriesEnum.ACTIVE,
+        cState: StateCountriesEnum.ACTIVE
       },
-      { 
+      {
         cId: uuidv4(),
         cName: 'Panama',
         cCalCod: '507',
         default: false,
-        cState: StateCountriesEnum.ACTIVE,
+        cState: StateCountriesEnum.ACTIVE
       }
     ]
-
     const tablesDataWithIds = countriesDefault.map((data) => ({
       ...data,
       createdAt: now,

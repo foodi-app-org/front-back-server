@@ -19,24 +19,41 @@ export enum AccessCodeStatus {
  */
 export class SequelizeEmployeeAccessCodeModel extends Model {
   declare id: string
+
   declare idStore: string
+
   declare eId: string
+
   declare userId: string
+
   declare tokenHash: string
+
   declare status: AccessCodeStatus
+
   declare expiresAt: Date
+
   declare createdBy: string
+
   /** Device that started the email challenge (hash of a claim secret). */
   declare claimHash: string | null
+
   declare challengeHash: string | null
+
   /** Where the current challenge code was sent (EMAIL | WHATSAPP). */
   declare challengeChannel: string | null
+
   declare challengeExpiresAt: Date | null
+
   declare challengeAttempts: number
+
   declare redeemedAt: Date | null
+
   declare revokedAt: Date | null
+
   declare sessionId: string | null
+
   declare createdAt: Date
+
   declare updatedAt: Date
 }
 

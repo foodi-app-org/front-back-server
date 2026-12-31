@@ -23,6 +23,7 @@ export type RoleErrorCode =
  */
 export class RoleError extends Error {
   public readonly code: RoleErrorCode
+
   public readonly details?: Record<string, unknown>
 
   constructor(

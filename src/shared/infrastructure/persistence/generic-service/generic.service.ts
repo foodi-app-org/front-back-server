@@ -1,17 +1,18 @@
+import { getTenantName } from '@shared/utils/tenant.utils'
 import {
   Model,
   ModelStatic,
   Op,
   WhereOptions
 } from 'sequelize'
+
+import { fetchCursorPage } from './pagination/cursorPaginator'
+import { fetchOffsetPage } from './pagination/offsetPaginator'
 import {
   CursorResponse,
   GetAllParams,
   PaginationResponse
 } from './pagination/types'
-import { fetchOffsetPage } from './pagination/offsetPaginator'
-import { fetchCursorPage } from './pagination/cursorPaginator'
-import { getTenantName } from '@shared/utils/tenant.utils'
 
 /**
  * GenericService uses dedicated paginators for clarity and testability.
@@ -43,11 +44,12 @@ export class GenericService<T extends Model> {
     }
 
     const tenantSchema = this.model.schema(getTenantName(idStore))
-
     // Build search where
     let searchWhere: WhereOptions = {}
+
     if ((where as any).search) {
       const searchValue = String((where as any).search).replace(/\s+/g, ' ')
+
       searchWhere = {
         [Op.or]: searchFields.map(field => ({
           [field]: { [Op.substring]: searchValue }
@@ -59,8 +61,8 @@ export class GenericService<T extends Model> {
       (where as any).fromDate && (where as any).toDate
         ? { createdAt: { [Op.between]: [(where as any).fromDate, (where as any).toDate] } }
         : {}
-
     const extraWhere = { ...where }
+
     delete (extraWhere as any).search
     delete (extraWhere as any).fromDate
     delete (extraWhere as any).toDate

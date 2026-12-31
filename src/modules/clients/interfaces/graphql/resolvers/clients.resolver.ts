@@ -1,15 +1,16 @@
+import { validateClientProfile } from '@modules/clients/application/use-cases/client-profile.input'
+import type { ClientResult } from '@modules/clients/application/use-cases/client-result'
+import { Clients, ClientStatusCounts } from '@modules/clients/domain'
+import { ClientServicesTenantFactory } from '@modules/clients/main/factories/roles-services.factory'
+import { LogDanger } from '@shared/utils/logger.utils'
 import { GraphQLResolveInfo } from 'graphql'
 
 import { GraphQLContext } from '../../../../../shared/types/context'
-import { Clients, ClientStatusCounts } from '@modules/clients/domain'
-import { ClientServicesTenantFactory } from '@modules/clients/main/factories/roles-services.factory'
-import { validateClientProfile } from '@modules/clients/application/use-cases/client-profile.input'
-import type { ClientResult } from '@modules/clients/application/use-cases/client-result'
-import { LogDanger } from '@shared/utils/logger.utils'
 
 /** Registra el detalle en el servidor y responde sin exponer SQL ni trazas al cliente. */
 const internalFailure = (operation: string, error: unknown): Error => {
   LogDanger(`clients.${operation}: ${error instanceof Error ? error.message : String(error)}`)
+
   return new Error('No fue posible procesar la solicitud de clientes')
 }
 
@@ -47,6 +48,7 @@ export const toClientView = (client: Clients): ClientView => {
     createdAt: Date
     updatedAt: Date
   }
+
   return {
     cliId: row.cliId,
     idStore: row.idStore,
@@ -81,6 +83,7 @@ const toMutationResponse = (result: ClientResult<Clients | undefined>) => {
   if (!result.success) {
     return { success: false, message: result.message, code: result.code, data: null }
   }
+
   return {
     success: true,
     message: result.message,
@@ -88,7 +91,6 @@ const toMutationResponse = (result: ClientResult<Clients | undefined>) => {
     data: result.data ? toClientView(result.data) : null
   }
 }
-
 const sessionStore = (context: GraphQLContext): string => String(context.restaurant)
 
 export const clientResolvers = {
@@ -97,6 +99,7 @@ export const clientResolvers = {
       if (!args.cliId) return null
       const services = ClientServicesTenantFactory(sessionStore(context))
       const result = await services.getOne.execute(args.cliId).catch(error => { throw internalFailure('getOneClients', error) })
+
       return result.success ? toClientView(result.data) : null
     },
 
@@ -133,6 +136,7 @@ export const clientResolvers = {
       }
 
       const { items, totalRecords, totalPages, currentPage, counts } = result.data
+
       return {
         success: true,
         message: 'Clients fetched successfully',
@@ -155,11 +159,13 @@ export const clientResolvers = {
         ccClient: input.ccClient,
         gender: input.gender
       })
+
       if (!validation.valid) {
         return { success: false, message: validation.errors[0], code: 'VALIDATION', data: null }
       }
 
       const services = ClientServicesTenantFactory(sessionStore(context))
+
       try {
         const created = await services.create.execute({
           idStore: sessionStore(context),
@@ -172,7 +178,9 @@ export const clientResolvers = {
           clientLastName: validation.value.clientLastName,
           ccClient: validation.value.ccClient
         } as unknown as Clients, input.createKey)
+
         if (!created.success) return { success: false, message: created.message, code: created.code, data: null }
+
         return {
           success: true,
           message: created.message,
@@ -181,12 +189,14 @@ export const clientResolvers = {
         }
       } catch (error) {
         LogDanger(`clients.createClients: ${error instanceof Error ? error.message : String(error)}`)
+
         return { success: false, message: 'No fue posible registrar el cliente', code: 'UNEXPECTED', data: null }
       }
     },
 
     editOneClient: async (_: unknown, args: { input: ClientInputArgs }, context: GraphQLContext) => {
       const input = args.input ?? {}
+
       if (!input.cliId) {
         return { success: false, message: 'Cliente no encontrado', code: 'NOT_FOUND', data: null }
       }
@@ -200,6 +210,7 @@ export const clientResolvers = {
         gender: input.gender,
         expectedUpdatedAt: input.updateAt
       }).catch(error => { throw internalFailure('editOneClient', error) })
+
       return toMutationResponse(result as ClientResult<Clients | undefined>)
     },
 
@@ -207,6 +218,7 @@ export const clientResolvers = {
       const services = ClientServicesTenantFactory(sessionStore(context))
       const result = await services.setStatus.execute(sessionStore(context), String(args.cliId), args.clState)
         .catch(error => { throw internalFailure('setClientStatus', error) })
+
       return toMutationResponse(result as ClientResult<undefined>)
     },
 
@@ -223,6 +235,7 @@ export const clientResolvers = {
       const services = ClientServicesTenantFactory(sessionStore(context))
       const result = await services.remove.execute(sessionStore(context), String(args.cliId))
         .catch(error => { throw internalFailure('deleteClient', error) })
+
       return toMutationResponse(result as ClientResult<undefined>)
     }
   }

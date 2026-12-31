@@ -10,6 +10,7 @@ describe('isDevLoginAllowed', () => {
 
   it('por defecto solo en npm run dev, desde la misma máquina y sin proxy', () => {
     const env = { npm_lifecycle_event: 'dev' }
+
     expect(isDevLoginAllowed(req('::1'), env)).toBe(true)
     expect(isDevLoginAllowed(req('192.168.40.20'), env)).toBe(false)
     expect(isDevLoginAllowed(req('127.0.0.1', { 'x-forwarded-for': '8.8.8.8' }), env)).toBe(false)

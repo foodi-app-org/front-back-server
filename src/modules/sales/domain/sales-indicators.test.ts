@@ -1,11 +1,12 @@
 import { buildFinancialActivity } from './financial-activity'
-import { type RefundFact, type SaleFacts, settleSale } from './sale-settlement'
+import {
+ type RefundFact, type SaleFacts, settleSale
+} from './sale-settlement'
 import { computeSalesIndicators, divideHalfUp } from './sales-indicators'
 
 const T0 = '2026-11-29T05:00:00.000Z' // 00:00 Bogotá
 const T1 = '2026-11-30T05:00:00.000Z'
 const at = (hours: number, day = T0) => new Date(Date.parse(day) + hours * 3_600_000).toISOString()
-
 let seq = 0
 const sale = (originalMinor: bigint, refunds: RefundFact[] = [], extra: Partial<SaleFacts> = {}): SaleFacts => ({
   saleId: `s${++seq}`, saleReference: `T-${seq}`, orderState: 4, createdAt: at(3),
@@ -17,7 +18,6 @@ const pending = (amountMinor: bigint, requestedAt: string): RefundFact =>
   ({ status: 'PENDING_EXTERNAL', amountMinor, units: 1, confirmedAt: null, requestedAt })
 const rejected = (amountMinor: bigint, requestedAt: string, cancelledAt: string): RefundFact =>
   ({ status: 'CANCELLED', amountMinor, units: 1, confirmedAt: null, cancelledAt, requestedAt })
-
 const indicators = (cohort: SaleFacts[], cutoff = T1, periodRefunds = cohort.flatMap(s => s.refunds
   .filter(r => r.status === 'COMPLETED' && r.confirmedAt! >= T0 && r.confirmedAt! < T1)
   .map(r => ({ saleId: s.saleId, amountMinor: r.amountMinor }))), movements = []) =>
@@ -35,6 +35,7 @@ describe('settleSale', () => {
 
   it('devoluciones parciales acumuladas hasta completar el total', () => {
     const s = sale(300000n, [done(100000n, at(4)), done(100000n, at(5)), done(100000n, at(6))], { soldUnits: 3 })
+
     expect(settleSale(s, at(4.5)).state).toBe('PARTIALLY_REFUNDED')
     expect(settleSale(s, at(5.5))).toMatchObject({ state: 'PARTIALLY_REFUNDED', netMinor: 100000n })
     expect(settleSale(s)).toMatchObject({ state: 'FULLY_REFUNDED', netMinor: 0n, returnedUnits: 3, lastRefundAt: at(6) })
@@ -57,6 +58,7 @@ describe('settleSale', () => {
 
   it('reembolso pendiente no cambia el estado financiero: solo marca refundPending', () => {
     const s = sale(100000n, [pending(100000n, at(4))])
+
     expect(settleSale(s)).toMatchObject({ state: 'PAID', refundPending: true, pendingRefundMinor: 100000n, netMinor: 100000n })
   })
 
@@ -68,12 +70,14 @@ describe('settleSale', () => {
 
   it('reconstruye el estado a una fecha de corte', () => {
     const s = sale(100000n, [done(100000n, at(30))])
+
     expect(settleSale(s, at(10)).state).toBe('PAID')
     expect(settleSale(s, at(31)).state).toBe('FULLY_REFUNDED')
   })
 
   it('un reembolso CANCELLED sin fecha se reporta y no queda pendiente para siempre', () => {
     const r = settleSale(sale(100000n, [{ status: 'CANCELLED', amountMinor: 100000n, units: 1, confirmedAt: null, cancelledAt: null, requestedAt: at(4) }]))
+
     expect(r).toMatchObject({ state: 'PAID', refundPending: false })
     expect(r.issues).toContain('REFUND_CANCELLATION_DATE_MISSING')
   })
@@ -86,6 +90,7 @@ describe('settleSale', () => {
 describe('computeSalesIndicators', () => {
   it('caso real T-12755564: 2 ventas, una cancelada el mismo día', () => {
     const r = indicators([sale(200000n), sale(100000n, [done(100000n, at(4))])])
+
     expect(r).toMatchObject({
       grossSalesAmountMinor: 300000n, grossSalesCount: 2, refundAmountMinor: 100000n, refundCount: 1,
       netSalesAmountMinor: 200000n, effectiveSalesCount: 1, fullyRefundedSalesCount: 1,
@@ -98,6 +103,7 @@ describe('computeSalesIndicators', () => {
     const today = sale(50000n)
     // Today's cohort holds only today's sale; the refund is a flow of today.
     const r = computeSalesIndicators({ cohort: [today], periodRefunds: [{ saleId: yesterday.saleId, amountMinor: 100000n }], movements: [], cutoff: T1 })
+
     expect(r).toMatchObject({ grossSalesCount: 1, effectiveSalesCount: 1, grossSalesAmountMinor: 50000n,
       refundAmountMinor: 100000n, netSalesAmountMinor: -50000n, averageTicketMinor: 50000n })
   })
@@ -106,22 +112,26 @@ describe('computeSalesIndicators', () => {
     const yesterday = sale(100000n, [done(100000n, at(4))], { createdAt: at(-10) })
     const atClose = computeSalesIndicators({ cohort: [yesterday], periodRefunds: [], movements: [], cutoff: T0 })
     const now = computeSalesIndicators({ cohort: [yesterday], periodRefunds: [], movements: [], cutoff: T1 })
+
     expect(atClose).toMatchObject({ effectiveSalesCount: 1, fullyRefundedSalesCount: 0, averageTicketMinor: 100000n })
     expect(now).toMatchObject({ effectiveSalesCount: 0, fullyRefundedSalesCount: 1, averageTicketMinor: 0n })
   })
 
   it('día con devoluciones y ninguna venta: neto negativo y ticket definido', () => {
     const r = computeSalesIndicators({ cohort: [], periodRefunds: [{ saleId: 'x', amountMinor: 70000n }], movements: [], cutoff: T1 })
+
     expect(r).toMatchObject({ grossSalesCount: 0, effectiveSalesCount: 0, netSalesAmountMinor: -70000n, averageTicketMinor: 0n })
   })
 
   it('ticket promedio con devoluciones parciales usa el neto de la cohorte', () => {
     const r = indicators([sale(100000n, [done(30000n, at(4))]), sale(50000n)])
+
     expect(r).toMatchObject({ effectiveSalesCount: 2, partiallyRefundedSalesCount: 1, effectiveNetAmountMinor: 120000n, averageTicketMinor: 60000n })
   })
 
   it('redondeo del ticket: mitad hacia arriba, entero exacto', () => {
     const r = indicators([sale(100n), sale(100n), sale(101n)]) // 301 / 3 = 100.33
+
     expect(r.averageTicketMinor).toBe(100n)
     expect(divideHalfUp(5n, 2n)).toBe(3n)
     expect(divideHalfUp(-5n, 2n)).toBe(-3n)
@@ -130,6 +140,7 @@ describe('computeSalesIndicators', () => {
 
   it('pedidos pendientes y cancelados sin pago no son ventas', () => {
     const r = indicators([sale(100000n, [], { orderState: 1 }), sale(100000n, [], { orderState: 5 }), sale(40000n)])
+
     expect(r).toMatchObject({ grossSalesCount: 1, effectiveSalesCount: 1, cancelledSalesCount: 1, grossSalesAmountMinor: 40000n })
   })
 
@@ -139,17 +150,20 @@ describe('computeSalesIndicators', () => {
       movements: [{ direction: 'COLLECTION', amountMinor: 60000n }, { direction: 'COLLECTION', amountMinor: 40000n },
         { direction: 'REFUND', amountMinor: 25000n }]
     })
+
     expect(r).toMatchObject({ totalCollectedMinor: 100000n, totalRefundedMinor: 25000n })
   })
 
   it('reembolso pendiente: no reduce el neto, se informa aparte', () => {
     const r = indicators([sale(100000n, [pending(40000n, at(4))])])
+
     expect(r).toMatchObject({ netSalesAmountMinor: 100000n, pendingRefundAmountMinor: 40000n, effectiveSalesCount: 1 })
   })
 
   it('una venta duplicada en la entrada no se cuenta dos veces', () => {
     const s = sale(100000n)
     const r = indicators([s, s])
+
     expect(r.grossSalesCount).toBe(1)
     expect(r.issues[0]).toMatch(/^DUPLICATE_SALE/)
   })
@@ -166,6 +180,7 @@ describe('buildFinancialActivity', () => {
 
   it('una devolución total confirmada es una notificación TOTAL con id estable', () => {
     const items = buildFinancialActivity({ refunds: [row({})], unpaid: [], sales: [facts], limit: 10 })
+
     expect(items).toEqual([expect.objectContaining({ id: 'refund:r1:COMPLETED', kind: 'REFUND_COMPLETED', scope: 'TOTAL',
       saleReference: 'T-1', amountMinor: 100000n, methodName: 'Efectivo', cancellation: true })])
     // Reading twice yields the same ids: no duplicate notifications.
@@ -180,9 +195,41 @@ describe('buildFinancialActivity', () => {
       unpaid: [{ id: 'c9', saleReference: 'T-9', reason: 'No llegó', requestedBy: 'u2', occurredAt: at(7) }],
       sales: [partialFacts], limit: 10
     })
+
     expect(items.map(i => [i.kind, i.scope])).toEqual([
       ['ORDER_CANCELLED_UNPAID', null], ['REFUND_REJECTED', null], ['REFUND_PENDING', null], ['REFUND_COMPLETED', 'PARTIAL']
     ])
     expect(items.find(i => i.kind === 'REFUND_REJECTED')?.reason).toBe('Proveedor rechazó')
+  })
+})
+
+describe('correcciones de contenido en los indicadores', () => {
+  // Vendida el día 1 por 500; corregida el día 2 a 400 (devolución interna de 500 y venta nueva).
+  const replaced = sale(50000n, [{ ...done(50000n, at(4, T1)), id: 'int-1' }])
+  const result = sale(40000n, [], { createdAt: at(4, T1) })
+  const correction = { saleId: replaced.saleId, amountMinor: 50000n, newMinor: 40000n }
+  const correctionRefundIds = new Set(['int-1'])
+  const run = (cohort: SaleFacts[], corrections: typeof correction[], cutoff = at(48, T1)) =>
+    computeSalesIndicators({ cohort, corrections, correctionRefundIds, periodRefunds: [], movements: [], cutoff })
+
+  it('corregida otro día: las efectivas y el neto siguen la regla del bruto y los días suman el periodo', () => {
+    const first = run([replaced], []); const second = run([result], [correction]); const both = run([replaced, result], [correction])
+
+    expect(first).toMatchObject({ grossSalesCount: 1, effectiveSalesCount: 1, effectiveNetAmountMinor: 50000n, averageTicketMinor: 50000n, fullyRefundedSalesCount: 0 })
+    expect(second).toMatchObject({ grossSalesCount: 0, effectiveSalesCount: 0, effectiveNetAmountMinor: -10000n, averageTicketMinor: 40000n })
+    expect(both).toMatchObject({ grossSalesCount: 1, effectiveSalesCount: 1, effectiveNetAmountMinor: 40000n, averageTicketMinor: 40000n })
+    expect(first.effectiveNetAmountMinor + second.effectiveNetAmountMinor).toBe(both.effectiveNetAmountMinor)
+  })
+
+  it('el ticket del día no se distorsiona por corregir una venta de otro día', () => {
+    const other = sale(100000n, [], { createdAt: at(5, T1) })
+
+    expect(run([result, other], [correction])).toMatchObject({ effectiveSalesCount: 1, averageTicketMinor: 70000n })
+  })
+
+  it('una devolución del cliente sobre la versión corregida sí la saca de las efectivas', () => {
+    const returned = { ...result, refunds: [{ ...done(40000n, at(5, T1)), id: 'cust-1' }] }
+
+    expect(run([replaced, returned], [correction])).toMatchObject({ effectiveSalesCount: 0, effectiveNetAmountMinor: 0n, fullyRefundedSalesCount: 1 })
   })
 })

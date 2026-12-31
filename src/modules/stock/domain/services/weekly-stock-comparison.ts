@@ -47,15 +47,18 @@ const isoDay = (milliseconds: number): string => new Date(milliseconds).toISOStr
 /** Eight Monday-to-Sunday windows: seven visible, one hidden baseline. */
 export const buildWeeklyWindows = (now: Date): WeeklyWindow[] => {
   const nowMs = now.getTime()
+
   if (!Number.isFinite(nowMs)) throw new Error('Invalid report clock')
 
   const local = new Date(nowMs - COLOMBIA_OFFSET_MS)
+
   local.setUTCHours(0, 0, 0, 0)
   const monday = local.getTime() - ((local.getUTCDay() + 6) % 7) * DAY_MS
 
   return Array.from({ length: 8 }, (_, index) => {
     const start = monday - (7 - index) * 7 * DAY_MS
     const startAt = start + COLOMBIA_OFFSET_MS
+
     return {
       weekStart: isoDay(start),
       weekEnd: isoDay(start + 6 * DAY_MS),
@@ -69,6 +72,7 @@ export const buildWeeklyWindows = (now: Date): WeeklyWindow[] => {
 const asMillis = (value: string | Date): number => {
   if (value instanceof Date) return value.getTime()
   const normalized = value.trim().replace(' ', 'T').replace(/ \+00:00$/, 'Z')
+
   // Existing application timestamps without an explicit offset are stored in UTC.
   return Date.parse(/(?:Z|[+-]\d{2}:?\d{2})$/i.test(normalized) ? normalized : normalized + 'Z')
 }
@@ -94,18 +98,21 @@ export const compareWeeklyStock = (
     throw new Error('Invalid weekly stock snapshot')
   }
   const first = snapshot.firstAt === null ? null : asMillis(snapshot.firstAt)
+
   if (first !== null && !Number.isFinite(first)) {
     throw new Error('Invalid stock history timestamp')
   }
 
   const buckets: ObservedWeek[] = windows.map((window, index) => {
     const count = snapshot.totals[index]
+
     if (!Number.isSafeInteger(count) || count < 0 || count > GRAPHQL_MAX_INT) {
       throw new Error('Invalid stock quantity or GraphQL Int overflow')
     }
     const start = Date.parse(window.startAt)
     const end = Date.parse(window.endAt)
     const observed = first !== null && first < end
+
     if (!observed && count !== 0) throw new Error('Inconsistent stock history snapshot')
 
     return {

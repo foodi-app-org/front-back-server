@@ -1,11 +1,11 @@
+import { QueryProductFoodsAllArgs } from 'generated/graphql'
 
-import { QueryProductFoodsAllArgs } from 'generated/graphql';
 import { ProductPagination } from '../../domain/entities/products.entity'
 import {
   ALL_PRODUCT_LIST_METRICS,
-  ProductRepository,
   ProductListFilters,
-  ProductListMetricsSelection
+  ProductListMetricsSelection,
+  ProductRepository
 } from '../../domain/repositories/products.repository'
 
 /**
@@ -41,7 +41,9 @@ export class GetAllProductsAllUseCase {
       value,
       filters
     )
+
     await this.attachListMetrics(created, metrics, String(idStore))
+
     return created
   }
 
@@ -57,13 +59,16 @@ export class GetAllProductsAllUseCase {
     idStore: string
   ): Promise<void> {
     const rows = (result?.data ?? []) as unknown as Array<Record<string, unknown> & { dataValues?: Record<string, unknown> }>
+
     if (rows.length === 0 || typeof this.productRepository.getListMetrics !== 'function') return
     if (!selection.sold && !selection.extras && !selection.availability) return
     try {
       const ids = rows.map(row => String((row.dataValues ?? row).pId ?? '')).filter(Boolean)
       const metrics = await this.productRepository.getListMetrics(ids, selection, idStore || undefined)
+
       for (const row of rows) {
         const entry = metrics.get(String((row.dataValues ?? row).pId ?? ''))
+
         if (!entry) continue
         if (selection.sold) row.totalSold = entry.totalSold
         if (selection.extras) row.extrasCount = entry.extrasCount

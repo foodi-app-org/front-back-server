@@ -1,4 +1,6 @@
-import { bodyDeviceId, clientIp, type RateRule } from '../../../../../shared/infrastructure/security/rate-limiter'
+import {
+ bodyDeviceId, clientIp, type RateRule
+} from '../../../../../shared/infrastructure/security/rate-limiter'
 
 const MINUTE = 60_000
 
@@ -8,6 +10,7 @@ export const createIdentityBrokerStartRules = (options: {
   ipLimit?: number
 } = {}): RateRule[] => {
   const development = options.development === true
+
   return [
     {
       name: 'identity-broker-start:device',

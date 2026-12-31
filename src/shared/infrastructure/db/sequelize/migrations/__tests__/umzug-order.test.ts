@@ -1,8 +1,11 @@
 /** @jest-environment node */
 const mockGlob = jest.fn()
+
 jest.mock('fast-glob', () => ({ __esModule: true, default: (pattern: string, options: unknown) => mockGlob(pattern, options) }))
 
-import { getMigrationPaths, MigrationType, sortMigrationPaths } from '../umzug.config'
+import {
+ getMigrationPaths, MigrationType, sortMigrationPaths
+} from '../umzug.config'
 
 const M = (mod: string, folder: string, name: string) => `/src/modules/${mod}/infrastructure/db/sequelize/migrations/${folder}/${name}.ts`
 
@@ -32,5 +35,6 @@ describe('orden de migraciones: por timestamp del basename, no por readdir', () 
  it('crea el snapshot vendido antes del carrito que lo referencia sin renombrar migraciones', () => {
    const sold = '/products/20250921030525-products-store-sold.ts'
    const cart = '/shopping/20250811234105-shopping-cart-store.ts'
+
    expect(sortMigrationPaths([cart, sold])).toEqual([sold, cart])
  })

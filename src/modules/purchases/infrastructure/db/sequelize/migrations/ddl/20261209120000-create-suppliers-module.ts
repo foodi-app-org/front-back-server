@@ -1,8 +1,7 @@
-import type { QueryInterface } from 'sequelize'
-
 import { createInventoryValuationTables, dropInventoryValuationTables } from '@modules/inventory_valuation/infrastructure/db/sequelize/inventory-valuation-schema'
 import { createPurchaseOrderTables, dropPurchaseOrderTables } from '@modules/purchases/infrastructure/db/sequelize/purchases-schema'
 import { createThirdPartiesTables, dropThirdPartiesTables } from '@modules/third_parties/infrastructure/db/sequelize/third-parties-schema'
+import type { QueryInterface } from 'sequelize'
 
 /**
  * Módulo de proveedores (roadmap 07 F1–F13): terceros, compras, valoración, costo de ventas y recetas.
@@ -11,6 +10,7 @@ import { createThirdPartiesTables, dropThirdPartiesTables } from '@modules/third
 async function exists (qi: QueryInterface, schema: string, tableName: string): Promise<boolean> {
   try {
     await qi.describeTable({ schema, tableName })
+
     return true
   } catch { return false }
 }

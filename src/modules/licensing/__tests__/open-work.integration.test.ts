@@ -19,6 +19,7 @@ describe('hasOpenWork — integración SQLite', () => {
     await sandbox.setup()
     ;({ hasOpenWork, hasOpenOrders } = await import('../infrastructure/open-work.reader'))
     const now = new Date().toISOString()
+
     await exec(`INSERT INTO ${table('store_tables')} ("tableId","tableName","seats","section","tableState","createdAt","updatedAt")
       VALUES (:id,'Mesa 1',4,'Salón',1,:now,:now)`, { id: TABLE, now })
   })
@@ -34,6 +35,7 @@ describe('hasOpenWork — integración SQLite', () => {
     const { TableSessionsFactory } = await import('../../tables/main/factories/table-sessions.factory')
     const service = TableSessionsFactory(STORE)
     const { session } = await service.open({ tableId: TABLE }, actor)
+
     expect(await hasOpenWork(STORE, 'owner-1')).toBe(true)
     expect(await hasOpenOrders(STORE)).toBe(true)
     await exec(`UPDATE ${table('table_sessions')} SET "idStore"='other-store'`)
@@ -48,6 +50,7 @@ describe('hasOpenWork — integración SQLite', () => {
     const { PendingSalesFactory } = await import('../../pending_sales/main/factories/pending-sales.factory')
     const service = PendingSalesFactory(STORE)
     const snapshot = JSON.stringify({ products: [{ pId: 'p-1', pName: 'Combo', ProQuantity: 1, ProPrice: 1000 }], values: {} })
+
     await sandbox.db.models.Product.schema(sandbox.db.tenant).create({
       pId: 'p-1', pName: 'Combo', pCode: 'P1', pState: 1, sTateLogistic: 1, ProPrice: 1000, stock: 10, manageStock: true
     } as never)
@@ -67,6 +70,7 @@ describe('hasOpenWork — integración SQLite', () => {
       registerId: register.id, details: [{ denominationMinor: '5000000', quantity: 1 }], source: 'TREASURY', reference: 'Fondo',
       idempotencyKey: 'open-work-1', selectedPaymentMethodIds: [cash.payId]
     } as never)
+
     for (const status of ['OPEN', 'CLOSING', 'PENDING_APPROVAL']) {
       await exec(`UPDATE ${table('cash_sessions')} SET "status"=:status WHERE "id"=:id`, { status, id: shift.id })
       expect(await hasOpenWork(STORE, 'owner-1')).toBe(true)
@@ -76,6 +80,7 @@ describe('hasOpenWork — integración SQLite', () => {
     }
     await exec(`UPDATE ${table('cash_sessions')} SET "status"='OPEN' WHERE "id"=:id`, { id: shift.id })
     const version = async (): Promise<number> => (await operations.getSession(shift.id)).version
+
     await operations.begin(shift.id, await version())
     await operations.count({
       sessionId: shift.id, phase: 'CLOSING', version: await version(), details: [{ denominationMinor: '5000000', quantity: 1 }], idempotencyKey: 'open-work-count'

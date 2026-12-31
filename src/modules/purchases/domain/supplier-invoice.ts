@@ -38,12 +38,14 @@ export const TAX_TOLERANCE_MINOR = 100n
 /** §46.4: qué parte del impuesto facturado es descontable y qué parte es costo. */
 export function resolvePurchaseLineTax (input: { buyer: BuyerTaxFacts, docKind: SupplierDocKind, family: TaxFamily, destination: Destination, taxMinor: bigint }): { deductibleMinor: bigint, nonRecoverableMinor: bigint, reason: DeductReason } {
   const all = (reason: DeductReason) => ({ deductibleMinor: 0n, nonRecoverableMinor: input.taxMinor, reason })
+
   if (input.taxMinor === 0n) return { deductibleMinor: 0n, nonRecoverableMinor: 0n, reason: 'NO_TAX' }
   if (!DOC_KINDS_SUPPORTING_DEDUCTION.has(input.docKind)) return all('DOC_NOT_SUPPORTING')
   if (input.family !== 'IVA') return all('NOT_VAT_FAMILY')
   if (!input.buyer.vatResponsible) return all('BUYER_NOT_VAT_RESPONSIBLE')
   if (input.buyer.activity === 'RESTAURANT_INC' && !input.buyer.isFranchise) return all('RESTAURANT_INC')
   if (input.destination === 'EXCLUDED') return all('EXCLUDED_DESTINATION')
+
   return { deductibleMinor: input.taxMinor, nonRecoverableMinor: 0n, reason: 'DEDUCTIBLE' }
 }
 
@@ -55,12 +57,14 @@ export function resolvePurchaseLineTax (input: { buyer: BuyerTaxFacts, docKind: 
 export function destinationMatters (input: Omit<Parameters<typeof resolvePurchaseLineTax>[0], 'destination'>): boolean {
   const taxed = resolvePurchaseLineTax({ ...input, destination: 'TAXED' })
   const excluded = resolvePurchaseLineTax({ ...input, destination: 'EXCLUDED' })
+
   return taxed.deductibleMinor !== excluded.deductibleMinor
 }
 
 /** El impuesto facturado manda si difiere del recalculado dentro de la tolerancia; si no, se rechaza para revisión. */
 export function checkInvoicedTax (declaredMinor: bigint, computedMinor: bigint, lineNo: number): void {
   const diff = declaredMinor > computedMinor ? declaredMinor - computedMinor : computedMinor - declaredMinor
+
   if (diff > TAX_TOLERANCE_MINOR) {
     purchaseFail('PURCHASE_TAX_MISMATCH', `Línea ${lineNo}: el impuesto facturado no coincide con la tarifa vigente (diferencia mayor a $1). Revisa la tarifa o la factura`)
   }
@@ -72,6 +76,7 @@ export function signedDivHalfUp (numerator: bigint, denominator: bigint): bigint
   const negative = numerator < 0n
   const abs = negative ? -numerator : numerator
   const quotient = (abs * 2n + denominator) / (denominator * 2n)
+
   return negative ? -quotient : quotient
 }
 
@@ -85,7 +90,9 @@ export function splitCostDelta (deltaMinor: bigint, qty: number, qtyOnHand: numb
   if (!Number.isSafeInteger(qtyOnHand) || qtyOnHand < 0 || layerValueMinor < 0n) purchaseFail('VALUATION_STATE_INVALID', 'La existencia o el valor del inventario no son válidos')
   const inStockQty = Math.max(0, Math.min(qty, qtyOnHand))
   let inStockMinor = inStockQty === 0 ? 0n : signedDivHalfUp(deltaMinor * BigInt(inStockQty), BigInt(qty))
+
   if (layerValueMinor + inStockMinor < 0n) inStockMinor = -layerValueMinor
+
   return { inStockMinor, soldMinor: deltaMinor - inStockMinor }
 }
 
@@ -97,14 +104,18 @@ export function splitCostDelta (deltaMinor: bigint, qty: number, qtyOnHand: numb
  */
 export function splitReturnCost (costMinor: bigint, qty: number, qtyOnHand: number, layerValueMinor: bigint): { inStockMinor: bigint, soldMinor: bigint } {
   let inStockMinor = costMinor
+
   if (qty === qtyOnHand) inStockMinor = layerValueMinor
   else if (qty < qtyOnHand && costMinor >= layerValueMinor) inStockMinor = signedDivHalfUp(layerValueMinor * BigInt(qty), BigInt(qtyOnHand))
+
   return { inStockMinor, soldMinor: costMinor - inStockMinor }
 }
 
 /** Vencimiento = emisión + plazo del proveedor (días calendario). */
 export function dueDateOf (issueDate: string, termDays: number): string {
   const date = new Date(`${issueDate}T00:00:00Z`)
+
   date.setUTCDate(date.getUTCDate() + termDays)
+
   return date.toISOString().slice(0, 10)
 }

@@ -1,4 +1,6 @@
-import { Op, col, fn, literal, where as sqWhere, type WhereOptions } from 'sequelize'
+import {
+ col, fn, literal, Op, where as sqWhere, type WhereOptions
+} from 'sequelize'
 
 /** Escapa comodines de LIKE para que la búsqueda sea literal. */
 export const escapeLikeTerm = (value: string): string => value.replace(/[\\%_]/g, '\\$&')
@@ -16,6 +18,7 @@ const SEARCH_FIELDS = ['clientName', 'clientLastName', 'ccClient', 'clientNumber
 export const buildClientSearchCondition = (term: string, dialect: string | undefined): WhereOptions => {
   if (dialect === 'postgres') {
     const pattern = `%${escapeLikeTerm(term)}%`
+
     return {
       [Op.or]: [
         ...SEARCH_FIELDS.map(field => ({ [field]: { [Op.iLike]: pattern } })),
@@ -29,6 +32,7 @@ export const buildClientSearchCondition = (term: string, dialect: string | undef
   const needle = term.toLowerCase()
   const contains = (expression: ReturnType<typeof fn> | ReturnType<typeof literal>) =>
     sqWhere(fn('instr', fn('lower', expression), needle), { [Op.gt]: 0 })
+
   return {
     [Op.or]: [
       ...SEARCH_FIELDS.map(field => contains(fn('coalesce', col(field), ''))),

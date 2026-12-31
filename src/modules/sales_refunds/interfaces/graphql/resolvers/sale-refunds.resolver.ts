@@ -1,24 +1,27 @@
 import { GraphQLError } from 'graphql'
-import type { GraphQLContext } from '@shared/types/context'
-import { authorizedCash, CASH_ACCESS_CONFIG, sessionActor } from '@modules/cash_management/infrastructure/validators/cash-access'
+import { AccountingError } from '@modules/accounting/domain/journal'
+import { loadStoreTimezone } from '@modules/app_configurations/infrastructure/store-timezone.reader'
 import type { Actor } from '@modules/cash_management/application/use-cases/cash-operations'
 import { describeCashDbError } from '@modules/cash_management/domain/services/cash-db-diagnostics'
-import { AccountingError } from '@modules/accounting/domain/journal'
-import { SequelizeCashRepository } from '@modules/cash_management/infrastructure/repositories/sequelize-cash.repository'
-import { auditRefundKardexQuantitative } from '../../../infrastructure/repositories/refund-kardex-reconciliation'
-import { GetRefundAccounting } from '../../../application/read-models/get-refund-accounting'
-import { getRefundSettlementLedger } from '../../../infrastructure/repositories/refund-settlement-ledger.repository'
-import { dateRange } from '@modules/sales_reconciliation/application/reconciliation'
-import { loadStoreTimezone } from '@modules/app_configurations/infrastructure/store-timezone.reader'
-import connect from '@shared/infrastructure/db/sequelize/sequelize.connect'
-import { getTenantName } from '@shared/utils/tenant.utils'
 import { CashError } from '@modules/cash_management/domain/services/cash-money'
-import { RefundError } from '../../../domain/refund-math'
-import type { RequestSaleRefundInput, ConfirmExternalSaleRefundInput,
-  CancelSaleRefundInput } from '../../../domain/refund.entity'
-import { SaleRefundServicesTenantFactory } from '../../../main/factories/sale-refunds.factory'
-import { models } from '@shared/infrastructure/db/sequelize/orm/models'
+import { SequelizeCashRepository } from '@modules/cash_management/infrastructure/repositories/sequelize-cash.repository'
+import { authorizedCash, CASH_ACCESS_CONFIG, sessionActor } from '@modules/cash_management/infrastructure/validators/cash-access'
 import { SequelizeEmployeeModel } from '@modules/employees/infrastructure/db/sequelize/models/sequelize-employee.model'
+import { dateRange } from '@modules/sales_reconciliation/application/reconciliation'
+import { models } from '@shared/infrastructure/db/sequelize/orm/models'
+import connect from '@shared/infrastructure/db/sequelize/sequelize.connect'
+import type { GraphQLContext } from '@shared/types/context'
+import { getTenantName } from '@shared/utils/tenant.utils'
+
+import { GetRefundAccounting } from '../../../application/read-models/get-refund-accounting'
+import type {
+   CancelSaleRefundInput,ConfirmExternalSaleRefundInput,
+RequestSaleRefundInput
+} from '../../../domain/refund.entity'
+import { RefundError } from '../../../domain/refund-math'
+import { auditRefundKardexQuantitative } from '../../../infrastructure/repositories/refund-kardex-reconciliation'
+import { getRefundSettlementLedger } from '../../../infrastructure/repositories/refund-settlement-ledger.repository'
+import { SaleRefundServicesTenantFactory } from '../../../main/factories/sale-refunds.factory'
 
 /**
  * Una devolución creada por una cancelación solo se confirma o retira desde Cancelaciones: si se hiciera aquí,
@@ -38,6 +41,7 @@ async function assertNotManagedByCancellation (storeId: string, refundId: string
     }
   }
   const owned = repo.read ? await repo.read(read) : await repo.transaction(read)
+
   if (owned.length > 0) {
     throw new RefundError('REFUND_MANAGED_BY_CANCELLATION',
       'Esta devolución pertenece a una cancelación de la venta: confírmala o retírala desde Cancelaciones.')
@@ -49,8 +53,10 @@ type DbErrorShape = { name?: unknown; message?: unknown; fields?: unknown
   original?: { code?: unknown; message?: unknown; constraint?: unknown; detail?: unknown; table?: unknown } } | null
 /** Columnas UNIQUE de sale_refunds cuyo choque es un dato repetido (definitivo), no una carrera de la misma llave. */
 const DEFINITIVE_UNIQUE_FIELDS = ['externalReference', 'confirmationKey', 'cancelKey', 'paymentId'] as const
+
 type DefinitiveUniqueField = typeof DEFINITIVE_UNIQUE_FIELDS[number]
 const strings = (...values: unknown[]): string[] => values.filter((v): v is string => typeof v === 'string')
+
 /**
  * D6: columna UNIQUE definitiva de sale_refunds que rechazó la escritura. R1: solo si la TABLA es sale_refunds
  * (`table` del driver de PostgreSQL, constraint `sale_refunds_<col>_key` o el mensaje de SQLite `sale_refunds.<col>`);
@@ -62,6 +68,7 @@ export function definitiveUniqueField(error: unknown): DefinitiveUniqueField | n
   const tableIsRefunds = strings(e?.parent?.table, e?.original?.table).includes('sale_refunds')
   const named = strings(e?.message, e?.parent?.message, e?.original?.message, e?.parent?.constraint, e?.original?.constraint).join(' ')
   const detail = strings(e?.parent?.detail, e?.original?.detail).join(' ')
+
   return DEFINITIVE_UNIQUE_FIELDS.find(field =>
     new RegExp(`(?<![A-Za-z])sale_refunds[._]"?${field}(?![A-Za-z])`).test(named) ||
     (tableIsRefunds && (fields.includes(field) || new RegExp(`\\("?${field}"?\\)=`).test(detail)))) ?? null
@@ -74,22 +81,26 @@ export function definitiveUniqueField(error: unknown): DefinitiveUniqueField | n
  */
 export function isRetryableRefundDbError(error: unknown): boolean {
   const { reason } = describeCashDbError(error)
+
   if (reason === 'DB_BUSY') return true
   if (reason !== 'DB_CONSTRAINT' || definitiveUniqueField(error)) return false
   const e = error as DbErrorShape
   const dbCode = String(e?.parent?.code ?? e?.original?.code ?? '')
   const message = [e?.message, e?.parent?.message, e?.original?.message].filter(v => typeof v === 'string').join(' ')
+
   return e?.name === 'SequelizeUniqueConstraintError' || dbCode === '23505' || /UNIQUE constraint failed/i.test(message)
 }
 export function asGraphql<T>(fn: () => Promise<T>): Promise<T> {
   return fn().catch(error => {
     if (error instanceof RefundError || error instanceof CashError) {
       const details = error instanceof RefundError ? error.details : undefined
+
       throw new GraphQLError(error.message, { extensions: { code: error.code, ...(details ? { details } : {}) } })
     }
     if (error instanceof AccountingError) throw new GraphQLError(error.message, { extensions: { code: error.code } })
     // Sin SQL ni stacktrace en el mensaje: el detalle queda en el registro del servidor.
     const duplicate = describeCashDbError(error).reason === 'DB_CONSTRAINT' ? definitiveUniqueField(error) : null
+
     if (duplicate === 'externalReference') {
       throw new GraphQLError('Ese comprobante externo ya está registrado en otra devolución',
         { extensions: { code: 'REFUND_EXTERNAL_REFERENCE_DUPLICATE' } })
@@ -115,6 +126,7 @@ async function userName (userId: string | null | undefined): Promise<string | nu
   if (!userId) return null
   try {
     const user = await models.User.schema('public').findOne({ attributes: ['name'], where: { id: userId }, raw: true }) as { name: string | null } | null
+
     return typeof user?.name === 'string' && user.name.trim() !== '' ? user.name.trim() : null
   } catch { return null }
 }
@@ -125,6 +137,7 @@ async function employeeId (userId: string | null | undefined, context: GraphQLCo
   try {
     const { storeId } = sessionActor(context)
     const employee = await SequelizeEmployeeModel.schema(getTenantName(storeId)).findOne({ attributes: ['eId'], where: { idStore: storeId, idUser: userId }, raw: true }) as { eId: string } | null
+
     return employee?.eId ?? null
   } catch { return null }
 }
@@ -140,6 +153,7 @@ export const saleRefundResolvers = {
     getSaleRefundAccounting: (_: unknown, args: { saleReference: string }, context: GraphQLContext) =>
       asGraphql(() => {
         const actor = authorizedCash(context, 'audit')
+
         return new GetRefundAccounting(new SequelizeCashRepository(actor.storeId)).execute(args.saleReference)
       }),
     /**
@@ -154,6 +168,7 @@ export const saleRefundResolvers = {
         const range = dateRange(args.from, args.to, await loadStoreTimezone(actor.storeId))
         const result = await getRefundSettlementLedger(connect(), getTenantName(actor.storeId), actor.storeId,
           range.start, range.endExclusive)
+
         return { ...result, from:args.from, to:args.to, timezone:range.timezone, currency:'COP' }
       }),
     getSaleRefundKardexAudit: (_: unknown, args: { refundId: string }, context: GraphQLContext) =>
@@ -162,6 +177,7 @@ export const saleRefundResolvers = {
         const repo = new SequelizeCashRepository(actor.storeId)
         const work = (tx: import('@modules/cash_management/domain/repositories/cash.repository').TransactionPort) =>
           auditRefundKardexQuantitative(tx, args.refundId, actor.storeId)
+
         return repo.read ? repo.read(work) : repo.transaction(work)
       }),
     getSaleRefundPreview: (_: unknown, args: { saleReference: string }, context: GraphQLContext) =>
@@ -175,6 +191,7 @@ export const saleRefundResolvers = {
     getSaleRefundByKey: (_: unknown, args: { idempotencyKey: string; saleReference: string }, context: GraphQLContext) =>
       asGraphql(() => {
         const actor = authorizedCash(context, 'read')
+
         return SaleRefundServicesTenantFactory(actor).refunds.findByKey(args.idempotencyKey, args.saleReference, canApproveRefunds(actor))
       }),
     getSaleRefunds: (_: unknown, args: { saleReference: string }, context: GraphQLContext) =>
@@ -188,13 +205,17 @@ export const saleRefundResolvers = {
     confirmExternalSaleRefund: (_: unknown, args: { input: ConfirmExternalSaleRefundInput }, context: GraphQLContext) =>
       asGraphql(async () => {
         const actor = authorizedCash(context, 'approve')
+
         await assertNotManagedByCancellation(actor.storeId, args.input.refundId)
+
         return SaleRefundServicesTenantFactory(actor).refunds.confirmExternal(args.input)
       }),
     cancelSaleRefund: (_: unknown, args: { input: CancelSaleRefundInput }, context: GraphQLContext) =>
       asGraphql(async () => {
         const actor = authorizedCash(context, 'move')
+
         await assertNotManagedByCancellation(actor.storeId, args.input.refundId)
+
         return SaleRefundServicesTenantFactory(actor).refunds.cancel(args.input)
       })
   }

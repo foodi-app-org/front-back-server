@@ -22,6 +22,7 @@ export class SearchMunicipalitiesUseCase {
           throw error
         })
     }
+
     return this.index
   }
 
@@ -30,11 +31,14 @@ export class SearchMunicipalitiesUseCase {
 
   async execute ({ search, code, limit }: { search?: string | null, code?: string | null, limit?: number | null }): Promise<Municipality[]> {
     const index = await this.load()
+
     if (code) {
       const wanted = divipolaOf(code)
       const found = wanted ? index.find(row => row.code === wanted) : undefined
+
       return found ? [{ code: found.code, name: found.name, department: found.department }] : []
     }
+
     return searchMunicipalities(index, search ?? '', limit ?? undefined)
   }
 }

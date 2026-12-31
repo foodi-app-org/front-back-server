@@ -1,6 +1,6 @@
 import { SequelizeRolesRepository } from '@modules/roles/infrastructure/repositories/sequelize.controller.repository'
-import { getTenantName } from '../../../../shared/utils/tenant.utils'
 
+import { getTenantName } from '../../../../shared/utils/tenant.utils'
 import { RoleUseCase } from '../../application/use-cases/roles.usecase'
 import { RoleError } from '../../domain/errors/roles.error'
 /**
@@ -20,7 +20,6 @@ export const RolesServicesTenantFactory = (
   }
 
   const tenantSchema = getTenantName(idStore)
-
   const repository = new SequelizeRolesRepository(
     tenantSchema,
     idStore

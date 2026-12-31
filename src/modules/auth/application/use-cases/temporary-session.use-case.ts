@@ -54,7 +54,6 @@ export class CreateTemporarySessionUseCase {
     ip?: string | null
   }): Promise<{ session: TemporarySessionRecord, token: string }> {
     const expiresAt = new Date(this.now().getTime() + this.minutes * 60_000)
-
     const session = await this.sessions.create({
       userId: input.user.id,
       employeeId: input.employeeId,
@@ -64,7 +63,6 @@ export class CreateTemporarySessionUseCase {
       sourceId: input.sourceId,
       expiresAt
     })
-
     const claims: TemporarySessionClaims = {
       sub: input.user.id,
       sid: session.id,
@@ -74,7 +72,6 @@ export class CreateTemporarySessionUseCase {
       amr: input.method,
       av: input.authVersion
     }
-
     const token = this.signer.generate(
       { ...claims, email: input.user.email, name: input.user.name },
       { expiresInSeconds: Math.max(1, Math.floor((expiresAt.getTime() - this.now().getTime()) / 1000)) }
@@ -105,6 +102,7 @@ export class RevokeTemporarySessionUseCase {
     context: { reason: string, actorId?: string | null, userId?: string | null, idStore?: string | null }
   ): Promise<string[]> {
     const ids = await this.sessions.revoke(filter, context.reason)
+
     for (const id of ids) {
       this.onRevoked(id)
       await this.audit.record({
@@ -115,6 +113,7 @@ export class RevokeTemporarySessionUseCase {
         metadata: { sessionId: id, reason: context.reason }
       })
     }
+
     return ids
   }
 }

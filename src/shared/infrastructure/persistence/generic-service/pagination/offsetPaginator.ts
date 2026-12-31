@@ -1,5 +1,10 @@
-import { FindOptions, ModelStatic, Op, WhereOptions } from 'sequelize'
-import { PaginationResponse, PaginationMeta, OrderField } from './types'
+import {
+ FindOptions, ModelStatic, Op, WhereOptions
+} from 'sequelize'
+
+import {
+ OrderField,PaginationMeta, PaginationResponse
+} from './types'
 
 /**
  * Offset paginator implementation
@@ -21,6 +26,7 @@ export const normalizeOffsetParams = (page?: number, max?: number) => {
   const pageSize = Math.max(1, Math.floor(max ?? 300))
   const currentPage = Math.max(1, Math.floor(page ?? 1))
   const offset = (currentPage - 1) * pageSize
+
   return { pageSize, currentPage, offset }
 }
 
@@ -61,17 +67,12 @@ export const fetchOffsetPage = async <T>(
   // Determine primary key
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const primaryKey: string = (modelSchema as any).primaryKeyAttribute ?? (modelSchema as any).primaryKeyAttributes?.[0] ?? 'id'
-
   const order = buildOrder(orderFields, primaryKey)
-
   const { pageSize, currentPage, offset } = normalizeOffsetParams(page, max)
-
   const where = {
     [Op.and]: [searchWhere, dateFilter, extraWhere]
   } as WhereOptions
-
   const totalRecords = await modelSchema.count({ where })
-
   const items = await modelSchema.findAll({
     ...(attributes && { attributes }),
     where,
@@ -79,7 +80,6 @@ export const fetchOffsetPage = async <T>(
     offset,
     order
   } as FindOptions)
-
   const meta = offsetPageMeta(totalRecords, pageSize, currentPage)
 
   return {

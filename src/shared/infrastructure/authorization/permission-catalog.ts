@@ -49,6 +49,9 @@ export const PERMISSION_VIEWS: readonly PermissionViewDefinition[] = Object.free
   // read_all: ver y operar cuentas que atiende otro empleado (sin él: solo las asignadas a uno).
   { view: 'tables', label: 'Mesas y salón', actions: ['read', 'create', 'update', 'cancel', 'approve', 'read_all'] },
   { view: 'refunds', label: 'Devoluciones y anulaciones', actions: ['read', 'create', 'approve', 'cancel'] },
+  // Turno de caja propio. read: consultar sus turnos · create: abrir, ingresar dinero, contar y cerrar ·
+  // update: sacar dinero del cajón (retiros, gastos, pagos a proveedor, propinas). Nunca contabilidad ni turnos ajenos.
+  { view: 'cash', label: 'Turno de caja propio', actions: ['read', 'create', 'update'] },
   { view: 'finance', label: 'Caja y contabilidad', actions: ['read', 'create', 'update', 'approve', 'export'] },
   { view: 'products', label: 'Productos', actions: CRUD },
   { view: 'categories', label: 'Categorías', actions: CRUD },
@@ -71,18 +74,14 @@ const VIEW_INDEX = new Map(PERMISSION_VIEWS.map(definition => [definition.view, 
 
 export const isKnownView = (view: string): boolean => VIEW_INDEX.has(view)
 
-export const isActionAllowedForView = (view: string, action: string): boolean => {
-  return VIEW_INDEX.get(view)?.actions.includes(action as PermissionAction) ?? false
-}
+export const isActionAllowedForView = (view: string, action: string): boolean => VIEW_INDEX.get(view)?.actions.includes(action as PermissionAction) ?? false
 
 export type PermissionMap = Record<string, PermissionAction[]>
 
 /** Every action of every view: effective permissions of the store owner. */
-export const fullPermissions = (): PermissionMap => {
-  return Object.fromEntries(
+export const fullPermissions = (): PermissionMap => Object.fromEntries(
     PERMISSION_VIEWS.map(({ view, actions }) => [view, [...actions]])
   )
-}
 
 /**
  * Normalizes a stored permission JSON into the catalog.
@@ -120,7 +119,5 @@ export const hasPermission = (
   permissions: PermissionMap,
   view: string,
   action: PermissionAction
-): boolean => {
-  return Object.prototype.hasOwnProperty.call(permissions, view) &&
+): boolean => Object.prototype.hasOwnProperty.call(permissions, view) &&
     permissions[view].includes(action)
-}

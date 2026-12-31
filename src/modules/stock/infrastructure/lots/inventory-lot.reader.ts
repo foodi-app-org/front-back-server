@@ -1,4 +1,3 @@
-import { col, literal, Op, type Transaction, where as sqlWhere, type WhereOptions } from 'sequelize'
 import { formatMinor } from '@modules/accounting/application/accounting-queries'
 import type { TransactionPort } from '@modules/cash_management/domain/repositories/cash.repository'
 import { SequelizeCashRepository } from '@modules/cash_management/infrastructure/repositories/sequelize-cash.repository'
@@ -11,6 +10,7 @@ import { SequelizeThirdPartyModel } from '@modules/third_parties/infrastructure/
 import { models } from '@shared/infrastructure/db/sequelize/orm/models'
 import connect from '@shared/infrastructure/db/sequelize/sequelize.connect'
 import { getTenantName } from '@shared/utils/tenant.utils'
+import { col, literal, Op, type Transaction, where as sqlWhere, type WhereOptions } from 'sequelize'
 
 import {
  InventoryLotError, LOT_ORIGINS, type LotGroup, lotGroupOf, type LotOrigin
@@ -166,7 +166,6 @@ export class InventoryLotReader {
       ? []
       : await SequelizeSupplierInvoiceModel.schema(this.schema).findAll({ attributes: ['id'], where: { id: [...new Set(invoiced.map(line => String(line.invoiceId)))], status: 'POSTED' }, raw: true, transaction }) as unknown as Row[]
     ).map(invoice => String(invoice.id)))
-
     const billedLines = invoiced.filter(item => posted.has(String(item.invoiceId)))
     const rebates = await this.rebates(billedLines, transaction)
 

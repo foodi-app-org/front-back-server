@@ -4,7 +4,9 @@ import type { CashRepository, TransactionPort } from '@modules/cash_management/d
 import { SequelizeCashRepository } from '@modules/cash_management/infrastructure/repositories/sequelize-cash.repository'
 
 import type { OrderWorkflowRepository } from '../../domain/repositories/order-workflow.repository'
-import { EMPTY_WORKFLOW, type OrderWorkflow, validateWorkflow, WorkflowError, type WorkflowStatus } from '../../domain/workflow'
+import {
+ EMPTY_WORKFLOW, type OrderWorkflow, validateWorkflow, WorkflowError, type WorkflowStatus
+} from '../../domain/workflow'
 
 /** A tenant created before the workflow existed has no tables yet: treat it as "no workflow". */
 const missingTable = (error: unknown) => /no such table|does not exist/i.test(error instanceof Error ? error.message : String(error))
@@ -20,6 +22,7 @@ export class SequelizeOrderWorkflowRepository implements OrderWorkflowRepository
   private async load (tx: TransactionPort): Promise<OrderWorkflow> {
     const [head] = await tx.query<{ enabled: number | boolean; version: number | string }>(
       `SELECT "enabled", "version" FROM ${tx.table('order_workflows')} WHERE "idStore" = :store`, { store: this.storeId })
+
     if (!head) return { ...EMPTY_WORKFLOW }
     const transitions = await tx.query<{ fromStatusId: string; toStatusId: string }>(
       `SELECT "fromStatusId", "toStatusId" FROM ${tx.table('order_workflow_transitions')} WHERE "idStore" = :store
@@ -59,15 +62,18 @@ export class SequelizeOrderWorkflowRepository implements OrderWorkflowRepository
     return this.cash.transaction(async tx => {
       await SequelizeOrderWorkflowRepository.lockHead(tx, this.storeId)
       const current = await this.load(tx)
+
       if (current.version !== expectedVersion) {
         throw new WorkflowError('WORKFLOW_VERSION_CONFLICT', 'Otra persona cambió el flujo mientras lo editabas. Recarga y vuelve a intentarlo.')
       }
       // Re-validated under the lock: a status removed meanwhile cannot sneak back into the workflow.
       const statuses = (await tx.query<WorkflowStatus>(`SELECT "idStatus","name","state" FROM ${tx.table('order_status_types')}
         WHERE "active"=:active`, { active: true })).map(r => ({ ...r, state: Number(r.state) }))
+
       validateWorkflow(workflow, statuses)
       const now = new Date().toISOString()
       const version = current.version + 1
+
       await tx.exec(`UPDATE ${tx.table('order_workflows')} SET "enabled"=:enabled,"version"=:version,"updatedBy"=:actor,"updatedAt"=:now
         WHERE "idStore"=:store`, { store: this.storeId, enabled: workflow.enabled, version, actor: actorId, now })
       await tx.exec(`DELETE FROM ${tx.table('order_workflow_transitions')} WHERE "idStore"=:store`, { store: this.storeId })

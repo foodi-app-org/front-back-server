@@ -1,14 +1,19 @@
-import { NON_PERSON_IDS } from '@shared/infrastructure/authorization/visibility-scope'
-import { readFloorLayout } from '../../domain/floor-layout'
-import { scheduleInventoryFlush } from '@modules/stock/infrastructure/outbox/inventory-outbox.relay'
+import type { Transaction } from 'sequelize'
 import type { CashRepository, TransactionPort } from '@modules/cash_management/domain/repositories/cash.repository'
 import { SequelizeCashRepository } from '@modules/cash_management/infrastructure/repositories/sequelize-cash.repository'
-
 import { expandRecipeLines } from '@modules/recipes/infrastructure/expand-recipe-lines'
+import { scheduleInventoryFlush } from '@modules/stock/infrastructure/outbox/inventory-outbox.relay'
 import { InventoryLedger } from '@modules/stock/infrastructure/reservations/inventory-ledger'
+import { accountBeingCharged } from '@modules/wallet_payments/infrastructure/sale-gate'
+import { NON_PERSON_IDS } from '@shared/infrastructure/authorization/visibility-scope'
 
-import type { FloorTableRow, SessionEventRecord, SessionRepository, SessionTx, TableLink } from '../../application/table-sessions.ports'
-import type { SessionExtra, TableSession, TableSessionItem, TableSessionStatus } from '../../domain/table-session'
+import type {
+ FloorTableRow, SessionEventRecord, SessionRepository, SessionTx, TableLink
+} from '../../application/table-sessions.ports'
+import { readFloorLayout } from '../../domain/floor-layout'
+import type {
+ SessionExtra, TableSession, TableSessionItem, TableSessionStatus
+} from '../../domain/table-session'
 
 type Row = Record<string, unknown>
 
@@ -20,7 +25,6 @@ const json = <T>(value: unknown, fallback: T): T => {
   if (typeof value !== 'string') return value as T
   try { return JSON.parse(value) as T } catch { return fallback }
 }
-
 const toSession = (row: Row): TableSession => ({
   sessionId: String(row.sessionId),
   idStore: String(row.idStore),
@@ -43,7 +47,6 @@ const toSession = (row: Row): TableSession => ({
   closedAt: isoOrNull(row.closedAt),
   mergedIntoSessionId: textOrNull(row.mergedIntoSessionId)
 })
-
 const toLink = (row: Row): TableLink => ({
   linkId: String(row.linkId),
   sessionId: String(row.sessionId),
@@ -51,11 +54,11 @@ const toLink = (row: Row): TableLink => ({
   linkedBy: String(row.linkedBy),
   linkedAt: iso(row.linkedAt)
 })
-
 /** `IN (:a0,:a1…)` placeholders for a list, written into `params`. */
 const inList = (values: readonly string[], params: Record<string, unknown>, key: string): string =>
-  values.map((value, index) => { params[`${key}${index}`] = value; return `:${key}${index}` }).join(',')
+  values.map((value, index) => { params[`${key}${index}`] = value
 
+ return `:${key}${index}` }).join(',')
 const toItem = (row: Row): TableSessionItem => ({
   itemId: String(row.itemId),
   sessionId: String(row.sessionId),
@@ -77,7 +80,6 @@ const toItem = (row: Row): TableSessionItem => ({
   voidReason: textOrNull(row.voidReason),
   taxKey: textOrNull(row.taxKey)
 })
-
 const toTable = (row: Row): FloorTableRow => ({
   tableId: String(row.tableId),
   tableName: String(row.tableName),
@@ -86,9 +88,7 @@ const toTable = (row: Row): FloorTableRow => ({
   tableState: Number(row.tableState),
   layout: readFloorLayout(row.floorLayout)
 })
-
-const ACTIVE = `('OPEN','PAYMENT_PENDING')`
-
+const ACTIVE = '(\'OPEN\',\'PAYMENT_PENDING\')'
 /** Qualified links tables known to exist (only a positive answer is cached: a later migration may still create it). */
 const linksTables = new Set<string>()
 
@@ -101,9 +101,10 @@ export async function linksTableExists (query: (sql: string, params: Record<stri
   if (linksTables.has(qualified)) return true
   const pg = /^"([^"]+)"\."([^"]+)"$/.exec(qualified)
   const rows = pg
-    ? await query(`SELECT COUNT(*) AS "n" FROM information_schema.tables WHERE table_schema=:schema AND table_name=:name`, { schema: pg[1], name: pg[2] })
-    : await query(`SELECT COUNT(*) AS "n" FROM sqlite_master WHERE type='table' AND name=:name`, { name: qualified.replace(/^"|"$/g, '') })
+    ? await query('SELECT COUNT(*) AS "n" FROM information_schema.tables WHERE table_schema=:schema AND table_name=:name', { schema: pg[1], name: pg[2] })
+    : await query('SELECT COUNT(*) AS "n" FROM sqlite_master WHERE type=\'table\' AND name=:name', { name: qualified.replace(/^"|"$/g, '') })
   const exists = Number(rows[0]?.n ?? 0) > 0
+
   if (exists) linksTables.add(qualified)
 
   return exists
@@ -120,22 +121,34 @@ export class PortSessionTx implements SessionTx {
 
   async lockUnits (lines: Parameters<SessionTx['lockUnits']>[0]) {
     const expanded = await expandRecipeLines(this.storeId, this.tx, lines)
+
     await this.inventory.lockLines([...lines, ...expanded])
   }
+
   async reserveItems (input: Parameters<SessionTx['reserveItems']>[0]) {
     await this.inventory.reserve({ ...input, lines: await expandRecipeLines(this.storeId, this.tx, input.items) })
   }
+
   async releaseItems (itemIds: readonly string[]) { await this.inventory.releaseItems(itemIds) }
+
   async releaseSession (sessionId: string) { await this.inventory.releaseSession(sessionId) }
+
   async moveSession (sessionId: string, tableId: string) { await this.inventory.moveSession(sessionId, tableId) }
+
   async moveReservations (itemIds: readonly string[], fromSessionId: string, toSessionId: string, toTableId: string) { await this.inventory.moveItems(itemIds, fromSessionId, toSessionId, toTableId) }
+
   async consumeSession (sessionId: string) { await this.inventory.consumeSession(sessionId) }
+
   async touchSession (sessionId: string) { await this.inventory.touchSession(sessionId) }
 
   private get sessions () { return this.tx.table('table_sessions') }
+
   private get items () { return this.tx.table('table_session_items') }
+
   private get events () { return this.tx.table('table_session_events') }
+
   private get links () { return this.tx.table('table_session_tables') }
+
   private hasLinks () { return linksTableExists((sql, params) => this.tx.query(sql, params), this.links) }
 
   async lockTable (tableId: string) {
@@ -166,6 +179,10 @@ export class PortSessionTx implements SessionTx {
       { sessionId, store: this.storeId })
 
     return this.findSession(sessionId)
+  }
+
+  async isBeingCharged (sessionId: string) {
+    return await accountBeingCharged(this.storeId, { tableSessionId: sessionId }, this.tx.transaction as Transaction)
   }
 
   async findSession (sessionId: string) {
@@ -218,6 +235,7 @@ export class PortSessionTx implements SessionTx {
 
   async lockClient (clientId: string) {
     const clients = this.tx.table('clients')
+
     await this.tx.exec(`UPDATE ${clients} SET "clState"="clState" WHERE "cliId"=:clientId AND "idStore"=:store`, { clientId, store: this.storeId })
     const [row] = await this.tx.query<{ clState: number | string | null }>(`SELECT "clState" FROM ${clients} WHERE "cliId"=:clientId AND "idStore"=:store`, { clientId, store: this.storeId })
 
@@ -265,6 +283,7 @@ export class PortSessionTx implements SessionTx {
     // One statement per source order: lines of the same order keep travelling together.
     for (const [from, to] of orderMap) {
       const params: Record<string, unknown> = { store: this.storeId, fromSessionId, toSessionId, from, to }
+
       await this.tx.exec(`UPDATE ${this.items} SET "sessionId"=:toSessionId,"orderNumber"=:to
         WHERE "idStore"=:store AND "sessionId"=:fromSessionId AND "orderNumber"=:from AND "itemId" IN (${inList(itemIds, params, 'i')})`, params)
     }
@@ -273,7 +292,9 @@ export class PortSessionTx implements SessionTx {
   async listItems (sessionIds: readonly string[]) {
     if (sessionIds.length === 0) return []
     const params: Record<string, unknown> = { store: this.storeId }
-    const placeholders = sessionIds.map((id, index) => { params[`s${index}`] = id; return `:s${index}` }).join(',')
+    const placeholders = sessionIds.map((id, index) => { params[`s${index}`] = id
+
+ return `:s${index}` }).join(',')
     const rows = await this.tx.query<Row>(`SELECT * FROM ${this.items} WHERE "idStore"=:store AND "sessionId" IN (${placeholders})
       ORDER BY "orderNumber","addedAt","itemId"`, params)
 
@@ -332,6 +353,7 @@ export class SequelizeTableSessionRepository implements SessionRepository {
 
   async transaction<T> (work: (tx: SessionTx) => Promise<T>): Promise<T> {
     const result = await this.cash.transaction(port => work(new PortSessionTx(port, this.storeId)))
+
     // Committed: publish inventory availability written to the outbox by this transaction.
     scheduleInventoryFlush(this.storeId)
 

@@ -1,4 +1,5 @@
 import { QueryInterface } from 'sequelize'
+
 import { columnsTypeRoad, TYPE_ROAD_MODEL } from '../../../models/sequelize-type-road.model'
 
 /**

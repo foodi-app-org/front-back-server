@@ -1,2 +1,12 @@
-node_modules
-npm-debug.logformal
+**/node_modules
+npm-debug.log*
+formal
+.git
+# Secrets and data never travel in the image.
+**/.env
+**/.env.*
+!**/.env.example
+**/app_data
+**/*.sqlite*
+**/*.xlsx
+**/coverage

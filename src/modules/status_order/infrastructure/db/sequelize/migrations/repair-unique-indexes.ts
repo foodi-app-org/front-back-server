@@ -1,8 +1,10 @@
 import type { Sequelize } from 'sequelize'
 
-import { activeCancellationUniqueSpec, ensureCancellationGuards } from '../../../../../sales_cancellations/infrastructure/db/sequelize/migrations/ddl/20261204120000-cancellation-operations-integrity'
+import {
+ assertSafeSchema, ensureUniqueIndex, schemaExists, type UniqueIndexOutcome
+} from '../../../../../../shared/infrastructure/db/sequelize/migrations/unique-index'
 import { collectionUniqueSpec } from '../../../../../cash_management/infrastructure/db/sequelize/migrations/ddl/20261201150000-sale-payment-one-collection-per-method'
-import { assertSafeSchema, ensureUniqueIndex, schemaExists, type UniqueIndexOutcome } from '../../../../../../shared/infrastructure/db/sequelize/migrations/unique-index'
+import { activeCancellationUniqueSpec, ensureCancellationGuards } from '../../../../../sales_cancellations/infrastructure/db/sequelize/migrations/ddl/20261204120000-cancellation-operations-integrity'
 import { pCodeRefUniqueSpec } from './ddl/20261201170000-orders-statuses-pcoderef-unique-enforced'
 import { ensureSaleTaxLinesFk, type SaleTaxLinesFkStatus } from './ddl/20261201171000-sale-tax-lines-fk-restrict'
 
@@ -28,13 +30,16 @@ export async function repairUniqueIndexes (db: Sequelize, schema: string): Promi
   const attempt = async <T>(fn: () => Promise<T>): Promise<T | { error: string }> => {
     try { return await fn() } catch (error) { return { error: error instanceof Error ? error.message : String(error) } }
   }
+
   return {
     schema,
     dialect: db.getDialect(),
     pCodeRef: await attempt(async () => await ensureUniqueIndex(db, pCodeRefUniqueSpec(db, schema), 'repair')),
     collections: await attempt(async () => await ensureUniqueIndex(db, collectionUniqueSpec(db, schema), 'repair')),
     cancellations: await attempt(async () => await ensureUniqueIndex(db, activeCancellationUniqueSpec(db, schema), 'repair')),
-    cancellationGuards: await attempt(async () => { await ensureCancellationGuards(db, schema); return 'ENSURED' as const }),
+    cancellationGuards: await attempt(async () => { await ensureCancellationGuards(db, schema)
+
+ return 'ENSURED' as const }),
     saleTaxLinesFk: await attempt(async () => await ensureSaleTaxLinesFk(db, schema))
   }
 }

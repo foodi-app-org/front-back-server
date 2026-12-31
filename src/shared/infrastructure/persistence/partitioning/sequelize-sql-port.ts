@@ -1,7 +1,6 @@
-import { QueryTypes, type Sequelize, type Transaction } from 'sequelize'
-
 import connect from '@shared/infrastructure/db/sequelize/sequelize.connect'
 import { getTenantName } from '@shared/utils/tenant.utils'
+import { QueryTypes, type Sequelize, type Transaction } from 'sequelize'
 
 import type { SqlPort } from './sql-port'
 

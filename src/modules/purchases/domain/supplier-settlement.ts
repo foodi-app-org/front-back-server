@@ -1,6 +1,5 @@
-import { cashRounding } from 'exact-cart-totals'
-
 import { formatPesos } from '@modules/payments/domain/services/sale-cash-rounding'
+import { cashRounding } from 'exact-cart-totals'
 
 import { purchaseFail, sumMinor } from './purchase-order'
 
@@ -19,6 +18,7 @@ export interface PaymentSplit { deliveredMinor: bigint, appliedMinor: bigint, pe
 /** Lo entregado cubre primero la deuda; lo que falta queda pendiente y lo que sobra es excedente por resolver. */
 export function splitAgainstDebt (deliveredMinor: bigint, debtMinor: bigint): PaymentSplit {
   const appliedMinor = deliveredMinor < debtMinor ? deliveredMinor : debtMinor
+
   return { deliveredMinor, appliedMinor, pendingMinor: debtMinor - appliedMinor, advanceMinor: deliveredMinor - appliedMinor }
 }
 
@@ -62,17 +62,21 @@ export const ADJUSTMENT_BLOCKED = 'Falta que el contador apruebe la política de
 /** Opciones válidas para pagar `amountMinor` en efectivo. Con un valor representable solo existe el pago exacto. */
 export function quoteSettlement (facts: SettlementFacts): SettlementQuote {
   const { debtMinor, amountMinor, unitMinor, cashAvailableMinor, supplierActive } = facts
+
   if (amountMinor <= ZERO) return purchaseFail('PURCHASE_PAYMENT_AMOUNT_INVALID', 'El valor debe ser positivo')
   const cash = cashRounding(amountMinor, unitMinor)
   const option = (kind: SettlementOptionKind, cashMinor: bigint, bankMinor: bigint, rules: Array<[boolean, string]>): SettlementOption => {
     const blockedReason = [[cashMinor > cashAvailableMinor, 'La caja no tiene suficiente efectivo'] as [boolean, string], ...rules].find(([blocked]) => blocked)?.[1] ?? null
+
     return { kind, cashMinor, bankMinor, ...splitAgainstDebt(cashMinor + bankMinor, debtMinor), available: blockedReason === null, blockedReason }
   }
   const noAdvance = (delivered: bigint): [boolean, string] => [!supplierActive && delivered > debtMinor, 'El proveedor está archivado: no recibe anticipos']
+
   if (cash.representable) return { representable: true, differenceMinor: ZERO, options: [option('EXACT', amountMinor, ZERO, [noAdvance(amountMinor)])] }
   const { lowerMinor, upperMinor } = cash
   const differenceMinor = amountMinor - lowerMinor
   const belowMinimum: [boolean, string] = [lowerMinor === ZERO, `El valor es menor que el mínimo en efectivo (${formatPesos(unitMinor)})`]
+
   return {
     representable: false,
     differenceMinor,
@@ -92,6 +96,7 @@ export interface AdvanceAcknowledgement { amountMinor: bigint, reason: string }
 /** Todo excedente exige reconocimiento por su valor exacto; sin excedente no se acepta ninguno (el cliente calculó otra cosa). */
 export function assertSurplusResolved (deliveredMinor: bigint, appliedMinor: bigint, advance: AdvanceAcknowledgement | null): void {
   const surplus = deliveredMinor - appliedMinor
+
   if (surplus < ZERO) purchaseFail('PURCHASE_PAYMENT_OVERAPPLIED', 'Lo aplicado supera el valor del pago')
   if (surplus > ZERO && !advance) {
     purchaseFail('PURCHASE_PAYMENT_SURPLUS_UNRESOLVED', `Sobran ${formatPesos(surplus)} sin factura. Asígnalos a una factura o confirma que son un anticipo del proveedor.`)
@@ -107,6 +112,7 @@ export type SettlementResolution = 'EXACT' | 'PARTIAL' | 'MIXED' | 'ADVANCE'
 export function resolutionOf (split: PaymentSplit, mixed: boolean): SettlementResolution {
   if (split.advanceMinor > ZERO) return 'ADVANCE'
   if (mixed) return 'MIXED'
+
   return split.pendingMinor > ZERO ? 'PARTIAL' : 'EXACT'
 }
 
@@ -117,12 +123,15 @@ export function shareAcrossLegs (items: readonly InvoiceShare[], cashMinor: bigi
   const cash: InvoiceShare[] = []
   const bank: InvoiceShare[] = []
   let left = cashMinor
+
   for (const item of items) {
     const take = item.amountMinor < left ? item.amountMinor : left
+
     if (take > ZERO) cash.push({ invoiceId: item.invoiceId, amountMinor: take })
     if (item.amountMinor > take) bank.push({ invoiceId: item.invoiceId, amountMinor: item.amountMinor - take })
     left -= take
   }
+
   return { cash, bank }
 }
 

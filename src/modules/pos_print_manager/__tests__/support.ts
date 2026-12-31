@@ -1,9 +1,12 @@
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { defaultProfile, Device, Driver, PrintError, SubmitResult } from '../domain/types'
-import { loadConfig, ManagerConfig } from '../main/config'
+
+import {
+ defaultProfile, Device, Driver, PrintError, SubmitResult
+} from '../domain/types'
 import { validateRequest } from '../domain/validation'
+import { loadConfig, ManagerConfig } from '../main/config'
 
 export const silent = { info: (): void => undefined, warn: (): void => undefined, error: (): void => undefined }
 export const tempDir = (): string => mkdtempSync(join(tmpdir(), 'pos-print-'))
@@ -20,15 +23,20 @@ export function fakeDriver(devices: Device[], opts: { name?: string; delayMs?: n
     name: opts.name ?? 'fake', jobs: [], listCalls: 0, cleared: [], removed: [],
     async removePrinter(device) { driver.removed.push(device.name) },
     async clearQueue(device) { driver.cleared.push(device.name) },
-    async list() { driver.listCalls++; return devices },
+    async list() { driver.listCalls++
+
+ return devices },
     async submit(device, bytes, jobId): Promise<SubmitResult> {
       if (opts.delayMs) await new Promise(r => setTimeout(r, opts.delayMs))
       const err = opts.fail?.(device)
+
       if (err) throw err
       driver.jobs.push({ device, bytes, jobId })
+
       return { state: 'accepted', reference: jobId }
     }
   }
+
   return driver
 }
 
@@ -36,6 +44,8 @@ export const req = (payload: unknown[], printer = 'P', textSpecial = false) => v
 
 export const count = (buf: Buffer, seq: number[]): number => {
   let n = 0
+
   for (let i = buf.indexOf(Buffer.from(seq)); i >= 0; i = buf.indexOf(Buffer.from(seq), i + 1)) n++
+
   return n
 }

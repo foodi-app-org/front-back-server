@@ -1,8 +1,6 @@
 import {
+  assertProfileDateReasonable,
   bogotaDate,
-  validateTaxProfile,
-  validateThirdParty,
-  validateThirdPartySearch,
   type TaxProfileFlags,
   type TaxProfileVersion,
   type ThirdParty,
@@ -10,7 +8,9 @@ import {
   type ThirdPartyPage,
   type ThirdPartyRepository,
   type ThirdPartySearch,
-  assertProfileDateReasonable
+  validateTaxProfile,
+  validateThirdParty,
+  validateThirdPartySearch
 } from '../domain/third-party'
 
 const NO_RESPONSIBILITIES: TaxProfileFlags = {
@@ -35,6 +35,7 @@ export class ThirdPartiesService {
     const initial = validateTaxProfile({
       ...NO_RESPONSIBILITIES, ...(profile ?? {}), validFrom: profile?.validFrom ?? this.today(), reason: 'Registro del tercero'
     })
+
     assertProfileDateReasonable(initial.validFrom, this.today())
 
     return await this.repository.create(data, initial, actorId, this.today(), id)
@@ -57,7 +58,9 @@ export class ThirdPartiesService {
   /** Sin `correctsVersionId` programa una versión nueva; con él corrige la última, si ninguna factura la usó. */
   async scheduleProfile (id: string, input: TaxProfileFlags & { validFrom: string, reason: string }, actorId: string, correctsVersionId?: string | null): Promise<TaxProfileVersion[]> {
     const profile = validateTaxProfile(input)
+
     assertProfileDateReasonable(profile.validFrom, this.today())
+
     return correctsVersionId
       ? await this.repository.correctProfile(id, correctsVersionId, profile, actorId)
       : await this.repository.scheduleProfile(id, profile, actorId)

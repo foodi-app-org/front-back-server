@@ -1,13 +1,13 @@
+import { ConsoleLogger } from '@shared/infrastructure/logger/console.logger'
 
-import { MigrationType } from '../../../../shared/infrastructure/db/sequelize/migrations/umzug.config'
 import { I18nAdapter } from '../../../../shared/i18n/i18n.adapter'
 import { SequelizeMigrationService } from '../../../../shared/infrastructure/db/sequelize/migrations/services/SequelizeMigrationService'
+import { MigrationType } from '../../../../shared/infrastructure/db/sequelize/migrations/umzug.config'
 import { getTenantName } from '../../../../shared/utils/tenant.utils'
 import { User } from '../../../user/domain/entities/user.entity'
 import { UserRepository } from '../../../user/domain/repositories/user.repository'
 import { AuthPayload } from '../../domain/entities/store.entity'
 import { StoreRepository } from '../../domain/repositories/store.repository'
-import { ConsoleLogger } from '@shared/infrastructure/logger/console.logger'
 
 /**
  * Input DTO to create a new Store
@@ -86,12 +86,13 @@ export class CreateStoreUseCase {
         catStore,
         storePhone
       } = input
-
       const user = ownerId ? await this.userRepository.findById(ownerId) : null
       const emailStore = user?.email ?? ''
       const existing = emailStore ? await this.storeRepository.findByEmail(emailStore) : null
+
       if (!user) {
         this.logger.info(`User with email ${emailStore} not found; cannot register store.`)
+
         return {
           user: null as unknown as User,
           token: '',
@@ -126,7 +127,9 @@ export class CreateStoreUseCase {
           refreshToken: '',
           newRefreshToken: ''
         }
+
         this.logger.info(`Returning response for existing store with email ${emailStore} (code: ${response.code})`)
+
         // IMPORTANT: return here. Previously execution fell through and tried to
         // create the store AGAIN, which hit a DB constraint and surfaced a
         // generic "Validation error" (the mutation returned null). Returning the
@@ -149,8 +152,8 @@ export class CreateStoreUseCase {
         id: user.id,
         description: storeName
       }
-
       const created = await this.storeRepository.create(store)
+
       this.logger.info(`Created new store with ID: ${created?.idStore}`)
       if (!created || !user.id) {
         const response: AuthPayload = {
@@ -167,7 +170,9 @@ export class CreateStoreUseCase {
           refreshToken: '',
           newRefreshToken: ''
         }
+
         this.logger.info(`Returning response for failed store creation with email ${emailStore} (code: ${response.code})`)
+
         return response
       }
       if (created.idStore && user.id) {
@@ -195,7 +200,9 @@ export class CreateStoreUseCase {
         refreshToken: '',
         newRefreshToken: ''
       }
+
       this.logger.info(`Returning response for newly created store with email ${emailStore}`)
+
       return response
     } catch (e) {
       if (e instanceof Error) {

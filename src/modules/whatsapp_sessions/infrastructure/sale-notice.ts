@@ -2,12 +2,13 @@ import { ConfigurationScope } from '@modules/app_configurations/domain/entities/
 import { AppConfigurationServices } from '@modules/app_configurations/main/factories/app-configuration-services.factory'
 import { createHourlyLimiter } from '@modules/pos_print_core/application/use-cases/send-sale-receipt-whatsapp.usecase'
 
-import { getTenantName } from '../../../shared/utils/tenant.utils'
 import { LogInfo, LogWarning } from '../../../shared/utils/logger.utils'
-import { WhatsappSaleNoticeService, type SaleNoticeDeps } from '../application/whatsapp-sale-notice.service'
+import { STORE_CURRENCY } from '../../../shared/utils/money-format'
+import { getTenantName } from '../../../shared/utils/tenant.utils'
+import { type SaleNoticeDeps,WhatsappSaleNoticeService } from '../application/whatsapp-sale-notice.service'
 import { SALE_NOTICE_SETTING, type SaleNoticeFormat } from '../domain/sale-notice'
-import { getWhatsappGateway } from './gateway'
 import { SequelizeWhatsappSessionModel, WhatsappSessionScope } from './db/sequelize/models/sequelize-whatsapp-session.model'
+import { getWhatsappGateway } from './gateway'
 
 const STORE_SETTINGS_COMPONENT = 'StoreSettings'
 const NOTICES_PER_HOUR = Number(process.env.WHATSAPP_SALE_NOTICES_PER_HOUR ?? 300)
@@ -15,10 +16,10 @@ const NOTICES_PER_HOUR = Number(process.env.WHATSAPP_SALE_NOTICES_PER_HOUR ?? 30
 /** StoreSettings rows → whether the notice is on, plus the money format. Pure. */
 export const toSaleNoticeSettings = (rows: ReadonlyArray<{ key: string, value: unknown }>): { enabled: boolean } & SaleNoticeFormat => {
   const stored = new Map(rows.map(row => [row.key, row.value]))
-  const currency = stored.get('currency')
+
   return {
     enabled: stored.get(SALE_NOTICE_SETTING) === true,
-    currency: typeof currency === 'string' && /^[A-Z]{3}$/.test(currency) ? currency : 'COP',
+    currency: STORE_CURRENCY,
     numberFormat: stored.get('numberFormat') === 'en-US' ? 'en-US' : 'es-CO'
   }
 }
@@ -32,11 +33,13 @@ const deps: SaleNoticeDeps = {
       limit: 200,
       offset: 0
     }) as unknown as Array<{ key: string, value: unknown }>
+
     return toSaleNoticeSettings(Array.isArray(rows) ? rows : [])
   },
   storeSession: async idStore => {
     const row = await SequelizeWhatsappSessionModel.schema(getTenantName(idStore))
       .findOne({ where: { idStore, scope: WhatsappSessionScope.STORE } })
+
     return row ? { remoteSessionId: row.remoteSessionId, phone: row.phone } : null
   },
   gateway: {
@@ -46,11 +49,11 @@ const deps: SaleNoticeDeps = {
   allow: createHourlyLimiter(Number.isFinite(NOTICES_PER_HOUR) && NOTICES_PER_HOUR > 0 ? NOTICES_PER_HOUR : 300),
   log: (outcome, idStore, pCodeRef, detail) => {
     const line = `[whatsapp] aviso de venta ${pCodeRef} en ${idStore}: ${outcome}${detail ? ` (${detail})` : ''}`
+
     if (outcome === 'SENT') LogInfo(line)
     else LogWarning(line)
   }
 }
-
 const service = new WhatsappSaleNoticeService(deps)
 
 /** Post-commit hook for RegisterSale: never throws, never awaited by the sale. */

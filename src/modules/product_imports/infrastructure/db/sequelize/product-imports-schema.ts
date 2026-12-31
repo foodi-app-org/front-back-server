@@ -1,7 +1,9 @@
 import { createHash } from 'node:crypto'
 import type { QueryInterface } from 'sequelize'
 
-import { PRODUCT_IMPORT_JOBS, PRODUCT_IMPORT_ROWS, productImportJobColumns, productImportRowColumns } from './models/sequelize-product-import.models'
+import {
+ PRODUCT_IMPORT_JOBS, PRODUCT_IMPORT_ROWS, productImportJobColumns, productImportRowColumns
+} from './models/sequelize-product-import.models'
 
 const tableOf = (schema: string, tableName: string) => ({ tableName, schema })
 
@@ -12,13 +14,16 @@ const tableOf = (schema: string, tableName: string) => ({ tableName, schema })
 export async function createProductImportTables (qi: QueryInterface, schemaName: string): Promise<void> {
   if (schemaName === 'public') return
   const ix = 'pim_' + createHash('sha256').update(schemaName).digest('hex').slice(0, 12)
+
   await qi.sequelize.transaction(async transaction => {
     const jobs = tableOf(schemaName, PRODUCT_IMPORT_JOBS)
+
     await qi.createTable(jobs, productImportJobColumns, { transaction })
     await qi.addIndex(jobs, ['idempotencyKey'], { unique: true, name: `${ix}_job_idem`, transaction })
     await qi.addIndex(jobs, ['idStore', 'createdAt'], { name: `${ix}_job_recent`, transaction })
 
     const rows = tableOf(schemaName, PRODUCT_IMPORT_ROWS)
+
     await qi.createTable(rows, productImportRowColumns, { transaction })
     await qi.addIndex(rows, ['jobId', 'rowNumber'], { unique: true, name: `${ix}_row_number`, transaction })
     await qi.addIndex(rows, ['operationKey'], { unique: true, name: `${ix}_row_op`, transaction })
@@ -42,6 +47,7 @@ export async function ensureProductImportColumns (qi: QueryInterface, schemaName
   for (const [tableName, columns] of TABLES) {
     const table = tableOf(schemaName, tableName)
     const existing = await qi.describeTable(table)
+
     for (const [name, definition] of Object.entries(columns)) {
       if (!(name in existing)) await qi.addColumn(table, name, definition as Parameters<QueryInterface['addColumn']>[2])
     }

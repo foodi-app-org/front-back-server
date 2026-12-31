@@ -50,11 +50,13 @@ export class SequelizeRefreshTokenRepository implements RefreshTokenRepository {
       absoluteExpiresAt: input.absoluteExpiresAt,
       userAgent: input.userAgent ?? null
     })
+
     return this.toEntity(row)
   }
 
   async findByHash(tokenHash: string): Promise<RefreshTokenEntity | null> {
     const row = await this.model().findOne({ where: { tokenHash } })
+
     return row ? this.toEntity(row) : null
   }
 
@@ -88,6 +90,7 @@ export class SequelizeRefreshTokenRepository implements RefreshTokenRepository {
       { revokedAt: new Date(), revokedReason: reason },
       { where: { userId, revokedAt: null } }
     )
+
     return affected
   }
 
@@ -96,6 +99,7 @@ export class SequelizeRefreshTokenRepository implements RefreshTokenRepository {
       { revokedAt: new Date(), revokedReason: reason, replacedByHash: replacedByHash ?? null },
       { where: { tokenHash, revokedAt: null } }
     )
+
     return affected === 1
   }
 

@@ -1,7 +1,5 @@
-
 import { StatusOrderTypesPagination } from '../../domain/entities/status_order_types.entity'
 import { StatusTypesOrderTypesRepository } from '../../domain/repositories/status_order_types.repository'
-
 
 /**
  * Use case responsible for get all GetAllStatusOrderType
@@ -18,6 +16,7 @@ export class GetAllStatusOrderTypeUseCase {
    */
   async execute(idStore: string): Promise<StatusOrderTypesPagination | null> {
     const data = await this.statusOrderTypesRepository.getAll(idStore)
+
     return data
   }
 }

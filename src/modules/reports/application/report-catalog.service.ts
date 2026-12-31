@@ -1,4 +1,5 @@
 import type { PermissionMap } from '@shared/infrastructure/authorization/permission-catalog'
+
 import {
   canAccessReport,
   getCatalogGroupedByCategory,

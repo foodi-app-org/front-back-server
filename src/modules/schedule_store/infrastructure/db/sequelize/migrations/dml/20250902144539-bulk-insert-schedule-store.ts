@@ -4,7 +4,6 @@ import { v4 as uuidv4 } from 'uuid'
 import { removeTenantPrefix } from '../../../../../../../shared/utils/tenant.utils'
 import { SCHEDULE_MODEL } from '../../models/sequelize-schedule-store.model'
 
-
 /**
  * Creates the `schedule_stores` table in the provided schema.
  *
@@ -47,6 +46,7 @@ export const down = async (
     queryInterface: QueryInterface
 ): Promise<void> => {
     const array = [0, 1, 2, 3, 4, 5, 6]
+
     await queryInterface.bulkDelete(
         { tableName: SCHEDULE_MODEL, schema: schemaName },
         {
@@ -59,5 +59,3 @@ export const down = async (
         }
     )
 }
-
-

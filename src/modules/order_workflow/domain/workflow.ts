@@ -57,19 +57,24 @@ export function validateWorkflow (workflow: Omit<OrderWorkflow, 'version'>, stat
   const byId = new Map(statuses.map(s => [s.idStatus, s]))
   const internal = (id: string, label: string) => {
     const status = byId.get(id)
+
     if (!status) throw new WorkflowError('WORKFLOW_UNKNOWN_STATUS', `${label}: el estado no existe o está inactivo.`)
     if (statusCategory(status.state) === 'FINANCIAL') {
       throw new WorkflowError('WORKFLOW_FINANCIAL_STATUS',
         `${status.name} es un estado financiero: se gestiona con las ventas y cancelaciones, no con el flujo interno.`)
     }
+
     return status
   }
   const locked = new Set(workflow.lockedStatusIds)
+
   for (const id of locked) internal(id, 'Estado bloqueado')
   const seen = new Set<string>()
+
   for (const t of workflow.transitions) {
     const from = internal(t.fromStatusId, 'Origen')
     const to = internal(t.toStatusId, 'Destino')
+
     if (from.idStatus === to.idStatus) throw new WorkflowError('WORKFLOW_SELF_TRANSITION', `${from.name} no puede pasar a sí mismo.`)
     if (seen.has(key(t))) throw new WorkflowError('WORKFLOW_DUPLICATE_TRANSITION', `La transición ${from.name} → ${to.name} está repetida.`)
     if (locked.has(from.idStatus)) {
@@ -100,5 +105,6 @@ export function assertWorkflowTransition (workflow: OrderWorkflow, from: Workflo
 export function allowedTargets (workflow: OrderWorkflow, fromStatusId: string): string[] | null {
   if (!workflow.enabled) return null
   if (workflow.lockedStatusIds.includes(fromStatusId)) return []
+
   return workflow.transitions.filter(t => t.fromStatusId === fromStatusId).map(t => t.toStatusId)
 }

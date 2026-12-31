@@ -10,7 +10,10 @@ import { pendingSalesResolvers } from './pending-sales.resolver'
 const save = jest.fn(async (input: { id: string }) => ({ id: input.id, ticket: 'ESP-1', status: 'PENDING' }))
 const cap = { value: 10 }
 const factoryArgs: unknown[][] = []
-jest.mock('../../../main/factories/pending-sales.factory', () => ({ PendingSalesFactory: (...args: unknown[]) => { factoryArgs.push(args); return { save } } }))
+
+jest.mock('../../../main/factories/pending-sales.factory', () => ({ PendingSalesFactory: (...args: unknown[]) => { factoryArgs.push(args)
+
+ return { save } } }))
 jest.mock('@modules/licensing/main/licensing.factory', () => ({ LicensingServices: { license: { gate: jest.fn(async () => ({ newSale: null, openOrder: () => null, settleOrder: () => null })) } } }))
 jest.mock('../../../infrastructure/realtime/pending-sales-activity', () => ({ publishPendingSalesActivity: jest.fn(async () => undefined) }))
 jest.mock('@modules/cash_management/infrastructure/validators/cash-access', () => ({ sessionActor: () => ({ id: 'waiter-1', storeId: 'store-1' }) }))
@@ -32,6 +35,7 @@ describe('savePendingSale · D-12 (R1)', () => {
   it('mesero sin orders.approve: cortesía o 15 % → SALE_DISCOUNT_FORBIDDEN con instrucción, sin guardar', async () => {
     const free = await run(cashier, { products: [{ pId: 'p-1', ProPrice: 0, free: true }] })
     const over = await run(cashier, { discountType: 'PERCENT', discountPercent: 15 })
+
     for (const result of [free, over]) {
       expect(result).toMatchObject({ success: false, code: 'SALE_DISCOUNT_FORBIDDEN' })
       expect(result.message).toMatch(/Quítalo o pide a un usuario con permiso para aprobar descuentos/)
@@ -60,6 +64,7 @@ describe('savePendingSale · licencia', () => {
   it('el servicio recibe el veredicto de licencia del comercio de la sesión', async () => {
     await run(cashier, {})
     const gate = factoryArgs[0]?.[2] as () => Promise<unknown>
+
     expect(typeof gate).toBe('function')
     await gate()
     expect(LicensingServices.license.gate).toHaveBeenCalledWith('store-1')

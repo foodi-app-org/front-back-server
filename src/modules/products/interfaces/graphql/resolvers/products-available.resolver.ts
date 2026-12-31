@@ -1,7 +1,6 @@
 import { ContextValidator } from '@shared/utils/context-validator'
 
 import type { GraphQLContext } from '../../../../../shared/types/context'
-
 import { availableProductSchema } from '../../../infrastructure/validators'
 import { ProductServicesTenantFactory } from '../../../main/factories/products-services.factory'
 
@@ -30,22 +29,17 @@ type GetAllAvailableProductArgs = {
 const DEFAULT_START_DATE = '00:00'
 const DEFAULT_END_DATE = '23:59'
 const DEFAULT_STATE = 1
-
 const normalizeAvailableProducts = (
   input: AvailableProduct[],
   idStore: string
-): AvailableProduct[] => {
-  return input.map(item => ({
+): AvailableProduct[] => input.map(item => ({
     ...item,
     idStore,
     startDate: item.startDate ?? DEFAULT_START_DATE,
     endDate: item.endDate ?? DEFAULT_END_DATE,
     state: DEFAULT_STATE
   }))
-}
-
-const validateAvailableProducts = (input: AvailableProduct[]) => {
-  return input.flatMap(available => {
+const validateAvailableProducts = (input: AvailableProduct[]) => input.flatMap(available => {
     const { error } = availableProductSchema.validate(available, {
       abortEarly: false
     })
@@ -57,7 +51,6 @@ const validateAvailableProducts = (input: AvailableProduct[]) => {
       context
     })) ?? []
   })
-}
 
 export const productAvailableResolvers = {
   Query: {
@@ -76,7 +69,6 @@ export const productAvailableResolvers = {
       }
 
       const services = ProductServicesTenantFactory(idStore ?? '')
-
       const result = await services.getAvailableProducts.execute(pId, idStore ?? undefined)
 
       // The GraphQL field resolves to [AvailableProduct]; surface only the data.
@@ -108,7 +100,6 @@ export const productAvailableResolvers = {
       }
 
       const mappedInput = normalizeAvailableProducts(input, idStore)
-
       const validationErrors = validateAvailableProducts(mappedInput)
 
       if (validationErrors.length > 0) {
@@ -149,7 +140,6 @@ export const productAvailableResolvers = {
       }
 
       const items = Array.isArray(input) ? input : []
-
       // Resolve the product id from the explicit arg or the first item.
       const productId = pId ?? items.find(item => item?.pId)?.pId
 
@@ -163,7 +153,6 @@ export const productAvailableResolvers = {
       }
 
       const mappedInput = normalizeAvailableProducts(items, idStore)
-
       const validationErrors = validateAvailableProducts(mappedInput)
 
       if (validationErrors.length > 0) {

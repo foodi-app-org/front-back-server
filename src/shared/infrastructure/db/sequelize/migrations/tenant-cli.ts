@@ -14,14 +14,18 @@ import { runTenantMigrations } from './tenant-runner'
 export async function runTenantMigrationsCli (): Promise<number> {
   try {
     const { failed } = await runTenantMigrations({ ignoreBootFlag: true })
+
     if (failed.length > 0) {
       LogDanger(`❌ Tenant migrations failed in ${failed.length} store(s): ${failed.join(', ')}`)
+
       return 1
     }
     LogInfo('✅ Tenant migrations applied.')
+
     return 0
   } catch (error) {
     LogDanger(`❌ Tenant migration failed: ${(error as Error).message}`)
+
     return 1
   }
 }

@@ -1,4 +1,3 @@
-
 import { GraphQLResolveInfo } from 'graphql'
 
 import { GraphQLContext } from '../../../../../shared/types/context'
@@ -6,14 +5,12 @@ import { storeScheduleSchema } from '../../../infrastructure/validators/create-s
 import { ScheduleServicesTenantFactory } from '../../../main/factories/schedule_store-services.factory'
 import { CreateScheduleStoreInput } from '../inputs'
 
-
-
-
 export const scheduleStoreResolvers = {
   Query: {
     getStoreSchedules: async (_: GraphQLResolveInfo, args: { idStore: string }, context: GraphQLContext) => {
       const services = ScheduleServicesTenantFactory(context?.restaurant ?? '')
       const schedules = await services.getAll.execute(context?.restaurant ?? args?.idStore)
+
       return schedules ?? []
     }
   },
@@ -24,6 +21,7 @@ export const scheduleStoreResolvers = {
         idStore: context.restaurant,
         id: context.User?.id
       })
+
       if (error) {
         return {
           success: false,

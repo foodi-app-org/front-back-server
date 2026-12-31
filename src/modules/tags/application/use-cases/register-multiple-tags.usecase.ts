@@ -1,4 +1,3 @@
-
 import { v4 as uuidv4 } from 'uuid'
 
 import { TagProductEntity, TagState } from '../../domain/entities/tags.entity'
@@ -38,6 +37,7 @@ export class RegisterMultipleTagsUseCase {
       }
 
       const tags: TagProductEntity[] = []
+
       for (const nameTag of input) {
         if (!nameTag || nameTag.trim().length === 0) {
           return {
@@ -69,6 +69,7 @@ export class RegisterMultipleTagsUseCase {
       }
     } catch (error) {
       console.error('Error in RegisterMultipleTagsUseCase:', error)
+
       return {
         success: false,
         message: 'Error registering tags',

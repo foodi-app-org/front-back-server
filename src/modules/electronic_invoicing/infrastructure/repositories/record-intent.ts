@@ -25,6 +25,16 @@ export async function isInstalled (schema: string, transaction?: Transaction): P
   return rows.length > 0
 }
 
+/** Si el comercio expide hoy sus documentos con el módulo; false si nunca se instaló. */
+export async function fiscalModuleEnabled (storeId: string): Promise<boolean> {
+  const schema = getTenantName(storeId)
+
+  if (!await isInstalled(schema)) return false
+  const settings = await FiscalSettingsModel.schema(schema).findOne({ where: { id: 'store' }, attributes: ['enabled'], raw: true }) as unknown as { enabled: boolean | number } | null
+
+  return Boolean(settings?.enabled)
+}
+
 /**
  * Registra la obligación fiscal en la MISMA transacción que la venta o la devolución: se confirman o se descartan
  * juntas. No numera, firma ni usa la red. Con el módulo apagado cuesta una lectura por clave primaria.

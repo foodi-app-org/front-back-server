@@ -1,16 +1,18 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+
 import { makeExecutableSchema } from '@graphql-tools/schema'
-import { graphql } from 'graphql'
-import { Sequelize } from 'sequelize'
 import connect from '@shared/infrastructure/db/sequelize/sequelize.connect'
 import { getTenantName } from '@shared/utils/tenant.utils'
+import { graphql } from 'graphql'
+import { Sequelize } from 'sequelize'
+
 import { up as migrateChallenges } from '../infrastructure/db/sequelize/migrations/ddl/20261204130000-rewards-challenges'
 import { up as migrateProgress } from '../infrastructure/db/sequelize/migrations/ddl/20261204140000-rewards-progress'
 import { up as migrateWallet } from '../infrastructure/db/sequelize/migrations/ddl/20261204160000-rewards-wallet'
 import { up as migrateProgram } from '../infrastructure/db/sequelize/migrations/ddl/20261205170000-rewards-program'
-import { up as migrateEligibility } from '../infrastructure/db/sequelize/migrations/ddl/20261205210000-rewards-eligibility'
 import { up as migrateCampaigns } from '../infrastructure/db/sequelize/migrations/ddl/20261205190000-rewards-campaigns'
+import { up as migrateEligibility } from '../infrastructure/db/sequelize/migrations/ddl/20261205210000-rewards-eligibility'
 import { campaignResolvers } from '../interfaces/graphql/campaigns.resolver'
 
 jest.mock('@shared/infrastructure/db/sequelize/sequelize.connect', () => ({ __esModule: true, default: jest.fn() }))
@@ -42,6 +44,7 @@ describe('Rewards campaigns GraphQL authorization', () => {
     db = new Sequelize({ dialect: 'sqlite', storage: ':memory:', logging: false })
     const qi = db.getQueryInterface()
     const tenant = getTenantName(store)
+
     for (const up of [migrateChallenges, migrateProgress, migrateWallet, migrateProgram, migrateEligibility, migrateCampaigns]) await up(qi, tenant)
     jest.mocked(connect).mockReturnValue(db)
   })
@@ -57,13 +60,16 @@ describe('Rewards campaigns GraphQL authorization', () => {
 
   it('lets operators manage budgets, validates triggers and refuses external items without a provider', async () => {
     const budget = (await execute(BUDGET, 'op-1')).data?.createRewardsBudget as { id: string }
+
     expect(budget.id).toBeTruthy()
-    const create = await execute(`mutation($input: RewardsCampaignInput!) { createRewardsCampaign(idempotencyKey: "c-1", input: $input) { id status } }`, 'op-1', {
+    const create = await execute('mutation($input: RewardsCampaignInput!) { createRewardsCampaign(idempotencyKey: "c-1", input: $input) { id status } }', 'op-1', {
       input: { name: 'Bono', triggerKind: 'LEVEL_REACHED', triggerRef: 'iron', coins: 10, budgetId: budget.id, startsAt: '2026-12-01T05:00:00.000Z', endsAt: null }
     })
+
     // The level trigger needs a published program: without one the trigger is unknown (no blind campaigns).
     expect(create.errors?.[0]?.message).toContain('REWARDS_CAMPAIGN_TRIGGER_UNKNOWN')
     const external = await execute('mutation { createRewardsExternalCatalogItem(idempotencyKey: "x", name: "Bono", cost: 10, providerSku: "SKU") { id } }', 'op-1')
+
     expect(external.errors?.[0]?.extensions.code).toBe('FAILED_PRECONDITION')
     expect((await execute(OPS, 'op-2')).data?.rewardsCampaignOperations).toMatchObject({ deliveryProvider: null, budgets: [{ id: budget.id }], campaigns: [] })
   })

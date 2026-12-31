@@ -62,7 +62,9 @@ export type RefundOrderLine = RefundSoldLine & {
 
 function safeCount(value: unknown, label: string): number {
   const n = typeof value === 'number' ? value : Number(value)
+
   if (!Number.isSafeInteger(n) || n < 0) throw new Error(`REFUND_${label}_INVALID`)
+
   return n
 }
 function auditIndex(
@@ -71,19 +73,23 @@ function auditIndex(
   column: 'expected' | 'actual'
 ): Map<string, number> {
   const sums = new Map<string, number>()
+
   for (const audit of audits) {
     for (const record of audit[column]) {
       const [itemId, kind, catalogId, ...more] = record.key.split('|')
       const lineId = itemToLine.get(itemId)
+
       if (!lineId || more.length || !['PRODUCT', 'EXTRA'].includes(kind) || !catalogId) {
         throw new Error('REFUND_KARDEX_INVALID_REFERENCE')
       }
       const key = `${lineId}|${kind}|${catalogId}`
       const value = (sums.get(key) ?? 0) + safeCount(record.delta, 'KARDEX_DELTA')
+
       if (!Number.isSafeInteger(value)) throw new Error('REFUND_KARDEX_OVERFLOW')
       sums.set(key, value)
     }
   }
+
   return sums
 }
 
@@ -102,6 +108,7 @@ export function projectRefundOrderLines(input: {
   extraStocks?: readonly CatalogStock[]
 }): RefundOrderLine[] {
   const itemToLine = new Map<string, string>()
+
   for (const item of input.items) {
     if (!item.itemId || itemToLine.has(item.itemId)) throw new Error('REFUND_ITEM_DUPLICATE')
     itemToLine.set(item.itemId, item.shoppingCartId)
@@ -111,18 +118,22 @@ export function projectRefundOrderLines(input: {
   const products = new Map((input.productStocks ?? []).map(p => [p.id, p]))
   const extrasStock = new Map((input.extraStocks ?? []).map(p => [p.id, p]))
   const validLines = new Set(input.lines.map(l => l.shoppingCartId))
+
   if (validLines.size !== input.lines.length) throw new Error('REFUND_SOLD_LINE_DUPLICATE')
   for (const item of input.items) if (!validLines.has(item.shoppingCartId)) throw new Error('REFUND_ITEM_ORPHAN')
 
   const used = new Set<string>()
   const out = input.lines.map(line => {
     const key = `${line.shoppingCartId}|PRODUCT|${line.catalogProductId}`
+
     used.add(key)
     const e = expected.get(key) ?? 0, a = actual.get(key) ?? 0
     const p = products.get(line.catalogProductId)
     const soldExtras = new Map<string, { name: string; quantity: number }>()
+
     for (const extra of input.extras.filter(x => x.soldProductId === line.soldProductId)) {
       const previous = soldExtras.get(extra.catalogExtraId)
+
       soldExtras.set(extra.catalogExtraId, {
         name: extra.extraName,
         quantity: (previous?.quantity ?? 0) + safeCount(extra.quantity, 'EXTRA_QTY')
@@ -130,10 +141,12 @@ export function projectRefundOrderLines(input: {
     }
     const extraDetails = [...soldExtras].map(([catalogId, x]) => {
       const extraKey = `${line.shoppingCartId}|EXTRA|${catalogId}`
+
       used.add(extraKey)
       const extraExpected = expected.get(extraKey) ?? 0
       const extraActual = actual.get(extraKey) ?? 0
       const stock = extrasStock.get(catalogId)
+
       return {
         catalogId, name: x.name, soldQuantity: x.quantity,
         expectedRestockedQuantity: extraExpected,
@@ -144,6 +157,7 @@ export function projectRefundOrderLines(input: {
         manageStock: stock?.manageStock ?? null
       }
     })
+
     return {
       ...line,
       expectedRestockedQuantity: e,
@@ -155,9 +169,11 @@ export function projectRefundOrderLines(input: {
       extras: extraDetails
     }
   })
+
   for (const key of [...expected.keys(), ...actual.keys()]) {
     if (!used.has(key)) throw new Error('REFUND_KARDEX_ORPHAN_CATALOG_REFERENCE')
   }
+
   return out
 }
 
@@ -173,15 +189,18 @@ export function classifyRefundOrder(input: {
   const original = BigInt(input.originalMerchandiseMinor)
   const confirmed = BigInt(input.confirmedRefundMinor)
   const pending = BigInt(input.pendingRefundMinor)
+
   if (original < 0n || confirmed < 0n || pending < 0n || confirmed + pending > original) {
     return 'REVIEW_REQUIRED'
   }
   const sold = input.lines.reduce((n, l) => n + safeCount(l.soldQuantity, 'SOLD_QTY'), 0)
   const returned = input.lines.reduce((n, l) => n + safeCount(l.returnedQuantity, 'RETURNED_QTY'), 0)
   const reserved = input.lines.reduce((n, l) => n + safeCount(l.reservedQuantity, 'RESERVED_QTY'), 0)
+
   if (returned + reserved > sold) return 'REVIEW_REQUIRED'
   if (pending > 0n || reserved > 0) return 'REFUND_PENDING'
   if (returned === 0 && confirmed === 0n) return 'NOT_REFUNDED'
   if (returned === sold && confirmed === original) return 'FULLY_REFUNDED'
+
   return 'PARTIALLY_REFUNDED'
 }

@@ -1,4 +1,6 @@
-import { buildSaleNoticeText, type SaleNotice, type SaleNoticeFormat } from '../domain/sale-notice'
+import {
+ buildSaleNoticeText, type SaleNotice, type SaleNoticeFormat
+} from '../domain/sale-notice'
 import type { WhatsappGatewayPort } from '../domain/whatsapp-gateway.port'
 
 export type SaleNoticeOutcome =
@@ -33,28 +35,35 @@ export class WhatsappSaleNoticeService {
   async notify (idStore: string, sale: SaleNotice): Promise<SaleNoticeOutcome> {
     const outcome = await this.attempt(idStore, sale).catch((error: unknown) => {
       this.deps.log('FAILED', idStore, sale.pCodeRef, error instanceof Error ? error.message.slice(0, 200) : String(error))
+
       return null
     })
+
     return outcome ?? 'FAILED'
   }
 
   private async attempt (idStore: string, sale: SaleNotice): Promise<SaleNoticeOutcome> {
     const settings = await this.deps.readSettings(idStore)
+
     if (!settings.enabled) return 'DISABLED'
     const done = (outcome: SaleNoticeOutcome, detail?: string): SaleNoticeOutcome => {
       this.deps.log(outcome, idStore, sale.pCodeRef, detail)
+
       return outcome
     }
-
     const session = await this.deps.storeSession(idStore)
+
     if (!session) return done('NO_SESSION')
     const state = await this.deps.gateway.status(session.remoteSessionId)
+
     if (state.status !== 'ready') return done('NOT_READY')
     const phone = state.phone ?? session.phone
+
     if (!phone) return done('NO_PHONE')
     if (!this.deps.allow(idStore)) return done('RATE_LIMITED')
 
     const result = await this.deps.gateway.send(session.remoteSessionId, phone, buildSaleNoticeText(sale, settings))
+
     return result.ok ? done('SENT') : done('FAILED', result.reason)
   }
 }

@@ -1,8 +1,9 @@
 // File: models/stockLocation.model.ts
 import { connect } from '@shared/infrastructure/db/sequelize/sequelize.connect'
-import { Model, DataTypes } from 'sequelize'
+import { DataTypes,Model } from 'sequelize'
 
 const sequelize = connect()
+
 /**
  * Sequelize model sample for StockLocation
  */
@@ -10,12 +11,19 @@ export const STOCK_LOCATION_MODEL = 'stock_locations'
 
 export class SequelizeStockLocation extends Model {
   declare id: string
+
   declare idStore: string
+
   declare name: string
+
   declare description: string | null
+
   declare type: string
+
   declare priority?: number
+
   declare readonly createdAt: Date
+
   declare readonly updatedAt: Date
 }
 
@@ -54,7 +62,6 @@ export const columnsStockLocation = {
     defaultValue: DataTypes.NOW
   }
 }
-
 
 SequelizeStockLocation.init(
   columnsStockLocation,

@@ -1,10 +1,13 @@
 import { cashRounding, computeCartTotals } from 'exact-cart-totals'
-
 import type { PricingRow } from '@modules/status_order/application/sale-pricing'
 import { cents, money } from '@modules/status_order/application/sale-pricing-policy'
 
-import type { NewVersion, SoldSale } from '../../domain/correction-work'
-import { type ContentDraft, type Disposition, ensure, type Rounding, type SideView } from '../../domain/sale-correction'
+import {
+ type CatalogStatus, type NewVersion, type SoldSale, unitKey
+} from '../../domain/correction-work'
+import {
+ type ContentDraft, type CorrectionQuote, type Disposition, ensure, type Notice, type Rounding, type SideView
+} from '../../domain/sale-correction'
 
 export type VersionLine = NewVersion['lines'][number] & { name: string }
 /** Una línea vendida: cuántas unidades y complementos siguen en la venta, y a dónde va lo que se quita. */
@@ -71,6 +74,52 @@ export async function buildVersion (sale: SoldSale, draft: ContentDraft, catalog
   return { lines, splits }
 }
 
+/**
+ * Lo que sigue en la venta y hoy no se puede registrar: la versión nueva exige productos y complementos activos.
+ * Nombra cada uno, para resolverlos todos de una vez.
+ */
+export function unavailableUnits (lines: readonly VersionLine[], catalog: ReadonlyMap<string, CatalogStatus>): Notice[] {
+  const found = new Map<string, Notice>()
+
+  for (const { productId, name, extras } of lines) {
+    const product = catalog.get(unitKey({ unitType: 'PRODUCT', unitId: productId }))
+
+    if (product?.state !== 1) {
+      const message = product?.state === 0
+        ? `«${name}» está desactivado y no puede seguir en la venta corregida. Restáuralo o quítalo de la venta.`
+        : `«${name}» ya no está en el catálogo y no puede seguir en la venta corregida. Quítalo de la venta.`
+
+      found.set(productId, { code: 'CORRECTION_PRODUCT_UNAVAILABLE', message, productId })
+    }
+    for (const extra of extras) {
+      const status = catalog.get(unitKey({ unitType: 'EXTRA', unitId: extra.extraId }))
+      // Primero la pertenencia: restaurar el complemento de otro producto no lo devuelve a este.
+      const own = status?.productId === productId
+
+      if (own && status?.state === 1) continue
+      const message = own && status?.state === 0
+        ? `El complemento «${extra.name}» de «${name}» está eliminado y no puede seguir en la venta corregida. Restáuralo o quítalo de la venta.`
+        : `El complemento «${extra.name}» ya no pertenece a «${name}» en el catálogo. Quítalo de la venta.`
+
+      found.set(`${productId}:${extra.extraId}`, { code: 'CORRECTION_EXTRA_UNAVAILABLE', message, productId, extraId: extra.extraId })
+    }
+  }
+
+  return [...found.values()]
+}
+
+/**
+ * Un impuesto fijo por unidad (bolsa plástica) se causa aunque el producto se regale, y el motor de devoluciones no sabe
+ * repartir esa venta: la versión corregida no se podría volver a corregir, devolver ni cancelar.
+ */
+export function courtesyUnitTaxes (lines: readonly VersionLine[]): Notice[] {
+  const taxed = lines.filter(({ free, terms }) => free && terms?.tax?.kind === 'PER_UNIT' && Number(terms.tax.amountPerUnit ?? 0) > 0)
+
+  return [...new Map(taxed.map(({ productId, name }) => [productId, {
+    code: 'CORRECTION_COURTESY_UNIT_TAX', message: `«${name}» tiene un impuesto fijo por unidad y no puede quedar de cortesía en la venta corregida. Cóbralo o quítalo de la venta.`, productId
+  }])).values()]
+}
+
 const FATE: Record<Disposition, string> = { RESTOCK: 'vuelve al inventario', DAMAGED: 'se dañó, no vuelve al inventario', NO_STOCK: 'no vuelve al inventario' }
 
 /** Lo que cambia frente a la venta cobrada, en frases cortas y con el destino de cada cosa que se quita. */
@@ -109,6 +158,10 @@ export function describeChanges (sale: SoldSale, draft: ContentDraft, lines: rea
 const amountOf = (line: { quantity: number, free: boolean, extras: VersionLine['extras'] }, unitPrice: number): bigint =>
   (line.free ? 0n : cents(unitPrice, 'precio') * BigInt(line.quantity)) + line.extras.reduce((sum, extra) => sum + cents(extra.unitPrice, 'complemento') * BigInt(extra.quantity), 0n)
 
+/** Todo lo que queda es cortesía: se entregó mercancía sin cobrarla. Un total en cero por descuento no cuenta. */
+export const isAllCourtesy = (lines: readonly VersionLine[]): boolean =>
+  lines.some(line => line.free) && lines.every(line => amountOf(line, line.terms!.unitPrice) === 0n)
+
 /** Totales de la versión nueva con el mismo motor y las mismas opciones con las que se cobra una venta. */
 export function priceVersion (lines: readonly VersionLine[], discount: ContentDraft['discount']): { netMinor: bigint, taxMinor: bigint, discountMinor: bigint } {
   const rows = lines.map((line, index) => ({
@@ -141,11 +194,21 @@ export function cashFor (amountMinor: bigint, unitMinor: bigint, rounding: Round
   return { settledMinor: rounding === 'DOWN' ? result.lowerMinor : result.upperMinor, options }
 }
 
+/** Mismas unidades y cantidades. Lo autorizado sin `unit` (guardado antes de tenerlo) se compara por nombre. */
+export const sameInventory = (approved: CorrectionQuote['inventory'], moved: CorrectionQuote['inventory']): boolean => {
+  const byUnit = approved.every(row => row.unit)
+  const key = (rows: CorrectionQuote['inventory']): string => JSON.stringify(rows.map(row => JSON.stringify([byUnit ? row.unit : row.name, row.delta])).sort())
+
+  return key(approved) === key(moved)
+}
+
 export const sameContent = (sale: SoldSale, draft: ContentDraft): boolean => {
   const extrasKey = (extras: ReadonlyArray<{ extraId: string, quantity: number }>): string => JSON.stringify([...extras].map(e => [e.extraId, e.quantity]).sort())
   const byId = new Map(sale.lines.map(line => [line.lineId, line]))
   const discount = (value: SoldSale['discount']): string => value && value.value > 0 ? `${value.type}:${value.value}` : ''
 
   return !draft.added.length && !draft.removed.length && discount(sale.discount) === discount(draft.discount) && draft.kept.length === sale.lines.length &&
-    draft.kept.every(kept => { const line = byId.get(kept.lineId); return line?.quantity === kept.quantity && line.free === kept.free && extrasKey(line.extras) === extrasKey(kept.extras) })
+    draft.kept.every(kept => { const line = byId.get(kept.lineId)
+
+ return line?.quantity === kept.quantity && line.free === kept.free && extrasKey(line.extras) === extrasKey(kept.extras) })
 }

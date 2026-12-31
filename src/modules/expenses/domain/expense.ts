@@ -1,8 +1,12 @@
 import { minor } from 'exact-cart-totals'
 
 import type { Concept } from '../../accounting/domain/chart'
-import { credit, debit, type DraftLine, type EntryDraft } from '../../accounting/domain/journal'
-import { DOC_KINDS_SUPPORTING_DEDUCTION, SUPPLIER_DOC_KINDS, type SupplierDocKind } from '../../purchases/domain/supplier-invoice'
+import {
+ credit, debit, type DraftLine, type EntryDraft
+} from '../../accounting/domain/journal'
+import {
+ DOC_KINDS_SUPPORTING_DEDUCTION, SUPPLIER_DOC_KINDS, type SupplierDocKind
+} from '../../purchases/domain/supplier-invoice'
 
 /**
  * Gastos (plan de proveedores, fase 1). Un gasto es un documento con líneas por categoría; cada categoría apunta a un
@@ -31,6 +35,7 @@ export const EXPENSE_CATEGORIES: readonly ExpenseCategory[] = [
   { key: 'OTHER', concept: 'OPERATING_EXPENSES', label: 'Otros gastos', description: 'Todo gasto operativo que no encaja en las demás categorías.' }
 ]
 const CATEGORY_BY_KEY = new Map(EXPENSE_CATEGORIES.map(category => [category.key, category]))
+
 export const categoryOf = (key: string): ExpenseCategory => CATEGORY_BY_KEY.get(key) ?? expenseFail('EXPENSE_CATEGORY_INVALID', `Categoría de gasto desconocida: «${key}»`)
 
 export const PAYMENT_MODES = ['CASH', 'BANK', 'CREDIT'] as const
@@ -70,11 +75,12 @@ export interface ExpenseTotals { subtotalMinor: bigint, taxMinor: bigint, deduct
 
 export const MAX_LINES = 50
 const MAX_MINOR = 9_000_000_000_000_00n
-
 const money = (raw: string | null | undefined, label: string, allowZero: boolean): bigint => {
   let value: bigint
+
   try { value = minor(String(raw ?? '').trim(), label) } catch { return expenseFail('EXPENSE_AMOUNT_INVALID', `${label}: valor inválido (máximo dos decimales)`) }
   if (value < 0n || (!allowZero && value === 0n) || value > MAX_MINOR) expenseFail('EXPENSE_AMOUNT_INVALID', `${label}: el valor debe ${allowZero ? 'no ser negativo' : 'ser positivo'} y razonable`)
+
   return value
 }
 
@@ -87,22 +93,27 @@ export function buildLines (input: ExpenseInput): { lines: ExpenseLine[], totals
     const label = `Línea ${index + 1}`
     const category = categoryOf(String(line.categoryKey ?? ''))
     const description = String(line.description ?? '').trim()
+
     if (description.length < 1 || description.length > 200) expenseFail('EXPENSE_DESCRIPTION_INVALID', `${label}: describe el gasto (hasta 200 caracteres)`)
     const baseMinor = money(line.amount, `${label}: valor`, false)
     const taxMinor = money(line.taxAmount ?? '0', `${label}: impuesto`, true)
     const treatment = line.taxTreatment ?? 'NON_RECOVERABLE'
+
     if (!TAX_TREATMENTS.includes(treatment)) expenseFail('EXPENSE_TAX_TREATMENT_INVALID', `${label}: tratamiento de impuesto inválido`)
     if (treatment === 'DEDUCTIBLE' && taxMinor > 0n && !supports) {
       expenseFail('EXPENSE_DOC_NOT_SUPPORTING', `${label}: el IVA solo es descontable con factura, documento soporte o documento equivalente`)
     }
     const deductibleMinor = treatment === 'DEDUCTIBLE' ? taxMinor : 0n
+
     return { categoryKey: category.key, concept: category.concept, description, baseMinor, taxMinor, deductibleMinor, nonRecoverableMinor: taxMinor - deductibleMinor }
   })
   const sum = (pick: (line: ExpenseLine) => bigint): bigint => lines.reduce((total, line) => total + pick(line), 0n)
   const subtotalMinor = sum(line => line.baseMinor)
   const taxMinor = sum(line => line.taxMinor)
   const totals = { subtotalMinor, taxMinor, deductibleMinor: sum(line => line.deductibleMinor), nonRecoverableMinor: sum(line => line.nonRecoverableMinor), totalMinor: subtotalMinor + taxMinor }
+
   if (totals.totalMinor > MAX_MINOR) expenseFail('EXPENSE_AMOUNT_INVALID', 'El total del gasto es demasiado grande')
+
   return { lines, totals }
 }
 
@@ -128,19 +139,23 @@ export function expenseEntry (facts: ExpenseFacts): EntryDraft | null {
   const dims = { thirdPartyId: facts.thirdPartyId }
   const cash = facts.mode === 'CASH'
   const byConcept = new Map<Concept, bigint>()
+
   for (const line of facts.lines) {
     // Efectivo: lo que ya es 5195 quedó contabilizado por el movimiento de caja; solo se reclasifica el resto.
     if (cash && line.concept === 'OPERATING_EXPENSES') continue
     byConcept.set(line.concept, (byConcept.get(line.concept) ?? 0n) + line.baseMinor + line.nonRecoverableMinor)
   }
   const lines: DraftLine[] = [...byConcept.entries()].map(([concept, amount]) => debit(concept, amount, { ...dims, memo: 'Gasto' }))
+
   if (facts.deductibleMinor > 0n) lines.push(debit('TAX_RECEIVABLE_VAT', facts.deductibleMinor, { ...dims, memo: 'IVA descontable del gasto' }))
   if (cash) {
     const reclassified = lines.reduce((total, line) => total + line.debitMinor, 0n)
+
     if (reclassified === 0n) return null
     lines.push(credit('OPERATING_EXPENSES', reclassified, { ...dims, memo: 'Reclasificación del gasto en efectivo' }))
   } else if (facts.mode === 'BANK') lines.push(credit('BANK_ACCOUNT', facts.totalMinor, { ...dims, memo: 'Pago por banco' }))
   else lines.push(credit('ACCOUNTS_PAYABLE', facts.totalMinor, { ...dims, memo: 'Gasto a crédito' }))
+
   return {
     sourceType: 'EXPENSE_DOCUMENT',
     sourceId: facts.expenseId,

@@ -1,11 +1,11 @@
 import { randomUUID } from 'node:crypto'
-import type { Transaction } from 'sequelize'
 
 import { partitionRouter } from '@modules/partitioning/main/partition-catalog'
 import { frozenTaxCategory, soldLineTax, type SoldTaxSnapshot } from '@modules/taxes/domain/sale-tax-snapshot'
 import type { GroupTables, SqlPort } from '@shared/infrastructure/persistence/partitioning'
 import { sequelizeSqlPort } from '@shared/infrastructure/persistence/partitioning'
 import type { TaxSummaryRow } from 'exact-cart-totals'
+import type { Transaction } from 'sequelize'
 
 import type { PricingRow } from '../../application/sale-pricing'
 import { money, positiveQuantity } from '../../application/sale-pricing-policy'
@@ -99,6 +99,7 @@ export class SaleHistoryWriter {
   /** The open draft of this transaction, created by its first line. */
   private async draft (transaction: Transaction, pCodeRef: string, cartRef: string): Promise<Draft> {
     const existing = this.drafts.get(transaction)
+
     if (existing) {
       if (existing.pCodeRef !== pCodeRef) throw new SaleHistoryWriteError('Una transacción solo registra una venta', 'SALE_DRAFT_MISMATCH')
 
@@ -108,12 +109,14 @@ export class SaleHistoryWriter {
     const createdAt = this.now()
     const tables = await partitionRouter.forWrite(sql, SALE_HISTORY_GROUP, createdAt)
     const saleId = randomUUID()
+
     // A committed sale with this reference makes this INSERT fail with a unique violation: the use
     // case then resolves the retry exactly as it did with the old header table.
     await sql.exec(`INSERT INTO ${tables.sale} ("saleId","pCodeRef","shoppingCartRefCode","createdAtMs","totalProductsPrice")
       VALUES (:saleId, :pCodeRef, :cartRef, :at, 0)`, { saleId, pCodeRef, cartRef, at: createdAt.getTime() })
     const [row] = await sql.query<{ saleNo: number | string }>(`SELECT "saleNo" FROM ${tables.sale} WHERE "saleId" = :saleId`, { saleId })
     const draft: Draft = { sql, tables, saleNo: Number(row.saleNo), saleId, pCodeRef, cartRef, createdAt, lines: new Map(), extraIds: new Map() }
+
     this.drafts.set(transaction, draft)
 
     return draft
@@ -121,6 +124,7 @@ export class SaleHistoryWriter {
 
   private current (transaction: Transaction): Draft {
     const draft = this.drafts.get(transaction)
+
     if (!draft) throw new SaleHistoryWriteError('No hay una venta en curso en esta transacción', 'SALE_DRAFT_MISSING')
 
     return draft
@@ -128,6 +132,7 @@ export class SaleHistoryWriter {
 
   private lineNo (draft: Draft, lineId: string): number {
     const lineNo = draft.lines.get(lineId)
+
     if (lineNo === undefined) throw new SaleHistoryWriteError(`La línea ${lineId} no pertenece a la venta`, 'SALE_LINE_UNKNOWN')
 
     return lineNo
@@ -137,8 +142,10 @@ export class SaleHistoryWriter {
   async createLine (line: SaleLineInput, transaction: Transaction): Promise<{ success: boolean, message?: string, data: Record<string, unknown> | null }> {
     const draft = await this.draft(transaction, String(line.pCodeRef), String(line.shoppingCartRefCode))
     const product = await this.catalogProduct(String(line.pId), transaction)
+
     if (!product) throw new SaleHistoryWriteError(`Product with pId=${line.pId} not found`, 'SALE_PRODUCT_NOT_FOUND')
     const lineId = randomUUID()
+
     await draft.sql.exec(`INSERT INTO ${draft.tables.sale_line} ("saleNo","lineId","refCodePid","productId","categoryId","sellerId","name","code","barcode","itemType",
         "unitPrice","catalogPrice","quantity","free","comments")
       VALUES (:saleNo,:lineId,:refCodePid,:productId,:categoryId,:sellerId,:name,:code,:barcode,:itemType,:unitPrice,:catalogPrice,:quantity,:free,:comments)`, {
@@ -150,6 +157,7 @@ export class SaleHistoryWriter {
     // Fiscal fields are written only by recordLineTaxes (the snapshot the sale was charged with); a sale
     // without taxes keeps them empty, exactly as before.
     const [row] = await draft.sql.query<{ lineNo: number | string }>(`SELECT "lineNo" FROM ${draft.tables.sale_line} WHERE "lineId" = :lineId`, { lineId })
+
     draft.lines.set(lineId, Number(row.lineNo))
 
     return { success: true, data: { ...line, pId: lineId, shoppingCartId: lineId } }
@@ -157,8 +165,10 @@ export class SaleHistoryWriter {
 
   async createSoldExtras (rows: readonly SoldExtraInput[], transaction: Transaction): Promise<{ success: boolean, message?: string }> {
     const draft = this.current(transaction)
+
     for (const extra of rows) {
       const lineNo = this.lineNo(draft, String(extra.pId))
+
       await draft.sql.exec(`INSERT INTO ${draft.tables.sale_line_extra} ("lineNo","extraId","name","unitPrice","quantity")
         VALUES (:lineNo,:extraId,:name,:unitPrice,:quantity)`, {
         lineNo, extraId: String(extra.originalExPid), name: String(extra.extraName),
@@ -166,6 +176,7 @@ export class SaleHistoryWriter {
       })
       const [row] = await draft.sql.query<{ extraNo: number | string }>(
         `SELECT max("extraNo") AS "extraNo" FROM ${draft.tables.sale_line_extra} WHERE "lineNo" = :lineNo`, { lineNo })
+
       draft.extraIds.set(Number(row.extraNo), String(extra.exPid ?? extra.originalExPid))
     }
 
@@ -175,9 +186,11 @@ export class SaleHistoryWriter {
   /** Optional groups and the sub-options chosen, as the POS sent them (same rule as before). */
   async createSoldOptionals (rows: readonly SoldOptionalInput[], transaction: Transaction): Promise<{ success: boolean, message?: string }> {
     const draft = this.current(transaction)
+
     for (const optional of rows) {
       const lineNo = this.lineNo(draft, String(optional.pId))
       const required = bool(optional.required)
+
       await draft.sql.exec(`INSERT INTO ${draft.tables.sale_line_optional} ("lineNo","optionalId","code","name","required","maxChoices","minChoices")
         VALUES (:lineNo,:optionalId,:code,:name,:required,:maxChoices,:minChoices)`, {
         lineNo, optionalId: String(optional.opExPid), code: optional.code ?? null, name: String(optional.OptionalProName), required,
@@ -185,6 +198,7 @@ export class SaleHistoryWriter {
       })
       const [row] = await draft.sql.query<{ optionalNo: number | string }>(
         `SELECT max("optionalNo") AS "optionalNo" FROM ${draft.tables.sale_line_optional} WHERE "lineNo" = :lineNo`, { lineNo })
+
       for (const sub of optional.ExtProductFoodsSubOptionalAll ?? []) {
         await draft.sql.exec(`INSERT INTO ${draft.tables.sale_line_sub_optional} ("optionalNo","subOptionalId","code","groupCode","name")
           VALUES (:optionalNo,:subOptionalId,:code,:groupCode,:name)`, {
@@ -200,6 +214,7 @@ export class SaleHistoryWriter {
   /** TAX-2.3 fiscal snapshot of each line. */
   async recordLineTaxes (lines: ReadonlyArray<{ soldPid: string, pCodeRef: string, snapshot: SoldTaxSnapshot }>, transaction: Transaction): Promise<void> {
     const draft = this.current(transaction)
+
     for (const { soldPid, snapshot } of lines) {
       this.lineNo(draft, soldPid)
       await draft.sql.exec(`UPDATE ${draft.tables.sale_line} SET "taxCode"=:taxCode,"taxKind"=:taxKind,"taxRate"=:taxRate,"taxIncluded"=:taxIncluded,
@@ -215,6 +230,7 @@ export class SaleHistoryWriter {
   /** The persisted lines of the sale in progress, in the shape the pricing verification reads. */
   async readSoldRows (_cartRef: string, pCodeRef: string, transaction: Transaction): Promise<PricingRow[]> {
     const draft = this.current(transaction)
+
     if (draft.pCodeRef !== pCodeRef) throw new SaleHistoryWriteError('La relectura no corresponde a la venta en curso', 'SALE_DRAFT_MISMATCH')
     const lines = await draft.sql.query<Record<string, unknown>>(
       `SELECT * FROM ${draft.tables.sale_line} WHERE "saleNo" = :saleNo ORDER BY "lineNo"`, { saleNo: draft.saleNo })
@@ -222,6 +238,7 @@ export class SaleHistoryWriter {
       `SELECT e.* FROM ${draft.tables.sale_line_extra} e JOIN ${draft.tables.sale_line} l ON l."lineNo" = e."lineNo"
        WHERE l."saleNo" = :saleNo ORDER BY e."extraNo"`, { saleNo: draft.saleNo })
     const extrasByLine = new Map<number, Array<Record<string, unknown>>>()
+
     for (const extra of extras) extrasByLine.set(Number(extra.lineNo), [...(extrasByLine.get(Number(extra.lineNo)) ?? []), extra])
 
     return lines.map(line => {
@@ -246,8 +263,10 @@ export class SaleHistoryWriter {
   /** Completes the draft header and registers the sale in sale_index. Echoes the header like the old create. */
   async createHeader (value: Record<string, unknown>, transaction: Transaction): Promise<{ success: boolean, message?: string, data: Record<string, unknown> | null }> {
     const draft = this.current(transaction)
+
     if (String(value.pCodeRef) !== draft.pCodeRef) throw new SaleHistoryWriteError('La cabecera no corresponde a la venta en curso', 'SALE_DRAFT_MISMATCH')
     const createdAt = value.createdAt instanceof Date ? value.createdAt : draft.createdAt
+
     await draft.sql.exec(`UPDATE ${draft.tables.sale} SET "clientId"=:clientId,"createdAtMs"=:at,"channel"=:channel,"pickUp"=:pickUp,"payId"=:payId,
         "tableId"=:tableId,"tableSessionId"=:tableSessionId,"tableNameSnapshot"=:tableName,"tableSectionSnapshot"=:tableSection,"locationUser"=:locationUser,
         "totalProductsPrice"=:totalProductsPrice,"discountType"=:discountType,"discountValue"=:discountValue,"discountAmount"=:discountAmount,
@@ -266,6 +285,7 @@ export class SaleHistoryWriter {
     // counters (sale-totals.ts) add them in this same transaction.
     const postgres = draft.sql.dialect === 'postgres'
     const amounts = saleIndexAmountSql('o', postgres ? 'postgres' : 'sqlite')
+
     await draft.sql.exec(`INSERT INTO ${draft.sql.table('sale_index')} ("saleId","pCodeRef","partitionKey","saleNo","createdAtMs","channel","tableId","netTotal","idStatus","boardStatusId","pSState","updatedAtMs",${SALE_INDEX_AMOUNT_COLUMNS.map(c => `"${c}"`).join(',')})
       SELECT :saleId,:pCodeRef,:partitionKey,:saleNo,:at,:channel,:tableId,:netTotal,:idStatus,:boardStatusId,:pSState,:at,${SALE_INDEX_AMOUNT_COLUMNS.map(c => amounts[c]).join(',')}
       FROM ${draft.tables.sale} o WHERE o."saleNo" = :saleNo`, {
@@ -277,6 +297,7 @@ export class SaleHistoryWriter {
     const [{ inserted }] = await draft.sql.query<{ inserted: number }>(postgres
       ? `SELECT COUNT(*) AS "inserted" FROM ${draft.sql.table('sale_index')} WHERE "saleId" = :saleId`
       : 'SELECT changes() AS "inserted"', { saleId: draft.saleId })
+
     if (Number(inserted) !== 1) throw new SaleHistoryWriteError('La venta no quedó registrada en el índice', 'SALE_INDEX_NOT_WRITTEN')
 
     return { success: true, message: 'Sale registered', data: { ...value, stPId: draft.saleId, idStore: this.idStore, createdAt, updatedAt: createdAt } }
@@ -285,9 +306,11 @@ export class SaleHistoryWriter {
   /** TAX-2.3 per-rate breakdown. The primary key (sale, code, kind, rate) rejects a duplicate on retry. */
   async recordSaleTaxLines (input: { saleId: string, rows: ReadonlyArray<TaxSummaryRow & { eaId?: string | null }> }, transaction: Transaction): Promise<void> {
     const draft = this.current(transaction)
+
     if (input.saleId !== draft.saleId) throw new SaleHistoryWriteError('El desglose no corresponde a la venta en curso', 'SALE_DRAFT_MISMATCH')
     for (const row of input.rows) {
       const { taxFamily, taxDianCode } = frozenTaxCategory(row.code)
+
       await draft.sql.exec(`INSERT INTO ${draft.tables.sale_tax} ("saleNo","taxCode","taxKind","rate","base","tax","lineCount","eaId","family","dianCode")
         VALUES (:saleNo,:taxCode,:taxKind,:rate,:base,:tax,:lineCount,:eaId,:family,:dianCode)`, {
         saleNo: draft.saleNo, taxCode: row.code, taxKind: row.kind, rate: row.rate, base: row.base, tax: row.tax, lineCount: row.lines,

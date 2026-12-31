@@ -6,10 +6,10 @@ export class FindDeviceByDeviceIdUseCase {
     private readonly deviceRepository: DeviceRepository
   ) {}
 
-
   async execute(deviceId: string): Promise<Device | null> {
     // Get device by ID
     const device = await this.deviceRepository.findByDeviceId(deviceId)
+
     return device
   }
 }

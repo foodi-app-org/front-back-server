@@ -1,17 +1,16 @@
 import {
+  BOOLEAN,
   DataTypes,
   INTEGER,
   Model,
   Optional,
   STRING,
-  UUIDV4,
-  BOOLEAN
+  UUIDV4
 } from 'sequelize'
 
 import connect from '../../../../../../shared/infrastructure/db/sequelize/sequelize.connect'
 
 const sequelize = connect()
-
 
 export const DEPARTMENT_MODEL = 'departments'
 
@@ -47,16 +46,24 @@ export type IStatusDepartmentsCreationAttributes =
  */
 export class SequelizeDepartmentsModel
   extends Model<IStatusDepartmentsAttributes, IStatusDepartmentsCreationAttributes>
-  implements IStatusDepartmentsAttributes 
+  implements IStatusDepartmentsAttributes
 {
   declare dId: string
+
   declare cId: string
+
   declare dName: string
+
   declare dCalCod?: string
+
   declare code_dId: string
+
   declare dState: StateDepartmentsEnum
+
   declare default?: boolean
+
   declare readonly createdAt: Date
+
   declare readonly updatedAt: Date
 }
 
@@ -68,7 +75,7 @@ export const columnsDepartments = {
   },
   cId: {
     type: STRING,
-    allowNull: false,
+    allowNull: false
     // describe the relationship with the countries table
   },
   dName: {

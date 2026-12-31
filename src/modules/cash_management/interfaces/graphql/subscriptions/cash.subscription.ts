@@ -1,17 +1,13 @@
+import { authorizeCashSubscriber } from '@modules/cash_management/infrastructure/validators/cash-access'
 import {
-  GraphQLObjectType,
+  GraphQLList,
   GraphQLNonNull,
-  GraphQLString,
-  GraphQLList
-} from 'graphql'
-
+  GraphQLObjectType,
+  GraphQLString} from 'graphql'
 import type { PubSub } from 'graphql-subscriptions'
 
-import { cashSignals } from '../../../infrastructure/realtime/cash-stream'
-
-import { authorizeCashSubscriber } from '@modules/cash_management/infrastructure/validators/cash-access'
-
 import type { CashSignal } from '../../../domain/events/cash-management-changed.event'
+import { cashSignals } from '../../../infrastructure/realtime/cash-stream'
 
 interface CashSubscriptionContext {
   pubsub: PubSub
@@ -86,7 +82,6 @@ export const cashManagementChanged = {
     await authorizeCashSubscriber(connectionParams, storeId)
 
     const source = await cashSignals(pubsub, storeId)
-
     const iterator: AsyncIterableIterator<
       CashSubscriptionPayload
     > = {

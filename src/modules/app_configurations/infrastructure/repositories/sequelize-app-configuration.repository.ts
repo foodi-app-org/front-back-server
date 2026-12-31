@@ -1,15 +1,13 @@
-
 import { Op, Transaction } from 'sequelize'
 import { v4 as uuidv4 } from 'uuid'
 
 import {
   MigrationFolder
 } from '../../../../shared/infrastructure/db/sequelize/migrations/umzug.config'
-
 import {
   models
 } from '../../../../shared/infrastructure/db/sequelize/orm/models'
-
+import { readStoredConfigurationValue } from '../../domain/configuration-schema'
 import {
   AppConfiguration,
   ConfigurationIdentity,
@@ -18,14 +16,12 @@ import {
   ResolvedConfiguration,
   UpsertConfigurationDTO
 } from '../../domain/entities/app-configuration.entity'
-
 import {
   ConfigurationEvent,
   ConfigurationEventFilters,
   ConfigurationEventSource,
   ConfigurationEventType
 } from '../../domain/entities/configuration-event.entity'
-
 import {
   ConfigurationRepository
 } from '../../domain/repositories/app-configuration.repository'
@@ -50,10 +46,9 @@ const decodeValue = (value: unknown): unknown => {
     return value
   }
 }
-
-const decodeRow = <T extends { value: unknown }>(row: T): T => ({
+const decodeRow = <T extends { value: unknown, componentName: string, key: string }>(row: T): T => ({
   ...row,
-  value: decodeValue(row.value)
+  value: readStoredConfigurationValue(row.componentName, row.key, decodeValue(row.value))
 })
 
 export class SequelizeAppConfigurationRepository
@@ -158,7 +153,6 @@ export class SequelizeAppConfigurationRepository
     ].filter((value, index, array) =>
       array.indexOf(value) === index
     )
-
     const owners = [
       {
         scope: ConfigurationScope.USER,
@@ -190,7 +184,7 @@ export class SequelizeAppConfigurationRepository
           return {
             componentName: configuration.componentName,
             key: configuration.key,
-            value: decodeValue(configuration.value),
+            value: readStoredConfigurationValue(configuration.componentName, configuration.key, decodeValue(configuration.value)),
             sourceScope: configuration.scope,
             version: configuration.version,
             updatedAt: configuration.updatedAt
@@ -221,28 +215,23 @@ export class SequelizeAppConfigurationRepository
 
     const model = this.configurationModel
     const eventModel = this.eventModel
-
     const where = {
       scope: input.scope,
       ownerId: input.ownerId,
       componentName: input.componentName,
       key: input.key
     }
-
     const existing = await model.findOne({
       where,
       transaction,
       lock: transaction.LOCK.UPDATE
     })
-
     const previousValue = existing
       ? existing.get('value')
       : null
-
     const eventType = existing
       ? ConfigurationEventType.UPDATED
       : ConfigurationEventType.CREATED
-
     let record
 
     if (existing) {

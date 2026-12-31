@@ -1,8 +1,9 @@
 /** @jest-environment node */
+import { BRAND_NAME } from '@shared/constants/brand'
+
 import { createEmailSender, resolveSmtpConfig } from './email-sender.factory'
 import { LegacyEmailSender } from './legacy-email.sender'
 import { SmtpEmailSender } from './smtp-email.sender'
-import { BRAND_NAME } from '@shared/constants/brand'
 
 describe('email sender factory', () => {
   it('usa los presets de Brevo, Resend y Gmail', () => {
@@ -25,6 +26,7 @@ describe('email sender factory', () => {
       { host: 'h', port: 1, secure: false, user: 'u', pass: 'p', from: 'f' },
       () => ({ sendMail: async () => { throw new Error('fallo con http://secreto/reset-password/TOKEN') } })
     )
+
     await expect(sender.send({ to: 'a@b.co', subject: 's', html: 'TOKEN' })).rejects.toThrow(/^No fue posible enviar el correo \(Error\)\.$/)
   })
 })

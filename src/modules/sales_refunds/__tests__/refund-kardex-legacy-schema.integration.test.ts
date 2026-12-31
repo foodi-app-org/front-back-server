@@ -1,7 +1,6 @@
 /** @jest-environment node */
-import { QueryTypes } from 'sequelize'
-
 import { performanceIndexName } from '@shared/infrastructure/db/sequelize/migrations/performance-index'
+import { QueryTypes } from 'sequelize'
 
 import { createTenantSandbox } from '../../cash_management/__tests__/support/tenant-sandbox'
 
@@ -33,7 +32,6 @@ describe('Kardex sin columnas de origen — venta y devolución (SQLite)', () =>
   let sessionId: string
   let cashMethodId: string
   let productId: string
-
   const db = () => sandbox.db.connect()
   const history = () => db().getDialect() === 'postgres' ? `"${sandbox.db.tenant}"."stock_history"` : `"${sandbox.db.tenant}.stock_history"`
   const kardex = async () => await db().query(`SELECT * FROM ${history()} WHERE "pId"=:id ORDER BY "createdAt","type"`,
@@ -48,6 +46,7 @@ describe('Kardex sin columnas de origen — venta y devolución (SQLite)', () =>
       closingTolerance: '0.00', blindCountRequired: false, active: true
     })
     const methods = await cash.financialMethodReader.findAll(STORE)
+
     cashMethodId = methods.find((x: { financialKind: string }) => x.financialKind === 'CASH').payId
     sessionId = (await cash.operations.open({
       registerId: register.id, details: [{ denominationMinor: '5000000', quantity: 2 }],
@@ -56,6 +55,7 @@ describe('Kardex sin columnas de origen — venta y devolución (SQLite)', () =>
     const product = await sandbox.db.models.Product.schema(sandbox.db.tenant).create({
       pName: 'Empanada', pCode: 'EMP-1', ProPrice: PRICE, pState: 1, idStore: STORE, manageStock: true, stock: 50
     })
+
     productId = String(product.get('pId'))
     // Estado previo a la migración 20261201172100, antes del primer movimiento.
     // Un comercio en ese estado tampoco tiene el índice sobre esas columnas (SQLite no deja quitar una columna indexada).
@@ -67,6 +67,7 @@ describe('Kardex sin columnas de origen — venta y devolución (SQLite)', () =>
   const stock = async () => Number((await sandbox.db.models.Product.schema(sandbox.db.tenant).findByPk(productId)).get('stock'))
   const sell = async (ref: string, quantity: number) => {
     const total = (PRICE * quantity).toFixed(2)
+
     return await lazy().orders.Mutation.registerSalesStore(null, {
       input: [{ pId: productId, shoppingCartRefCode: `CART-${ref}`, refCodePid: `REF-${ref}`, cantProducts: quantity, comments: '', dataExtra: [], dataOptional: [] }],
       pCodeRef: ref, shoppingCartRefCode: `CART-${ref}`, payId: cashMethodId, cashSessionId: sessionId,
@@ -76,6 +77,7 @@ describe('Kardex sin columnas de origen — venta y devolución (SQLite)', () =>
   }
   const refundOne = async (ref: string, key: string) => {
     const line = (await lazy().refunds.preview(ref)).lines[0]
+
     return await lazy().refunds.request({ saleReference: ref, scope: 'SELECTED', cashSessionId: sessionId,
       items: [{ shoppingCartId: line.shoppingCartId, quantity: 1, disposition: 'RESTOCK' }], reason: 'Sobró', idempotencyKey: key })
   }
@@ -85,9 +87,11 @@ describe('Kardex sin columnas de origen — venta y devolución (SQLite)', () =>
     expect(await sell('L-1', 3)).toMatchObject({ success: true })
     expect(await stock()).toBe(47)
     const refund = await refundOne('L-1', 'l1-a')
+
     expect(refund.status).toBe('COMPLETED')
     expect(await stock()).toBe(48)
     const rows = await kardex()
+
     expect(rows.map(row => [row.type, Number(row.delta)]).sort()).toEqual([['DECREMENT', -3], ['RESTOCK', 1]])
     for (const row of rows) for (const column of SOURCE) expect(row).not.toHaveProperty(column)
     expect(String(rows.find(row => row.type === 'RESTOCK')?.meta)).toContain(refund.id)
@@ -98,10 +102,12 @@ describe('Kardex sin columnas de origen — venta y devolución (SQLite)', () =>
     await db().query(`ALTER TABLE ${history()} ADD COLUMN "sourceDocId" VARCHAR(36)`)
     expect(await sell('L-2', 2)).toMatchObject({ success: true })
     const refund = await refundOne('L-2', 'l2-a')
+
     expect(refund.status).toBe('COMPLETED')
     expect(await stock()).toBe(47)
     // Las filas anteriores siguen sin origen; el orden entre filas no es parte del contrato.
     const rows = await summary()
+
     expect(rows).toHaveLength(4)
     expect(rows).toEqual(expect.arrayContaining([
       ['DECREMENT', -3, null, null], ['RESTOCK', 1, null, null],

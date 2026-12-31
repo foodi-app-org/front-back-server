@@ -1,4 +1,3 @@
-
 /**
  * StatusOrder Entity
  * Represents a status order type within a store, created by a user.
@@ -42,28 +41,51 @@ export interface IStatusOrder {
  */
 export class StatusOrder {
   public stPId?: string
+
   public id?: string
+
   public shoppingCartRefCode!: string
+
   public tableId?: string
+
   public idStore?: string
+
   public idStatus!: string
+
   public pSState!: number
+
   public valueDelivery?: number
+
   public locationUser?: string
+
   public discount?: number
+
   public discountType?: string | null
+
   public discountValue?: number | null
+
   public discountAmount?: number | null
+
   public boardStatusId?: string | null
+
   public netTotal?: number | null
+
   public tip?: number
+
   public change?: number
+
   public pCodeRef: string = ''
+
   public totalProductsPrice: number = 0
+
   public payId?: string
+
   public pickUp?: number
+
   public channel?: number
+
   public createdAt: Date = new Date()
+
   public updatedAt: Date = new Date()
 
   /**
@@ -76,11 +98,11 @@ export class StatusOrder {
   }
 }
 
-
-
 export class PaginationMeta {
   public totalRecords: number
+
   public totalPages: number
+
   public currentPage: number
 
   constructor(totalRecords: number, pageSize: number, currentPage: number) {
@@ -95,8 +117,11 @@ export class PaginationMeta {
  */
 export class StatusOrderPagination {
   public success: boolean
+
   public message: string
+
   public data: StatusOrder[]
+
   public pagination: PaginationMeta
 
   constructor(

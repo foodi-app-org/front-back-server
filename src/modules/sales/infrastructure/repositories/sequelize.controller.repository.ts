@@ -8,7 +8,9 @@ import { SequelizeSalesFactsRepository } from './sequelize-sales-facts.repositor
 /** `2026-11-28 05:00:00.000 +00:00` (DateRange / Sequelize) → `2026-11-28T05:00:00.000Z`. */
 const storedUtcToIso = (value: string): string => {
   const iso = new Date(value.trim().replace(' ', 'T').replace(/ ?\+00:00$/, 'Z'))
+
   if (Number.isNaN(iso.getTime())) throw new Error(`Invalid stored UTC date: ${value}`)
+
   return iso.toISOString()
 }
 
@@ -18,6 +20,7 @@ const storedUtcToIso = (value: string): string => {
  */
 export class SequelizeSalesRepository implements SalesRepository {
   private readonly dateRange = new DateRange()
+
   private readonly tenant: string
 
   constructor (tenant: string) {

@@ -1,8 +1,8 @@
+import { LogInfo } from '@shared/utils/logger.utils'
 import { QueryInterface } from 'sequelize'
 import { v4 as uuidv4 } from 'uuid'
 
 import { ECONOMIC_ACTIVITY_MODEL, StateEconomicActivityEnum } from '../../../models/sequelize-economic-activity.model'
-import { LogInfo } from '@shared/utils/logger.utils'
 
 const SECTIONS: Record<string, string> = {
   C: 'Industrias manufactureras',
@@ -12,7 +12,6 @@ const SECTIONS: Record<string, string> = {
   J: 'Información y comunicaciones',
   S: 'Otras actividades de servicios'
 }
-
 /**
  * Subconjunto CIIU Rev. 4 A.C. (DANE) relevante para comercios que venden
  * por la plataforma. Para ampliar el catálogo agrega una nueva migración DML.
@@ -58,6 +57,7 @@ const ACTIVITIES: Array<[code: string, section: string, name: string]> = [
 
 export const up = async (queryInterface: QueryInterface, schemaName: string): Promise<void> => {
   const now = new Date()
+
   await queryInterface.bulkInsert(
     { schema: schemaName, tableName: ECONOMIC_ACTIVITY_MODEL },
     ACTIVITIES.map(([eaCode, eaSection, eaName]) => ({

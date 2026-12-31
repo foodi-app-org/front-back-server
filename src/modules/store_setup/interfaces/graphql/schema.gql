@@ -2,6 +2,7 @@ enum StoreSetupStepKey {
   schedules
   categories
   products
+  taxes
   storeProfile
   tables
 }
@@ -13,7 +14,7 @@ type StoreSetupStep {
   count: Int!
   "Done only thanks to the tenant seed (schedules: open 24 h every day)."
   isDefault: Boolean!
-  "What is still empty (storeProfile: logo, phone, address)."
+  "What is still empty (storeProfile: logo, phone, address; taxes: taxDecision, buyerDocument)."
   missing: [StoreSetupMissing!]!
 }
 
@@ -21,6 +22,8 @@ enum StoreSetupMissing {
   logo
   phone
   address
+  taxDecision
+  buyerDocument
 }
 
 type StoreSetupStatus {
@@ -33,7 +36,36 @@ type StoreSetupStatus {
   usesRecipes: Boolean
 }
 
+enum BuyerDocumentMode {
+  NOT_OBLIGED
+  EXTERNAL_SYSTEM
+}
+
+"What the owner declared about the document the buyer gets. It is a statement, not proof of compliance."
+type BuyerDocument {
+  mode: BuyerDocumentMode
+  "Text the owner accepted."
+  statement: String
+  declaredAt: DateTime
+  "Name of who declared it; only for the owner."
+  declaredBy: String
+  "The legal profile contradicts «not obliged» and that warning was not accepted."
+  needsReview: Boolean!
+  "Shown before declaring «not obliged»; null when the legal profile does not contradict it."
+  notObligedWarning: String
+  "The store issues its electronic documents with this app: no declaration needed."
+  electronicInvoicing: Boolean!
+}
+
+type BuyerDocumentResponse {
+  success: Boolean!
+  message: String!
+  "WARNING_NOT_ACKNOWLEDGED | null"
+  code: String
+}
+
 type Query {
+  buyerDocument: BuyerDocument
   "Basics configured in the active store (first-run /setup)."
   storeSetupStatus: StoreSetupStatus!
 }
@@ -48,4 +80,6 @@ type Mutation {
   dismissStoreSetup: StoreSetupDismissResponse!
   "Stores whether the store works with recipes (shows or hides /purchases/recipes)."
   setStoreUsesRecipes(value: Boolean!): StoreSetupDismissResponse!
+  "Owner only. `acknowledgeWarning` is required when `notObligedWarning` applies."
+  declareBuyerDocument(mode: BuyerDocumentMode!, acknowledgeWarning: Boolean): BuyerDocumentResponse!
 }

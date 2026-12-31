@@ -1,7 +1,7 @@
 /** @jest-environment node */
-import { insertSales, saleHistorySchema } from '../../status_order/__tests__/support/sale-history-fixture'
 import { Sequelize } from 'sequelize'
 
+import { insertSales, saleHistorySchema } from '../../status_order/__tests__/support/sale-history-fixture'
 import { runTaxDiagnostics } from './tax-diagnostics'
 import { queryTaxReportUnclassified } from './tax-report.query'
 
@@ -36,6 +36,7 @@ beforeAll(async () => {
   await saleHistorySchema(db, T)
   const at = (day: number, month = 11) => `2026-${month}-${String(day).padStart(2, '0')} 15:00:00.000 +00:00`
   const unclassified = { taxSource: 'UNCLASSIFIED', taxCode: 'NO_GRAVADO' }
+
   await insertSales(db, T, [
     { id: 's1', ref: 'R1', status: 'ok', createdAt: at(10), netTotal: 16900, taxEngineVersion: 1, lines: [unclassified, { taxSource: 'PRODUCT', taxCode: 'NO_GRAVADO' }] },
     { id: 's2', ref: 'R2', status: 'ok', createdAt: at(11), netTotal: 3000.3, taxEngineVersion: 1, lines: [unclassified, unclassified] },
@@ -64,6 +65,7 @@ describe('D-13 diagnóstico: ventas sin clasificar', () => {
   it('cuenta las ventas con líneas UNCLASSIFIED del periodo (sin periodo: todas las de la tienda)', async () => {
     const run = async (period?: { startAt: string, endAt: string }) =>
       (await runTaxDiagnostics(db, { schema: T, idStore: S, period })).checks.find(c => c.key === 'unclassifiedSales')
+
     expect(await run({ startAt: '2026-11-01 05:00:00', endAt: '2026-12-01 05:00:00' }))
       .toMatchObject({ status: 'WARN', count: 3, detail: [{ pCodeRef: 'R1', lines: 1 }, { pCodeRef: 'R2', lines: 2 }, { pCodeRef: 'R3', lines: 1 }] })
     expect((await run())?.count).toBe(4)

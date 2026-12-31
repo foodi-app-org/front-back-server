@@ -1,4 +1,3 @@
-
 /**
  * ShoppingCart Entity
  * Represents a status order type within a store, created by a user.
@@ -39,22 +38,38 @@ export interface IShoppingCart {
  */
 export class ShoppingCart {
   public stPId?: string
+
   public shoppingCartId?: string
+
   public id?: string
+
   public idUser?: string
+
   public priceProduct: number
+
   public pId: string
+
   public idStore?: string
+
   public shoppingCartRefCode: string
+
   public discountCartProduct?: string
+
   public comments?: string
+
   public refCodePid?: string
+
   public cantProducts?: number
+
   public free?: boolean
+
   public pCodeRef?: string // Reference code for the sale
+
   public sState: StateShoppingCart = StateShoppingCart.ACTIVE
+
   // Timestamps
   public createdAt: Date = new Date()
+
   public updatedAt: Date = new Date()
 
   /**
@@ -71,11 +86,11 @@ export class ShoppingCart {
   }
 }
 
-
-
 export class PaginationMeta {
   public totalRecords: number
+
   public totalPages: number
+
   public currentPage: number
 
   constructor(totalRecords: number, pageSize: number, currentPage: number) {
@@ -90,8 +105,11 @@ export class PaginationMeta {
  */
 export class ShoppingCartPagination {
   public success: boolean
+
   public message: string
+
   public data: ShoppingCart[]
+
   public pagination: PaginationMeta
 
   constructor(

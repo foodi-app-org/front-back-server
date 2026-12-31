@@ -1,9 +1,10 @@
 import { minor } from 'exact-cart-totals'
-
 import { splitTaxIncluded } from '@modules/purchases/domain/purchase-order'
 import { isTaxCode, type TaxCode } from '@modules/taxes/domain/tax-catalog'
 
-import { importFail, type NormalizedRow, type PurchaseDestination, type RowDecisions } from '../domain/product-import'
+import {
+ importFail, type NormalizedRow, type PurchaseDestination, type RowDecisions
+} from '../domain/product-import'
 
 /** Línea de factura de compra con los MISMOS campos que la compra directa manual (`DirectPurchaseInput.lines`). */
 export interface ImportPurchaseLine {
@@ -17,6 +18,7 @@ export interface ImportPurchaseLine {
 const formatMinor = (value: bigint): string => {
   const negative = value < 0n
   const abs = negative ? -value : value
+
   return `${negative ? '-' : ''}${abs / 100n}.${String(abs % 100n).padStart(2, '0')}`
 }
 
@@ -29,9 +31,12 @@ export function purchaseLineOf (row: Pick<NormalizedRow, 'unitCost' | 'purchaseT
   if (row.unitCost === null) importFail('PRODUCT_IMPORT_ROW_INVALID', 'Falta el costo unitario de la compra.')
   if (row.purchaseTaxCode === null) importFail('PRODUCT_IMPORT_PURCHASE_TAX_REQUIRED', 'Falta el impuesto de compra de la línea.')
   const taxCode = row.purchaseTaxCode as string
+
   if (!isTaxCode(taxCode)) importFail('PRODUCT_IMPORT_PURCHASE_TAX_REQUIRED', `Impuesto de compra desconocido: ${taxCode}`)
   const destination = decisions.purchaseDestination ?? null
+
   if (row.costIncludesTax !== true) return { unitPrice: row.unitCost as string, taxCode, taxAmount: null, destination }
   const split = splitTaxIncluded(taxCode as TaxCode, minor(row.unitCost as string, 'unitCost'), qty, new Date(`${issueDate}T12:00:00-05:00`))
+
   return { unitPrice: formatMinor(split.unitPriceMinor), taxCode, taxAmount: formatMinor(split.taxMinor), destination }
 }

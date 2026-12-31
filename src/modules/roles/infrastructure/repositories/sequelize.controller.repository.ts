@@ -1,5 +1,5 @@
-import { SequelizeCashRepository } from '../../../cash_management/infrastructure/repositories/sequelize-cash.repository'
-import { hasPermission, normalizePermissionMap } from '@shared/infrastructure/authorization/permission-catalog'
+import { canFinishCashShift } from '@shared/infrastructure/authorization/cash-shift'
+import { normalizePermissionMap } from '@shared/infrastructure/authorization/permission-catalog'
 import {
   col,
   fn,
@@ -9,9 +9,9 @@ import {
   where
 } from 'sequelize'
 
-import connect from '../../../../shared/infrastructure/db/sequelize/sequelize.connect'
 import { models } from '../../../../shared/infrastructure/db/sequelize/orm/models'
-
+import connect from '../../../../shared/infrastructure/db/sequelize/sequelize.connect'
+import { SequelizeCashRepository } from '../../../cash_management/infrastructure/repositories/sequelize-cash.repository'
 import {
   isSuperAdminRole,
   NewRole,
@@ -22,7 +22,6 @@ import {
   RolePriority,
   StateRole
 } from '../../domain/entities/roles.entity'
-
 import { RoleError } from '../../domain/errors/roles.error'
 import { IRoleRepository } from '../../domain/repositories/roles.repository'
 import { SequelizeRoleModel } from '../db/sequelize/models/sequelize-roles.model'
@@ -30,7 +29,6 @@ import { SequelizeRoleModel } from '../db/sequelize/models/sequelize-roles.model
 const ALLOWED_PERMISSIONS = new Set<string>(
   Object.values(PermissionAction)
 )
-
 const RESERVED_KEYS = new Set([
   '__proto__',
   'constructor',
@@ -102,12 +100,10 @@ export class SequelizeRolesRepository implements IRoleRepository {
       }
 
       const permissions = actions.filter(
-        (action): action is PermissionAction => {
-          return (
+        (action): action is PermissionAction => (
             typeof action === 'string' &&
             ALLOWED_PERMISSIONS.has(action)
           )
-        }
       )
 
       entries.push([
@@ -203,7 +199,6 @@ export class SequelizeRolesRepository implements IRoleRepository {
     transaction: Transaction
   ): Promise<SequelizeRoleModel[]> {
     const uniqueIds = [...new Set(roleIds)]
-
     const roles = await this.model.findAll({
       where: {
         idRole: {
@@ -329,7 +324,6 @@ export class SequelizeRolesRepository implements IRoleRepository {
       .sort((a, b) => {
         const priorityA =
           a.priority ?? Number.MAX_SAFE_INTEGER
-
         const priorityB =
           b.priority ?? Number.MAX_SAFE_INTEGER
 
@@ -365,7 +359,6 @@ export class SequelizeRolesRepository implements IRoleRepository {
         state: StateRole.ACTIVE
       }
     })
-
     const priority = Math.max(
       1,
       Number(maxPriority) || 0
@@ -383,6 +376,7 @@ export class SequelizeRolesRepository implements IRoleRepository {
 
   private async requireClosedCashShifts(idRole: string, transaction: Transaction): Promise<void> {
     const cash = new SequelizeCashRepository(this.idStore, this.sequelize)
+
     if (await cash.roleHasOperationalShift(idRole, transaction)) {
       throw new RoleError('CASH_SHIFT_ACTIVE', 'Completa el cierre de los turnos de caja de este rol antes de quitarle acceso a caja.')
     }
@@ -421,11 +415,7 @@ export class SequelizeRolesRepository implements IRoleRepository {
           }
 
           if (changes.permissions !== undefined) {
-            const permissions = normalizePermissionMap(changes.permissions)
-            const creates = hasPermission(permissions, 'finance', 'create')
-            const canClose = creates || hasPermission(permissions, 'finance', 'update')
-            const canRead = creates || hasPermission(permissions, 'finance', 'read') || hasPermission(permissions, 'orders', 'create')
-            if (!canClose || !canRead) await this.requireClosedCashShifts(idRole, transaction)
+            if (!canFinishCashShift(normalizePermissionMap(changes.permissions))) await this.requireClosedCashShifts(idRole, transaction)
           }
 
           await role.update(

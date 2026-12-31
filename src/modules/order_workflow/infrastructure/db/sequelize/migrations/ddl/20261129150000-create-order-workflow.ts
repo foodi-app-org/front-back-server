@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+
 import { DataTypes, type QueryInterface } from 'sequelize'
 
 /** Store-defined workflow for internal order statuses. Additive and tenant-scoped. */
@@ -8,6 +9,7 @@ export async function up (qi: QueryInterface, schemaName: string): Promise<void>
   const transitions = { tableName: 'order_workflow_transitions', schema: schemaName }
   const locks = { tableName: 'order_workflow_locks', schema: schemaName }
   const ix = 'owf_' + createHash('sha256').update(schemaName).digest('hex').slice(0, 12)
+
   await qi.sequelize.transaction(async transaction => {
     await qi.createTable(workflows, {
       idStore: { type: DataTypes.STRING(36), primaryKey: true, allowNull: false },

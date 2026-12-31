@@ -1,10 +1,10 @@
 // models/productOptionalExtraSold.model.ts
 
+import { PRODUCT_OPTIONAL_EXTRA_SOLD_MODEL } from '@modules/product_optional_extra/infrastructure/db/sequelize/models/sequelize-product-optional-extra-sold.model'
 import { STRING, UUIDV4 } from 'sequelize'
 
 import connect from '../../../../../../shared/infrastructure/db/sequelize/sequelize.connect'
 import { columnsProductSubOptionalExtra, SequelizeProductSubOptionalExtra } from './sequelize-product-sub-optional-extra.model'
-import { PRODUCT_OPTIONAL_EXTRA_SOLD_MODEL } from '@modules/product_optional_extra/infrastructure/db/sequelize/models/sequelize-product-optional-extra-sold.model'
 // import SequelizeProductOptionalExtraSold, { PRODUCT_OPTIONAL_EXTRA_SOLD_MODEL } from '@modules/product_optional_extra/infrastructure/db/sequelize/models/sequelize-product-optional-extra-sold.model'
 
 const sequelize = connect()
@@ -38,7 +38,7 @@ export const columnsProductSubOptionalExtraSold = {
       model: PRODUCT_OPTIONAL_EXTRA_SOLD_MODEL,
       key: 'opExPid'
     }
-  },
+  }
 }
 /**
  * Init model with same columns but different table

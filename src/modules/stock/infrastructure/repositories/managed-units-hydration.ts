@@ -1,8 +1,7 @@
-import { Op } from 'sequelize'
-
 import type { ProductListMetricsSelection } from '@modules/products/domain/repositories/products.repository'
 import { SequelizeProductRepository } from '@modules/products/infrastructure/repositories/sequelize.controller.repository'
 import { models } from '@shared/infrastructure/db/sequelize/orm/models'
+import { Op } from 'sequelize'
 
 import type { ManagedUnitRow } from '../../domain/types'
 

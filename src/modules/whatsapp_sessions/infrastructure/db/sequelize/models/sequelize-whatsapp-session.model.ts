@@ -15,15 +15,25 @@ export enum WhatsappSessionScope {
 
 export class SequelizeWhatsappSessionModel extends Model {
   declare id: string
+
   declare idStore: string
+
   declare scope: WhatsappSessionScope
+
   declare ownerUserId: string | null
+
   declare remoteSessionId: string
+
   declare phone: string | null
+
   declare status: string
+
   declare createdBy: string
+
   declare lastStatusAt: Date | null
+
   declare createdAt: Date
+
   declare updatedAt: Date
 }
 

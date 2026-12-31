@@ -1,24 +1,25 @@
 import { randomUUID } from 'node:crypto'
 
-import { QueryTypes, type Transaction } from 'sequelize'
-
 import connect from '@shared/infrastructure/db/sequelize/sequelize.connect'
+import { QueryTypes, type Transaction } from 'sequelize'
 
 import type { OriginDemand } from '../../domain/inventory-lots'
 import type { InventoryUnitType } from '../../domain/inventory-reservation'
 
 const missingTable = (error: unknown): boolean => /no such table|does not exist/i.test(error instanceof Error ? error.message : String(error))
-
 /**
  * Whether the tenant already has the reservation tables, checked OUTSIDE the caller's
  * transaction: on Postgres a failed statement aborts the whole transaction (25P02),
  * so "try and ignore" inside a sale is not an option. Positive answers are cached.
  */
 const migrated = new Map<string, { ok: boolean; at: number }>()
+
 async function hasReservationTables (tenant: string): Promise<boolean> {
   const cached = migrated.get(tenant)
+
   if (cached && (cached.ok || Date.now() - cached.at < 60_000)) return cached.ok
   let ok = false
+
   try {
     // describeTable resolves "schema.table" the same way the migrations do on SQLite and Postgres.
     await connect().getQueryInterface().describeTable({ tableName: 'inventory_reservations', schema: tenant })
@@ -65,6 +66,7 @@ const consumedUnits = new WeakMap<object, Map<string, number>>()
 
 export function recordConsumedUnits (transaction: object, unitType: InventoryUnitType, unitId: string, quantity: number): void {
   const units = consumedUnits.get(transaction) ?? new Map<string, number>()
+
   units.set(`${unitType}:${unitId}`, (units.get(`${unitType}:${unitId}`) ?? 0) + quantity)
   consumedUnits.set(transaction, units)
 }
@@ -73,7 +75,9 @@ export function recordConsumedUnits (transaction: object, unitType: InventoryUni
 export function takeConsumedUnits (unitType: InventoryUnitType, unitId: string, quantity: number, transaction?: object): number {
   const units = transaction ? consumedUnits.get(transaction) : undefined
   const taken = Math.min(quantity, units?.get(`${unitType}:${unitId}`) ?? 0)
+
   if (units && taken > 0) units.set(`${unitType}:${unitId}`, units.get(`${unitType}:${unitId}`)! - taken)
+
   return taken
 }
 
@@ -83,6 +87,7 @@ const consumedLots = new WeakMap<object, Map<string, Map<string, number>>>()
 export function recordConsumedLot (transaction: object, unitType: InventoryUnitType, unitId: string, lotId: string, quantity: number): void {
   const units = consumedLots.get(transaction) ?? new Map<string, Map<string, number>>()
   const lots = units.get(`${unitType}:${unitId}`) ?? new Map<string, number>()
+
   lots.set(lotId, (lots.get(lotId) ?? 0) + quantity)
   units.set(`${unitType}:${unitId}`, lots)
   consumedLots.set(transaction, units)
@@ -96,6 +101,7 @@ const saleDemands = new WeakMap<object, Map<string, OriginDemand[]>>()
 
 export function recordSaleDemand (transaction: object, unitType: InventoryUnitType, unitId: string, demand: OriginDemand): void {
   const units = saleDemands.get(transaction) ?? new Map<string, OriginDemand[]>()
+
   units.set(`${unitType}:${unitId}`, [...(units.get(`${unitType}:${unitId}`) ?? []), demand])
   saleDemands.set(transaction, units)
 }
@@ -105,8 +111,10 @@ export function takeSaleDemand (transaction: object, unitType: InventoryUnitType
   const units = saleDemands.get(transaction)
   const pending = [...(units?.get(`${unitType}:${unitId}`) ?? [])]
   const index = pending.findIndex(item => item.quantity === demand.quantity && item.stockOrigin === demand.stockOrigin)
+
   if (index >= 0) pending.splice(index, 1)
   units?.set(`${unitType}:${unitId}`, pending)
+
   return pending
 }
 
@@ -123,8 +131,10 @@ const memories = new WeakMap<object, Map<string, AccountMemory>>()
 export function memoryOf (transaction: object, unitType: InventoryUnitType, unitId: string): AccountMemory {
   const units = memories.get(transaction) ?? new Map<string, AccountMemory>()
   const memory = units.get(`${unitType}:${unitId}`) ?? { lost: new Map(), kept: new Map(), before: [] }
+
   units.set(`${unitType}:${unitId}`, memory)
   memories.set(transaction, units)
+
   return memory
 }
 

@@ -1,4 +1,3 @@
-
 import { Op } from 'sequelize'
 
 import { MigrationFolder } from '../../../../shared/infrastructure/db/sequelize/migrations/umzug.config'
@@ -20,6 +19,7 @@ export class SequelizeScheduleStoreRepository implements ScheduleStoreRepository
       const created = await models.ScheduleStore.schema(this.tenant).create({
         ...scheduleStore
       })
+
       return created
     } catch (e) {
       if (e instanceof Error) {
@@ -35,6 +35,7 @@ export class SequelizeScheduleStoreRepository implements ScheduleStoreRepository
         attributes: SCHEDULE_ATTRIBUTES,
         where: { schDay: Number(day) }
       })
+
       return scheduleStore
     } catch (e) {
       if (e instanceof Error) {
@@ -56,7 +57,9 @@ export class SequelizeScheduleStoreRepository implements ScheduleStoreRepository
           returning: true
         }
       )
+
       if (updated[0] === 0) return null
+
       return (await models.ScheduleStore.schema(this.tenant).findOne({ attributes: SCHEDULE_ATTRIBUTES, where: { schId } }))
     } catch (error) {
       throw new Error(error instanceof Error ? error.message : String(error))
@@ -76,6 +79,7 @@ export class SequelizeScheduleStoreRepository implements ScheduleStoreRepository
           ]
         }
       })
+
       return scheduleStores
     } catch (e) {
       if (e instanceof Error) {

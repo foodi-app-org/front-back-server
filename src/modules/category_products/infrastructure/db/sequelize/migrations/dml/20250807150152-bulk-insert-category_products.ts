@@ -1,4 +1,3 @@
-
 import { QueryInterface } from 'sequelize'
 import { v4 as uuidv4 } from 'uuid'
 
@@ -42,7 +41,6 @@ const NOUNS: {
   { word: 'Especiales', gender: 'm', number: 'p', tags: ['special'], preferAdjBefore: true },
   { word: 'Bocado', gender: 'm', number: 's', tags: ['bite', 'snack'] }
 ]
-
 /**
  * Adjective entry with forms for gender/number.
  * forms keys: 'm_s', 'm_p', 'f_s', 'f_p'
@@ -150,7 +148,6 @@ const chunkArray = <T,>(array: T[], chunkSize = 50): T[][] => {
 
   return chunks
 }
-
 /**
  * Normalize words for simple comparisons (lowercase, remove accents)
  */
@@ -159,7 +156,6 @@ const normalize = (s: string): string =>
     .toLowerCase()
     .normalize('NFD')
     .replace(/\p{Diacritic}/gu, '')
-
 /**
  * Check if adjective is tautological with noun.
  */
@@ -186,7 +182,6 @@ const isTautological = (
 
   return false
 }
-
 /**
  * Pick an adjective compatible with noun by tags and agreement.
  */
@@ -197,16 +192,15 @@ const pickCompatibleAdjective = (noun: {
   tags: string[]
 }) => {
   const nounTags = new Set(noun.tags)
-
   const candidates = ADJECTIVES.filter(adj =>
     adj.tags.some(t => nounTags.has(t))
   )
-
   const tryList = candidates.length ? [...candidates] : [...ADJECTIVES]
 
   // Shuffle candidates using Fisher-Yates
   for (let i = tryList.length - 1; i > 0; i -= 1) {
     const j = Math.floor(Math.random() * (i + 1))
+
     ;[tryList[i], tryList[j]] = [tryList[j], tryList[i]]
   }
 
@@ -216,7 +210,6 @@ const pickCompatibleAdjective = (noun: {
       | 'm_p'
       | 'f_s'
       | 'f_p'
-
     const form = adj.forms[key]
 
     if (!form) continue
@@ -232,7 +225,6 @@ const pickCompatibleAdjective = (noun: {
       | 'm_p'
       | 'f_s'
       | 'f_p'
-
     const form = adj.forms[key]
 
     if (!form) continue
@@ -253,7 +245,6 @@ const pickCompatibleAdjective = (noun: {
     adjEntry: undefined
   }
 }
-
 /**
  * Generate a semantically correct Spanish category name.
  */
@@ -281,6 +272,7 @@ const generateUniqueCategoryName = (
 
     if (!usedNames.has(normalize(base))) {
       usedNames.add(normalize(base))
+
       return base
     }
   }
@@ -297,7 +289,6 @@ const generateUniqueCategoryName = (
 
   return candidate
 }
-
 /**
  * Generate N categories with unique names.
  * The default category is always created first.
@@ -315,7 +306,6 @@ const generateRandomCategories = (
   const now = new Date()
   const usedNames = new Set<string>()
   const categories: CategorySeed[] = []
-
   const defaultCategory = process.env.DEFAULT_CATEGORY?.trim()
 
   // Create default category first
@@ -350,7 +340,6 @@ const generateRandomCategories = (
 
   return categories
 }
-
 /**
  * Inserts data in chunks to avoid memory issues.
  */
@@ -375,6 +364,7 @@ const bulkInsertInChunks = async (
     } catch (err: any) {
       const message = `bulkInsert failed for schema=${schemaName} chunkSize=${chunk.length}: ${err?.message ?? err}`
       const error = new Error(message)
+
       ;(error as any).original = err
       throw error
     }
@@ -421,6 +411,7 @@ export const down = async (
   } catch (err: any) {
     const message = `bulkDelete failed for schema=${schemaName}: ${err?.message ?? err}`
     const error = new Error(message)
+
     ;(error as any).original = err
     throw error
   }

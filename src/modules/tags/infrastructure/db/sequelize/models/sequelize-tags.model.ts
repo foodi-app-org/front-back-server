@@ -47,11 +47,17 @@ export class SequelizeTagProductModel
   extends Model<ITagProductAttributes, ITagProductCreationAttributes>
   implements ITagProductAttributes {
   declare tgId: string
+
   declare idStore: string | null
+
   declare idUser: string | null
+
   declare nameTag: string
+
   declare state: number
+
   declare readonly createdAt: Date
+
   declare readonly updatedAt: Date
 }
 

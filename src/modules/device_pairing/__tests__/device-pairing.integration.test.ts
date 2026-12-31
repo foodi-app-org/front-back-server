@@ -179,7 +179,6 @@ describe('device pairing over HTTP', () => {
     const { code } = await service.createCode(OTHER, ownerId, null)
     const secret = cookieOf(await post('/devices/pair', { code, name: 'Celular reingreso' }, { 'x-test-ip': LAN }))
     const device = (await service.list(OTHER)).find((d: { name: string }) => d.name === 'Celular reingreso')
-
     const server = { ip: '127.0.0.1', isServer: true, secret: null, userAgent: null }
 
     // Their own store does not require pairing: the sign-in admits no device there.
@@ -199,7 +198,6 @@ describe('device pairing over HTTP', () => {
     const { code } = await service.createCode(STORE, ownerId, null)
     const secret = cookieOf(await post('/devices/pair', { code, name: 'Caja de Valeria' }, { 'x-test-ip': LAN }))
     const origin = { ip: '::ffff:192.168.77.12', isServer: false, secret, userAgent: 'Mozilla/5.0 (Linux; Android 10)' }
-
     const entries = () => publish.mock.calls.map(([event]) => event).filter(event => event.name === 'device_pairing.employee_signed_in')
 
     try {

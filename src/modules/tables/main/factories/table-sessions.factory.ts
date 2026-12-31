@@ -1,9 +1,8 @@
 import { randomUUID } from 'node:crypto'
 
-import type { Transaction } from 'sequelize'
-
 import type { TableSessionSettlement } from '@modules/status_order/application/register-sale/register-sale.ports'
 import { handlesTab, isPersonId } from '@shared/infrastructure/authorization/visibility-scope'
+import type { Transaction } from 'sequelize'
 
 import { TableSessionService } from '../../application/table-sessions.service'
 import { failSession, type TableEventType } from '../../domain/table-session'
@@ -37,17 +36,19 @@ export async function findSettledTableAttendant (storeId: string, sessionId: str
  */
 export function settledTableAttendantLoader (storeId: string): (sessionId: string, saleReference: string) => Promise<string | null> {
   let queue: Array<{ sessionId: string, saleReference: string, resolve: (actorId: string | null) => void, reject: (error: unknown) => void }> = []
-
   const flush = async (): Promise<void> => {
     const batch = queue
+
     queue = []
     try {
       const sessions = await new SequelizeTableSessionRepository(storeId).read(async tx => {
         const found = new Map<string, SettledSession>()
+
         for (const sessionId of new Set(batch.map(entry => entry.sessionId))) found.set(sessionId, await tx.findSession(sessionId))
 
         return found
       })
+
       for (const entry of batch) entry.resolve(settledAttendant(sessions.get(entry.sessionId) ?? null, entry.saleReference))
     } catch (error) {
       for (const entry of batch) entry.reject(error)
@@ -73,10 +74,12 @@ export function tableSessionSettlement (storeId: string, viewer?: { id: string; 
   return {
     consume: async (input, tx) => {
       const bound = repository.bind(tx)
+
       // OWN scope cannot charge another employee's tab (visibility policy, anti-IDOR). The row lock
       // serializes with assignTableSession: a reassignment cannot slip between this check and the charge.
       if (viewer?.scope === 'OWN') {
         const session = await bound.lockSession(input.sessionId)
+
         if (session && !handlesTab(session, viewer.id)) failSession('TABLE_SESSION_FORBIDDEN', 'Esta cuenta la atiende otro empleado')
       }
       // Clear, early rejections (prices changed, inactive product, empty tab) before the sale prices its lines.
@@ -86,14 +89,17 @@ export function tableSessionSettlement (storeId: string, viewer?: { id: string; 
         currentExtraPrice: (pId, exPid) => catalog.extraPriceIn(pId, exPid, tx as Transaction),
         currentTaxKey: pId => catalog.productTaxKeyIn(pId, tx as Transaction)
       })
+
       return await TableSessionService.consume(bound, input)
     },
     // Sale snapshot of a grouped tab: "Mesa 1 + Mesa 4" (the column holds 100 characters).
     groupName: async (sessionId, tx) => {
       const bound = repository.bind(tx)
       const links = await bound.listLinks([sessionId])
+
       if (links.length === 0) return null
       const session = await bound.findSession(sessionId)
+
       if (!session) return null
       const tables = await Promise.all([session.tableId, ...links.map(link => link.tableId)].map(tableId => bound.findTable(tableId)))
 
@@ -134,6 +140,7 @@ export function publishTableSaleActivity (event: {
   sessionEvents?: Array<{ eventId: string; type: string; version: number; occurredAt: string; tableId?: string }>
 }): void {
   const actorId = event.actorId ?? 'system'
+
   for (const persisted of event.sessionEvents ?? []) {
     busTableActivityPublisher.publish({
       // Joined tables freed by the sale carry their own table: every floor refreshes it.

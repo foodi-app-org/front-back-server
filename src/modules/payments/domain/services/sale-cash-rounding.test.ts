@@ -8,6 +8,7 @@ const cash = (applied: string, settled: string, rounding: string, extra: Record<
 describe('saleCashRounding', () => {
   it('marca el redondeo y lo explica', () => {
     const view = saleCashRounding([cash('1002000', '1000000', '-2000')])
+
     expect(view).toEqual({
       applied: true, saleTotalMinor: '1002000', collectedMinor: '1000000', roundingMinor: '-2000',
       message: 'Hubo redondeo de efectivo a favor del cliente: la venta es de $ 10.020 y se cobraron $ 10.000 en efectivo. La diferencia ($ 20) se registró como redondeo de efectivo (cuenta 5395).'

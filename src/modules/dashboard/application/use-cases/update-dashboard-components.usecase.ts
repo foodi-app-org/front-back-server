@@ -1,5 +1,3 @@
-
-
 import { DashboardComponentUpdateInput, IDashboardComponents } from '../../domain/entities/dashboard-components.entity'
 import { DashboardComponentsRepository } from '../../domain/repositories/dashboard-components.repository'
 
@@ -18,6 +16,7 @@ export class UpdateDashboardComponentsUseCase {
    */
   async execute(input: DashboardComponentUpdateInput[]): Promise<IDashboardComponents[] | null> {
     const updated = await this.dashboardComponentsRepository.update(input) as IDashboardComponents[] | null
+
     return updated ?? []
   }
 }

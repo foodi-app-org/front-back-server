@@ -27,7 +27,6 @@ import { STATUS_ORDER_MODEL } from '../../models/sequelize-status_orders.model'
 
 const INDEX_CREATED_AT = 'idx_orders_statuses_created_at'
 const INDEX_ID_STATUS = 'idx_orders_statuses_id_status'
-
 const addIndexSafe = async (
   queryInterface: QueryInterface,
   schemaName: string,
@@ -43,6 +42,7 @@ const addIndexSafe = async (
     // Index already exists (or the dialect reports a duplicate): treat as a
     // no-op to keep the migration idempotent. Any other failure is re-thrown.
     const message = error instanceof Error ? error.message.toLowerCase() : String(error)
+
     if (!message.includes('already exists') && !message.includes('duplicate')) {
       throw error
     }

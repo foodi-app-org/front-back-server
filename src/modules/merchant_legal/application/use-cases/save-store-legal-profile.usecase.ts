@@ -1,4 +1,6 @@
-import { StoreLegalInput, StoreLegalProfile, DocumentType } from '../../domain/entities/store-legal-profile.entity'
+import {
+ DocumentType,StoreLegalInput, StoreLegalProfile
+} from '../../domain/entities/store-legal-profile.entity'
 import {
   EconomicActivityRepository,
   StoreLegalProfileRepository
@@ -30,15 +32,18 @@ export class SaveStoreLegalProfileUseCase {
    */
   async validate(input: StoreLegalInput | null | undefined): Promise<LegalValidationResult> {
     const errors = validateStoreLegalInput(input)
+
     if (errors.length || !input) return { valid: false, errors }
 
     const codes = activityCodesOf(input)
     const found = await this.activityRepository.findActiveByCodes(codes)
     const byCode = new Map(found.map(a => [a.eaCode, a.eaId]))
     const missing = codes.filter(c => !byCode.has(c))
+
     if (missing.length) {
       return { valid: false, errors: [`Actividad económica no válida: ${missing.join(', ')}`] }
     }
+
     return {
       valid: true,
       activities: codes.map((code, i) => ({ eaId: String(byCode.get(code)), isPrimary: i === 0 }))
@@ -52,6 +57,7 @@ export class SaveStoreLegalProfileUseCase {
   ): Promise<StoreLegalProfile> {
     const now = new Date()
     const documentNumber = normalizeDocumentNumber(input.documentNumber)
+
     return this.profileRepository.save({
       idStore,
       personType: input.personType,

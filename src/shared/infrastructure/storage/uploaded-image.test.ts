@@ -31,6 +31,7 @@ describe('storeUploadedImage', () => {
 
   it('accepts a graphql-upload instance exposing `.promise`', async () => {
     const result = await storeUploadedImage({ image: { promise: upload('p') }, baseName: 'img-x', imageDir: dir })
+
     expect(result.ok).toBe(true)
   })
 

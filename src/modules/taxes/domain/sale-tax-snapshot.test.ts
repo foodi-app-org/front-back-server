@@ -1,8 +1,11 @@
-import { hasTaxSnapshot, soldLineTax, taxRowsWithActivity, toEngineTax, toSoldTaxSnapshot, withPersistedLineTax } from './sale-tax-snapshot'
+import {
+ hasTaxSnapshot, soldLineTax, taxRowsWithActivity, toEngineTax, toSoldTaxSnapshot, withPersistedLineTax
+} from './sale-tax-snapshot'
 
 describe('snapshot fiscal de la venta', () => {
   it('toEngineTax / toSoldTaxSnapshot conservan la regla y los montos del motor', () => {
     const tax = toEngineTax({ code: 'INC_BOLSA', kind: 'PER_UNIT', rate: 0, amountPerUnit: 73, included: true, deductible: false })
+
     expect(tax).toEqual({ code: 'INC_BOLSA', kind: 'PER_UNIT', rate: 0, amountPerUnit: 73, included: true, deductible: false })
     expect(toSoldTaxSnapshot(tax, { code: 'INC_BOLSA', kind: 'PER_UNIT', rate: 0, base: 127, amount: 73, included: true }))
       .toEqual({ taxCode: 'INC_BOLSA', taxKind: 'PER_UNIT', taxRate: 0, taxIncluded: true, taxBase: 127, taxAmount: 73, taxAmountPerUnit: 73 })
@@ -19,9 +22,11 @@ describe('snapshot fiscal de la venta', () => {
   it('withPersistedLineTax: solo ventas versionadas reciben tax y taxAdded', () => {
     const lines = [{ id: 1, products: { taxCode: 'IVA_19', taxKind: 'PERCENT', taxRate: 19, taxIncluded: false } }]
     const legacy = withPersistedLineTax(lines, { taxEngineVersion: null, taxAddedTotal: '1900' }, l => l.products)
+
     expect(legacy).toEqual({ lines })
     expect(legacy.lines[0]).not.toHaveProperty('tax')
     const versioned = withPersistedLineTax(lines, { taxEngineVersion: 1, taxAddedTotal: '1900.00' }, l => l.products)
+
     expect(versioned.taxAdded).toBe('1900.00')
     expect(versioned.lines[0]).toMatchObject({ tax: { code: 'IVA_19', included: false } })
     expect(hasTaxSnapshot({ taxEngineVersion: 0 })).toBe(false)
@@ -36,6 +41,7 @@ describe('R5.04 taxRowsWithActivity', () => {
       { code: 'INC_8', eaId: 'ea-5611' }, { code: 'INC_8', eaId: 'ea-5611' },
       { code: 'IVA_5', eaId: null }
     ]
+
     expect(taxRowsWithActivity(rows, lines)).toEqual([
       { code: 'IVA_19', eaId: null }, { code: 'INC_8', eaId: 'ea-5611' }, { code: 'IVA_5', eaId: null }, { code: 'NO_GRAVADO', eaId: null }
     ])

@@ -7,6 +7,7 @@
 /** Número finito o `fallback`; acepta strings con separadores de miles ("1,234.5"). */
 export const toFiniteNumber = (value: unknown, fallback = 0): number => {
   const n = typeof value === 'string' ? Number(value.replace(/[, ]+/g, '')) : Number(value)
+
   return Number.isFinite(n) ? n : fallback
 }
 
@@ -22,6 +23,9 @@ export interface MoneyFormat {
   numberLocale?: string
 }
 
+/** El POS solo trabaja en pesos colombianos: una moneda distinta guardada antes se lee como COP. */
+export const STORE_CURRENCY = 'COP'
+
 export const normalizeCurrency = (currency?: string | null): string =>
   currency && /^[A-Z]{3}$/.test(currency) ? currency : 'COP'
 
@@ -35,6 +39,7 @@ export const formatMoneyAmount = (amount: unknown, format: MoneyFormat = {}, sho
   const numberLocale = format.numberLocale ?? CURRENCY_LOCALES[currency] ?? 'es-CO'
   const value = Math.round(toFiniteNumber(amount) * 100) / 100
   const decimals = !showCents && ZERO_DECIMALS.has(currency) && Number.isInteger(value) ? 0 : 2
+
   try {
     const currencyLocale = CURRENCY_LOCALES[currency] ?? 'es-CO'
     const parts = new Intl.NumberFormat(currencyLocale, {
@@ -42,10 +47,12 @@ export const formatMoneyAmount = (amount: unknown, format: MoneyFormat = {}, sho
     }).formatToParts(value)
     const first = parts.findIndex(part => part.type === 'integer')
     let end = first
+
     while (end < parts.length && NUMERIC_PARTS.has(parts[end].type)) end++
     const digits = new Intl.NumberFormat(numberLocale, {
       minimumFractionDigits: decimals, maximumFractionDigits: decimals
     }).format(Math.abs(value))
+
     return [...parts.slice(0, first).map(part => part.value), digits, ...parts.slice(end).map(part => part.value)].join('').replace(/\s/g, '')
   } catch {
     return value.toFixed(decimals)

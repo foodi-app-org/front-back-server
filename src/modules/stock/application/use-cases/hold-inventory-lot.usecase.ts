@@ -27,14 +27,18 @@ export class HoldInventoryLotUseCase {
   async execute (input: HoldInventoryLotInput, actor: { id: string, canApprove: boolean }): Promise<HoldInventoryLotResult> {
     const reason = String(input.reason ?? '').trim()
     const blockedQty = Number(input.blockedQty)
+
     if (reason.length > REASON_MAX) throw new InventoryLotError('INVENTORY_LOT_REASON_TOO_LONG', `El motivo admite máximo ${REASON_MAX} caracteres`)
+
     return await new SequelizeCashRepository(this.storeId).transaction(async (port, transaction) => {
       if (!await lotsReady(this.storeId, transaction)) throw new InventoryLotError('INVENTORY_LOTS_UNAVAILABLE', 'Este comercio todavía no lleva las existencias por origen')
       const lots = new InventoryLots(this.storeId, transaction)
       const unit = await lots.unitOf(input.lotId)
       const ledger = new InventoryLedger(port, this.storeId)
+
       await ledger.lock([unit])
       const { previous } = await lots.hold(input.lotId, blockedQty, reason, actor.id)
+
       // Con la unidad bloqueada; al lanzar se revierte lo que `hold` escribió. Repetir el mismo total no choca.
       if (input.expectedBlocked != null && Number(input.expectedBlocked) !== previous && blockedQty !== previous) throw new InventoryLotChangedError(previous)
       // Apartar y liberar quedan trazados con su motivo; repetir el mismo valor no cambia nada y no lo pide.
@@ -44,9 +48,11 @@ export class HoldInventoryLotUseCase {
       if (blockedQty > previous && !actor.canApprove) {
         const key = `${unit.unitType}:${unit.unitId}`
         const free = ((await ledger.stock([unit])).get(key)?.onHand ?? 0) - ((await ledger.reserved([unit])).get(key) ?? 0)
+
         if (free < 0) throw new InventoryLotError('INVENTORY_LOT_COMMITTED', 'Hay cuentas abiertas que necesitan estas unidades. Pide a un responsable que lo autorice.')
       }
       await ledger.enqueue([unit])
+
       return { ...unit, lotId: input.lotId, blockedQty, previous }
     })
   }

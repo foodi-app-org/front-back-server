@@ -1,9 +1,9 @@
-
-
 import { MigrationFolder } from '../../../../shared/infrastructure/db/sequelize/migrations/umzug.config'
 import { getTenantName } from '../../../../shared/utils/tenant.utils'
 import { DeleteProductExtraUseCase } from '../../application/use-cases/delete-product-extra.usecase'
-import { GetAllExtraProduct, GetDeletedExtraProduct, GetExtrasInStock } from '../../application/use-cases/get-all-product-extra.usecase'
+import {
+ GetAllExtraProduct, GetDeletedExtraProduct, GetExtrasInStock
+} from '../../application/use-cases/get-all-product-extra.usecase'
 import { CreateProductOptionalUseCase } from '../../application/use-cases/product-extra.usecase'
 import { UpdateProductOptionalUseCase } from '../../application/use-cases/update-product-extra.usecase'
 import { SequelizeProductExtraRepository } from '../../infrastructure/repositories/sequelize.controller.repository'

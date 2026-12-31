@@ -22,7 +22,9 @@ export const SOURCE_TYPES = [
   'REFUND_COST',
   'INVENTORY_VALUATION',
   'EXPENSE_DOCUMENT',
-  'EXPENSE_PAYMENT'
+  'EXPENSE_PAYMENT',
+  // Dinero de un cobro electrónico recibido antes de registrar la venta (solo si el comercio lo activa).
+  'WALLET_RECEIPT'
 ] as const
 export type SourceType = typeof SOURCE_TYPES[number]
 
@@ -73,6 +75,7 @@ export function normalizeDraft (draft: EntryDraft): EntryDraft {
   const lines = draft.lines.filter(line => line.debitMinor !== 0n || line.creditMinor !== 0n)
   let debit = 0n
   let credit = 0n
+
   for (const line of lines) {
     if (line.thirdPartyId != null && (line.thirdPartyId.length > 36 || !line.thirdPartyId.trim() || line.thirdPartyId !== line.thirdPartyId.trim())) {
       fail('ACCOUNTING_INVALID_THIRD_PARTY', 'Referencia de tercero inválida')
@@ -84,6 +87,7 @@ export function normalizeDraft (draft: EntryDraft): EntryDraft {
   }
   if (lines.length < 2) fail('ACCOUNTING_TOO_FEW_LINES', 'Un asiento necesita al menos dos líneas')
   if (debit !== credit) fail('ACCOUNTING_UNBALANCED', `Asiento descuadrado: débitos ${debit} ≠ créditos ${credit}`)
+
   return { ...draft, lines }
 }
 
@@ -102,11 +106,13 @@ export const credit = (concept: Concept, amount: bigint, extra: Omit<DraftLine, 
 /** Business date of an instant in the store timezone. */
 export function businessDate (at: string | Date, timeZone = 'America/Bogota'): string {
   const date = typeof at === 'string' ? new Date(at) : at
+
   if (Number.isNaN(date.getTime())) fail('ACCOUNTING_INVALID_DATE', 'Fecha contable inválida')
   // ICU versions can display the same locale with different field order and separators.
   const parts = new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(date)
   const year = parts.find(part => part.type === 'year')!.value.padStart(4, '0')
   const month = parts.find(part => part.type === 'month')!.value
   const day = parts.find(part => part.type === 'day')!.value
+
   return `${year}-${month}-${day}`
 }

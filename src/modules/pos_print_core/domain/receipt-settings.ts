@@ -3,6 +3,8 @@
  * impresión, scope STORE, component StoreSettings) applied to the thermal
  * ticket. Pure: no I/O.
  */
+import { STORE_CURRENCY } from '@shared/utils/money-format'
+
 export type ReceiptPaperSize = '58' | '80' | 'letter'
 
 export interface ReceiptRegionalSettings {
@@ -25,7 +27,7 @@ export interface ReceiptSettings extends ReceiptRegionalSettings, ReceiptAppeara
   copies: number
   header: string
   footer: string
-  /** Store currency (Configuración › Regional); formats ticket amounts. */
+  /** Store currency (always COP); formats ticket amounts. */
   currency: string
 }
 
@@ -37,7 +39,7 @@ export const DEFAULT_RECEIPT_SETTINGS: ReceiptSettings = {
   copies: 1,
   header: '',
   footer: '¡Gracias por tu compra!',
-  currency: 'COP',
+  currency: STORE_CURRENCY,
   numberFormat: 'es-CO',
   dateFormat: 'DD/MM/YYYY',
   timezone: 'America/Bogota',
@@ -74,7 +76,7 @@ export const normalizeReceiptSettings = (rows: ReadonlyArray<{ key: string, valu
     copies: Number.isInteger(copies) ? Math.min(Math.max(copies, 1), MAX_RECEIPT_COPIES) : DEFAULT_RECEIPT_SETTINGS.copies,
     header: asText(stored.get('receiptHeader'), DEFAULT_RECEIPT_SETTINGS.header).trim(),
     footer: asText(stored.get('receiptFooter'), DEFAULT_RECEIPT_SETTINGS.footer).trim(),
-    currency: typeof stored.get('currency') === 'string' && /^[A-Z]{3}$/.test(String(stored.get('currency'))) ? String(stored.get('currency')) : DEFAULT_RECEIPT_SETTINGS.currency,
+    currency: STORE_CURRENCY,
     numberFormat: numberFormat === 'en-US' ? numberFormat : DEFAULT_RECEIPT_SETTINGS.numberFormat,
     dateFormat: dateFormat === 'MM/DD/YYYY' || dateFormat === 'YYYY-MM-DD' ? dateFormat : DEFAULT_RECEIPT_SETTINGS.dateFormat,
     timezone: typeof timezone === 'string' && timezone.trim() ? timezone : DEFAULT_RECEIPT_SETTINGS.timezone,
@@ -89,15 +91,19 @@ export const normalizeReceiptSettings = (rows: ReadonlyArray<{ key: string, valu
 /** Word-wraps free text to the paper width (keeps the owner's line breaks). */
 export const wrapReceiptText = (text: string, width: number): string[] => {
   const lines: string[] = []
+
   for (const paragraph of text.replace(/\r\n?/g, '\n').split('\n')) {
     const words = paragraph.trim().split(/\s+/).filter(Boolean)
+
     if (words.length === 0) {
       if (paragraph.length === 0 && lines.length > 0) lines.push('')
       continue
     }
     let current = ''
+
     for (const word of words) {
       const chunks = word.length > width ? word.match(new RegExp(`.{1,${width}}`, 'g')) ?? [word] : [word]
+
       for (const chunk of chunks) {
         if (!current) current = chunk
         else if (current.length + 1 + chunk.length <= width) current = `${current} ${chunk}`
@@ -106,14 +112,16 @@ export const wrapReceiptText = (text: string, width: number): string[] => {
     }
     if (current) lines.push(current)
   }
+
   return lines
 }
 
-/**
- * R2.09 (UX-9): leyenda provisional de todo ticket, recibo o PDF hasta que exista el documento
- * equivalente electrónico (DEE). El texto final lo revisa el contador.
- */
-export const NON_FISCAL_RECEIPT_LEGEND = 'Documento no fiscal — no reemplaza la factura electrónica / documento equivalente POS'
+/** Rótulo único de los comprobantes de venta (papel, WhatsApp, vista previa y PDF). El texto final lo revisa el contador. */
+export const NON_FISCAL_RECEIPT_LEGEND = 'Comprobante interno. No es factura ni documento equivalente.'
+
+/** null si la venta ya tiene documento electrónico expedido y aceptado (`official`): en ese caso el rótulo sería falso. */
+export const nonFiscalLegend = (fiscal: { official: boolean } | null | undefined): string | null =>
+  fiscal?.official ? null : NON_FISCAL_RECEIPT_LEGEND
 
 /**
  * Finds the minimum-cost word breaks for a product name. The first line may
@@ -123,6 +131,7 @@ export const NON_FISCAL_RECEIPT_LEGEND = 'Documento no fiscal — no reemplaza l
 export function wrapProductName(text: string, firstWidth: number, width: number): string[] {
   if (!text) return []
   const words = text.split(' ')
+
   if (words.some(word => word.length > width)) return []
   const costs = Array<number>(words.length + 1).fill(0)
   const breaks = Array<number>(words.length)
@@ -132,11 +141,13 @@ export function wrapProductName(text: string, firstWidth: number, width: number)
     const capacity = start === 0 ? firstWidth : width
     let length = -1
     let best = Infinity
+
     for (let end = start; end < words.length; end++) {
       length += words[end].length + 1
       if (length > capacity) break
       const unused = end === words.length - 1 ? 0 : capacity - length
       const cost = lineCost + unused * unused + costs[end + 1]
+
       if (cost <= best) {
         best = cost
         breaks[start] = end + 1
@@ -147,8 +158,10 @@ export function wrapProductName(text: string, firstWidth: number, width: number)
 
   if (!breaks[0]) return []
   const lines: string[] = []
+
   for (let start = 0; start < words.length; start = breaks[start]) {
     lines.push(words.slice(start, breaks[start]).join(' '))
   }
+
   return lines
 }

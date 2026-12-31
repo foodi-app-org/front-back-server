@@ -1,5 +1,5 @@
-import { models } from '../../../../shared/infrastructure/db/sequelize/orm/models'
 import { MigrationFolder } from '../../../../shared/infrastructure/db/sequelize/migrations/umzug.config'
+import { models } from '../../../../shared/infrastructure/db/sequelize/orm/models'
 import type { MunicipalityCatalogRepository } from '../../domain/repositories/municipality-catalog.repository'
 import { StateCitiesEnum } from '../db/sequelize/models/sequelize-cities.model'
 import { StateDepartmentsEnum } from '../db/sequelize/models/sequelize-deparments.model'
@@ -18,6 +18,7 @@ export class SequelizeMunicipalityCatalogRepository implements MunicipalityCatal
         raw: true
       })
     ])
+
     return {
       cities: (cities as unknown as Array<{ code_ctId: string | null, cName: string }>).map(row => ({ cityCode: row.code_ctId, name: row.cName })),
       departments: (departments as unknown as Array<{ code_dId: string | null, dName: string }>).map(row => ({ code: row.code_dId, name: row.dName }))

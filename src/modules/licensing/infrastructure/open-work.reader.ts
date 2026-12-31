@@ -8,21 +8,23 @@ const ORDERS: readonly Check[] = [
   ['table_sessions', 'sessionId', '"status" IN (\'OPEN\',\'PAYMENT_PENDING\')', {}],
   ['pending_sales', 'id', '"status" IN (:statuses)', { statuses: [...ACTIVE_STATUSES] }]
 ]
-
 /** Plain SQL: `table_sessions`, `pending_sales` and `cash_sessions` have no registered Sequelize model. */
 const anyOpen = async (idStore: string, checks: readonly Check[]): Promise<boolean> => {
   const repository = new SequelizeCashRepository(idStore)
+
   for (const [table, id, open, params] of checks) {
     try {
       // One read each: on PostgreSQL a missing table aborts its whole transaction.
       const rows = await repository.read(async tx => await tx.query(
         `SELECT "${id}" FROM ${tx.table(table)} WHERE "idStore"=:idStore AND ${open} LIMIT 1`, { ...params, idStore }))
+
       if (rows.length > 0) return true
     } catch (error) {
       // A store not migrated yet has nothing open there.
       if (!isMissingTable(error)) throw error
     }
   }
+
   return false
 }
 

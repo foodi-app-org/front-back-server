@@ -1,6 +1,5 @@
-import { DataTypes, Model } from 'sequelize'
-
 import connect from '@shared/infrastructure/db/sequelize/sequelize.connect'
+import { DataTypes, Model } from 'sequelize'
 
 const sequelize = connect()
 

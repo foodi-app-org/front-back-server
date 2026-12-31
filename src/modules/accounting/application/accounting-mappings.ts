@@ -1,9 +1,14 @@
 import { randomUUID } from 'node:crypto'
+
 import type { TransactionPort } from '../../cash_management/domain/repositories/cash.repository'
-import { CONCEPTS, DEFAULT_ACCOUNTS, DEFAULT_MAPPINGS, VALUATION_CONCEPTS, type Concept } from '../domain/chart'
+import {
+ type Concept,CONCEPTS, DEFAULT_ACCOUNTS, DEFAULT_MAPPINGS, VALUATION_CONCEPTS
+} from '../domain/chart'
 import { AccountingError } from '../domain/journal'
 import { unclassifiedChargesReclassEntry } from '../domain/posting-rules'
-import { conceptBalanceMinor, ensure, getEntry, listAccounts, type AccountView, type EntryView } from './accounting-queries'
+import {
+ type AccountView, conceptBalanceMinor, ensure, type EntryView,getEntry, listAccounts
+} from './accounting-queries'
 import { lockStoreMappings, postEntry } from './ledger'
 
 /**
@@ -43,15 +48,18 @@ export async function updateAccountingMapping (tx: TransactionPort, store: strin
   await ensure(tx, store)
   if (!isConcept(input.concept)) throw new AccountingError('ACCOUNTING_UNKNOWN_CONCEPT', 'Concepto contable desconocido')
   const reason = input.reason.trim()
+
   if (!reason || reason.length > 500) throw new AccountingError('ACCOUNTING_REASON_REQUIRED', 'Indica el motivo del cambio (máximo 500 caracteres)')
   // H14: serializa los cambios de mapeo de la tienda antes de leer dueños y mapeo vigente.
   await lockStoreMappings(tx, store)
   const account = (await tx.query<{ id: string, type: string, active: unknown, systemKey: string | null }>(
     `SELECT "id","type","active","systemKey" FROM ${tx.table('accounting_accounts')} WHERE "idStore"=:store AND "id"=:id`,
     { store, id: input.accountId }))[0]
+
   if (!account) throw new AccountingError('ACCOUNTING_ACCOUNT_NOT_FOUND', 'La cuenta no existe')
   // H16: volver a la cuenta sembrada del concepto siempre se permite (repara remapeos previos a la protección).
   const toDefault = account.systemKey === DEFAULT_MAPPINGS[input.concept]
+
   if (PROTECTED_CONCEPTS.includes(input.concept) && !toDefault) {
     throw new AccountingError('ACCOUNTING_CONCEPT_PROTECTED', `El concepto ${input.concept} se concilia por su cuenta y no se puede remapear`)
   }
@@ -60,12 +68,14 @@ export async function updateAccountingMapping (tx: TransactionPort, store: strin
   }
   // Un pasivo no puede pasar a registrarse como gasto (ni al revés): el tipo de la cuenta es el del concepto.
   const expected = DEFAULT_ACCOUNTS.find(item => item.key === DEFAULT_MAPPINGS[input.concept as Concept])?.type
+
   if (account.type !== expected) {
     throw new AccountingError('ACCOUNTING_MAPPING_TYPE', `El concepto ${input.concept} requiere una cuenta de tipo ${expected}`)
   }
   const previous = (await tx.query<{ accountId: string }>(
     `SELECT "accountId" FROM ${tx.table('accounting_mappings')} WHERE "idStore"=:store AND "concept"=:concept`,
     { store, concept: input.concept }))[0]?.accountId ?? null
+
   if (previous === account.id) return listAccounts(tx, store)
   // Quien cambia dice qué cuenta vio: si otra persona la cambió después, no se pisa.
   if (input.expectedAccountId != null && input.expectedAccountId !== previous) {
@@ -78,10 +88,12 @@ export async function updateAccountingMapping (tx: TransactionPort, store: strin
      UNION SELECT "concept" FROM ${tx.table('accounting_mapping_changes')}
      WHERE "idStore"=:store AND ("previousAccountId"=:id OR "nextAccountId"=:id) AND "concept"<>:concept`,
     { store, id: account.id, concept: input.concept })
+
   if (owners.length > 0 && (!toDefault || VALUATION_CONCEPTS.some(concept => concept === input.concept))) {
     throw new AccountingError('ACCOUNTING_ACCOUNT_IN_USE', `La cuenta ya registra el concepto ${owners[0].concept}`)
   }
   const at = new Date().toISOString()
+
   await tx.exec(`INSERT INTO ${tx.table('accounting_mappings')} ("idStore","concept","accountId","updatedAt")
     VALUES (:store,:concept,:accountId,:at)
     ON CONFLICT ("idStore","concept") DO UPDATE SET "accountId"=excluded."accountId", "updatedAt"=excluded."updatedAt"`,
@@ -90,6 +102,7 @@ export async function updateAccountingMapping (tx: TransactionPort, store: strin
     `INSERT INTO ${tx.table('accounting_mapping_changes')} ("id","idStore","concept","previousAccountId","nextAccountId","actorId","reason","createdAt")
      VALUES (:id,:store,:concept,:previous,:next,:actorId,:reason,:at)`,
     { id: randomUUID(), store, concept: input.concept, previous, next: account.id, actorId, reason, at })
+
   return listAccounts(tx, store)
 }
 
@@ -99,6 +112,7 @@ export async function reclassifyUnclassifiedCharges (tx: TransactionPort, store:
   await ensure(tx, store)
   const sourceId = `reclass:${input.idempotencyKey.trim()}`
   const reason = input.reason.trim()
+
   if (!input.idempotencyKey.trim() || !reason || reason.length > 500) {
     throw new AccountingError('ACCOUNTING_REASON_REQUIRED', 'Indica el motivo y la clave de la reclasificación')
   }
@@ -110,13 +124,16 @@ export async function reclassifyUnclassifiedCharges (tx: TransactionPort, store:
     { store, sourceId }))[0]
   // Saldo acreedor pendiente de 2815 (sin contar este mismo ajuste si es un reintento).
   const pending = -(await conceptBalanceMinor(tx, store, 'UNCLASSIFIED_CHARGES'))
+
   if (!replay && input.amountMinor > pending) {
     throw new AccountingError('ACCOUNTING_RECLASS_EXCEEDS_BALANCE', 'El importe supera el saldo de cargos por clasificar')
   }
   const draft = unclassifiedChargesReclassEntry({ id: sourceId, target: input.target, amountMinor: input.amountMinor, reason, actorId, createdAt: new Date().toISOString() })
   const posted = await postEntry(tx, store, replay ? { ...draft, accountingDate: await entryDate(tx, store, replay.id) } : draft)
   const view = await getEntry(tx, store, posted.id)
+
   if (!view) throw new AccountingError('ACCOUNTING_ENTRY_MISSING', 'No se encontró el asiento de ajuste')
+
   return view
 }
 

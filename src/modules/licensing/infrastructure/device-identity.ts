@@ -1,4 +1,6 @@
-import { createPrivateKey, createPublicKey, generateKeyPairSync, randomUUID, sign, type KeyObject } from 'crypto'
+import {
+ createPrivateKey, createPublicKey, generateKeyPairSync, type KeyObject,randomUUID, sign
+} from 'crypto'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
@@ -18,12 +20,12 @@ export interface DeviceIdentity {
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 const STORE_ID = /^[\w-]{1,64}$/
 const b64 = (value: unknown): string => Buffer.from(JSON.stringify(value)).toString('base64url')
-
 const build = (installationId: string, privateKey: KeyObject): DeviceIdentity => ({
   installationId,
   publicKeyPem: createPublicKey(privateKey).export({ type: 'spki', format: 'pem' }).toString(),
   signJws: payload => {
     const input = `${b64({ alg: 'EdDSA', typ: 'JWT' })}.${b64(payload)}`
+
     return `${input}.${sign(null, Buffer.from(input), privateKey).toString('base64url')}`
   }
 })
@@ -37,18 +39,23 @@ export const loadOrCreateDeviceIdentity = (idStore: string, dir = licenseDirecto
   const file = path.join(dir, `${idStore}.json`)
   const read = (): DeviceIdentity => {
     const stored = JSON.parse(fs.readFileSync(file, 'utf8')) as { installationId?: unknown, privateKeyPem?: unknown }
+
     if (typeof stored.installationId !== 'string' || !UUID.test(stored.installationId) || typeof stored.privateKeyPem !== 'string') {
       throw new Error(`Identidad de licencia dañada en ${file}`)
     }
     const key = createPrivateKey(stored.privateKeyPem)
+
     if (key.asymmetricKeyType !== 'ed25519') throw new Error(`Identidad de licencia dañada en ${file}`)
+
     return build(stored.installationId, key)
   }
+
   if (fs.existsSync(file)) return read()
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
   const { privateKey } = generateKeyPairSync('ed25519')
   const installationId = randomUUID()
   const content = JSON.stringify({ installationId, privateKeyPem: privateKey.export({ type: 'pkcs8', format: 'pem' }).toString() })
+
   try {
     // wx: never overwrites an existing identity (two requests creating it at once).
     fs.writeFileSync(file, content, { mode: 0o600, flag: 'wx' })
@@ -56,5 +63,6 @@ export const loadOrCreateDeviceIdentity = (idStore: string, dir = licenseDirecto
     if ((error as NodeJS.ErrnoException).code === 'EEXIST') return read()
     throw error
   }
+
   return build(installationId, privateKey)
 }

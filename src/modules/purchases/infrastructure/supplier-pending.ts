@@ -1,7 +1,6 @@
+import { openExpenseBalances } from '@modules/expenses/infrastructure/repositories/sequelize-expense.repository'
 import { formatMinor } from 'exact-cart-totals'
 import { literal, Op, type Transaction } from 'sequelize'
-
-import { openExpenseBalances } from '@modules/expenses/infrastructure/repositories/sequelize-expense.repository'
 
 import { SequelizeGoodsReceiptLineModel, SequelizeGoodsReceiptModel } from './db/sequelize/models/sequelize-goods-receipt.models'
 import { SequelizePurchaseOrderModel } from './db/sequelize/models/sequelize-purchase-order.models'
@@ -42,6 +41,7 @@ export async function supplierPending (storeId: string, schema: string, thirdPar
     : await SequelizeGoodsReceiptLineModel.schema(schema).findAll({
       attributes: ['receiptId'], where: { receiptId: { [Op.in]: receipts.map(row => String(row.id)) }, [Op.and]: [literal('("qty" - "qtyInvoiced" - "qtyReturned") > 0')] }, ...options
     }) as unknown as Row[]
+
   return {
     openBalance: formatMinor(sum([...invoices.map(row => big(row.totalMinor) - big(row.paidMinor) - big(row.creditedMinor)), ...expenses.map(row => row.balanceMinor)])),
     openDocuments: invoices.length + expenses.length,

@@ -2,7 +2,9 @@ import { QueryInterface, QueryTypes } from 'sequelize'
 import { v4 as uuidv4 } from 'uuid'
 
 import { removeTenantPrefix } from '../../../../../../../shared/utils/tenant.utils'
-import { EMPLOYEE_INVITATION_TABLE, EMPLOYEE_TABLE, EmployeeStatus, InvitationStatus } from '../../models/sequelize-employee.model'
+import {
+ EMPLOYEE_INVITATION_TABLE, EMPLOYEE_TABLE, EmployeeStatus, InvitationStatus
+} from '../../models/sequelize-employee.model'
 import { PENDING_INVITATION_TABLE } from '../../models/sequelize-pending-invitation.model'
 
 /**
@@ -16,8 +18,8 @@ export const up = async (queryInterface: QueryInterface, schemaName: string): Pr
   const postgres = sequelize.getDialect() === 'postgres'
   const q = (table: string, schema = schemaName): string => postgres ? `"${schema}"."${table}"` : `"${schema}.${table}"`
   const idStore = removeTenantPrefix(schemaName)
-
   let rows: Array<{ eId: string, eEmail: string, expiresAt: Date }> = []
+
   try {
     rows = await sequelize.query<{ eId: string, eEmail: string, expiresAt: Date }>(
       `SELECT e."eId", e."eEmail", MAX(i."expiresAt") AS "expiresAt"
@@ -46,6 +48,7 @@ export const up = async (queryInterface: QueryInterface, schemaName: string): Pr
         `SELECT "id" FROM ${index} WHERE "idStore" = :idStore AND "eId" = :eId LIMIT 1`,
         { type: QueryTypes.SELECT, replacements: { idStore, eId: row.eId } }
       )
+
       if (existing) continue
 
       await sequelize.query(

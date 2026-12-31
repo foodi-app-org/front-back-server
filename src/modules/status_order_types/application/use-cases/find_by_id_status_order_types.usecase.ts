@@ -1,4 +1,3 @@
-
 import { StatusOrderTypes } from '../../domain/entities/status_order_types.entity'
 import { StatusTypesOrderTypesRepository } from '../../domain/repositories/status_order_types.repository'
 
@@ -10,9 +9,9 @@ export class FindByIdStatusOrderTypeUseCase {
     private readonly statusTypeOrder: StatusTypesOrderTypesRepository
   ) { }
 
-  
   async execute(id: string): Promise<StatusOrderTypes | null> {
     const orderStatusType = await this.statusTypeOrder.findById(id)
+
     return orderStatusType
   }
 }

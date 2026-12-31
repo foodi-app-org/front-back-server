@@ -3,11 +3,11 @@ import { request as httpsRequest } from 'node:https'
 
 import type { WhatsappAddressBookEntry } from '../../domain/client-directory.port'
 import type {
-  ContactsResult,
-  OutgoingImage,
   CampaignResult,
   CancelLinkResult,
+  ContactsResult,
   LogoutResult,
+  OutgoingImage,
   RemoteLogoutResult,
   RemoteSessionState,
   SendResult,
@@ -15,12 +15,11 @@ import type {
 } from '../../domain/whatsapp-gateway.port'
 
 const UNAVAILABLE: RemoteSessionState = { status: 'unavailable', qr: null, phone: null }
-
 const envMs = (name: string, fallback: number): number => {
   const value = Number(process.env[name])
+
   return Number.isFinite(value) && value > 0 ? value : fallback
 }
-
 /**
  * Per-operation timeouts. `start` waits server-side up to SESSION_START_WAIT_MS
  * (5 s) for a QR, so it gets more room than a status read. `send` covers the
@@ -36,16 +35,15 @@ const TIMEOUTS = {
   // The service reads the whole address book from the browser (up to 60 s).
   contacts: envMs('WHATSAPP_CONTACTS_TIMEOUT_MS', 70_000)
 }
-
 /**
  * Base URL of the microservice, shared by the HTTP gateway and the event relay.
  * Local microservice by default in development; explicit in production ('' = none).
  */
 const optionalText = (value: unknown): value is string | null => value === null || typeof value === 'string'
-
 /** Only well-formed entries reach the backend; anything else from the service is dropped. */
 const isAddressBookEntry = (value: unknown): value is WhatsappAddressBookEntry => {
   const entry = value as Partial<WhatsappAddressBookEntry> | null
+
   return typeof entry?.phone === 'string' && /^\d{7,15}$/.test(entry.phone) &&
     optionalText(entry.name) && optionalText(entry.pushname) && typeof entry.saved === 'boolean'
 }
@@ -97,7 +95,6 @@ export class HttpWhatsappGateway implements WhatsappGatewayPort {
         clearTimeout(timer)
         resolve(result)
       }
-
       const outgoing = request(url, {
         method,
         headers: {
@@ -106,6 +103,7 @@ export class HttpWhatsappGateway implements WhatsappGatewayPort {
         }
       }, (response) => {
         let json = ''
+
         response.setEncoding('utf8')
         response.on('data', (chunk: string) => {
           json += chunk
@@ -114,11 +112,11 @@ export class HttpWhatsappGateway implements WhatsappGatewayPort {
         response.on('error', () => { finish({ kind: 'timeout' }) })
         response.on('end', () => {
           let data: T | null = null
+
           try { data = JSON.parse(json) as T } catch { /* The response may have no JSON body. */ }
           finish({ kind: 'response', status: response.statusCode ?? 503, data })
         })
       })
-
       const timer = setTimeout(() => {
         outgoing.destroy(new Error('timeout'))
         finish(delivered ? { kind: 'timeout' } : { kind: 'unreachable' })
@@ -138,24 +136,30 @@ export class HttpWhatsappGateway implements WhatsappGatewayPort {
     const state: RemoteSessionState = { status: data.status, qr: data.qr ?? null, phone: data.phone ?? null }
     const source = data as Record<string, unknown>
     const target = state as unknown as Record<string, unknown>
+
     for (const field of SESSION_FIELDS) {
       if (source[field] !== undefined) target[field] = source[field]
     }
+
     return state
   }
 
   async start (sessionId: string): Promise<RemoteSessionState> {
     const result = await this.request<RemoteSessionState>('POST', `/api/v1/sessions/${encodeURIComponent(sessionId)}/start`, TIMEOUTS.start)
+
     if (result.kind === 'response' && result.status < 300) return this.toState(result.data)
     // The start may still be running in the service: report "connecting", not a failure.
     if (result.kind === 'timeout') return { status: 'connecting', qr: null, phone: null }
+
     return UNAVAILABLE
   }
 
   async status (sessionId: string): Promise<RemoteSessionState> {
     const result = await this.request<RemoteSessionState>('GET', `/api/v1/sessions/${encodeURIComponent(sessionId)}`, TIMEOUTS.status)
+
     if (result.kind !== 'response') return UNAVAILABLE
     if (result.status === 404) return { status: 'disconnected', qr: null, phone: null, phase: 'stopped' }
+
     return result.status < 300 ? this.toState(result.data) : UNAVAILABLE
   }
 
@@ -175,6 +179,7 @@ export class HttpWhatsappGateway implements WhatsappGatewayPort {
     }
 
     const { status, data } = result
+
     if (status < 300) return { ok: true }
 
     const detail = data?.error ?? 'No fue posible enviar el mensaje por WhatsApp.'
@@ -206,17 +211,20 @@ export class HttpWhatsappGateway implements WhatsappGatewayPort {
     }
 
     const { status, data } = result
+
     if (status < 300 && typeof data?.campaignId === 'number') {
       return { ok: true, campaignId: data.campaignId, totalContacts: data.totalContacts ?? phones.length, queued: data.queued ?? phones.length }
     }
 
     const detail = data?.error ?? 'No fue posible crear la campaña de WhatsApp.'
+
     if (status === 409 && data?.code === 'CAMPAIGN_RUNNING') return { ok: false, reason: 'CAMPAIGN_RUNNING', message: detail }
     if (status === 409) return { ok: false, reason: 'SESSION_NOT_READY', message: detail }
     if (status === 400) return { ok: false, reason: 'INVALID_INPUT', message: detail }
     if (status === 503) return { ok: false, reason: 'SERVICE_UNAVAILABLE', message: 'El servicio de WhatsApp no está disponible. La campaña no se creó.' }
     // 2xx without an id or 5xx: the outcome is unknown.
     if (status < 300 || status >= 500) return { ok: false, reason: 'UNCONFIRMED', message: 'El servicio de WhatsApp no confirmó la campaña. Revisa los mensajes enviados antes de repetirla.' }
+
     return { ok: false, reason: 'UNKNOWN', message: detail }
   }
 
@@ -226,16 +234,19 @@ export class HttpWhatsappGateway implements WhatsappGatewayPort {
       `/api/v1/sessions/${encodeURIComponent(sessionId)}/contacts`,
       TIMEOUTS.contacts
     )
+
     // Read-only: a timeout is safe to retry.
     if (result.kind !== 'response') {
       return { ok: false, reason: 'SERVICE_UNAVAILABLE', message: 'El servicio de WhatsApp no respondió al leer los contactos. Inténtalo de nuevo.' }
     }
     const { status, data } = result
+
     if (status === 200 && Array.isArray(data?.contacts)) {
       return { ok: true, contacts: data.contacts.filter(isAddressBookEntry) }
     }
     if (status === 409) return { ok: false, reason: 'SESSION_NOT_READY', message: data?.error ?? 'El WhatsApp del comercio no está conectado.' }
     if (status === 503) return { ok: false, reason: 'SERVICE_UNAVAILABLE', message: 'El servicio de WhatsApp no está disponible.' }
+
     return { ok: false, reason: 'UNKNOWN', message: data?.error ?? 'No fue posible leer los contactos de WhatsApp.' }
   }
 
@@ -245,6 +256,7 @@ export class HttpWhatsappGateway implements WhatsappGatewayPort {
       `/api/v1/sessions/${encodeURIComponent(sessionId)}/cancel`,
       TIMEOUTS.status
     )
+
     if (result.kind === 'unreachable') {
       return { ok: false, message: 'El servicio de WhatsApp no responde: no hay ninguna vinculación en curso que cancelar.' }
     }
@@ -252,11 +264,13 @@ export class HttpWhatsappGateway implements WhatsappGatewayPort {
       return { ok: false, message: 'El servicio de WhatsApp no confirmó la cancelación. Espera unos segundos y revisa el estado.' }
     }
     const { status, data } = result
+
     if (status < 300 && typeof data?.cancelled === 'boolean') {
       return { ok: true, cancelled: data.cancelled, state: this.toState(data.session ?? null) }
     }
     // A service from before this operation has no such route.
     if (status === 404) return { ok: false, message: 'Esta versión del servicio de WhatsApp no permite cancelar. El código QR vence solo en unos minutos.' }
+
     return { ok: false, message: 'No se pudo cancelar la vinculación. Inténtalo de nuevo.' }
   }
 
@@ -266,6 +280,7 @@ export class HttpWhatsappGateway implements WhatsappGatewayPort {
       `/api/v1/sessions/${encodeURIComponent(sessionId)}/logout`,
       TIMEOUTS.logout
     )
+
     if (result.kind === 'unreachable') {
       return { ok: false, message: 'El servicio de WhatsApp no respondió. La vinculación no se modificó.' }
     }
@@ -278,6 +293,7 @@ export class HttpWhatsappGateway implements WhatsappGatewayPort {
       return { ok: false, message: 'Se cerró la sesión, pero no fue posible eliminar las credenciales de WhatsApp de este equipo. Puede que ya se haya desvinculado: revisa Dispositivos vinculados en tu teléfono.' }
     }
     const unconfirmed = 'El servicio de WhatsApp no confirmó la desvinculación. Revisa el estado de la sesión y Dispositivos vinculados en tu teléfono.'
+
     // Unexpected server error: it may have failed midway.
     if (result.status >= 500 && result.status !== 503) return { ok: false, message: unconfirmed }
     // Rejected before acting (auth, validation, service not ready): nothing changed.
@@ -285,6 +301,7 @@ export class HttpWhatsappGateway implements WhatsappGatewayPort {
       return { ok: false, message: `El servicio de WhatsApp rechazó la solicitud (HTTP ${result.status}). La vinculación no se modificó.` }
     }
     if (result.data?.success === false) return { ok: false, message: unconfirmed }
+
     // Older service versions answer { success: true } only.
     return { ok: true, remote: result.data?.remote ?? 'confirmed' }
   }

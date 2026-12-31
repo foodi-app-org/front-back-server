@@ -1,6 +1,7 @@
 const productFindAll = jest.fn()
 const categoryFindAll = jest.fn()
 const tagFindAll = jest.fn()
+
 jest.mock('@shared/infrastructure/db/sequelize/orm/models', () => ({
   models: {
     Product: { schema: () => ({ findAll: (...args: unknown[]) => productFindAll(...args) }) },
@@ -11,7 +12,9 @@ jest.mock('@shared/infrastructure/db/sequelize/orm/models', () => ({
 
 import { Op } from 'sequelize'
 
-import { fetchSessionProducts, sessionProductLoader, type SessionProductRow } from './session-products'
+import {
+ fetchSessionProducts, sessionProductLoader, type SessionProductRow
+} from './session-products'
 
 const row = (pId: string): SessionProductRow => ({ pId, pName: `P ${pId}`, categoryName: null })
 
@@ -20,6 +23,7 @@ describe('sessionProductLoader', () => {
     const fetch = jest.fn(async (_store: string, ids: readonly string[]) => new Map(ids.map(id => [id, row(id)])))
     const loader = sessionProductLoader({}, 'store-1', fetch)
     const [a, b, again] = await Promise.all([loader.load('a'), loader.load('b'), loader.load('a')])
+
     expect(fetch).toHaveBeenCalledTimes(1)
     expect(fetch.mock.calls[0][1]).toEqual(['a', 'b'])
     expect([a?.pId, b?.pId, again?.pId]).toEqual(['a', 'b', 'a'])
@@ -27,6 +31,7 @@ describe('sessionProductLoader', () => {
 
   it('un producto inexistente resuelve null', async () => {
     const loader = sessionProductLoader({}, 'store-1', async () => new Map())
+
     await expect(loader.load('x')).resolves.toBeNull()
   })
 
@@ -35,12 +40,14 @@ describe('sessionProductLoader', () => {
       .mockRejectedValueOnce(new Error('db down'))
       .mockResolvedValueOnce(new Map([['a', row('a')]]))
     const loader = sessionProductLoader({}, 'store-1', fetch)
+
     await expect(loader.load('a')).rejects.toThrow('db down')
     await expect(loader.load('a')).resolves.toMatchObject({ pId: 'a' })
   })
 
   it('la caché es por request (contexto)', async () => {
     const context = {}
+
     expect(sessionProductLoader(context, 's')).toBe(sessionProductLoader(context, 's'))
     expect(sessionProductLoader({}, 's')).not.toBe(sessionProductLoader(context, 's'))
   })
@@ -81,6 +88,7 @@ describe('fetchSessionProducts', () => {
   it('sin categorías ni tags no consulta esas tablas', async () => {
     productFindAll.mockResolvedValue([{ pId: 'a', carProId: null, tgId: '' }])
     const rows = await fetchSessionProducts('store-1', ['a'])
+
     expect(categoryFindAll).not.toHaveBeenCalled()
     expect(tagFindAll).not.toHaveBeenCalled()
     expect(rows.get('a')).toMatchObject({ carProId: null, categoryName: null, getOneTags: null })

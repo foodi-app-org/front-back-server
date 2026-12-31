@@ -6,6 +6,7 @@ const STORE = 'extra-edit-it'
 const actor = { id: 'owner-extra' }
 const sandbox = createTenantSandbox(STORE, actor)
 const mockUpdated = jest.fn()
+
 jest.mock('@modules/stock/infrastructure/outbox/inventory-outbox.relay', () => ({
   ...jest.requireActual('@modules/stock/infrastructure/outbox/inventory-outbox.relay'),
   publishCatalogUpdated: (...args: unknown[]) => mockUpdated(...args)
@@ -30,12 +31,14 @@ describe('Complementos: edición, alta y baja — integración SQLite', () => {
   beforeAll(async () => {
     await sandbox.setup()
     const module = await import('../interfaces/graphql/resolvers/product-extra.resolver') as unknown as Record<string, { Mutation?: typeof resolvers }>
+
     resolvers = Object.values(module).find(item => item?.Mutation?.editExtraProductFoods)?.Mutation as typeof resolvers
   })
   afterAll(async () => { await sandbox.teardown() })
   beforeEach(async () => {
     mockUpdated.mockClear()
     const { models: orm, tenant } = sandbox.db
+
     for (const name of ['stock_history', 'inventory_reservations', 'pending_sales', 'table_session_items', 'table_sessions', 'products_extras', 'product_models']) await query(`DELETE FROM ${table(name)}`)
     await orm.Product.schema(tenant).create({ pId: 'pizza', idStore: STORE, pName: 'Pizza', pCode: 'PIZZA', pState: 1, ProPrice: 1000, stock: 0, manageStock: false } as never)
     await orm.ProductExtra.schema(tenant).create({ exPid: 'queso', idStore: STORE, extraName: 'Queso', extraPrice: 2000, stock: 5, manageStock: true, exState: 1, pId: 'pizza' } as never)
@@ -43,6 +46,7 @@ describe('Complementos: edición, alta y baja — integración SQLite', () => {
 
   it('doble envío simultáneo de 5 a 10: entran 5 unidades una sola vez, con quién las registró', async () => {
     const answers = await Promise.all([edit({ stock: 10, expectedStock: 5, manageStock: true }), edit({ stock: 10, expectedStock: 5, manageStock: true })])
+
     expect(answers.map(answer => answer.success)).toEqual([true, true])
     expect(await extra()).toMatchObject({ stock: 10 })
     expect(await kardex()).toEqual([{ delta: 5, type: 'RESTOCK', actorId: actor.id }])
@@ -51,6 +55,7 @@ describe('Complementos: edición, alta y baja — integración SQLite', () => {
   it('se vendió una unidad desde la lectura: no entra ninguna y tampoco cambia el precio', async () => {
     await query(`UPDATE ${table('products_extras')} SET "stock"=4 WHERE "exPid"='queso'`)
     const answer = await edit({ stock: 10, expectedStock: 5, extraPrice: 2500, manageStock: true })
+
     expect(answer).toMatchObject({ success: false, errors: [{ type: 'INVENTORY_STOCK_CHANGED' }] })
     expect(answer.message).toContain('ahora hay 4')
     expect(await extra()).toMatchObject({ stock: 4, extraPrice: 2000 })
@@ -84,6 +89,7 @@ describe('Complementos: edición, alta y baja — integración SQLite', () => {
   it('repetir el alta con la misma clave no duplica el complemento ni su existencia', async () => {
     const createKey = '11111111-1111-4111-8111-111111111111'
     const row = { createKey, extraName: 'Tocineta', extraPrice: 3000, exState: 1, pId: 'pizza', manageStock: true, stock: 7 }
+
     expect(await create([row])).toMatchObject({ success: true })
     expect(await create([row])).toMatchObject({ success: true })
     expect((await query(`SELECT "exPid","stock" FROM ${table('products_extras')} WHERE "extraName"='Tocineta'`))).toEqual([{ exPid: createKey, stock: 7 }])
@@ -116,6 +122,7 @@ describe('Complementos: edición, alta y baja — integración SQLite', () => {
       resolvers.deleteExtraProduct({}, { id: 'queso', state: 1 }, context()), edit({ stock: 4, expectedStock: 0, manageStock: true })
     ])
     const row = await extra()
+
     expect([removed.success, restocked.success]).toContain(true)
     expect(Number(row.exState) === 0 && Number(row.stock) > 0).toBe(false)
   })
@@ -139,6 +146,7 @@ describe('Complementos: edición, alta y baja — integración SQLite', () => {
     const order = async (id: string, status: string) => { await query(
       `INSERT INTO ${table('pending_sales')} ("id","idStore","ticket","status","total","snapshot","createdBy","updatedBy","createdAt","updatedAt") VALUES (:id,:store,:id,:status,'0',:snapshot,'w','w',:now,:now)`,
       { id, store: STORE, status, now, snapshot: JSON.stringify({ products: [{ pId: 'pizza', ProQuantity: 1, dataExtra: [{ exPid: 'queso', quantity: 1, newExtraPrice: 2000, state: true }] }] }) }) }
+
     // Sin control de inventario no hay reserva: la cuenta es la única señal.
     beforeEach(async () => { await query(`UPDATE ${table('products_extras')} SET "stock"=0,"manageStock"=0 WHERE "exPid"='queso'`) })
 
@@ -148,10 +156,12 @@ describe('Complementos: edición, alta y baja — integración SQLite', () => {
       await order('espera-1', 'PENDING')
       for (const confirm of [undefined, true]) {
         const denied = await remove(staff, confirm)
+
         expect(denied).toMatchObject({ success: false, errors: [{ type: 'EXTRA_IN_OPEN_ACCOUNTS' }] })
         expect(denied.message).toContain('2 cuentas abiertas y 1 pedido en espera')
       }
       const asked = await remove(manager)
+
       expect(asked).toMatchObject({ success: false, errors: [{ type: 'EXTRA_CONFIRM_OPEN_ACCOUNTS' }] })
       expect(asked.message).toContain('no se podrán cobrar')
       expect(await extra()).toMatchObject({ exState: 1 })

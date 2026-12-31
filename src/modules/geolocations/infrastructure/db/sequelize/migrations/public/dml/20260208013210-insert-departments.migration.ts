@@ -1,14 +1,12 @@
+import { DEPARTMENTS } from '@shared/constants/places'
+import { LogInfo } from '@shared/utils/logger.utils'
 import { QueryInterface } from 'sequelize'
+import { v4 as uuidv4 } from 'uuid'
 
 import {
   DEPARTMENT_MODEL,
   StateDepartmentsEnum
 } from '../../../models/sequelize-deparments.model'
-
-import { v4 as uuidv4 } from 'uuid'
-import { LogInfo } from '@shared/utils/logger.utils'
-import { DEPARTMENTS } from '@shared/constants/places'
-
 
 /**
  * Inserts default department records into the `departments` table. Each record includes a unique ID, name, calling code, default status, and state. The function also handles errors gracefully by logging them and rethrowing for further handling.
@@ -32,6 +30,7 @@ export const up = async (
       createdAt: now,
       updatedAt: now
     }))
+
     await queryInterface.bulkInsert(
       {
         schema: schemaName,

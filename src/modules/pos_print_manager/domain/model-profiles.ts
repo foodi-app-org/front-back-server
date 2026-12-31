@@ -1,4 +1,6 @@
-import { Device, PrinterProfile, Protocol } from './types'
+import {
+ Device, PrinterProfile, Protocol
+} from './types'
 
 /**
  * Known models. Data for documented entries comes from ReceiptPrinterEncoder
@@ -64,25 +66,32 @@ export interface Identification {
 const compiled = new WeakMap<ModelEntry, RegExp>()
 const regexOf = (entry: ModelEntry): RegExp => {
   let re = compiled.get(entry)
+
   if (!re) { re = new RegExp(entry.match, 'i'); compiled.set(entry, re) }
+
   return re
 }
 
 /** First match wins; custom models (config.json) are checked before built-ins. */
 export function identify(device: Pick<Device, 'name' | 'description'>, extra: readonly ModelEntry[] = []): Identification {
   const text = deviceText(device)
+
   for (const entry of [...extra, ...builtinModels]) {
     const hit = entry.literal ? entry.match.toLowerCase().split('|').some(k => text.includes(k.trim().replace(/_/g, ' '))) : regexOf(entry).test(text)
+
     if (hit) return { protocol: entry.protocol, model: entry.id, source: entry.source, profile: entry.profile ?? {} }
   }
+
   return { protocol: 'unknown', source: 'none', profile: {} }
 }
 
 /** Paper width only from explicit naming (58/80 mm); never cutter or drawer. */
 export function estimateWidth(device: Pick<Device, 'name' | 'description'>): number | undefined {
   const text = deviceText(device)
+
   if (/(?:\b58\s*mm\b|\b(?:pos|dig|xp|rp)[\s-]*58|\b2\s*inch\b)/.test(text)) return 384
   if (/(?:\b80\s*mm\b|\b(?:pos|dig|xp|rp)[\s-]*80|\b3\s*inch\b)/.test(text)) return 576
+
   return undefined
 }
 

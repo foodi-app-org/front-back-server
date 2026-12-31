@@ -5,7 +5,6 @@ import { PubSub } from 'graphql-subscriptions'
 
 import type { StoreMembership } from '../infrastructure/authorization/access-resolver'
 
-
 interface User {
     id: string
 }

@@ -1,7 +1,8 @@
-import { models } from '../../../../shared/infrastructure/db/sequelize/orm/models'
-import { DepartmentsRepository } from '../../domain/repositories/department.repository'
 import { Departments, StateDepartments } from '@modules/geolocations/domain/entities/departments.entity'
 import { MigrationFolder } from '@shared/infrastructure/db/sequelize/migrations/umzug.config'
+
+import { models } from '../../../../shared/infrastructure/db/sequelize/orm/models'
+import { DepartmentsRepository } from '../../domain/repositories/department.repository'
 
 export class SequelizeDepartmentsRepository implements DepartmentsRepository {
   private readonly tenant: string = MigrationFolder.Public
@@ -9,6 +10,7 @@ export class SequelizeDepartmentsRepository implements DepartmentsRepository {
   constructor(tenant: string) {
     this.tenant = tenant ?? MigrationFolder.Public
   }
+
   // @ts-ignore
   async getAll(): Promise<Departments[] | null> {
     try {
@@ -17,6 +19,7 @@ export class SequelizeDepartmentsRepository implements DepartmentsRepository {
           dState: StateDepartments.ACTIVE
         }
       })
+
       return Departments as unknown as Departments[]
     } catch (e) {
       if (e instanceof Error) {
@@ -25,6 +28,7 @@ export class SequelizeDepartmentsRepository implements DepartmentsRepository {
       throw new Error(String(e))
     }
   }
+
   async getDepartmentsByCountry(cId: string): Promise<Departments[] | null> {
     try {
       const Departments = await models.Departments.schema(this.tenant).findAll({
@@ -33,6 +37,7 @@ export class SequelizeDepartmentsRepository implements DepartmentsRepository {
           dState: StateDepartments.ACTIVE
         }
       })
+
       return Departments as unknown as Departments[]
     } catch (e) {
       if (e instanceof Error) {

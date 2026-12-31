@@ -1,13 +1,13 @@
+import type { TransactionPort } from '../../domain/repositories/cash.repository'
+import type {
+  FinancialMethodReader,
+  SessionPaymentPolicyRepository
+} from '../../domain/repositories/session-payment-policy.repository'
 import {
   assertPaymentAllowed,
   createSessionPaymentPolicy,
   type SessionPaymentPolicy
 } from '../../domain/session-payment-policy'
-import type {
-  SessionPaymentPolicyRepository,
-  FinancialMethodReader
-} from '../../domain/repositories/session-payment-policy.repository'
-import type { TransactionPort } from '../../domain/repositories/cash.repository'
 
 /** Call inside the SAME DB transaction that creates the cash session. */
 export class ConfigureSessionPaymentPolicyUseCase {
@@ -28,7 +28,9 @@ export class ConfigureSessionPaymentPolicyUseCase {
       methodIds: input.methodIds,
       availableMethods
     })
+
     await this.policies.save(input.storeId, policy, input.transaction)
+
     return policy
   }
 }
@@ -69,6 +71,7 @@ export class AuthorizeSalePaymentUseCase {
       input.payId,
       input.transaction
     )
+
     assertPaymentAllowed({
       policy,
       sessionId: input.sessionId,

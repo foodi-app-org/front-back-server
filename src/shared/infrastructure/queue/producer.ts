@@ -1,4 +1,4 @@
-import { DomainEvent } from "../../domain/EventBus/index"
+import { DomainEvent } from '../../domain/EventBus/index'
 
 /**
  * Enqueue a domain event to be processed by a heavy handler.

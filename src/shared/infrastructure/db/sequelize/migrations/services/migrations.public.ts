@@ -7,7 +7,7 @@ void (async () => {
     const logger = new ConsoleLogger()
     const migrationService = new SequelizeMigrationService()
     const schema = MigrationFolder.Public
-    
+
     try {
         logger.info(`Running migrations for schema: ${schema}`)
         await migrationService.execute(schema, MigrationType.All)

@@ -32,9 +32,11 @@ describe('Totales precalculados de ventas (SQLite)', () => {
   beforeAll(async () => {
     await sandbox.setup()
     const states = await port().query<{ idStatus: string, state: number }>(`SELECT "idStatus", "state" FROM ${table('order_status_types')}`)
+
     done = states.find(s => Number(s.state) === 4)!.idStatus
     other = states.find(s => Number(s.state) !== 4)!.idStatus
     const { seedSale } = lazy().seed
+
     // R1: 3 categorías de 10,00 con neto 20,00 → 666,67 c/u: el reparto en centavos da 667/667/666.
     await seedSale(STORE, {
       pCodeRef: 'RU-1', idStatus: done, createdAt: new Date(BASE + 60_000), totalProductsPrice: 30, discountAmount: 10, netTotal: 20,
@@ -73,13 +75,16 @@ describe('Totales precalculados de ventas (SQLite)', () => {
   it('lee exacto antes y después de recalcular, y limpia las franjas pendientes', async () => {
     const { rollupSlots, syncSaleRollup } = lazy().rollup
     const before = await rollupSlots(port(), range())
+
     expect(await syncSaleRollup(db(), STORE)).toBeGreaterThan(0)
     expect(await dirtySlots()).toEqual([])
     const after = await rollupSlots(port(), range())
     const sort = (rows: typeof after) => [...rows].sort((a, b) => a.slot - b.slot)
+
     expect(sort(after)).toEqual(sort(before))
 
     const first = after.find(r => r.slot === BASE / SLOT)!
+
     expect(first).toMatchObject({ sales: 2, originalMinor: 2000n + 1190n, discountMinor: 1000n, taxMinor: 150n + 190n, tipMinor: 200n, deliveryMinor: 300n, units: 4 })
     expect(after.find(r => r.slot === BASE / SLOT + 1)).toMatchObject({ sales: 1, originalMinor: 4500n, units: 2 })
   })
@@ -88,6 +93,7 @@ describe('Totales precalculados de ventas (SQLite)', () => {
     const { rollupSlots } = lazy().rollup
     // Desde el minuto 1,5 de la primera franja: excluye RU-1 (minuto 1) e incluye RU-2 (minuto 2).
     const rows = await rollupSlots(port(), range({ fromMs: BASE + 90_000 }))
+
     expect(total(rows)).toEqual({ sales: 2, originalMinor: 1190n + 4500n, units: 3 })
     // Hasta el minuto 1 de la segunda franja (exclusivo): RU-3 (minuto 1) queda fuera.
     expect(total(await rollupSlots(port(), range({ toMs: BASE + SLOT + 60_000 })))).toEqual({ sales: 2, originalMinor: 3190n, units: 4 })
@@ -95,6 +101,7 @@ describe('Totales precalculados de ventas (SQLite)', () => {
 
   it('cambiar el estado de una venta la saca de inmediato, sin esperar el recálculo', async () => {
     const { rollupSlots, syncSaleRollup } = lazy().rollup
+
     await db().query(`UPDATE ${table('sale_index')} SET "idStatus" = :other WHERE "pCodeRef" = 'RU-3'`, { replacements: { other } })
     expect(await dirtySlots()).toEqual([BASE / SLOT + 1])
     expect(total(await rollupSlots(port(), range()))).toEqual({ sales: 2, originalMinor: 3190n, units: 4 })
@@ -106,15 +113,19 @@ describe('Totales precalculados de ventas (SQLite)', () => {
 
   it('una venta que llega mientras se recalcula no se pierde: la franja queda pendiente', async () => {
     const { rollupSlots, saleRollupSteps, syncSaleRollup } = lazy().rollup
+
     await syncSaleRollup(db(), STORE)
     await db().query(`UPDATE ${table('sale_index')} SET "idStatus" = "idStatus" WHERE "pCodeRef" = 'RU-1'`)
     // Totales calculados fuera del bloqueo con la revisión leída antes...
     const pending = await saleRollupSteps.pendingSlots(port(), 100)
+
     expect(pending.map(p => p.slot)).toEqual([BASE / SLOT])
     const computed = await saleRollupSteps.computeSlots(port(), pending.map(p => p.slot))
+
     // ...y antes de aplicarlos se registra otra venta en la misma franja.
     await lazy().seed.seedSale(STORE, { pCodeRef: 'RU-4', idStatus: done, createdAt: new Date(BASE + 300_000), totalProductsPrice: 7, lines: [{ productId: 'p6', unitPrice: 7 }] })
     const applied = await db().transaction(async t => await saleRollupSteps.applySlots(lazy().ports.sequelizeSqlPort(STORE, t, db()), pending, computed))
+
     expect(applied).toBe(0)
     expect(await dirtySlots()).toEqual([BASE / SLOT])
     expect(total(await rollupSlots(port(), range({ toMs: BASE + SLOT })))).toEqual({ sales: 3, originalMinor: 3190n + 700n, units: 5 })
@@ -130,8 +141,10 @@ describe('Totales precalculados de ventas (SQLite)', () => {
     const read = async () => Object.fromEntries((await rollupCategories(port(), range()))
       .map(r => [r.categoryId, { netMinor: r.netMinor, units: r.units }]))
     const live = await read()
+
     await syncSaleRollup(db(), STORE)
     const stored = await read()
+
     expect(stored).toEqual(live)
     expect(stored).toEqual({
       // R1 (667, empate al índice menor) + R2 completo (línea 8,00 + complemento 2,00 = 10,00).
@@ -141,6 +154,7 @@ describe('Totales precalculados de ventas (SQLite)', () => {
       '': { netMinor: 4500n, units: 2 }
     })
     const sum = Object.values(stored).reduce((a, r) => a + r.netMinor, 0n)
+
     expect(sum).toBe(2000n + 1000n + 4500n)
   })
 
@@ -149,9 +163,11 @@ describe('Totales precalculados de ventas (SQLite)', () => {
     const row = async (productId?: string) => (await rollupProducts(port(), { ...range(), productId })).filter(r => !productId || r.productId === productId)
     const pick = async (id: string) => (await row()).find(r => r.productId === id)
     const live = await row('p4')
+
     expect(live).toEqual([await pick('p4')])
     await syncSaleRollup(db(), STORE)
     const stored = await row('p4')
+
     expect(stored).toEqual(live)
     expect(await rollupProducts(port(), { ...range(), productId: 'p4' })).toEqual([{ productId: 'p4', netMinor: 1000n, units: 1 }])
   })
@@ -159,6 +175,7 @@ describe('Totales precalculados de ventas (SQLite)', () => {
   it('actualiza una instalación v1 (sin revisión) sin perder las franjas pendientes', async () => {
     const { installSaleRollup } = lazy().rollup
     const prefix = `srl_${`${sandbox.db.tenant}.sale_index`.replace(/[^a-zA-Z0-9]/g, '').slice(-24)}`
+
     for (const suffix of ['ins', 'upd', 'del']) await db().query(`DROP TRIGGER IF EXISTS "${prefix}_${suffix}"`)
     await db().query(`DROP TABLE ${table('sale_rollup_dirty')}`)
     await db().query(`CREATE TABLE ${table('sale_rollup_dirty')} ("slot" INTEGER NOT NULL PRIMARY KEY)`)
@@ -180,17 +197,22 @@ describe('Totales precalculados de ventas (SQLite)', () => {
     const { rollupGrandTotals, syncSaleRollup } = lazy().rollup
     const pick = async () => {
       const [row] = await rollupGrandTotals(port(), [done])
+
       return { sales: row.sales, grossMinor: row.grossMinor, discountRawMinor: row.discountRawMinor, headerNetMinor: row.headerNetMinor, originalMinor: row.originalMinor }
     }
+
     await syncSaleRollup(db(), STORE)
     // RU-1 + RU-2 + RU-3: bruto 30 + 10 + 50; descuento 10 + 0 + 5; neto de cabecera 20 + 11,90 + (sin neto → bruto 50).
     const expected = { sales: 3, grossMinor: 9000n, discountRawMinor: 1500n, headerNetMinor: 2000n + 1190n + 5000n, originalMinor: 2000n + 1190n + 4500n }
+
     expect(await pick()).toEqual(expected)
     const totals = await port().query(`SELECT * FROM ${table('sale_rollup_total')} WHERE "idStatus" = :done`, { done })
+
     expect(totals).toHaveLength(1)
     // Venta nueva: se suma de inmediato (franja pendiente en vivo) y sigue igual tras recalcular.
     await lazy().seed.seedSale(STORE, { pCodeRef: 'RU-5', idStatus: done, createdAt: new Date(BASE + 2 * SLOT + 1000), totalProductsPrice: 12, lines: [{ productId: 'p7', unitPrice: 12 }] })
     const plus = { ...expected, sales: 4, grossMinor: 10200n, headerNetMinor: expected.headerNetMinor + 1200n, originalMinor: expected.originalMinor + 1200n }
+
     expect(await pick()).toEqual(plus)
     await syncSaleRollup(db(), STORE)
     expect(await pick()).toEqual(plus)
@@ -208,6 +230,7 @@ describe('Totales precalculados de ventas (SQLite)', () => {
     const { rollupSlots } = lazy().rollup
     const before = await rollupSlots(port(), range())
     const migration = require('../infrastructure/db/sequelize/migrations/dml/20261208150000-sale-rollup') as typeof import('../infrastructure/db/sequelize/migrations/dml/20261208150000-sale-rollup')
+
     await migration.up(db().getQueryInterface(), sandbox.db.tenant)
     expect(await dirtySlots()).toEqual([])
     expect(await rollupSlots(port(), range())).toEqual(expect.arrayContaining(before))

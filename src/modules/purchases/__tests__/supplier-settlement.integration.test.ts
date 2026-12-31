@@ -29,7 +29,6 @@ describe('Liquidación con proveedores — integración SQLite', () => {
     `SELECT a."code" AS "code", SUM(l."debitMinor" - l."creditMinor") AS "net" FROM ${t('journal_entry_lines')} l JOIN ${t('accounting_accounts')} a ON a."id" = l."accountId" GROUP BY a."code"`)).map(row => [row.code, Number(row.net)]))
   const moved = (before: Record<string, number>, after: Record<string, number>) => Object.fromEntries([...new Set([...Object.keys(before), ...Object.keys(after)])]
     .map(code => [code, (after[code] ?? 0) - (before[code] ?? 0)] as const).filter(([, net]) => net !== 0))
-
   const newSupplier = async (docNumber: string): Promise<string> => (await parties().Mutation.createThirdParty(null, {
     input: { kind: 'NATURAL', docType: 'CC', docNumber, name: `Proveedor ${docNumber}`, isSupplier: true, isCustomer: false, paymentTermDays: 30 },
     profile: { vatResponsible: true, incResponsible: false, largeTaxpayer: false, selfWithholder: false, simpleRegime: false, invoicingObligation: true, validFrom: '2026-01-01' }
@@ -41,12 +40,15 @@ describe('Liquidación con proveedores — integración SQLite', () => {
       thirdPartyId, docKind: 'ELECTRONIC_INVOICE', docNumber: number, issueDate: '2026-12-01',
       lines: [{ receiptLineId: receipt.lines[0].id, qty: 1, unitPrice, ...(tax ? { taxCode: 'IVA_19', destination: 'TAXED' } : {}) }]
     } })
+
     expect(result).toMatchObject({ success: true })
+
     return result.invoice.id
   }
   const balanceOf = async (id: string): Promise<string> => (await ask('supplierInvoice', { id })).invoice.balance
   const openBox = async (code: string, bills = 10, who = actor): Promise<string> => {
     const register = await cash().operations.saveRegister({ code, name: code, defaultFloat: '500000.00', minimumFloat: '0.00', closingTolerance: '0.00', blindCountRequired: false, active: true })
+
     return (await cash(who).operations.open({ registerId: register.id, details: [{ denominationMinor: '5000000', quantity: bills }], source: 'TREASURY', reference: 'Fondo', idempotencyKey: key(), selectedPaymentMethodIds: [method.payId] })).id
   }
   const box = async (id: string) => await cash().operations.getSession(id)
@@ -56,6 +58,7 @@ describe('Liquidación con proveedores — integración SQLite', () => {
     const id = await newSupplier(docNumber)
     const small = await invoiceOf(id, `${docNumber}-6`, '4000', true)
     const big = await invoiceOf(id, `${docNumber}-7`, '100000')
+
     return { id, small, big, all: [{ invoiceId: small, amount: '4760' }, { invoiceId: big, amount: '100000' }] }
   }
   const pay = async (input: Record<string, unknown>, idempotencyKey = key(), who = actor) => await call('paySupplier', { idempotencyKey, input }, who)
@@ -71,6 +74,7 @@ describe('Liquidación con proveedores — integración SQLite', () => {
     const session = await openBox('S1')
     const before = await footprint()
     const { quote } = await ask('supplierSettlementQuote', { thirdPartyId: supplier.id, sessionId: session, amount: '104760' })
+
     expect(quote).toMatchObject({ debt: '104760.00', cashUnit: '50.00', representable: false, difference: '10.00' })
     expect(quote.options.map((item: Record<string, unknown>) => [item.kind, item.available, item.cash, item.bank, item.pending, item.advance])).toEqual([
       ['MIXED', true, '104750.00', '10.00', '0.00', '0.00'],
@@ -89,6 +93,7 @@ describe('Liquidación con proveedores — integración SQLite', () => {
     const session = await openBox('S2')
     const before = [await footprint(), await balances()]
     const refused = await pay({ thirdPartyId: supplier.id, method: 'CASH', amount: '104760', sessionId: session, applications: supplier.all })
+
     expect(refused).toMatchObject({ success: false, code: 'CASH_NOT_REPRESENTABLE' })
     expect(refused.message.replace(/\s/g, ' ')).toBe('En efectivo solo se pueden mover múltiplos de $ 50. Los valores más cercanos son $ 104.750 y $ 104.800.')
     expect([await footprint(), await balances()]).toEqual(before)
@@ -100,12 +105,14 @@ describe('Liquidación con proveedores — integración SQLite', () => {
     const session = await openBox('S3')
     const base = { thirdPartyId: supplier.id, method: 'CASH', amount: '104800', sessionId: session, reference: 'Recibo 15', applications: supplier.all }
     const before = [await footprint(), await balances()] as const
+
     expect(await pay(base)).toMatchObject({ success: false, code: 'PURCHASE_PAYMENT_SURPLUS_UNRESOLVED' })
     expect(await pay({ ...base, advance: { amount: '39', reason: 'x' } })).toMatchObject({ success: false, code: 'PURCHASE_ADVANCE_MISMATCH' })
     expect(await pay({ ...base, advance: { amount: '40', reason: '  ' } })).toMatchObject({ success: false, code: 'PURCHASE_REASON_REQUIRED' })
     expect([await footprint(), await balances()]).toEqual(before)
 
     const paid = await pay({ ...base, advance: { amount: '40', reason: 'No había cambio; lo descuenta en la próxima factura' } })
+
     expect(paid).toMatchObject({ success: true, payment: { amount: '104800.00', applied: '104760.00', unapplied: '40.00' }, payments: [{ method: 'CASH' }] })
     expect(moved(before[1], await balances())).toEqual({ 1105: -10480000, 2205: 10476000, 1330: 4000 })
     expect((await box(session)).expectedBalanceMinor).toBe(String(50000000 - 10480000))
@@ -120,6 +127,7 @@ describe('Liquidación con proveedores — integración SQLite', () => {
     const session = await openBox('S4')
     const before = await balances()
     const paid = await pay({ thirdPartyId: supplier.id, method: 'CASH', amount: '104750', sessionId: session, applications: [{ invoiceId: supplier.small, amount: '4760' }, { invoiceId: supplier.big, amount: '99990' }] })
+
     expect(paid).toMatchObject({ success: true, payment: { unapplied: '0.00' } })
     expect(moved(before, await balances())).toEqual({ 1105: -10475000, 2205: 10475000 })
     expect([await balanceOf(supplier.small), await balanceOf(supplier.big)]).toEqual(['0.00', '10.00'])
@@ -127,6 +135,7 @@ describe('Liquidación con proveedores — integración SQLite', () => {
     expect((await ask('supplierPaymentSettlement', { paymentId: paid.payment.id })).settlement).toMatchObject({ resolution: 'PARTIAL', debt: '104760.00', pending: '10.00', advance: '0.00', advanceReason: null })
     // Los 10 pendientes se terminan de pagar por transferencia: exacto.
     const rest = await pay({ thirdPartyId: supplier.id, method: 'BANK', amount: '10', applications: [{ invoiceId: supplier.big, amount: '10' }] })
+
     expect((await ask('supplierPaymentSettlement', { paymentId: rest.payment.id })).settlement).toMatchObject({ resolution: 'EXACT', debt: '10.00', pending: '0.00' })
     expect(await balanceOf(supplier.big)).toBe('0.00')
   })
@@ -136,6 +145,7 @@ describe('Liquidación con proveedores — integración SQLite', () => {
     const session = await openBox('S5')
     const before = [await footprint(), await balances()] as const
     const input = { thirdPartyId: supplier.id, method: 'MIXED', amount: '104760', cashAmount: '104750', sessionId: session, reference: 'Recibo 1', bankReference: 'TRF 9', applications: supplier.all }
+
     expect(await pay({ ...input, cashAmount: '104760' })).toMatchObject({ success: false, code: 'PURCHASE_MIXED_SPLIT_INVALID' })
     expect(await pay({ ...input, cashAmount: '104755' })).toMatchObject({ success: false, code: 'CASH_NOT_REPRESENTABLE' })
     expect(await pay({ ...input, amount: '104800', advance: { amount: '40', reason: 'x' } })).toMatchObject({ success: false, code: 'PURCHASE_MIXED_ONLY_INVOICES' })
@@ -145,16 +155,19 @@ describe('Liquidación con proveedores — integración SQLite', () => {
     const same = key()
     const results = await Promise.all([pay(input, same), pay(input, same)])
     const again = await pay(input, same)
+
     for (const result of [...results, again].filter(item => item.success)) {
       expect(result.payments.map((item: Record<string, unknown>) => [item.method, item.amount, item.unapplied, item.reference])).toEqual([['CASH', '104750.00', '0.00', 'Recibo 1'], ['BANK', '10.00', '0.00', 'TRF 9']])
     }
     expect(again.success).toBe(true)
     expect(await pay({ ...input, cashAmount: '104700' }, same)).toMatchObject({ success: false, code: 'PURCHASE_IDEMPOTENCY_CONFLICT' })
     const [entries, movements, payments, applications] = await footprint()
+
     expect([entries - before[0][0], movements - before[0][1], payments - before[0][2], applications - before[0][3]]).toEqual([3, 1, 2, 3])
     expect(moved(before[1], await balances())).toEqual({ 1105: -10475000, 111005: -1000, 2205: 10476000 })
     expect(await payables(supplier.id) ?? { openInvoices: '0.00' }).toMatchObject({ openInvoices: '0.00' })
     const bank = again.payments[1].id
+
     expect((await ask('supplierPaymentSettlement', { paymentId: bank })).settlement).toMatchObject({ resolution: 'MIXED', debt: '104760.00', cash: '104750.00', bank: '10.00', applied: '104760.00', pending: '0.00', advance: '0.00' })
 
     // Quien no abrió la caja no puede devolver el efectivo: tampoco se deshace la transferencia.
@@ -164,6 +177,7 @@ describe('Liquidación con proveedores — integración SQLite', () => {
     expect(moved(before[1], await balances())).toEqual({})
     expect([await balanceOf(supplier.small), await balanceOf(supplier.big), (await box(session)).expectedBalanceMinor]).toEqual(['4760.00', '100000.00', '50000000'])
     const { settlement } = await ask('supplierPaymentSettlement', { paymentId: bank })
+
     expect(settlement.payments.map((item: Record<string, unknown>) => item.status)).toEqual(['VOIDED', 'VOIDED'])
     // La foto de cómo se liquidó no cambia al anular.
     expect(settlement).toMatchObject({ applied: '104760.00', pending: '0.00', advance: '0.00' })
@@ -173,8 +187,10 @@ describe('Liquidación con proveedores — integración SQLite', () => {
   it('un fallo en la segunda parte (saldo de factura) deshace también el efectivo', async () => {
     const supplier = await debtor('9006')
     const session = await openBox('S6')
+
     expect((await pay({ thirdPartyId: supplier.id, method: 'BANK', amount: '1000', applications: [{ invoiceId: supplier.big, amount: '1000' }] })).success).toBe(true)
     const before = [await footprint(), await balances()]
+
     expect(await pay({ thirdPartyId: supplier.id, method: 'MIXED', amount: '104760', cashAmount: '104750', sessionId: session, applications: supplier.all })).toMatchObject({ success: false, code: 'PURCHASE_PAYMENT_EXCEEDS_BALANCE' })
     expect([await footprint(), await balances()]).toEqual(before)
     expect((await box(session)).expectedBalanceMinor).toBe('50000000')
@@ -184,6 +200,7 @@ describe('Liquidación con proveedores — integración SQLite', () => {
     const supplier = await debtor('9007')
     const session = await openBox('S7', 4)
     const before = await balances()
+
     expect((await pay({ thirdPartyId: supplier.id, method: 'MIXED', amount: '104760', cashAmount: '104750', sessionId: session, applications: supplier.all })).success).toBe(true)
     expect((await box(session)).expectedBalanceMinor).toBe('9525000')
     await cash().operations.begin(session, (await box(session)).version)
@@ -192,12 +209,14 @@ describe('Liquidación con proveedores — integración SQLite', () => {
       { denominationMinor: '5000000', quantity: 1 }, { denominationMinor: '2000000', quantity: 2 }, { denominationMinor: '500000', quantity: 1 }, { denominationMinor: '20000', quantity: 1 }, { denominationMinor: '5000', quantity: 1 }
     ] })
     const closed = await cash().operations.finalize({ sessionId: session, version: (await box(session)).version, retained: '95250.00', confirmedTransfer: false, idempotencyKey: key() })
+
     expect(closed).toMatchObject({ status: 'CLOSED', varianceMinor: '0' })
     expect(moved(before, await balances())).toEqual({ 1105: -10475000, 111005: -1000, 2205: 10476000 })
   })
 
   it('diagnóstico contable del comercio: ningún pago sin asiento, duplicado ni con tercero equivocado', async () => {
     const report = await require('@modules/accounting/infrastructure/accounting-integrity').runAccountingDiagnostics(sandbox.db.connect(), { schema: sandbox.db.tenant, idStore: STORE })
+
     expect(report.checks.length).toBeGreaterThan(5)
     expect(report.checks.filter((item: { key: string, status: string }) => item.status !== 'OK' && item.key !== 'bankNegative')).toEqual([])
   })

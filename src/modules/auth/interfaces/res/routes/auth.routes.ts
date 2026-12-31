@@ -1,15 +1,17 @@
 import { Router } from 'express'
 
-import { bodyEmail, clientIp, rateLimit, rateLimitServedOnly } from '../../../../../shared/infrastructure/security/rate-limiter'
-import { AuthController } from '../controllers/auth.controller'
+import {
+ bodyEmail, clientIp, rateLimit, rateLimitServedOnly
+} from '../../../../../shared/infrastructure/security/rate-limiter'
 import { LOGIN_EMAIL_LIMIT } from '../../../infrastructure/services/access-locks'
+import { AccountSecurityController } from '../controllers/account-security.controller'
+import { AuthController } from '../controllers/auth.controller'
 import { createIdentityBrokerStartRules } from './identity-broker-rate-limits'
 
 const router = Router()
 const authController = new AuthController()
-
+const accountSecurity = new AccountSecurityController()
 const MINUTE = 60_000
-
 /** Brute force / abuse limits per IP and per email (in-memory, per instance). */
 /**
  * Google sign-in has its own per-IP bucket: failed passwords never block it
@@ -21,21 +23,17 @@ const googleLimits = rateLimit([
 const isDevelopment = process.env.NODE_ENV === 'development'
 const brokerStartLimits = rateLimitServedOnly(createIdentityBrokerStartRules({ development: isDevelopment }))
 const brokerPollLimits = rateLimit([{ name: 'identity-broker-poll:ip', limit: 300, windowMs: 15 * MINUTE, key: clientIp }])
-
 const loginLimits = rateLimit([
   { name: 'login:ip', limit: 20, windowMs: 15 * MINUTE, key: clientIp },
   { ...LOGIN_EMAIL_LIMIT, key: bodyEmail }
 ])
-
 const forgotLimits = rateLimit([
   { name: 'forgot:ip', limit: 10, windowMs: 60 * MINUTE, key: clientIp },
   { name: 'forgot:email', limit: 5, windowMs: 60 * MINUTE, key: bodyEmail }
 ])
-
 const resetLimits = rateLimit([
   { name: 'reset:ip', limit: 20, windowMs: 60 * MINUTE, key: clientIp }
 ])
-
 /**
  * Per IP only: the per-account, per-number and daily caps live in the use
  * case (RECOVERY_SEND_LIMITS) and count only requests that send a code, so a
@@ -44,15 +42,12 @@ const resetLimits = rateLimit([
 const recoveryStartLimits = rateLimit([
   { name: 'recovery-start-ip', limit: 20, windowMs: 60 * MINUTE, key: clientIp }
 ])
-
 const recoveryVerifyLimits = rateLimit([
   { name: 'recovery-verify:ip', limit: 30, windowMs: 60 * MINUTE, key: clientIp }
 ])
-
 const registerLimits = rateLimit([
   { name: 'register:ip', limit: 10, windowMs: 60 * MINUTE, key: clientIp }
 ])
-
 const handoffLimits = rateLimit([
   { name: 'handoff:ip', limit: 30, windowMs: 15 * MINUTE, key: clientIp }
 ])
@@ -74,12 +69,18 @@ const linkLimits = rateLimit([
   { name: 'link:ip', limit: 20, windowMs: 15 * MINUTE, key: clientIp },
   { name: 'link:email', limit: 8, windowMs: 15 * MINUTE, key: bodyEmail }
 ])
-
 const switchLimits = rateLimit([
   { name: 'switch:ip', limit: 60, windowMs: 15 * MINUTE, key: clientIp },
   // Step-up may carry the target's password: same budget as a login per account.
   { name: 'switch:target', limit: 8, windowMs: 15 * MINUTE, key: (req) => String((req.body as { userId?: unknown } | undefined)?.userId ?? '') || null }
 ])
+const accountSecurityLimits = rateLimit([
+  { name: 'account-security:ip', limit: 30, windowMs: 15 * MINUTE, key: clientIp }
+])
+
+// Seguridad de la propia cuenta, con la sesión abierta.
+router.get('/account/security', (req, res) => accountSecurity.view(req, res))
+router.post('/account/password-token', accountSecurityLimits, (req, res) => accountSecurity.issuePasswordToken(req, res))
 
 // Linked accounts (same person): authenticated with the caller's access token.
 router.get('/links', (req, res) => authController.listLinks(req, res))

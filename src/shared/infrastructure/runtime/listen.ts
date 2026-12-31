@@ -2,7 +2,6 @@ import net from 'node:net'
 
 /** ::1 does not exist on this machine (IPv6 disabled): IPv4 only. */
 const IPV6_UNAVAILABLE = ['EADDRNOTAVAIL', 'EAFNOSUPPORT', 'EPROTONOSUPPORT']
-
 /**
  * Clients use `http://localhost:<port>`, which may resolve to ::1. With an
  * IPv4-only bind another program could own [::1]:<port> and receive that
@@ -10,7 +9,6 @@ const IPV6_UNAVAILABLE = ['EADDRNOTAVAIL', 'EAFNOSUPPORT', 'EPROTONOSUPPORT']
  */
 const needsLoopbackGuard = (host: string | undefined): boolean =>
   host === '127.0.0.1' || host === '0.0.0.0'
-
 const listenOnce = (server: net.Server, options: net.ListenOptions): Promise<void> =>
   new Promise((resolve, reject) => {
     const onError = (error: Error): void => {
@@ -21,11 +19,11 @@ const listenOnce = (server: net.Server, options: net.ListenOptions): Promise<voi
       server.removeListener('error', onError)
       resolve()
     }
+
     server.once('error', onError)
     server.once('listening', onListening)
     server.listen(options)
   })
-
 const closeServer = (server: net.Server): Promise<void> =>
   new Promise((resolve) => {
     if (!server.listening) return resolve()
@@ -58,18 +56,23 @@ export const listenWithLoopbackGuard = async (
   { attempts = 5, warn = console.warn }: ListenOptions = {}
 ): Promise<BoundServer> => {
   const maxAttempts = port === 0 ? Math.max(1, attempts) : 1
+
   for (let attempt = 1; ; attempt++) {
     await listenOnce(server, { port, host })
     const bound = (server.address() as net.AddressInfo).port
+
     if (!needsLoopbackGuard(host)) return { port: bound, guard: null }
 
     const guard = net.createServer((socket) => server.emit('connection', socket))
+
     try {
       await listenOnce(guard, { host: '::1', port: bound, ipv6Only: true })
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code ?? ''
+
       if (IPV6_UNAVAILABLE.includes(code)) {
         warn('[runtime] IPv6 loopback unavailable; IPv4 only')
+
         return { port: bound, guard: null }
       }
       // Never keep serving on a port shared with another program.
@@ -78,6 +81,7 @@ export const listenWithLoopbackGuard = async (
       continue
     }
     guard.on('error', (error) => warn(`[runtime] ::1 listener error: ${error.message}`))
+
     return { port: bound, guard }
   }
 }

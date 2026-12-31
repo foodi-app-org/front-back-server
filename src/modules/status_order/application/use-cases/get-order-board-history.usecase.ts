@@ -1,8 +1,8 @@
 import {
   type GetOrderBoardHistoryQuery,
-  type OrderBoardHistoryRepository,
+  OrderBoardHistoryError,
   type OrderBoardHistoryPage,
-  OrderBoardHistoryError
+  type OrderBoardHistoryRepository
 } from '../../domain/repositories/order-board-history.repository'
 
 /** Validated, read-only use case. Store/actor identity must come from the session. */

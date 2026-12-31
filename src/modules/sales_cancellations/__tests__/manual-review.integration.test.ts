@@ -10,9 +10,11 @@ const cashier = { id: 'cashier-1', storeId: STORE }
 const supervisor = { id: 'supervisor-1', storeId: STORE }
 const other = { id: 'supervisor-2', storeId: STORE }
 const sandbox = createTenantSandbox(STORE, cashier)
+
 jest.setTimeout(120_000)
 
 const PRICE = 10000
+
 type Actor = typeof cashier
 const lazy = () => ({
   cash: require('../../cash_management/main/factories/cash-services.factory').CashServicesTenantFactory(cashier),
@@ -36,6 +38,7 @@ describe('Cancelaciones — revisión manual (SQLite real)', () => {
       code: 'CAJA-1', name: 'Caja', defaultFloat: '100000.00', minimumFloat: '50000.00', closingTolerance: '0.00', blindCountRequired: false, active: true
     })
     const methods = await cash.financialMethodReader.findAll(STORE)
+
     cashId = methods.find((m: { financialKind: string }) => m.financialKind === 'CASH').payId
     cardId = methods.find((m: { financialKind: string }) => m.financialKind === 'CARD').payId
     sessionId = (await cash.operations.open({
@@ -59,6 +62,7 @@ describe('Cancelaciones — revisión manual (SQLite real)', () => {
   const operation = async (id: string) => (await rows<{ phase: string, fiscalStatus: string }>('SELECT "phase","fiscalStatus" FROM {sale_cancellation_operations} WHERE "id"=:id', { id }))[0]
   const sell = async (ref: string, methodId: string) => {
     const total = PRICE.toFixed(2)
+
     expect(await lazy().orders.Mutation.registerSalesStore(null, {
       input: [{ pId: productId, shoppingCartRefCode: `C-${ref}`, refCodePid: `R-${ref}`, cantProducts: 1, comments: '', dataExtra: [], dataOptional: [] }],
       pCodeRef: ref, shoppingCartRefCode: `C-${ref}`, payId: methodId, cashSessionId: sessionId, change: 0, tip: 0, valueDelivery: 0, totalProductsPrice: PRICE,
@@ -73,8 +77,10 @@ describe('Cancelaciones — revisión manual (SQLite real)', () => {
   it('pedirla no mueve nada y bloquea la venta; repetirla devuelve la misma; sin detalle se rechaza', async () => {
     await sell('REV-1', cashId)
     const before = await state()
+
     await expect(lazy().cancellations().requestManualReview({ saleReference: 'REV-1', reason: 'x', details: '  ', idempotencyKey: 'review-empty' })).rejects.toMatchObject({ name: 'CancellationError' })
     const first = await review('REV-1')
+
     expect(first).toMatchObject({ operationPhase: 'NEEDS_REVIEW', cancellationStatus: 'RECONCILIATION_REQUIRED', canRequest: false })
     expect((await review('REV-1')).operationId).toBe(first.operationId)
     await expect(cancel('REV-1', 'cancel-blocked')).rejects.toMatchObject({ code: expect.stringMatching(/^CANCELLATION_/) })
@@ -84,10 +90,12 @@ describe('Cancelaciones — revisión manual (SQLite real)', () => {
   it('un supervisor la cierra con motivo: queda WITHDRAWN sin nota crédito, sin mover nada, y la venta se puede cancelar de verdad', async () => {
     const operationId = (await lazy().cancellations().get('REV-1')).operationId as string
     const before = await state()
+
     await expect(lazy().recovery(supervisor).resolve({ operationId, reason: ' ' })).rejects.toMatchObject({ name: 'CancellationError' })
     expect((await operation(operationId)).phase).toBe('NEEDS_REVIEW')
 
     const closed = await lazy().recovery(supervisor).resolve({ operationId, reason: 'El extracto muestra un solo cobro' })
+
     expect(closed.outcome).toBe('DISCARDED')
     expect(await operation(operationId)).toEqual({ phase: 'WITHDRAWN', fiscalStatus: 'NOT_REQUIRED' })
     expect(await rows('SELECT "phase","actorId","reason" FROM {sale_cancellation_events} WHERE "operationId"=:operationId ORDER BY "occurredAt"', { operationId })).toEqual([
@@ -104,6 +112,7 @@ describe('Cancelaciones — revisión manual (SQLite real)', () => {
   it('pedir dos revisiones de la misma venta con claves distintas, seguidas o a la vez, deja una sola activa', async () => {
     await sell('REV-5', cashId)
     const results = await Promise.allSettled(['a', 'b'].map(suffix => review('REV-5', `review-REV-5-${suffix}`)))
+
     expect(results.filter(r => r.status === 'fulfilled')).toHaveLength(1)
     await expect(review('REV-5', 'review-REV-5-c')).rejects.toMatchObject({ code: expect.stringMatching(/^CANCELLATION_/) })
     expect(await rows('SELECT "id" FROM {sale_cancellation_operations} WHERE "saleReference"=\'REV-5\'')).toHaveLength(1)
@@ -113,6 +122,7 @@ describe('Cancelaciones — revisión manual (SQLite real)', () => {
     await sell('REV-2', cashId)
     const { operationId } = await review('REV-2')
     const results = await Promise.allSettled([supervisor, other].map(actor => lazy().recovery(actor).resolve({ operationId, reason: 'Sin novedad' })))
+
     expect(results.filter(r => r.status === 'fulfilled')).toHaveLength(1)
     expect(results.find((r): r is PromiseRejectedResult => r.status === 'rejected')?.reason).toMatchObject({ code: 'CANCELLATION_NOT_RECOVERABLE' })
     expect(await rows('SELECT "id" FROM {sale_cancellation_events} WHERE "operationId"=:operationId AND "phase"=\'WITHDRAWN\'', { operationId })).toHaveLength(1)
@@ -122,10 +132,12 @@ describe('Cancelaciones — revisión manual (SQLite real)', () => {
     await sell('REV-3', cardId)
     const { operationId } = await review('REV-3')
     const pending = await lazy().refunds().request({ saleReference: 'REV-3', scope: 'FULL_REMAINING', defaultDisposition: 'RESTOCK', reason: 'Aparte', idempotencyKey: 'rev3-refund' })
+
     expect(pending.status).toBe('PENDING_EXTERNAL')
     await expect(lazy().recovery(supervisor).resolve({ operationId, reason: 'Cerrar' })).rejects.toMatchObject({ code: 'CANCELLATION_REVIEW_HAS_EFFECTS' })
     await lazy().refunds(supervisor).confirmExternal({ refundId: pending.id, externalReference: 'B-1', externallyVerified: true, idempotencyKey: 'rev3-confirm' })
     const before = await state()
+
     await expect(lazy().recovery(supervisor).resolve({ operationId, reason: 'Cerrar' })).rejects.toMatchObject({ code: 'CANCELLATION_REVIEW_HAS_EFFECTS' })
     expect((await operation(operationId)).phase).toBe('NEEDS_REVIEW')
     expect(await state()).toEqual(before)
@@ -135,11 +147,13 @@ describe('Cancelaciones — revisión manual (SQLite real)', () => {
     await sell('REV-4', cardId)
     const { operationId } = await review('REV-4')
     const pending = await lazy().refunds().request({ saleReference: 'REV-4', scope: 'FULL_REMAINING', defaultDisposition: 'RESTOCK', reason: 'Aparte', idempotencyKey: 'rev4-refund' })
+
     await lazy().refunds(supervisor).cancel({ refundId: pending.id, reason: 'El banco la rechazó', idempotencyKey: 'rev4-cancel' })
     // Repetir con la misma clave devuelve la misma devolución sin escribir; otra clave u otro motivo es un conflicto.
     const stored = async () => await rows('SELECT "status","cancelledAt","cancelReason","cancelKey" FROM {sale_refunds} WHERE "id"=:id', { id: pending.id })
     const once = await stored()
     const again = (reason: string, idempotencyKey: string) => lazy().refunds(supervisor).cancel({ refundId: pending.id, reason, idempotencyKey })
+
     expect(await again('El banco la rechazó', 'rev4-cancel')).toMatchObject({ id: pending.id, status: 'CANCELLED' })
     for (const other of [['El banco la rechazó', 'rev4-otra'], ['Otro motivo', 'rev4-cancel']]) {
       await expect(again(other[0], other[1])).rejects.toMatchObject({ code: 'REFUND_IDEMPOTENCY_CONFLICT' })
@@ -155,9 +169,11 @@ describe('Cancelaciones — revisión manual (SQLite real)', () => {
     const refundId = pending.latestCancellationRefund.id as string
     const before = await state()
     const withdraw = (idempotencyKey: string, reason = 'El banco la rechazó') => lazy().cancellations(supervisor).withdraw({ refundId, reason, idempotencyKey })
+
     expect(await withdraw('wd1-no')).toMatchObject({ operationPhase: 'WITHDRAWN', canRequest: true })
     const events = async () => await rows('SELECT "phase" FROM {sale_cancellation_events} WHERE "operationId"=:id ORDER BY "occurredAt"', { id: pending.operationId })
     const done = await events()
+
     expect(await withdraw('wd1-no')).toMatchObject({ operationPhase: 'WITHDRAWN' })
     expect(await events()).toEqual(done)
     // Misma clave con otro motivo: conflicto, no un éxito silencioso.
@@ -165,6 +181,7 @@ describe('Cancelaciones — revisión manual (SQLite real)', () => {
     expect(await state()).toEqual(before)
 
     const second = await cancelCard('wd1-again')
+
     expect(second).toMatchObject({ operationPhase: 'PENDING_EXTERNAL' })
     expect(second.operationId).not.toBe(pending.operationId)
     await lazy().cancellations(supervisor).confirmExternal({ refundId: second.latestCancellationRefund.id, externalReference: 'B-WD', externallyVerified: true, idempotencyKey: 'wd1-ok' })
@@ -176,6 +193,7 @@ describe('Cancelaciones — revisión manual (SQLite real)', () => {
     const seed = async (ref: string, lines: Array<{ productId: string, unitPrice: number, quantity: number }> = []) => {
       const types = await rows<{ idStatus: string, state: number }>('SELECT "idStatus","state" FROM {order_status_types}')
       const { seedSale } = require('../../status_order/__tests__/support/seed-sale') as typeof import('../../status_order/__tests__/support/seed-sale')
+
       return await seedSale(STORE, { idStatus: types.find(t => Number(t.state) === 1)!.idStatus, cartRef: `C-${ref}`, pCodeRef: ref, totalProductsPrice: lines.length ? PRICE : 0, lines })
     }
     const statusOf = async (ref: string) => (await rows<{ name: string }>('SELECT t."name" FROM {sale_index} i JOIN {order_status_types} t ON t."idStatus"=i."idStatus" WHERE i."pCodeRef"=:ref', { ref }))[0].name
@@ -190,8 +208,10 @@ describe('Cancelaciones — revisión manual (SQLite real)', () => {
           pCodeRef: ref, shoppingCartRefCode: `C-${ref}`, payId: cashId, cashSessionId: sessionId, change: 0, tip: 0, valueDelivery: 0, totalProductsPrice: PRICE,
           paymentInput: { methodId: cashId, amountApplied: PRICE.toFixed(2), cashTendered: PRICE.toFixed(2), expectedChange: '0.00', idempotencyKey: `pay-${ref}`, confirmed: true }
         }, context) as Promise<{ success: boolean }>
+
         await Promise.allSettled((ref === 'UP-1' ? [charge, () => reject(ref, `${ref}-no`)] : [() => reject(ref, `${ref}-no`), charge]).map(run => run()))
         const paid = await rows('SELECT "id" FROM {sale_payments} WHERE "saleReference"=:ref', { ref })
+
         expect([await statusOf(ref), paid.length]).toEqual(['RECHAZADA', 0])
         // La referencia ya era de ese pedido: el cobro no descontó inventario ni movió la caja.
         expect(await state()).toEqual(before)
@@ -201,10 +221,12 @@ describe('Cancelaciones — revisión manual (SQLite real)', () => {
     it('dos personas lo rechazan a la vez: una operación; con pagos registrados no se rechaza', async () => {
       await seed('UP-3')
       const results = await Promise.allSettled([reject('UP-3', 'up3-a'), reject('UP-3', 'up3-b', supervisor)])
+
       expect(results.filter(r => r.status === 'fulfilled')).toHaveLength(1)
       expect(await rows('SELECT "id" FROM {sale_cancellation_operations} WHERE "saleReference"=\'UP-3\'')).toHaveLength(1)
       await sell('UP-4', cashId)
       const before = [await statusOf('UP-4'), await state()]
+
       await expect(reject('UP-4', 'up4')).rejects.toMatchObject({ code: expect.stringMatching(/^CANCELLATION_UNPAID_/) })
       expect([await statusOf('UP-4'), await state()]).toEqual(before)
     })
@@ -212,6 +234,7 @@ describe('Cancelaciones — revisión manual (SQLite real)', () => {
     it('con productos no se rechaza (no se sabe si descontó inventario): lo explica, no cambia nada y admite revisión manual', async () => {
       await seed('UP-5', [{ productId, unitPrice: PRICE, quantity: 1 }])
       const before = [await statusOf('UP-5'), await state()]
+
       await expect(reject('UP-5', 'up5')).rejects.toMatchObject({ code: 'CANCELLATION_UNPAID_INVENTORY_UNVERIFIED', message: expect.stringContaining('Pide una revisión manual') })
       expect([await statusOf('UP-5'), await state()]).toEqual(before)
       expect(await review('UP-5')).toMatchObject({ operationPhase: 'NEEDS_REVIEW' })
@@ -226,10 +249,12 @@ describe('Cancelaciones — revisión manual (SQLite real)', () => {
       const confirm = () => lazy().refunds(supervisor).confirmExternal({ refundId: pending.id, externalReference: 'B-2', externallyVerified: true, idempotencyKey: `${ref}-ok` })
       const withdraw = () => lazy().refunds(other).cancel({ refundId: pending.id, reason: 'Rechazada', idempotencyKey: `${ref}-no` })
       const results = await Promise.allSettled((ref === 'EXT-1' ? [confirm, withdraw] : [withdraw, confirm]).map(run => run()))
+
       expect(results.filter(r => r.status === 'fulfilled')).toHaveLength(1)
       const [stored] = await rows<{ status: string, paymentId: string | null }>('SELECT "status","paymentId" FROM {sale_refunds} WHERE "id"=:id', { id: pending.id })
       const paid = await rows<{ settlementAmountMinor: string }>('SELECT "settlementAmountMinor" FROM {sale_payments} WHERE "direction"=\'REFUND\' AND "id"=:id', { id: stored.paymentId ?? '' })
       const completed = stored.status === 'COMPLETED'
+
       expect(['COMPLETED', 'CANCELLED']).toContain(stored.status)
       expect(paid.map(p => String(p.settlementAmountMinor))).toEqual(completed ? ['1000000'] : [])
       expect((await state()).stock).toBe(before.stock + (completed ? 1 : 0))
@@ -245,6 +270,7 @@ describe('Cancelaciones — revisión manual (SQLite real)', () => {
     const paidBefore = await payments()
     const results = await Promise.allSettled([supervisor, other].map((actor, i) =>
       lazy().refunds(actor).confirmExternal({ refundId: pending.id, externalReference: `B-${i}`, externallyVerified: true, idempotencyKey: `ext3-ok-${i}` })))
+
     expect(results.filter(r => r.status === 'fulfilled')).toHaveLength(1)
     expect(await payments()).toBe(paidBefore + 1)
     expect((await state()).stock).toBe(before.stock + 1)

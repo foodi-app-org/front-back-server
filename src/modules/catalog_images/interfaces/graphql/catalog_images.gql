@@ -25,7 +25,18 @@ type CatalogImagesResponse {
   createdImageIds: [ID]!
 }
 
+type CatalogUnitCard {
+  unitType: String!
+  unitId: ID!
+  "Portada (archivo servido por /api/images); null si no tiene"
+  image: String
+  "Código interno del producto; los complementos no tienen"
+  sku: String
+}
+
 type Query {
+  "Portada y SKU de las unidades de una tabla, en una sola consulta (máximo 500). Omite las que ya no existen."
+  catalogUnitCards(units: [InventoryUnitInput!]!): [CatalogUnitCard!]!
   "Imágenes de un producto, complemento o categoría (ordenadas; la portada marcada)"
   catalogImages(entityType: CatalogImageEntity!, entityId: ID!): [CatalogImage!]!
 }

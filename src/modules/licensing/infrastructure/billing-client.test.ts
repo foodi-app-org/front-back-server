@@ -2,7 +2,9 @@
 import { createServer, type Server } from 'http'
 import type { AddressInfo } from 'net'
 
-import { BillingHttpError, CLOCK_SKEW_MESSAGE, createBillingClient } from './billing-client'
+import {
+ BillingHttpError, CLOCK_SKEW_MESSAGE, createBillingClient
+} from './billing-client'
 
 /** 401 + server Date far from this clock: the device token failed for the clock, not the key. */
 describe('billing client · clock skew', () => {

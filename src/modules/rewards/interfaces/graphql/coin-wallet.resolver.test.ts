@@ -1,7 +1,10 @@
-import { requirePermission } from '@shared/infrastructure/authorization/authorize'
 import { sessionActor } from '@modules/cash_management/infrastructure/validators/cash-access'
+import { requirePermission } from '@shared/infrastructure/authorization/authorize'
 import connect from '@shared/infrastructure/db/sequelize/sequelize.connect'
-import { createCentralRewardsWallet, isRewardPlatformOperator, rewardsCentralEnabled } from '../../infrastructure/central-wallet.factory'
+
+import {
+ createCentralRewardsWallet, isRewardPlatformOperator, rewardsCentralEnabled
+} from '../../infrastructure/central-wallet.factory'
 import { coinWalletResolvers } from './coin-wallet.resolver'
 
 jest.mock('@shared/infrastructure/authorization/authorize', () => ({ requirePermission: jest.fn() }))
@@ -10,6 +13,7 @@ jest.mock('@shared/infrastructure/db/sequelize/sequelize.connect', () => ({ __es
 
 describe('central rewards authorization', () => {
   const env = process.env
+
   beforeEach(() => {
     process.env = { ...env, REWARDS_CENTRAL_AUTHORITY: '1', REWARDS_PLATFORM_OPERATOR_IDS: 'reviewer', POS_ORCHESTRATED: '0' }
     jest.clearAllMocks()
@@ -40,6 +44,7 @@ describe('central rewards authorization', () => {
     jest.mocked(requirePermission).mockReturnValue({ idStore: 'store-a', isOwner: true } as never)
     jest.mocked(sessionActor).mockReturnValue({ id: 'owner', storeId: 'store-b' } as never)
     const redeem = () => coinWalletResolvers.Mutation.redeemRewardsCatalogItem(null, { rewardId: 'id', idempotencyKey: 'x' }, context)
+
     expect(redeem).toThrow('No tienes permiso')
     jest.mocked(requirePermission).mockReturnValue({ idStore: 'store-a', isOwner: false } as never)
     jest.mocked(sessionActor).mockReturnValue({ id: 'member', storeId: 'store-a' } as never)

@@ -1,11 +1,10 @@
 import { randomUUID } from 'node:crypto'
 
 import { GraphQLBoolean, GraphQLFloat, GraphQLInt, GraphQLList, GraphQLNonNull, GraphQLObjectType, GraphQLString } from 'graphql'
-import type { PubSub } from 'graphql-subscriptions'
-
 import { authorizeCashSubscriber } from '@modules/cash_management/infrastructure/validators/cash-access'
 import { QUERY_POLICIES } from '@shared/infrastructure/authorization/operation-policies'
 import { storeEventStream } from '@shared/infrastructure/realtime/store-event-stream'
+import type { PubSub } from 'graphql-subscriptions'
 
 import { type InventoryAvailabilityPayload, inventoryTopic } from '../../../infrastructure/outbox/inventory-outbox.relay'
 
@@ -29,7 +28,6 @@ const unitType = new GraphQLObjectType({
     openOrders: { type: GraphQLInt }
   }
 })
-
 const eventType = new GraphQLObjectType({
   name: 'InventoryAvailabilityEvent',
   fields: {
@@ -52,16 +50,17 @@ export const inventoryAvailability = {
   args: { storeId: { type: new GraphQLNonNull(GraphQLString) } },
   subscribe: async (_root: unknown, args: { storeId: string }, ctx: Context): Promise<AsyncIterableIterator<{ inventoryAvailability: Signal }>> => {
     const policy = QUERY_POLICIES.inventoryAvailability
+
     await authorizeCashSubscriber(ctx.connectionParams, args.storeId, policy)
     const source = await storeEventStream<Signal>(ctx.pubsub, inventoryTopic(args.storeId),
       event => event?.storeId === args.storeId,
       () => ({ eventId: randomUUID(), kind: 'READY', storeId: args.storeId, version: Date.now(), units: [] }))
-
     const iterator: AsyncIterableIterator<{ inventoryAvailability: Signal }> = {
       [Symbol.asyncIterator] () { return iterator },
       async next () {
         try {
           const result = await source.next()
+
           if (result.done) return { done: true, value: undefined }
           await authorizeCashSubscriber(ctx.connectionParams, args.storeId, policy)
 
@@ -71,7 +70,9 @@ export const inventoryAvailability = {
           throw error
         }
       },
-      async return () { await source.return?.(); return { done: true, value: undefined } },
+      async return () { await source.return?.()
+
+ return { done: true, value: undefined } },
       async throw (error?: unknown) { await source.return?.(); throw error }
     }
 

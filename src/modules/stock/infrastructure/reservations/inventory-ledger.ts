@@ -1,18 +1,19 @@
 import { randomUUID } from 'node:crypto'
+
 import type { Transaction } from 'sequelize'
-
 import type { TransactionPort } from '@modules/cash_management/domain/repositories/cash.repository'
-
 import { pendingOrderProducts, reservationLines } from '@modules/pending_sales/domain/pending-sale'
 
 import { InsufficientStockError } from '../../domain/errors/errors'
 import { type OriginDemand, originRank } from '../../domain/inventory-lots'
+import {
+  aggregateRequirements, type Availability, availability, compareUnits, firstShortfall, type InventoryUnitRef, shortfallMessage, unitKey
+} from '../../domain/inventory-reservation'
 import type { InventoryLots } from '../lots/inventory-lots'
-import { INVENTORY_OUTBOX_EVENT, recordConsumedLot, recordConsumedUnits } from './reservation-sql'
 import { tenantTableExists } from './open-order-units'
 import {
-  aggregateRequirements, availability, type Availability, compareUnits, firstShortfall, type InventoryUnitRef, shortfallMessage, unitKey
-} from '../../domain/inventory-reservation'
+ INVENTORY_OUTBOX_EVENT, recordConsumedLot, recordConsumedUnits
+} from './reservation-sql'
 
 const PRODUCTS = 'product_models'
 const EXTRAS = 'products_extras'
@@ -55,8 +56,10 @@ export class InventoryLedger {
 
   private async lockRows (units: readonly InventoryUnitRef[]): Promise<void> {
     const sorted = [...units].sort(compareUnits)
+
     for (const unit of sorted) {
       const [table, pk] = unit.unitType === 'PRODUCT' ? [PRODUCTS, 'pId'] : [EXTRAS, 'exPid']
+
       await this.tx.exec(`UPDATE ${this.table(table)} SET "stock"="stock" WHERE "${pk}"=:id`, { id: unit.unitId })
     }
   }
@@ -66,6 +69,7 @@ export class InventoryLedger {
     if (!this.tx.transaction) return null
     // Carga diferida: los puertos simulados de las pruebas no necesitan modelos Sequelize.
     const lots = require('../lots/inventory-lots') as typeof import('../lots/inventory-lots')
+
     return new lots.InventoryLots(this.storeId, this.tx.transaction as Transaction)
   }
 
@@ -74,14 +78,18 @@ export class InventoryLedger {
     const read = async (type: 'PRODUCT' | 'EXTRA', ids: string[]) => {
       if (ids.length === 0) return
       const params: Record<string, unknown> = {}
-      const list = ids.map((id, index) => { params[`u${index}`] = id; return `:u${index}` }).join(',')
+      const list = ids.map((id, index) => { params[`u${index}`] = id
+
+ return `:u${index}` }).join(',')
       const rows = type === 'PRODUCT'
         ? await this.tx.query<Row>(`SELECT "pId" AS "id","pName" AS "name","stock","manageStock" FROM ${this.table(PRODUCTS)} WHERE "pId" IN (${list})`, params)
         : await this.tx.query<Row>(`SELECT "exPid" AS "id","extraName" AS "name","stock","manageStock" FROM ${this.table(EXTRAS)} WHERE "exPid" IN (${list})`, params)
+
       for (const row of rows) {
         result.set(`${type}:${String(row.id)}`, { onHand: Number(row.stock ?? 0), managed: managedFlag(row.manageStock), name: String(row.name ?? row.id) })
       }
     }
+
     await read('PRODUCT', units.filter(unit => unit.unitType === 'PRODUCT').map(unit => unit.unitId))
     await read('EXTRA', units.filter(unit => unit.unitType === 'EXTRA').map(unit => unit.unitId))
 
@@ -91,6 +99,7 @@ export class InventoryLedger {
   /** Σ outstanding units of ACTIVE reservations per unit, optionally ignoring one tab (its own commitment). */
   async reserved (units: readonly InventoryUnitRef[], excludeSessionId?: string | null): Promise<Map<string, number>> {
     const result = new Map<string, number>()
+
     if (units.length === 0) return result
     const params: Record<string, unknown> = { store: this.storeId, ...(excludeSessionId ? { exclude: excludeSessionId } : {}) }
     const pairs = units.map((unit, index) => {
@@ -102,6 +111,7 @@ export class InventoryLedger {
     const rows = await this.tx.query<Row>(`SELECT "unitType","unitId",SUM("quantity"-"consumedQty"-"releasedQty") AS "reserved"
       FROM ${this.table(RESERVATIONS)} WHERE "idStore"=:store AND "status"='ACTIVE' AND (${pairs})
       ${excludeSessionId ? 'AND "sessionId"<>:exclude' : ''} GROUP BY "unitType","unitId"`, params)
+
     for (const row of rows) result.set(`${String(row.unitType)}:${String(row.unitId)}`, Number(row.reserved ?? 0))
 
     return result
@@ -127,8 +137,10 @@ export class InventoryLedger {
   async availability (units: readonly InventoryUnitRef[]): Promise<Map<string, Availability & InventoryUnitRef>> {
     const [stock, reserved] = [await this.stock(units), await this.reserved(units)]
     const result = new Map<string, Availability & InventoryUnitRef>()
+
     for (const unit of units) {
       const row = stock.get(unitKey(unit))
+
       if (row) result.set(unitKey(unit), { ...unit, ...availability(row.onHand, reserved.get(unitKey(unit)) ?? 0, row.managed) })
     }
 
@@ -149,26 +161,30 @@ export class InventoryLedger {
     sessionId: string
     tableId: string
     actorId: string
-    /** Origin of the commitment: a table tab line (default) or a POS waitlist line. */
-    sourceType?: 'TABLE_SESSION_ITEM' | 'PENDING_SALE_LINE'
+    /** Origin of the commitment: a table tab line (default), a POS waitlist line or a sale waiting for its QR payment. */
+    sourceType?: 'TABLE_SESSION_ITEM' | 'PENDING_SALE_LINE' | 'WALLET_CHECKOUT_LINE'
     /** `stockOrigin`: origen que eligió quien vende, solo para el producto de la línea. */
     lines: ReadonlyArray<{ itemId: string; pId: string; quantity: number; stockOrigin?: string | null; extras: ReadonlyArray<{ exPid: string; quantity: number }> }>
   }): Promise<InventoryUnitRef[]> {
     const requirements = aggregateRequirements(input.lines)
+
     if (requirements.length === 0) return []
     await this.lock(requirements)
     const [stock, reserved] = [await this.stock(requirements), await this.reserved(requirements)]
     const shortfall = firstShortfall(requirements, stock, reserved)
+
     if (shortfall) throw new InventoryUnavailableError({ ...shortfall, blocked: (await this.blocked([shortfall])).get(unitKey(shortfall)) ?? 0 })
 
     const at = new Date().toISOString()
     const pins: Array<{ itemId: string; unit: InventoryUnitRef & { quantity: number }; stockOrigin: string }> = []
     const kept: Array<{ itemId: string; unit: InventoryUnitRef & { quantity: number } }> = []
+
     for (const line of input.lines) {
       const units: Array<InventoryUnitRef & { quantity: number }> = [
         { unitType: 'PRODUCT', unitId: line.pId, quantity: line.quantity },
         ...line.extras.filter(extra => extra.quantity > 0).map(extra => ({ unitType: 'EXTRA' as const, unitId: extra.exPid, quantity: extra.quantity }))
       ]
+
       for (const unit of units) {
         // Units without stock control are not committed (nothing to protect).
         if (!(stock.get(unitKey(unit))?.managed ?? false)) continue
@@ -188,6 +204,7 @@ export class InventoryLedger {
     // Un lote concreto antes que «cualquiera de este proveedor»: el resultado no depende del orden de las líneas.
     pins.sort((a, b) => originRank(a.stockOrigin) - originRank(b.stockOrigin))
     const sourceType = input.sourceType ?? 'TABLE_SESSION_ITEM'
+
     for (const pin of pins) await this.withReservation(sourceType, pin.itemId, pin.unit, async (lots, unit, id) => { await lots.pin(unit, id, pin.unit.quantity, pin.stockOrigin) })
     for (const item of kept) await this.withReservation(sourceType, item.itemId, item.unit, async (lots, unit, id) => { await lots.fillKept(unit, id, item.unit.quantity) })
     for (const unit of requirements) await this.lots()?.settle(unit)
@@ -200,9 +217,11 @@ export class InventoryLedger {
   /** Assigns lots to the line's reservation; a repeated request finds them already assigned and leaves them as is. */
   private async withReservation (sourceType: string, sourceId: string, { unitType, unitId }: InventoryUnitRef, assign: (lots: InventoryLots, unit: InventoryUnitRef, reservationId: string) => Promise<void>): Promise<void> {
     const lots = this.lots()
+
     if (!lots) return
     const [row] = await this.tx.query<Row>(`SELECT "reservationId" FROM ${this.table(RESERVATIONS)}
       WHERE "sourceType"=:sourceType AND "sourceId"=:sourceId AND "unitType"=:unitType AND "unitId"=:unitId`, { sourceType, sourceId, unitType, unitId })
+
     if (row) await assign(lots, { unitType, unitId }, String(row.reservationId))
   }
 
@@ -210,7 +229,10 @@ export class InventoryLedger {
   async releaseItems (itemIds: readonly string[]): Promise<void> {
     if (itemIds.length === 0) return
     const params: Record<string, unknown> = { store: this.storeId, at: new Date().toISOString() }
-    const list = itemIds.map((id, index) => { params[`s${index}`] = id; return `:s${index}` }).join(',')
+    const list = itemIds.map((id, index) => { params[`s${index}`] = id
+
+ return `:s${index}` }).join(',')
+
     await this.close(`"sourceId" IN (${list})`, params, 'RELEASED')
     await this.enqueueItems(`"itemId" IN (${list})`, params)
   }
@@ -244,12 +266,15 @@ export class InventoryLedger {
     const params: Record<string, unknown> = { store: this.storeId, unitType: unit.unitType, unitId: unit.unitId, at: new Date().toISOString() }
     const list = origins.map(({ source, sessionId }, index) => {
       params[`o${index}`] = sessionId
-      return `("sessionId"=:o${index} AND "sourceType"${source === 'WAITLIST' ? '=' : '<>'}'PENDING_SALE_LINE')`
+
+      return `("sessionId"=:o${index} AND "sourceType"${source === 'WAITLIST' ? '=' : '<>'}'PENDING_SALE_LINE' AND "sourceType"<>'WALLET_CHECKOUT_LINE')`
     }).join(' OR ')
     const where = `"unitType"=:unitType AND "unitId"=:unitId AND (${list})`
     const [row] = await this.tx.query<Row>(`SELECT COALESCE(SUM("quantity"-"consumedQty"-"releasedQty"),0) AS "outstanding" FROM ${this.table(RESERVATIONS)}
       WHERE "idStore"=:store AND "status"='ACTIVE' AND ${where}`, params)
+
     await this.close(where, params, 'RELEASED')
+
     return Number(row?.outstanding ?? 0)
   }
 
@@ -270,7 +295,10 @@ export class InventoryLedger {
   async moveItems (itemIds: readonly string[], fromSessionId: string, sessionId: string, tableId: string): Promise<void> {
     if (itemIds.length === 0) return
     const params: Record<string, unknown> = { store: this.storeId, from: fromSessionId, session: sessionId, tableId, at: new Date().toISOString() }
-    const list = itemIds.map((id, index) => { params[`s${index}`] = id; return `:s${index}` }).join(',')
+    const list = itemIds.map((id, index) => { params[`s${index}`] = id
+
+ return `:s${index}` }).join(',')
+
     await this.tx.exec(`UPDATE ${this.table(RESERVATIONS)} SET "sessionId"=:session,"tableId"=:tableId,"updatedAt"=:at,"version"="version"+1
       WHERE "idStore"=:store AND "sessionId"=:from AND "status"='ACTIVE' AND "sourceId" IN (${list})`, params)
     await this.touchSession(sessionId)
@@ -291,12 +319,14 @@ export class InventoryLedger {
   async touchSession (sessionId: string): Promise<void> {
     const units = await this.tx.query<Row>(`SELECT DISTINCT "unitType","unitId" FROM ${this.table(RESERVATIONS)}
       WHERE "idStore"=:store AND "sessionId"=:session AND "status"='ACTIVE'`, { store: this.storeId, session: sessionId })
+
     await this.enqueue(units.map(row => ({ unitType: String(row.unitType) as 'PRODUCT' | 'EXTRA', unitId: String(row.unitId) })))
   }
 
   private async close (where: string, params: Record<string, unknown>, status: 'RELEASED' | 'CONSUMED'): Promise<void> {
     const affected = await this.tx.query<Row>(`SELECT "unitType","unitId",SUM("quantity"-"consumedQty"-"releasedQty") AS "outstanding" FROM ${this.table(RESERVATIONS)}
       WHERE "idStore"=:store AND "status"='ACTIVE' AND ${where} GROUP BY "unitType","unitId"`, params)
+
     if (affected.length === 0) return
     // The sale that consumes them may take these units from what is physically there, even after an approved shortage.
     if (status === 'CONSUMED' && this.tx.transaction) {
@@ -304,6 +334,7 @@ export class InventoryLedger {
       for (const row of await this.lots()!.allocated(`"idStore"=:store AND "status"='ACTIVE' AND ${where}`, params)) recordConsumedLot(this.tx.transaction as object, row.unitType, row.unitId, row.lotId, row.qty)
     }
     const amount = status === 'RELEASED' ? '"releasedQty"="quantity"-"consumedQty"' : '"consumedQty"="quantity"-"releasedQty"'
+
     await this.tx.exec(`UPDATE ${this.table(RESERVATIONS)} SET ${amount},"status"='${status}',"updatedAt"=:at,"version"="version"+1
       WHERE "idStore"=:store AND "status"='ACTIVE' AND ${where}`, params)
     // Lo liberado completa a las cuentas que habían quedado sin lote; al cobrar, reparte la salida de la venta.
@@ -320,10 +351,12 @@ export class InventoryLedger {
   async syncManagement (unit: InventoryUnitRef, managed: boolean): Promise<number> {
     const key = '"unitType"=:unitType AND "unitId"=:unitId'
     const params = { store: this.storeId, unitType: unit.unitType, unitId: unit.unitId, at: new Date().toISOString() }
+
     if (!managed) {
       // Lo apartado en un lote sigue apartado. Si el apagado vació los lotes (producto), `InventoryLots.restore` lo repone al reactivar.
       await this.close(`${key} AND "sourceType"<>'LOT_HOLD'`, params, 'RELEASED')
       await this.enqueue([unit])
+
       return 0
     }
     // Existencias que ya estaban antes de activar el control: quedan con lote y, si vencieron, apartadas (al final, cuando
@@ -340,11 +373,14 @@ export class InventoryLedger {
       : [] // Tenant without table sessions.
     const uses = unit.unitType === 'PRODUCT' ? await this.recipeUses(unit.unitId) : new Map<string, number>()
     let committed = 0
+
     for (const line of lines) {
       let quantity = Number(line.quantity) * (uses.get(String(line.pId)) ?? 1)
+
       if (unit.unitType === 'PRODUCT' && line.pId !== unit.unitId && !uses.has(String(line.pId))) continue
       if (unit.unitType === 'EXTRA') {
         let extras: Array<{ exPid?: string; quantity?: number }> = []
+
         try { extras = typeof line.extras === 'string' ? JSON.parse(line.extras) : (line.extras as typeof extras) ?? [] } catch { extras = [] }
         quantity = extras.filter(extra => extra.exPid === unit.unitId).reduce((sum, extra) => sum + Number(extra.quantity ?? 0), 0)
       }
@@ -362,6 +398,7 @@ export class InventoryLedger {
       committed += quantity
     }
     const orders = new Map<string, OriginDemand[]>()
+
     committed += await this.recommitWaitlist(unit, params.at, orders)
     await this.lots()?.reassign(unit, orders)
     await this.lots()?.settle(unit)
@@ -392,14 +429,18 @@ export class InventoryLedger {
     const orders = await this.tx.query<Row>(`SELECT "id","snapshot","createdBy" FROM ${this.table('pending_sales')}
       WHERE "idStore"=:store AND "status" IN ('PENDING','IN_PROGRESS')`, { store: this.storeId })
     let committed = 0
+
     for (const order of orders) {
       let lines: ReturnType<typeof reservationLines> = []
+
       try { lines = reservationLines(String(order.snapshot ?? '')) } catch { lines = [] }
       const quantity = lines.reduce((sum, line) => sum + (unit.unitType === 'PRODUCT'
         ? (line.pId === unit.unitId ? line.quantity : line.quantity * (uses.get(line.pId) ?? 0))
         : line.extras.filter(extra => extra.exPid === unit.unitId).reduce((total, extra) => total + extra.quantity, 0)), 0)
+
       if (!(quantity > 0)) continue
       const chosen = unit.unitType === 'PRODUCT' ? lines.filter(line => line.pId === unit.unitId && line.stockOrigin) : []
+
       if (chosen.length > 0) origins.set(String(order.id), chosen.map(line => ({ quantity: line.quantity, stockOrigin: line.stockOrigin ?? null })))
       await this.tx.exec(`INSERT INTO ${this.table(RESERVATIONS)}
         ("reservationId","idStore","unitType","unitId","sourceType","sourceId","sessionId","tableId","quantity","consumedQty","releasedQty",
@@ -431,6 +472,7 @@ export class InventoryLedger {
   private async enqueueItems (filter: string, params: Record<string, unknown>): Promise<void> {
     if (!await this.tableExists('table_session_items')) return // Tenant without table sessions.
     const rows = await this.tx.query<Row>(`SELECT DISTINCT "pId" FROM ${this.table('table_session_items')} WHERE "idStore"=:store AND ${filter}`, { store: this.storeId, ...params })
+
     await this.enqueue(rows.map(row => ({ unitType: 'PRODUCT' as const, unitId: String(row.pId) })))
   }
 
@@ -439,6 +481,7 @@ export class InventoryLedger {
     await this.enqueueItems('"sessionId"=:session', { session: sessionId })
     if (!await this.tableExists('pending_sales')) return // Tenant sin lista de espera.
     const [order] = await this.tx.query<Row>(`SELECT "snapshot" FROM ${this.table('pending_sales')} WHERE "idStore"=:store AND "id"=:session`, { store: this.storeId, session: sessionId })
+
     if (order) await this.enqueue(Array.from(pendingOrderProducts(order.snapshot).keys(), unitId => ({ unitType: 'PRODUCT' as const, unitId })))
   }
 

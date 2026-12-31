@@ -11,6 +11,7 @@ import { ROLE_MODEL } from '../../models/sequelize-roles.model'
  */
 export const up = async (queryInterface: QueryInterface, schemaName: string): Promise<void> => {
   const sequelize = queryInterface.sequelize
+
   if (schemaName === 'public' || sequelize.getDialect() !== 'sqlite') return
 
   for (const tableName of [ROLE_MODEL, EMPLOYEE_TABLE]) {

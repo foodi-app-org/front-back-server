@@ -1,5 +1,6 @@
-import { listStoreIds } from '@shared/infrastructure/db/sequelize/store-ids'
 import { isTenantSchemaOutdated } from '@shared/infrastructure/db/sequelize/migrations/tenant-runner'
+import { listStoreIds } from '@shared/infrastructure/db/sequelize/store-ids'
+
 import { auditRewards, type RewardsAuditFinding } from '../../application/rewards-audit'
 import { isCentralRewardsAvailable, isRewardPlatformOperator } from '../central-wallet.factory'
 import { hasFeatureUsage } from '../lifetime-metrics.reader'
@@ -20,20 +21,26 @@ export async function runRewardsAudit(argv: readonly string[] = process.argv.sli
   const only = argv.includes('--store') ? argv[argv.indexOf('--store') + 1] : null
   const stores = only ? [only] : await listStoreIds()
   let critical = 0
+
   for (const store of stores) {
     if (isTenantSchemaOutdated(store)) { console.log(JSON.stringify({ store, skipped: 'TENANT_SCHEMA_OUTDATED' })); continue }
     const service = createRewardsProgramService(store)
     const findings = await service.read(async tx => {
       const program = await service.latestProgram(tx)
+
       if (!program) return null
+
       return auditRewards(tx, { store, program: program.definition, now: new Date(), hasUsage: await hasFeatureUsage(tx, store), wallet: isCentralRewardsAvailable(), isOperator: isRewardPlatformOperator })
     })
+
     if (!findings) { console.log(JSON.stringify({ store, skipped: 'NO_PROGRAM' })); continue }
     critical += findings.filter(f => f.severity === 'critical').length
     const fix = apply && findings.some(f => PROJECTION_FIXABLE.has(f.code))
+
     if (fix) await createRewardsAchievementsRunner(store).run(true)
     console.log(JSON.stringify({ store, mode: apply ? 'apply' : 'dry-run', reevaluated: fix, findings }))
   }
+
   return critical > 0 ? 2 : 0
 }
 

@@ -1,11 +1,12 @@
 import type { Actor } from '@modules/cash_management/application/use-cases/cash-operations'
+import { FiscalRepository } from '@modules/electronic_invoicing/infrastructure/repositories/fiscal.repository'
+import type { Transaction } from 'sequelize'
+
 import { ManageSaleCancellationUseCase } from '../../application/use-cases/manage-sale-cancellation.usecase'
 import { RecoverSaleCancellationUseCase } from '../../application/use-cases/recover-sale-cancellation.usecase'
-import { SequelizeCancellationReadRepository } from '../../infrastructure/repositories/sequelize-cancellation-read.repository'
-import { SequelizeCancellationOperationRepository } from '../../infrastructure/repositories/sequelize-cancellation-operation.repository'
-import type { Transaction } from 'sequelize'
-import { FiscalRepository } from '@modules/electronic_invoicing/infrastructure/repositories/fiscal.repository'
 import { RefundsCancellationGateway } from '../../infrastructure/repositories/refunds-cancellation.gateway'
+import { SequelizeCancellationOperationRepository } from '../../infrastructure/repositories/sequelize-cancellation-operation.repository'
+import { SequelizeCancellationReadRepository } from '../../infrastructure/repositories/sequelize-cancellation-read.repository'
 
 export function SaleCancellationsFactory(actor: Actor) {
   return new ManageSaleCancellationUseCase(

@@ -43,7 +43,6 @@ async function transmitPending (storeId: string, { repository, engine }: Context
 }
 
 const DELIVERY_WINDOW_MS = 3 * DAY_MS
-
 /** Hasta dónde se cerró ya lo que quedó fuera de la ventana: cada pasada no vuelve a recorrer el historial. */
 const expired = new Map<string, number>()
 
@@ -53,7 +52,6 @@ const expired = new Map<string, number>()
  */
 export async function deliverPending (storeId: string, { repository, delivery }: Context, now = Date.now()): Promise<void> {
   const { emailSinceMs } = await repository.settings()
-
   const windowStart = now - DELIVERY_WINDOW_MS
   const from = emailSinceMs ? Math.max(emailSinceMs, windowStart) : now
 

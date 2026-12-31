@@ -1,16 +1,20 @@
 /** @jest-environment node */
 import { createHash } from 'node:crypto'
+
 import { performanceIndexName } from '@shared/infrastructure/db/sequelize/migrations/performance-index'
+
 import { createTenantSandbox } from '../../cash_management/__tests__/support/tenant-sandbox'
-import { credit, debit, type EntryDraft } from '../domain/journal'
+import {
+ credit, debit, type EntryDraft
+} from '../domain/journal'
 
 const store = 'purchase-foundations'
 const owner = { id: 'purchase-foundations-owner' }
 const sandbox = createTenantSandbox(store, owner)
-
 const load = () => {
   const { SequelizeCashRepository } = require('../../cash_management/infrastructure/repositories/sequelize-cash.repository') as typeof import('../../cash_management/infrastructure/repositories/sequelize-cash.repository')
   const { SequelizeStockRepository } = require('../../stock/infrastructure/repositories/sequelize.controller.repository') as typeof import('../../stock/infrastructure/repositories/sequelize.controller.repository')
+
   return {
     repo: new SequelizeCashRepository(store),
     stockRepo: new SequelizeStockRepository(sandbox.db.tenant),
@@ -42,6 +46,7 @@ it('amplía un tenant existente dos veces, preserva asientos y kardex y respeta 
   const [legacy, inventoryAccount] = await repo.transaction(async tx => {
     const lines = tx.table('journal_entry_lines')
     const history = tx.table('stock_history')
+
     await tx.exec(`ALTER TABLE ${lines} DROP COLUMN "thirdPartyId"`)
     // Un comercio anterior a esas columnas tampoco tiene su índice (SQLite no deja quitar una columna indexada).
     await tx.exec(`DROP INDEX IF EXISTS "${performanceIndexName(sandbox.db.tenant, 'shx', 'source')}"`)
@@ -50,14 +55,19 @@ it('amplía un tenant existente dos veces, preserva asientos y kardex y respeta 
     }
     await tx.exec(`DELETE FROM ${tx.table('accounting_mappings')} WHERE "concept" IN ('INVENTORY','COST_OF_SALES')`)
     const [inventory] = await tx.query<{ id: string }>(`SELECT "id" FROM ${tx.table('accounting_accounts')} WHERE "systemKey"='INVENTORY'`)
+
     await mappings.updateAccountingMapping(tx, store, owner.id, { concept: 'CASH_SAFE', accountId: inventory.id, reason: 'Mapa anterior' })
     const posted = await ledger.postEntry(tx, store, legacyDraft)
+
     await tx.exec(`DELETE FROM ${tx.table('accounting_mappings')} WHERE "concept"='UNCLASSIFIED_CHARGES'`)
+
     return [posted, inventory.id] as const
   })
+
   await stockRepo.createStockHistory({ pId: 'legacy-product', delta: 3, type: 'RESTOCK' })
 
   const qi = sandbox.db.connect().getQueryInterface()
+
   for (let attempt = 0; attempt < 2; attempt++) {
     await accountingMigration.up(qi, sandbox.db.tenant)
     await stockMigration.up(qi, sandbox.db.tenant)
@@ -66,18 +76,23 @@ it('amplía un tenant existente dos veces, preserva asientos y kardex y respeta 
   await repo.transaction(async tx => {
     const lockMapping = await tx.query(`SELECT "concept" FROM ${tx.table('accounting_mappings')}
       WHERE "concept"='UNCLASSIFIED_CHARGES'`)
+
     expect(lockMapping).toEqual([{ concept: 'UNCLASSIFIED_CHARGES' }])
     expect(await ledger.postEntry(tx, store, legacyDraft)).toMatchObject({ id: legacy.id, replayed: true })
     const [entry] = await tx.query<{ requestHash: string }>(`SELECT "requestHash" FROM ${tx.table('journal_entries')} WHERE "id"=:id`, { id: legacy.id })
+
     expect(entry.requestHash).toBe(legacyHash)
     const lines = await tx.query<{ thirdPartyId: string | null }>(`SELECT "thirdPartyId" FROM ${tx.table('journal_entry_lines')} WHERE "entryId"=:id`, { id: legacy.id })
+
     expect(lines).toEqual([{ thirdPartyId: null }, { thirdPartyId: null }])
     const history = await tx.query(`SELECT "delta","unitCostMinor","valueDeltaMinor","sourceDocType","sourceDocId"
       FROM ${tx.table('stock_history')} WHERE "pId"='legacy-product'`)
+
     expect(history).toEqual([{ delta: 3, unitCostMinor: null, valueDeltaMinor: null, sourceDocType: null, sourceDocId: null }])
     const accounts = await tx.query(`SELECT m."concept",a."systemKey" FROM ${tx.table('accounting_mappings')} m
       JOIN ${tx.table('accounting_accounts')} a ON a."id"=m."accountId"
       WHERE m."concept" IN ('CASH_SAFE','INVENTORY','COST_OF_SALES') ORDER BY m."concept"`)
+
     expect(accounts).toEqual([{ concept: 'CASH_SAFE', systemKey: 'INVENTORY' }, { concept: 'COST_OF_SALES', systemKey: 'COGS' }])
   })
   await expect(repo.transaction(tx => mappings.updateAccountingMapping(tx, store, owner.id, {
@@ -94,6 +109,7 @@ it('persiste tercero, detecta un reintento con otro tercero y lo conserva en el 
     lines: [debit('OPERATING_EXPENSES', 10001n), credit('ACCOUNTS_PAYABLE', 10001n, { thirdPartyId })]
   }
   const entry = await repo.transaction(tx => ledger.postEntry(tx, store, draft))
+
   await expect(repo.transaction(tx => ledger.postEntry(tx, store, draft))).resolves.toMatchObject({ id: entry.id, replayed: true })
   await expect(repo.transaction(tx => ledger.postEntry(tx, store, {
     ...draft, lines: [draft.lines[0], { ...draft.lines[1], thirdPartyId: 'supplier-2' }]
@@ -104,9 +120,11 @@ it('persiste tercero, detecta un reintento con otro tercero y lo conserva en el 
       originalSourceType: draft.sourceType, originalSourceId: draft.sourceId, sourceId: 'invoice-reversal-1',
       accountingDate: draft.accountingDate, description: 'Reverso de prueba', createdBy: owner.id
     })
+
     expect(reverse).not.toBeNull()
     const [line] = await tx.query<{ thirdPartyId: string, debitMinor: string | number }>(
       `SELECT "thirdPartyId","debitMinor" FROM ${tx.table('journal_entry_lines')} WHERE "entryId"=:id AND "lineNo"=2`, { id: reverse?.id })
+
     expect(line.thirdPartyId).toBe(thirdPartyId)
     expect(BigInt(line.debitMinor)).toBe(10001n)
   })

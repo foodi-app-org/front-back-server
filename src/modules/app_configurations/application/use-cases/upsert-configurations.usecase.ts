@@ -4,7 +4,9 @@ import {
 import {
   ConfigurationRepository
 } from '../../domain/repositories/app-configuration.repository'
-import { assertStoreSettingsAfter, noPrimaryCiiu, PrimaryCiiuLookup, StoreCountryLookup, unknownStoreCountry } from './store-settings-consistency'
+import {
+ assertStoreSettingsAfter, noPrimaryCiiu, PrimaryCiiuLookup, StoreCountryLookup, unknownStoreCountry
+} from './store-settings-consistency'
 
 export class UpsertConfigurationsUseCase {
   constructor(

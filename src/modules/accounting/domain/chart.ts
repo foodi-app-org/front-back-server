@@ -36,6 +36,8 @@ export const BASE_CONCEPTS = [
   'ACCOUNTS_PAYABLE',
   // R7.02: anticipos entregados a proveedores sin compra registrada.
   'SUPPLIER_ADVANCES',
+  // Dinero de un cliente sin venta registrada todavía [VALIDAR CONTADOR: cuenta y uso].
+  'CUSTOMER_ADVANCES',
   // Expenses.
   'OPERATING_EXPENSES',
   'CASH_OVER_SHORT',
@@ -179,6 +181,7 @@ export const DEFAULT_MAPPINGS: Readonly<Record<Concept, string>> = {
   TAX_PAYABLE_INC: 'INC_PAYABLE',
   ACCOUNTS_PAYABLE: 'ACCOUNTS_PAYABLE',
   SUPPLIER_ADVANCES: 'SUPPLIER_ADVANCES',
+  CUSTOMER_ADVANCES: 'CUSTOMER_ADVANCES',
   INVENTORY: 'INVENTORY',
   COST_OF_SALES: 'COGS',
   OPERATING_EXPENSES: 'OPERATING_EXPENSES',

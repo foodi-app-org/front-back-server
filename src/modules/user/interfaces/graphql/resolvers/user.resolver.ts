@@ -5,7 +5,6 @@ import { RolesServicesTenantFactory } from '../../../../roles/main/factories/rol
 import { UserServices, UserServicesTenantFactory } from '../../../main/factories/user-services.factory'
 import { CreateUserInput } from '../inputs'
 
-
 export const userResolvers = {
   Type: {
     User: {
@@ -20,28 +19,25 @@ export const userResolvers = {
           // The effective role comes from the membership in the active store,
           // not from the legacy users.idRole column.
           const idRole = context.access?.role?.idRole ?? (context.access ? null : parent?.idRole)
+
           if (!idRole) return null
           const role = await services.findById(idRole)
+
           return role
         } catch (error) {
           console.error('Error resolving user role:', error)
+
           return null
         }
       }
     }
   },
   Query: {
-    getUserByEmail: async (_: GraphQLResolveInfo, args: { email: string }) => {
-      return await UserServices.findByEmail.execute(args.email)
-    },
-    getUser: async (_: GraphQLResolveInfo, args: { id?: string, userName?: string, email?: string }, context: GraphQLContext) => {
-      const { email } = args
-      const services = UserServicesTenantFactory(context.restaurant ?? '')
-      if (context.User?.id) {
-        return await services.findById.execute(context.User.id)
-      }
-      const user = await services.findByEmail.execute(email ?? '')
-      return user
+    // Only the signed-in user: looking up other accounts by id or email exposed their data.
+    getUser: async (_: GraphQLResolveInfo, _args: unknown, context: GraphQLContext) => {
+      if (!context.User?.id) return null
+
+      return await UserServicesTenantFactory(context.restaurant ?? '').findById.execute(context.User.id)
     }
   },
   Mutation: {
@@ -51,6 +47,7 @@ export const userResolvers = {
         email,
         password
       } = args.input
+
       return await UserServices.create.execute(name, email, password)
     }
   }

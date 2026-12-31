@@ -1,9 +1,8 @@
-
 import { createHash } from 'node:crypto'
 import {
   DATE,
-  STRING,
-  type QueryInterface
+  type QueryInterface,
+  STRING
 } from 'sequelize'
 
 import {
@@ -25,7 +24,6 @@ const missingTableError = (error: unknown): boolean => {
   return /no description found|no such table|does not exist|unknown table/i
     .test(message)
 }
-
 const describeIfExists = async (
   qi: QueryInterface,
   table: TableReference
@@ -40,7 +38,6 @@ const describeIfExists = async (
     throw error
   }
 }
-
 const indexNameForTenant = (schemaName: string): string => {
   const hash = createHash('sha256')
     .update(schemaName)
@@ -49,12 +46,12 @@ const indexNameForTenant = (schemaName: string): string => {
 
   return `obh_${hash}_code_date_idx`
 }
-
 const historyIndexExists = async (
   qi: QueryInterface,
   history: TableReference
 ): Promise<boolean> => {
   const indexes = await qi.showIndex(history)
+
   // @ts-ignore
   return indexes.some(index => {
     const fields = index.fields.map(
@@ -77,12 +74,10 @@ export const up = async (
     schema: schemaName,
     tableName: STATUS_ORDER_MODEL
   }
-
   const history = {
     schema: schemaName,
     tableName: HISTORY
   }
-
   // 1. Existing tenants: add the column if necessary.
   // New tenants: the base createTable migration must include
   // boardStatusId in columnsStatusOrdersStore.

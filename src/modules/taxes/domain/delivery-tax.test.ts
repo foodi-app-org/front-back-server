@@ -29,11 +29,13 @@ describe('resolveDeliveryTax (H5)', () => {
 
 describe('mergeDeliveryTax (H5)', () => {
   const inc = { code: 'INC_8', kind: 'PERCENT' as const, rate: 8, base: 10000, tax: 800, lines: 1 }
+
   it('misma clave code/kind/rate → se fusiona en la fila de la mercancía (lines no cambia)', () => {
     expect(mergeDeliveryTax([inc], run(store()))).toEqual([{ ...inc, base: 14629.63, tax: 1170.37 }])
   })
   it('sin fila de la misma tarifa → fila nueva con lines=0; sin impuesto → igual', () => {
     const iva = { ...inc, code: 'IVA_19', rate: 19, tax: 1900 }
+
     expect(mergeDeliveryTax([iva], run(store()))).toEqual([iva, { code: 'INC_8', kind: 'PERCENT', rate: 8, base: 4629.63, tax: 370.37, lines: 0 }])
     expect(mergeDeliveryTax([iva], null)).toEqual([iva])
   })
@@ -68,6 +70,7 @@ describe('C5: en comercio el domicilio sigue la tarifa del pedido (art. 447 ET)'
 
   it('tienda con default excluido y pedido gravado al 19 %: el domicilio sigue al pedido', () => {
     const fruver = store({ activity: 'RETAIL_IVA', defaultTaxCode: 'IVA_EXCLUIDO' })
+
     expect(run(fruver)).toBeNull()
     expect(withCart(fruver, [iva19])).toMatchObject({ code: 'IVA_19', amount: '798.32' })
     expect(withCart(fruver, [excluded])).toBeNull()

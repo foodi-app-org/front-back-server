@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+
 import { DataTypes, type QueryInterface } from 'sequelize'
 
 /** Tenant-scoped challenge configuration; published versions are append-only. */
@@ -7,6 +8,7 @@ export async function up(qi: QueryInterface, schema: string): Promise<void> {
   const challenges = { tableName: 'rewards_challenges', schema }
   const versions = { tableName: 'rewards_challenge_versions', schema }
   const prefix = `rwd_${createHash('sha256').update(schema).digest('hex').slice(0, 12)}`
+
   await qi.sequelize.transaction(async transaction => {
     await qi.createTable(challenges, {
       id: { type: DataTypes.STRING(36), primaryKey: true, allowNull: false },

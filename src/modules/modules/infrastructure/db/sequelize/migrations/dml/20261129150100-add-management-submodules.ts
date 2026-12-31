@@ -19,7 +19,6 @@ export const up = async (queryInterface: QueryInterface, schemaName: string): Pr
   const sequelize = queryInterface.sequelize
   const table = (name: string) => sequelize.getDialect() === 'postgres' ? `"${schemaName}"."${name}"` : `"${schemaName}.${name}"`
   const now = new Date()
-
   const [parent] = await sequelize.query<{ mId: string }>(
     `SELECT "mId" FROM ${table(MODULES_MODEL)} WHERE "mPath" = 'management' LIMIT 1`,
     { type: QueryTypes.SELECT }

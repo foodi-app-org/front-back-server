@@ -29,6 +29,7 @@ const instantOf = (key: string): Date => key === 'ALL' ? new Date(0) : partition
 /** Writable partition of `key`: the existing one when open, otherwise through the router (create / reopen). */
 export async function costTableFor (sql: SqlPort, key: string, now: Date = new Date()): Promise<PhysicalTable> {
   const record = await partitionRegistry.find(sql, SALE_COST_LINE, key)
+
   if (record && record.state === 'OPEN') return await partitionRouter.forKey(sql, SALE_COST_LINE, key)
   const tables = await partitionRouter.forWrite(sql, SALE_HISTORY_GROUP, instantOf(key), now)
 
@@ -39,12 +40,15 @@ export async function insertCostLines (sql: SqlPort, table: PhysicalTable, rows:
   for (let start = 0; start < rows.length; start += 100) {
     const params: Record<string, unknown> = {}
     const values = rows.slice(start, start + 100).map((row, index) => {
-      const p = (name: string, value: unknown): string => { params[`${name}${index}`] = value; return `:${name}${index}` }
+      const p = (name: string, value: unknown): string => { params[`${name}${index}`] = value
+
+ return `:${name}${index}` }
       const cost = row.costMinor === null ? 'NULL' : `CAST(${p('cost', String(row.costMinor))} AS INTEGER)`
 
       return `(${p('sale', row.saleId)},${p('ref', row.saleRef)},${p('kind', row.kind)},${p('doc', row.docRef)},${p('ut', row.unitType)},${p('uid', row.unitId)},` +
         `${p('src', row.sourceUnitId)},${p('cat', row.categoryId)},${p('qty', row.qty)},${cost},${p('cs', row.costSource)},${p('at', row.createdAtMs)},${p('rec', row.recognizedAtMs)})`
     })
+
     await sql.exec(`INSERT INTO ${table} ("saleId","saleRef","kind","docRef","unitType","unitId","sourceUnitId","categoryId","qty","costMinor","costSource","createdAtMs","recognizedAtMs")
       VALUES ${values.join(',')}`, params)
   }

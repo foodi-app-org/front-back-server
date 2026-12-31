@@ -1,20 +1,19 @@
 import { randomUUID } from 'node:crypto'
 
 import type { PubSub } from 'graphql-subscriptions'
-import { QueryTypes } from 'sequelize'
-
-import { INVENTORY_OUTBOX_EVENT } from '../reservations/reservation-sql'
 import { SequelizeCashRepository } from '@modules/cash_management/infrastructure/repositories/sequelize-cash.repository'
 import type { DomainEvent, DomainSubscriber } from '@shared/domain/EventBus'
-import { eventBus } from '@shared/infrastructure/event-bus'
 import connect from '@shared/infrastructure/db/sequelize/sequelize.connect'
+import { eventBus } from '@shared/infrastructure/event-bus'
 import { LogDanger } from '@shared/utils/logger.utils'
 import { getTenantName } from '@shared/utils/tenant.utils'
+import { QueryTypes } from 'sequelize'
 
 import type { Availability, InventoryUnitRef } from '../../domain/inventory-reservation'
 import { unitKey } from '../../domain/inventory-reservation'
 import { InventoryLedger } from '../reservations/inventory-ledger'
 import { committedToOrders, loadOpenOrderUnits } from '../reservations/open-order-units'
+import { INVENTORY_OUTBOX_EVENT } from '../reservations/reservation-sql'
 
 export const INVENTORY_AVAILABILITY_EVENT = 'inventory.availability.changed'
 export const inventoryTopic = (storeId: string): string => `inventory.availability:${storeId}`
@@ -57,16 +56,19 @@ export async function flushInventoryOutbox (storeId: string): Promise<number> {
   if (running.has(storeId)) {
     // Never drop a change committed during a running flush: re-run when it finishes.
     dirty.add(storeId)
+
     return 0
   }
   running.add(storeId)
   knownStores.add(storeId)
   let total = 0
+
   try {
     // Loop until nothing is pending (batches of BATCH, plus changes that arrive meanwhile).
     for (;;) {
       dirty.delete(storeId)
       const published = await flushBatch(storeId)
+
       total += published
       if (published < BATCH && !dirty.has(storeId)) break
     }
@@ -86,8 +88,10 @@ async function flushBatch (storeId: string): Promise<number> {
         // Solo eventos de inventario: la outbox es compartida (p. ej. SALE_CANCELLATION_CREDIT_NOTE_REQUIRED) y este
         // relay marcaba como publicados eventos que no entiende.
         { type: INVENTORY_OUTBOX_EVENT })
+
       if (rows.length === 0) return null
       const units = new Map<string, InventoryUnitRef>()
+
       for (const row of rows) {
         try {
           for (const unit of (JSON.parse(row.payload) as { units?: InventoryUnitRef[] }).units ?? []) units.set(unitKey(unit), unit)
@@ -98,7 +102,6 @@ async function flushBatch (storeId: string): Promise<number> {
       const ledger = new InventoryLedger(tx, storeId)
       const current = await ledger.availability(Array.from(units.values()))
       const blocked = await ledger.blocked(Array.from(current.values()))
-
       // Sin control de inventario no hay reserva: lo que hay en pedidos se cuenta de las líneas.
       const loose = Array.from(current.values()).filter(unit => unit.unitType === 'PRODUCT' && !unit.managed).map(unit => unit.unitId)
       const open = await loadOpenOrderUnits(tx, storeId, loose)
@@ -116,12 +119,17 @@ async function flushBatch (storeId: string): Promise<number> {
         })
       }
     })
+
     if (pending === null) return 0
     const payload: InventoryAvailabilityPayload = { eventId: randomUUID(), storeId, version: Date.now(), units: pending.units }
+
     eventBus.publish({ name: INVENTORY_AVAILABILITY_EVENT, occurredOn: new Date(), payload } as InventoryAvailabilityEvent)
     await cash.transaction(async tx => {
       const params: Record<string, unknown> = { at: new Date().toISOString() }
-      const list = pending.ids.map((id, index) => { params[`e${index}`] = id; return `:e${index}` }).join(',')
+      const list = pending.ids.map((id, index) => { params[`e${index}`] = id
+
+ return `:e${index}` }).join(',')
+
       await tx.exec(`UPDATE ${tx.table('outbox_events')} SET "publishedAt"=:at,"attempts"="attempts"+1 WHERE "eventId" IN (${list})`, params)
     })
 
@@ -149,6 +157,7 @@ export const publishInventoryRemoval = (storeId: string, units: readonly Invento
     kind: 'REMOVED',
     units: units.map(unit => ({ ...unit, onHand: 0, reserved: 0, available: 0, shortage: 0, managed: false }))
   }
+
   try {
     eventBus.publish({ name: INVENTORY_AVAILABILITY_EVENT, occurredOn: new Date(), payload } as InventoryAvailabilityEvent)
   } catch (error) {
@@ -175,6 +184,7 @@ export const publishCatalogUpdated = (storeId: string, units: readonly Inventory
     kind: 'UPDATED',
     units: units.map(unit => ({ ...unit, onHand: 0, reserved: 0, available: 0, shortage: 0, managed: false }))
   }
+
   try {
     eventBus.publish({ name: INVENTORY_AVAILABILITY_EVENT, occurredOn: new Date(), payload } as InventoryAvailabilityEvent)
   } catch (error) {
@@ -194,10 +204,12 @@ export const scheduleInventoryFlush = (storeId: string): void => {
     setTimeout(() => {
       resolve(flushInventoryOutbox(storeId).catch((error: unknown) => {
         LogDanger(`[inventory-outbox] scheduled flush failed for store ${storeId}: ${error instanceof Error ? error.message : String(error)}`)
+
         return 0
       }))
     }, 0)
   })
+
   inflight.add(job)
   void job.then(() => inflight.delete(job))
 }
@@ -235,11 +247,13 @@ export function startInventoryOutboxSweeper (intervalMs = 30_000): () => void {
       if (sweeps % 120 === 1) await (await import('../lots/lot-expiry')).expireStoreLots(store).catch((error: unknown) => { LogDanger(`[inventory-lots] expiry sweep failed for store ${store}: ${error instanceof Error ? error.message : String(error)}`) })
     }
   }
+
   void (async () => {
     try {
       const db = connect()
       const stores = db.getDialect() === 'postgres' ? '"public"."stores"' : '"public.stores"'
       const rows = await db.query<{ idStore: string }>(`SELECT "idStore" FROM ${stores}`, { type: QueryTypes.SELECT })
+
       for (const row of rows) if (row.idStore) knownStores.add(String(row.idStore))
     } catch (error) {
       console.error('[inventory-outbox] could not list stores', error instanceof Error ? error.message : error)
@@ -247,6 +261,7 @@ export function startInventoryOutboxSweeper (intervalMs = 30_000): () => void {
     await sweep()
   })()
   const timer = setInterval(() => { void sweep() }, intervalMs)
+
   timer.unref?.()
 
   return () => clearInterval(timer)

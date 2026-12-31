@@ -1,18 +1,13 @@
-
-import fs from 'fs'
-import { GraphQLError } from 'graphql'
-import os from 'os'
-import path from 'path'
-
-import { LogDanger, LogInfo } from '../../../../shared/utils/logger.utils'
+import { isValidStoreId } from '../../../../shared/infrastructure/authorization/access-resolver'
+import {
+ removeFileQuietly, removeStoredImage, storeUploadedImage
+} from '../../../../shared/infrastructure/storage/uploaded-image'
+import { LogDanger } from '../../../../shared/utils/logger.utils'
 import { Store } from '../../domain/entities/store.entity'
 import { StoreRepository } from '../../domain/repositories/store.repository'
 
-const PATH_EXTERNAL_OS = process.env.PATH_EXTERNAL_OS
-const userDataPath = path.join(os.homedir(), String(PATH_EXTERNAL_OS ?? ''))
-
 interface RegisterLogoDTO {
-  logo: any
+  logo: unknown
   idStore: string
 }
 
@@ -22,191 +17,45 @@ interface RegisterLogoResponse {
   data?: string
 }
 
-interface UploadedFile {
-  filename: string
-  createReadStream: () => NodeJS.ReadableStream
-}
+const FAILED_MESSAGE = 'Something went wrong while uploading the logo'
 
+/**
+ * Stores the logo of a store. The extension comes from the image type and SVG is not accepted: opened on
+ * its own it would run scripts with the session of whoever opens it.
+ */
 export class RegisterLogoUseCase {
   constructor(
     private readonly storeRepository: StoreRepository
   ) {}
 
-  async execute(
-    input: RegisterLogoDTO
-  ): Promise<RegisterLogoResponse> {
-    let filePath: string | undefined
+  async execute(input: RegisterLogoDTO): Promise<RegisterLogoResponse> {
+    const { logo, idStore } = input
+
+    if (!isValidStoreId(idStore)) return { success: false, message: 'Store ID is required' }
+
+    let newFilePath: string | null = null
 
     try {
-      // Validate input
-      if (!input?.logo) {
-        return {
-          success: false,
-          message: 'Logo image is required'
-        }
-      }
+      const store = await this.storeRepository.findById(idStore)
 
-      if (!input.idStore) {
-        return {
-          success: false,
-          message: 'Store ID is required'
-        }
-      }
+      if (!store) return { success: false, message: 'Store not found', data: '' }
 
-      // Resolve GraphQL Upload.
-      // Depending on the implementation, it can be:
-      // 1. A Promise<UploadedFile>
-      // 2. An object containing promise: Promise<UploadedFile>
-      const upload = input.logo
+      const stored = await storeUploadedImage({ image: logo, baseName: `store_${idStore}` })
 
-      const fileData: UploadedFile = await (
-        upload?.promise ?? upload
-      )
+      if (!stored.ok) return { success: false, message: stored.message }
+      newFilePath = stored.filePath
 
-      const {
-        filename,
-        createReadStream
-      } = fileData ?? {}
+      const updated = await this.storeRepository.update(idStore, { Image: stored.fileName } as Partial<Store>)
 
-      // Validate uploaded file
-      if (
-        typeof filename !== 'string' ||
-        typeof createReadStream !== 'function'
-      ) {
-        LogDanger(
-          `Invalid upload structure: ${JSON.stringify({
-            hasLogo: Boolean(input.logo),
-            hasPromise: Boolean(upload?.promise),
-            hasFileData: Boolean(fileData),
-            filename,
-            createReadStreamType: typeof createReadStream
-          })}`
-        )
+      if (!updated) throw new Error('LOGO_NOT_SAVED')
+      await removeStoredImage(store.Image, `store_${idStore}`)
 
-        return {
-          success: false,
-          message: 'Invalid file provided'
-        }
-      }
+      return { success: true, message: 'Logo uploaded successfully', data: stored.fileName }
+    } catch (error) {
+      if (newFilePath) await removeFileQuietly(newFilePath)
+      LogDanger(`Error uploading logo: ${error instanceof Error ? error.message : String(error)}`)
 
-      // Fetch store
-      const storeData = await this.storeRepository.findById(
-        input.idStore
-      )
-
-      if (!storeData) {
-        LogInfo(`Store not found with id: ${input.idStore}`)
-
-        return {
-          success: false,
-          message: 'Store not found',
-          data: ''
-        }
-      }
-
-      // Ensure base directory exists
-      await fs.promises.mkdir(userDataPath, {
-        recursive: true
-      })
-
-      // Get original extension
-      const ext = path.extname(filename).toLowerCase()
-
-      // Validate image extension
-      const allowedExtensions = [
-        '.png',
-        '.jpg',
-        '.jpeg',
-        '.webp',
-        '.gif',
-        '.svg'
-      ]
-
-      if (!allowedExtensions.includes(ext)) {
-        return {
-          success: false,
-          message: 'Unsupported image format'
-        }
-      }
-
-      // Generate final filename
-      const cleanFileName = `store_${storeData.idStore}${ext}`
-
-      filePath = path.join(userDataPath, cleanFileName)
-
-      LogInfo(
-        `Uploading logo for store ${storeData.idStore} to ${filePath}`
-      )
-
-      // Create readable stream
-      const fileStream = createReadStream()
-
-      // Save file
-      await new Promise<void>((resolve, reject) => {
-        const writeStream = fs.createWriteStream(filePath!)
-
-        fileStream.on('error', reject)
-        writeStream.on('error', reject)
-        writeStream.on('finish', resolve)
-
-        fileStream.pipe(writeStream)
-      })
-
-      LogInfo(`Logo uploaded successfully: ${filePath}`)
-
-      // Update database
-      await this.storeRepository.update(
-        String(storeData.idStore),
-        {
-          Image: cleanFileName
-        } as Partial<Store>
-      )
-
-      LogInfo(
-        `Store logo path updated in DB for store ${storeData.idStore}`
-      )
-
-      return {
-        success: true,
-        message: 'Logo uploaded successfully',
-        data: cleanFileName
-      }
-    } catch (e: any) {
-      // Remove partially uploaded file if something failed
-      if (filePath) {
-        try {
-          await fs.promises.unlink(filePath)
-        } catch {
-          // File may not exist
-        }
-      }
-
-      if (
-        e instanceof GraphQLError &&
-        e.extensions?.code === 'FORBIDDEN'
-      ) {
-        LogInfo(
-          `Token expired while uploading logo: ${JSON.stringify(e)}`
-        )
-
-        return {
-          success: false,
-          message: 'Token expired'
-        }
-      }
-
-      LogDanger(
-        `Error uploading logo: ${
-          e instanceof Error
-            ? e.message
-            : JSON.stringify(e)
-        }`
-      )
-
-      return {
-        success: false,
-        message: 'Something went wrong while uploading the logo'
-      }
+      return { success: false, message: FAILED_MESSAGE }
     }
   }
 }

@@ -39,12 +39,14 @@ export class ChangeCategoryStateUseCase {
     }
     try {
       const category = await this.repository.findById(carProId)
+
       if (!category) return { success: false, message: 'La categoría no existe.' }
       if (onlyIfArchived && category.pState !== CATEGORY_STATE.ARCHIVED) {
         return { success: false, message: 'La categoría no está archivada.' }
       }
       if (category.pState === pState) return { success: true, message: successMessage }
       const updated = await this.repository.setState(carProId, pState)
+
       return updated
         ? { success: true, message: successMessage }
         : { success: false, message: 'La categoría no existe.' }

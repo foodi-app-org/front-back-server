@@ -1,4 +1,6 @@
-import { QueryTypes, type QueryInterface, type Sequelize } from 'sequelize'
+import {
+ type QueryInterface, QueryTypes, type Sequelize
+} from 'sequelize'
 
 import { isExpectedDdlConflict, PG_LOCK_TIMEOUT } from '../../../../../../../shared/infrastructure/db/sequelize/migrations/lock-retry'
 import { assertSafeSchema } from '../../../../../../../shared/infrastructure/db/sequelize/migrations/unique-index'
@@ -41,18 +43,21 @@ export async function saleTaxLinesFkHealth (db: Sequelize, schema: string): Prom
   const tables = postgres
     ? await select<{ name: string }>(`SELECT tablename AS name FROM pg_tables WHERE schemaname = :schema AND tablename IN ('${SALE_TAX_LINE_MODEL}', '${STATUS_ORDER_MODEL}')`)
     : await select<{ name: string }>('SELECT name FROM sqlite_master WHERE type = \'table\' AND name IN (:lines, :orders)')
+
   if (tables.length < 2) return { status: 'SKIPPED', orphans: [] }
   const valid = postgres
     ? (await select<{ valid: boolean }>(`SELECT c.convalidated AS valid FROM pg_constraint c JOIN pg_namespace n ON n.oid = c.connamespace
         WHERE n.nspname = :schema AND c.conname = '${SALE_TAX_LINES_SALE_FK}'`))[0]?.valid === true
     : (await select<{ table: string, from: string }>(`PRAGMA foreign_key_list("${schema}.${SALE_TAX_LINE_MODEL}")`))
         .some(fk => fk.table === `${schema}.${STATUS_ORDER_MODEL}` && fk.from === 'saleId')
+
   if (valid) return { status: 'VALID', orphans: [] }
   const [lines, orders] = postgres
     ? [`"${schema}"."${SALE_TAX_LINE_MODEL}"`, `"${schema}"."${STATUS_ORDER_MODEL}"`]
     : [`"${schema}.${SALE_TAX_LINE_MODEL}"`, `"${schema}.${STATUS_ORDER_MODEL}"`]
   const orphans = (await select<{ saleId: string }>(`SELECT DISTINCT l."saleId" FROM ${lines} l LEFT JOIN ${orders} o ON o."stPId" = l."saleId"
     WHERE o."stPId" IS NULL ORDER BY l."saleId" LIMIT 50`)).map(o => String(o.saleId))
+
   return { status: orphans.length > 0 ? 'NOT_VALID_ORPHANS' : 'MISSING', orphans }
 }
 
@@ -64,10 +69,12 @@ export async function ensureSaleTaxLinesFk (db: Sequelize, schema: string): Prom
     await db.query(sql, { type: QueryTypes.SELECT, replacements: { schema } }) as T[]
   const tables = await select<{ name: string }>(
     `SELECT tablename AS name FROM pg_tables WHERE schemaname = :schema AND tablename IN ('${SALE_TAX_LINE_MODEL}', '${STATUS_ORDER_MODEL}')`)
+
   if (tables.length < 2) return 'SKIPPED'
   const constraint = await select<{ valid: boolean }>(
     `SELECT c.convalidated AS valid FROM pg_constraint c JOIN pg_namespace n ON n.oid = c.connamespace
      WHERE n.nspname = :schema AND c.conname = '${SALE_TAX_LINES_SALE_FK}'`)
+
   if (constraint[0]?.valid === true) return 'VALID'
   const lines = `"${schema}"."${SALE_TAX_LINE_MODEL}"`
   const alter = async (sql: string): Promise<void> => {
@@ -76,6 +83,7 @@ export async function ensureSaleTaxLinesFk (db: Sequelize, schema: string): Prom
       await db.query(sql, { transaction })
     })
   }
+
   if (constraint.length === 0) {
     await alter(`ALTER TABLE ${lines} ADD CONSTRAINT "${SALE_TAX_LINES_SALE_FK}" FOREIGN KEY ("saleId") ` +
       `REFERENCES "${schema}"."${STATUS_ORDER_MODEL}" ("stPId") ON DELETE RESTRICT ON UPDATE RESTRICT NOT VALID`)
@@ -83,13 +91,16 @@ export async function ensureSaleTaxLinesFk (db: Sequelize, schema: string): Prom
   const orphans = await select<{ saleId: string }>(
     `SELECT DISTINCT l."saleId" FROM ${lines} l LEFT JOIN "${schema}"."${STATUS_ORDER_MODEL}" o ON o."stPId" = l."saleId"
      WHERE o."stPId" IS NULL ORDER BY l."saleId" LIMIT 50`)
+
   if (orphans.length > 0) {
     LogWarning(`[migration] ${SALE_TAX_LINES_SALE_FK} queda NOT VALID en ${schema} (protege borrados y filas nuevas, no las existentes): ` +
       `sale_tax_lines huérfanas de ventas ${orphans.map(o => o.saleId).join(', ')}. Corregirlas y ejecutar ` +
       `\`npm run repair:unique-indexes -- --schema ${schema}\` para validarla (re-ejecutar la migración no lo hace).`)
+
     return 'NOT_VALID_ORPHANS'
   }
   await alter(`ALTER TABLE ${lines} VALIDATE CONSTRAINT "${SALE_TAX_LINES_SALE_FK}"`)
+
   return 'VALID'
 }
 

@@ -36,12 +36,14 @@ describe('Devoluciones y notas crédito de proveedor — integración SQLite', (
     }, context())).thirdParty.id
     rice = String((await product().create({ pName: 'Arroz', pCode: 'A', ProPrice: 10000, pState: 1, idStore: STORE, manageStock: true, stock: 0 })).get('pId'))
     const receipt = await purchases().Mutation.receiveGoods(null, { idempotencyKey: 'cn-rec-0001', input: { thirdPartyId: supplierId, lines: [{ unitType: 'PRODUCT', unitId: rice, qty: 10, unitCost: '100' }] } }, context())
+
     receiptLineId = receipt.receipt.lines[0].id
   })
   afterAll(async () => { await sandbox.teardown() })
 
   it('devolución de mercancía dañada sin facturar: sale al costo de la recepción, Dr 220510 / Cr 1435', async () => {
     const returned = await purchases().Mutation.returnGoodsToSupplier(null, { idempotencyKey: 'cn-ret-0001', receiptLineId, qty: 2, reason: 'Llegaron rotos' }, context())
+
     expect(returned).toMatchObject({ success: true, cost: '200.00', replayed: false })
     expect((await purchases().Mutation.returnGoodsToSupplier(null, { idempotencyKey: 'cn-ret-0001', receiptLineId, qty: 2, reason: 'Llegaron rotos' }, context())).replayed).toBe(true)
     expect(await stockOf()).toBe(8)
@@ -60,12 +62,15 @@ describe('Devoluciones y notas crédito de proveedor — integración SQLite', (
     const note = await purchases().Mutation.registerSupplierCreditNote(null, { idempotencyKey: 'cn-nc-0001', input: {
       invoiceId: invoice.id, docNumber: 'NC1', issueDate: '2026-12-05', reason: 'Unidad defectuosa', lines: [{ invoiceLineId: invoice.lines[0].id, qty: 1 }]
     } }, context())
+
     expect(note).toMatchObject({ success: true, creditNote: { base: '120.00', tax: '22.80', deductible: '22.80', total: '142.80' } })
     // Un día solo con nota crédito deja el neto negativo: la gráfica no debe fallar con 'Negative amount'.
     const { SequelizeSupplierCreditNoteModel } = require('../infrastructure/db/sequelize/models/sequelize-supplier-credit-note.models')
+
     // La nota se contabiliza hoy; se mueve a un día sin facturas para aislar el neto negativo.
     await SequelizeSupplierCreditNoteModel.schema(sandbox.db.tenant).update({ accountingDate: '2026-11-15' }, { where: { id: note.creditNote.id } })
     const trend = await purchases().Query.purchaseTrend(null, { from: '2026-11-15', to: '2026-11-15' }, context())
+
     expect(trend).toMatchObject({ success: true, total: '-142.80', purchases: '0.00', credits: '142.80', items: [{ date: '2026-11-15', purchases: '0.00', credits: '142.80', net: '-142.80' }] })
     expect(await stockOf()).toBe(7)
     expect(await layer()).toMatchObject({ qtyOnHand: 7, valueMinor: 84000 })
@@ -82,12 +87,14 @@ describe('Devoluciones y notas crédito de proveedor — integración SQLite', (
     const note = await purchases().Mutation.registerSupplierCreditNote(null, { idempotencyKey: 'cn-nc-0003', input: {
       invoiceId: invoice.id, docNumber: 'NC2', issueDate: '2026-12-06', reason: 'Descuento comercial', lines: [{ invoiceLineId: invoice.lines[0].id, qty: 0, base: '70' }]
     } }, context())
+
     expect(note).toMatchObject({ success: true, creditNote: { total: '83.30', lines: [{ inStock: '40.00', sold: '30.00' }] } })
     expect(await layer()).toMatchObject({ qtyOnHand: 4, valueMinor: 44000 })
     expect(await entry('SUPPLIER_CREDIT_NOTE', note.creditNote.id)).toEqual([
       { account: '2205', debit: 8330, credit: 0 }, { account: '1435', debit: 0, credit: 4000 }, { account: '6135', debit: 0, credit: 3000 }, { account: '240810', debit: 0, credit: 1330 }
     ])
     const after = (await purchases().Query.supplierInvoices(null, {}, context())).items[0]
+
     expect(after).toMatchObject({ credited: '226.10', balance: '916.30' })
     expect(await purchases().Mutation.registerSupplierCreditNote(null, { idempotencyKey: 'cn-nc-0004', input: {
       invoiceId: invoice.id, docNumber: 'NC3', issueDate: '2026-12-06', reason: 'x', lines: [{ invoiceLineId: invoice.lines[0].id, qty: 0, base: '771' }]
@@ -101,8 +108,10 @@ describe('Devoluciones y notas crédito de proveedor — integración SQLite', (
     const receive = async (idempotencyKey: string, qty: number) => await stockNoticesOf(STORE, async () =>
       await purchases().Mutation.receiveGoods(null, { idempotencyKey, input: { thirdPartyId: supplierId, lines: [{ unitType: 'PRODUCT', unitId: beans, qty, unitCost: '100' }] } }, context()))
     const mistaken = await receive('cn-rt-0001', 5)
+
     expect(mistaken.notices).toEqual([{ unitId: beans, onHand: 5, available: 5 }])
     const reversed = await stockNoticesOf(STORE, async () => await purchases().Mutation.reverseGoodsReceipt(null, { id: mistaken.result.receipt.id, reason: 'Error' }, context()))
+
     expect(reversed.result.success).toBe(true)
     expect(reversed.notices).toEqual([{ unitId: beans, onHand: 0, available: 0 }])
 
@@ -113,6 +122,7 @@ describe('Devoluciones y notas crédito de proveedor — integración SQLite', (
     const credited = await stockNoticesOf(STORE, async () => await purchases().Mutation.registerSupplierCreditNote(null, { idempotencyKey: 'cn-rt-0004', input: {
       invoiceId: billed.id, docNumber: 'NCRT', issueDate: '2026-12-05', reason: 'Dañado', lines: [{ invoiceLineId: billed.lines[0].id, qty: 1 }]
     } }, context()))
+
     expect(credited.result.success).toBe(true)
     expect(credited.notices).toEqual([{ unitId: beans, onHand: 2, available: 2 }])
   })
@@ -120,15 +130,19 @@ describe('Devoluciones y notas crédito de proveedor — integración SQLite', (
   it('reportes de compras (F14): lista con saldo, IVA descontable neto de notas crédito y recepciones sin factura', async () => {
     const { PurchaseReports } = require('../application/purchase-reports')
     const reports = new PurchaseReports(STORE)
+
     expect(await reports.ready()).toBe(true)
     const list = await reports.purchasesList('2000-01-01', '2100-12-31')
+
     expect(list.length).toBeGreaterThan(0)
     for (const row of list) expect(row.balance).toBeLessThanOrEqual(row.total)
     const vat = await reports.vatDeductible('2000-01-01', '2100-12-31')
     const credit = vat.find((row: { taxCode: string }) => row.taxCode === 'Notas crédito')
+
     expect(credit).toBeDefined()
     expect(credit.deductible).toBeLessThanOrEqual(0)
     const pending = await reports.receiptsNotInvoiced()
+
     for (const row of pending) {
       expect(row.qty).toBeGreaterThan(0)
       expect(row.product).not.toBe('Producto eliminado')

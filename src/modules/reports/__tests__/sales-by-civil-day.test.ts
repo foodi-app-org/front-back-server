@@ -13,6 +13,7 @@ describe('groupSalesByCivilDay (R3.01, RPT-5/RPT-6)', () => {
       ],
       'America/Bogota'
     )
+
     expect(rows).toEqual([
       { day: '2026-12-31', orders: 2, refunds: 0, total: 60710.5 },
       { day: '2027-01-01', orders: 1, refunds: 0, total: 1000 }
@@ -21,6 +22,7 @@ describe('groupSalesByCivilDay (R3.01, RPT-5/RPT-6)', () => {
 
   it('the same instants bucket by UTC day when the business timezone is UTC', () => {
     const rows = groupSalesByCivilDay([{ at: '2027-01-01T04:30:00.000Z', orders: 1, saleMinor: 100, refundMinor: 0 }], 'UTC')
+
     expect(rows).toEqual([{ day: '2027-01-01', orders: 1, refunds: 0, total: 1 }])
   })
 })

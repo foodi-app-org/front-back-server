@@ -1,4 +1,3 @@
-
 /**
  * SalesRepository defines the contract for interacting with sales data.
  */
@@ -10,7 +9,6 @@ export interface SalesRepository {
    * @returns Total number of sales.
    */
   countSales(start: Date, end: Date): Promise<number>
-
 
   countSalesAmountToday(start: Date, end: Date): Promise<number>
   /**

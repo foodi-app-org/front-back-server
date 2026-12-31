@@ -6,10 +6,10 @@ import { removeTenantPrefix } from '../../../../shared/utils/tenant.utils'
 import { partitionRouter } from '../../../partitioning/main/partition-catalog'
 import {
   type GetOrderBoardHistoryQuery,
+  OrderBoardHistoryError,
   type OrderBoardHistoryItem,
   type OrderBoardHistoryPage,
-  type OrderBoardHistoryRepository,
-  OrderBoardHistoryError
+  type OrderBoardHistoryRepository
 } from '../../domain/repositories/order-board-history.repository'
 
 type HistoryRow = Omit<OrderBoardHistoryItem, 'createdAt'> & {
@@ -18,6 +18,7 @@ type HistoryRow = Omit<OrderBoardHistoryItem, 'createdAt'> & {
 
 const normalizeDate = (value: Date | string): string => {
   const parsed = new Date(value)
+
   return Number.isNaN(parsed.getTime()) ? String(value) : parsed.toISOString()
 }
 
@@ -27,12 +28,12 @@ export class SequelizeOrderBoardHistoryRepository implements OrderBoardHistoryRe
 
   async getByOrder(query: GetOrderBoardHistoryQuery): Promise<OrderBoardHistoryPage> {
     const db = connect()
-
     // Authorization scope: both the tenant schema and order.idStore must match.
     // A nonexistent order is NOT an empty history.
     const sql = sequelizeSqlPort(removeTenantPrefix(this.tenantSchema))
     const [sale] = await sql.query<{ saleId: string, partitionKey: string, saleNo: number }>(
       `SELECT "saleId","partitionKey","saleNo" FROM ${sql.table('sale_index')} WHERE "pCodeRef" = :ref`, { ref: query.pCodeRef })
+
     if (!sale) {
       throw new OrderBoardHistoryError('NOT_FOUND', 'No se encontró esta orden en tu comercio.')
     }
@@ -47,7 +48,6 @@ export class SequelizeOrderBoardHistoryRepository implements OrderBoardHistoryRe
       pageSize: query.pageSize,
       offset: (query.page - 1) * query.pageSize
     }
-
     // Read-only, tenant-isolated SQL; no interpolation of client-supplied values.
     // LEFT JOIN keeps old audit rows even if a status or user was removed.
     const selectSql = `
@@ -96,6 +96,7 @@ export class SequelizeOrderBoardHistoryRepository implements OrderBoardHistoryRe
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
+
       if (/no such table|does not exist|no description found/i.test(message)) {
         throw new OrderBoardHistoryError(
           'HISTORY_NOT_AVAILABLE',

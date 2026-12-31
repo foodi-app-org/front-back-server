@@ -1,7 +1,8 @@
-import type { InventoryStatusFilter, InventorySummary } from '../services/inventory-summary.service'
 import { QueryProductFoodsAllArgs } from 'generated/graphql'
+
 import { AvailableProduct } from '../entities/available_product.entity'
 import { Product, ProductPagination } from '../entities/products.entity'
+import type { InventoryStatusFilter, InventorySummary } from '../services/inventory-summary.service'
 import type { ProductTaxAudit, ProductTaxChangeRecord } from '../services/product-tax-audit'
 
 /** Métricas por producto que enriquecen el listado (una consulta agrupada por página). */

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import type { Transaction } from 'sequelize'
 
+import type { Transaction } from 'sequelize'
 import type { TransactionPort } from '@modules/cash_management/domain/repositories/cash.repository'
 import { SequelizeProductExtra } from '@modules/product_extra/infrastructure/db/sequelize/models/sequelize-product-extra.model/sequelize-product-extra.model'
 import { SequelizeProductModel } from '@modules/products/infrastructure/db/sequelize/models/sequelize-product.model'
@@ -11,7 +11,9 @@ import type { StockSourceDocument } from '../domain/types'
 import SequelizeStockHistory from './db/sequelize/models/sequelize-stock-history.model'
 import { InventoryLots, type LotHint } from './lots/inventory-lots'
 import { InventoryLedger } from './reservations/inventory-ledger'
-import { sequelizeStockHistoryProbe, stockHistorySourceRow, tableHasColumns } from './stock-history-source'
+import {
+ sequelizeStockHistoryProbe, stockHistorySourceRow, tableHasColumns
+} from './stock-history-source'
 
 export interface InventoryUnit { unitType: 'PRODUCT' | 'EXTRA', unitId: string }
 
@@ -47,6 +49,7 @@ export async function applyValuedMovement (port: TransactionPort, transaction: T
   const ledger = new InventoryLedger(port, storeId)
   const key = `${input.unit.unitType}:${input.unit.unitId}`
   const row = (await ledger.stock([input.unit])).get(key)
+
   if (!row) throw new InventoryMovementError('INVENTORY_UNIT_NOT_FOUND', 'El producto no existe')
   if (!row.managed) {
     throw new InventoryMovementError('INVENTORY_UNIT_NOT_MANAGED', `Activa el control de inventario de «${row.name}» para moverlo con costo`)
@@ -57,12 +60,14 @@ export async function applyValuedMovement (port: TransactionPort, transaction: T
     // Lo apartado por daño se devuelve al proveedor desde su propio lote: no compite con su bloqueo.
     const own = await new InventoryLots(storeId, transaction).blockedOf(input.unit, input.lot)
     const free = Math.min(row.onHand, (available ? available.available : row.onHand) + own)
+
     if (-input.delta > free) {
       throw new InventoryMovementError('INVENTORY_UNAVAILABLE', `Solo hay ${free} unidades disponibles de «${row.name}»`, { requested: -input.delta, available: free })
     }
   }
   const schema = getTenantName(storeId)
   const after = row.onHand + input.delta
+
   if (input.unit.unitType === 'PRODUCT') {
     await SequelizeProductModel.schema(schema).update({ stock: after }, { where: { pId: input.unit.unitId }, transaction })
   } else {
@@ -71,6 +76,7 @@ export async function applyValuedMovement (port: TransactionPort, transaction: T
   const probe = sequelizeStockHistoryProbe(connect(), schema, transaction)
   const withCost = await tableHasColumns(probe, 'stock_history', ['unitCostMinor', 'valueDeltaMinor'])
   const movementId = randomUUID()
+
   await SequelizeStockHistory.schema(schema).create({
     id: movementId,
     pId: input.unit.unitId,
@@ -89,6 +95,7 @@ export async function applyValuedMovement (port: TransactionPort, transaction: T
     unit: input.unit, delta: input.delta, movementId, source: input.source, meta: input.meta, unitCostMinor: input.unitCostMinor, hint: input.lot
   })
   await ledger.enqueue([input.unit])
+
   return { before: row.onHand, after }
 }
 
@@ -100,6 +107,7 @@ export async function recordValueAdjustment (transaction: Transaction, storeId: 
   if (input.valueDeltaMinor === 0n) return
   const schema = getTenantName(storeId)
   const probe = sequelizeStockHistoryProbe(connect(), schema, transaction)
+
   if (!await tableHasColumns(probe, 'stock_history', ['unitCostMinor', 'valueDeltaMinor'])) return
   await SequelizeStockHistory.schema(schema).create({
     pId: input.unit.unitId,

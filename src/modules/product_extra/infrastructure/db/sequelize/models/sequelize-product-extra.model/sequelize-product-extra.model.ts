@@ -57,16 +57,27 @@ export class SequelizeProductExtra
   extends Model<IProductExtraAttributes, IProductExtraCreationAttributes>
   implements IProductExtraAttributes {
   declare exPid?: string
+
   declare pId: string
+
   declare idStore: string
+
   declare extraName: string
+
   declare extraImage?: string | null
+
   declare exState: StateProductExtra
+
   declare required: number
+
   declare manageStock?: boolean
+
   declare stock?: number
+
   declare previousStock?: number
+
   declare createdAt?: Date
+
   declare updatedAt?: Date
 }
 

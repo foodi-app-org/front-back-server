@@ -1,4 +1,3 @@
-
 import { StateOderTypes, StatusOrderTypes } from '../../domain/entities/status_order_types.entity'
 import { StatusTypesOrderTypesRepository } from '../../domain/repositories/status_order_types.repository'
 
@@ -37,7 +36,7 @@ export class CreateStatusOrderTypeUseCase {
    * @returns The newly created Store or null if it already exists
    */
   async execute(input: CreateStatusTypeOrderDTO): Promise<ResponseOrderStatusType | null> {
-    
+
     const statusOrderExist = await this.categoryStatusOrderRepository.findByName(input.name)
 
     if (statusOrderExist) {
@@ -57,6 +56,7 @@ export class CreateStatusOrderTypeUseCase {
         data: null
       }
     }
+
     return {
       success: true,
       message: 'Order status type created successfully',

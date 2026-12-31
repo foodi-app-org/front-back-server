@@ -1,60 +1,63 @@
 import { minor } from 'exact-cart-totals'
-import { msOf, salePartitionKeys, salePartitionTables, saleTimestampSql, unionPerPartition } from '../../../status_order/infrastructure/persistence/sale-history.views'
-import { models } from '@shared/infrastructure/db'
-import { MigrationFolder } from '@shared/infrastructure/db/sequelize/migrations/umzug.config'
-import {
-  getPeriodRange,
-  toStoredUtcFormat
-} from '@shared/utils/period-range.utils'
-import { QueryTypes } from 'sequelize'
-import { removeTenantPrefix } from '@shared/utils/tenant.utils'
+import { formatMinor } from '@modules/accounting/application/accounting-queries'
+import { CLIENTS_TABLE } from '@modules/clients/infrastructure/db/sequelize/models/sequelize-table.model'
+import { loadUnitCosts } from '@modules/inventory_valuation/application/unit-costs'
+import { PAYMENT_METHOD_MODEL } from '@modules/payment_method/infrastructure/db/sequelize/models/sequelize-payment_method.model'
+import { EXTRA_PRODUCT_MODEL } from '@modules/product_extra/infrastructure/db/sequelize/models/sequelize-product-extra.model/sequelize-product-extra.model'
 import {
   effectiveLowStockMin,
   resolveStockStatus,
   type StockStatus
 } from '@modules/products/domain/services/stock-status.service'
-import { loadLowStockThreshold } from '@modules/products/infrastructure/low-stock-threshold.reader'
-import { GetSalesIndicatorsUseCase } from '@modules/sales/application/use-cases/get-sales-indicators.usecase'
-import { ORIGINAL_MINOR_SQL, SequelizeSalesFactsRepository } from '@modules/sales/infrastructure/repositories/sequelize-sales-facts.repository'
-import { InventoryLotReader } from '@modules/stock/infrastructure/lots/inventory-lot.reader'
-import { LOT_ORIGIN_LABELS } from '@modules/stock/domain/inventory-lots'
-import { formatMinor } from '@modules/accounting/application/accounting-queries'
-import { TAX_CATALOG, isTaxCode } from '@modules/taxes/domain/tax-catalog'
-
 import { PRODUCT_MODEL } from '@modules/products/infrastructure/db/sequelize/models/sequelize-product.model'
-import { EXTRA_PRODUCT_MODEL } from '@modules/product_extra/infrastructure/db/sequelize/models/sequelize-product-extra.model/sequelize-product-extra.model'
+import { loadLowStockThreshold } from '@modules/products/infrastructure/low-stock-threshold.reader'
+import { PurchaseReports } from '@modules/purchases/application/purchase-reports'
+import { SequelizeSupplierPaymentRepository } from '@modules/purchases/infrastructure/repositories/sequelize-supplier-payment.repository'
+import { GetSalesIndicatorsUseCase } from '@modules/sales/application/use-cases/get-sales-indicators.usecase'
+import { type PeriodCorrection, periodCorrections } from '@modules/sales/infrastructure/queries/period-corrections'
+import { ORIGINAL_MINOR_SQL, SequelizeSalesFactsRepository } from '@modules/sales/infrastructure/repositories/sequelize-sales-facts.repository'
 import { ORDER_STATUS_TYPE_MODEL } from '@modules/status_order_types/infrastructure/db/sequelize/models/sequelize-status_orders_types.model'
-import { PAYMENT_METHOD_MODEL } from '@modules/payment_method/infrastructure/db/sequelize/models/sequelize-payment_method.model'
-import { CLIENTS_TABLE } from '@modules/clients/infrastructure/db/sequelize/models/sequelize-table.model'
+import { LOT_ORIGIN_LABELS } from '@modules/stock/domain/inventory-lots'
+import { InventoryLotReader } from '@modules/stock/infrastructure/lots/inventory-lot.reader'
+import { sequelizeStockHistoryProbe, tableHasColumns } from '@modules/stock/infrastructure/stock-history-source'
+import { isTaxCode,TAX_CATALOG } from '@modules/taxes/domain/tax-catalog'
+import { isMissingTaxSource, queryTaxReport, queryTaxReportUnclassified, TAX_REPORT_CONCLUDED_STATE, TAX_REPORT_TIMEZONE, taxReportRange } from '@modules/taxes/infrastructure/tax-report.query'
+import { models } from '@shared/infrastructure/db'
+import { MigrationFolder } from '@shared/infrastructure/db/sequelize/migrations/umzug.config'
+import { sequelizeSqlPort } from '@shared/infrastructure/persistence/partitioning'
+import {
+  getPeriodRange,
+  toStoredUtcFormat
+} from '@shared/utils/period-range.utils'
+import { removeTenantPrefix } from '@shared/utils/tenant.utils'
+import { QueryTypes } from 'sequelize'
 
+import {
+ msOf, salePartitionKeys, salePartitionTables, saleTimestampSql, unionPerPartition
+} from '../../../status_order/infrastructure/persistence/sale-history.views'
 import { findReportDefinition } from '../../domain/catalog/report-catalog'
 import {
   ReportFilterValues,
   ReportTable
 } from '../../domain/types'
+import { loadEntriesBySale, loadProfitAndLoss } from './profit-and-loss'
 import {
   civilDaySql,
   combineSalesByProductRows,
   fixedUtcOffsetMinutes,
   groupSalesByCivilDay,
   minorToNumber,
-  productMarginRows,
-  profitAndLossRows,
   PL_PRODUCTION_TRANSFER_LABEL,
   PL_PRODUCTION_TRANSFER_NOTE,
   PL_REASON_NO_COST,
+  productMarginRows,
   profitAndLossLabels,
+  profitAndLossRows,
   reportSql,
   ReportSqlModels,
   SalesDayEventRow,
   toSalesByDayRow
 } from './report-data.helpers'
-import { loadUnitCosts } from '@modules/inventory_valuation/application/unit-costs'
-import { sequelizeStockHistoryProbe, tableHasColumns } from '@modules/stock/infrastructure/stock-history-source'
-import { PurchaseReports } from '@modules/purchases/application/purchase-reports'
-import { SequelizeSupplierPaymentRepository } from '@modules/purchases/infrastructure/repositories/sequelize-supplier-payment.repository'
-import { loadEntriesBySale, loadProfitAndLoss } from './profit-and-loss'
-import { queryTaxReport, queryTaxReportUnclassified, TAX_REPORT_CONCLUDED_STATE, TAX_REPORT_TIMEZONE, taxReportRange } from '@modules/taxes/infrastructure/tax-report.query'
 
 /** Model/table names passed to the shared SQL builders. */
 const TABLE_MODELS: Omit<ReportSqlModels, 'parts' | 'refundParts'> = {
@@ -99,7 +102,6 @@ export function zonedDateTime (timezone: string): (ms: number) => string {
 /** Instante de un valor de fecha guardado: ISO, texto 'AAAA-MM-DD HH:mm:ss.SSS +00:00' (UTC) o Date. */
 const instantOf = (value: string | Date): number =>
   value instanceof Date ? value.getTime() : new Date(String(value).trim().replace(' ', 'T').replace(/ ?\+00:00$/, 'Z')).getTime()
-
 /** Default low-stock threshold for the low-stock report. */
 /** Etiquetas del estado de inventario (misma regla que listados y detalle). */
 const STOCK_STATUS_LABEL: Record<StockStatus, string> = {
@@ -109,6 +111,8 @@ const STOCK_STATUS_LABEL: Record<StockStatus, string> = {
   OVERSTOCK: 'Sobre stock',
   UNMANAGED: 'Sin control'
 }
+/** Fuera del catálogo (desactivado o archivado) con unidades que nadie ha dado de baja. */
+const INACTIVE_WITH_STOCK_LABEL = 'Inactivo con existencias'
 /**
  * Active state shared by products (`pState`) and extras (`exState`).
  * StateProduct.ACTIVE === StateProductExtra.ACTIVE === 1. Used by CURRENT
@@ -173,7 +177,9 @@ export class ReportDataService {
 
   private get sequelize() {
     const sequelize = models.Product.sequelize
+
     if (!sequelize) throw new Error('Sequelize instance is not available')
+
     return sequelize
   }
 
@@ -187,6 +193,7 @@ export class ReportDataService {
    */
   private resolveRange(startDate: string, endDate: string, timezone: string): StoredRange {
     const range = getPeriodRange({ preset: 'custom', from: startDate, to: endDate, timezone })
+
     return {
       startAt: toStoredUtcFormat(range.startAt),
       endAt: toStoredUtcFormat(range.endAt)
@@ -212,6 +219,7 @@ export class ReportDataService {
     filters: ReportFilterValues = {}
   ): Promise<ReportTable> {
     const def = findReportDefinition(reportId)
+
     if (!def) throw new Error(`Unknown report: ${reportId}`)
     if (!def.enabled) {
       throw new Error(`Report not available: ${reportId}. ${def.disabledReason ?? ''}`.trim())
@@ -296,24 +304,28 @@ export class ReportDataService {
    */
   private async taxesByRate(startDate: string, endDate: string): Promise<ReportTableData> {
     const report = await queryTaxReport(this.sequelize, this.tenant, removeTenantPrefix(this.tenant), startDate, endDate)
-    // D-13 (RT-03-04): NO_GRAVADO sin clasificar aparte del no gravado legal; informativo (migración pendiente → se omite).
-    const unclassified = await queryTaxReportUnclassified(this.sequelize, this.tenant, removeTenantPrefix(this.tenant), startDate, endDate).catch(() => null)
+    // D-13 (RT-03-04): NO_GRAVADO sin clasificar aparte del no gravado legal; se omite solo si falta la columna (migración pendiente); otro error falla el reporte.
+    const unclassified = await queryTaxReportUnclassified(this.sequelize, this.tenant, removeTenantPrefix(this.tenant), startDate, endDate)
+      .catch((error: unknown) => { if (isMissingTaxSource(error)) return null; throw error })
     const purchases = new PurchaseReports(removeTenantPrefix(this.tenant))
     const purchaseRows = await purchases.ready() ? await purchases.vatDeductible(startDate, endDate) : []
-    // La fila de notas crédito trae el IVA descontable revertido en negativo: se suma con su signo
+    // Las filas de notas crédito y anulaciones traen el IVA descontable revertido en negativo: se suma con su signo
     // (minor() solo admite no negativos; antes, una nota crédito en el periodo tumbaba toda la exportación).
-    const signedMinor = (value: unknown): bigint => { const text = String(value); return text.startsWith('-') ? -minor(text.slice(1), 'deductible') : minor(text, 'deductible') }
+    const signedMinor = (value: unknown): bigint => { const text = String(value)
+
+ return text.startsWith('-') ? -minor(text.slice(1), 'deductible') : minor(text, 'deductible') }
     const purchaseVat = purchaseRows.reduce((total, row) => total + signedMinor(row.deductible), 0n)
+
     return {
       rows: report.rows.map(r => ({ ...r })),
       summary: [
         { label: 'Base neta', value: report.totals.netBase },
         { label: 'Impuesto neto', value: report.totals.netTax },
-        { label: 'IVA descontable de compras (neto de notas crédito)', value: Number(formatMinor(purchaseVat)) },
+        { label: 'IVA descontable de compras y gastos (neto de notas crédito y anulaciones)', value: Number(formatMinor(purchaseVat)) },
         ...report.totals.byFamily.map(f => ({ label: `Impuesto ${f.family}`, value: f.netTax })),
         ...(unclassified ? [{ label: `${unclassified.label} (NO_GRAVADO) — base`, value: unclassified.base }, { label: `${unclassified.label} — ventas`, value: unclassified.saleCount }] : [])
       ],
-      note: 'Ventas y devoluciones con snapshot fiscal. El IVA descontable de compras se informa separado de los impuestos generados; este reporte no determina por sí solo el impuesto a pagar.'
+      note: 'Ventas y devoluciones con snapshot fiscal. El IVA descontable de compras y gastos se informa separado de los impuestos generados; este reporte no determina por sí solo el impuesto a pagar.'
     }
   }
 
@@ -356,6 +368,7 @@ export class ReportDataService {
         }
       }))
     ].sort((a, b) => a.at - b.at).map(r => ({ ...r.row, date: bogotaDateTime(r.at) }))
+
     return {
       rows,
       note: 'Detalle de "Impuestos por tarifa": ventas por fecha de creación y devoluciones por fecha de confirmación (hora legal de Colombia). "Asientos" = número del asiento en el libro diario.'
@@ -368,23 +381,28 @@ export class ReportDataService {
     const storeId = removeTenantPrefix(this.tenant)
     const suppliers = this.asArray(filters.thirdPartyId)
     const reports = new PurchaseReports(storeId)
+
     if (!await reports.ready()) return { rows: [], note: 'El módulo de compras aún no está habilitado en este comercio.' }
     if (reportId === 'purchases.list') {
       const rows = await reports.purchasesList(startDate, endDate, suppliers)
       const posted = rows.filter(row => row.status !== 'Anulada')
       const sum = (key: string) => Math.round(posted.reduce((total, row) => total + Number(row[key]), 0) * 100) / 100
+
       return { rows, summary: [{ label: 'Total compras', value: sum('total') }, { label: 'IVA descontable', value: sum('deductible') }, { label: 'Saldo por pagar', value: sum('balance') }] }
     }
     if (reportId === 'purchases.vatDeductible') {
       const rows = await reports.vatDeductible(startDate, endDate, suppliers)
       const deductible = Math.round(rows.reduce((total, row) => total + Number(row.deductible), 0) * 100) / 100
-      return { rows, summary: [{ label: 'IVA descontable neto', value: deductible }], note: 'Solo facturas contabilizadas. Validar con el contador antes de declarar.' }
+
+      return { rows, summary: [{ label: 'IVA descontable neto', value: deductible }], note: 'Facturas y gastos por fecha contable; las notas crédito y las anulaciones restan en la fecha en que se contabilizaron. La tarifa de los gastos se deduce de su base e impuesto. Validar con el contador antes de declarar.' }
     }
     if (reportId === 'purchases.notInvoiced') {
       const rows = await reports.receiptsNotInvoiced(suppliers)
+
       return { rows, summary: [{ label: 'Valor pendiente de factura', value: Math.round(rows.reduce((total, row) => total + Number(row.value), 0) * 100) / 100 }] }
     }
     const aging = await new SequelizeSupplierPaymentRepository(storeId).payables(endDate)
+
     return {
       rows: aging.filter(row => !suppliers.length || suppliers.includes(row.thirdPartyId)).map(row => ({
         supplier: row.supplierName ?? '', current: Number(row.current), days1to30: Number(row.days1to30), days31to60: Number(row.days31to60),
@@ -399,6 +417,7 @@ export class ReportDataService {
   private async productMargin(range: StoredRange): Promise<ReportTableData> {
     const models = await this.sqlModels(range)
     const replacements = { concluded: ORDER_STATE_CONCLUDED, ...range, ...this.refundBounds(range) }
+
     type RevenueRow = { unitId: string | null, product: string | null, units: number | string | null, soldUnits: number | string | null, total: number | string | null }
     const [products, extras] = await Promise.all([
       this.sequelize.query<RevenueRow>(reportSql.marginRevenueBase(this.tenant, models), { type: QueryTypes.SELECT, replacements }),
@@ -415,6 +434,7 @@ export class ReportDataService {
     const totalRevenue = Math.round(rows.reduce((sum, row) => sum + row.revenue, 0) * 100) / 100
     const totalMargin = rows.reduce((sum, row) => sum + (row.margin ?? 0), 0)
     const pending = rows.filter(row => row.cost === null).length
+
     return {
       rows,
       summary: [
@@ -428,6 +448,7 @@ export class ReportDataService {
 
   private async profitAndLoss(startDate: string, endDate: string): Promise<ReportTableData> {
     const pl = await loadProfitAndLoss(removeTenantPrefix(this.tenant), startDate, endDate)
+
     return {
       rows: profitAndLossRows(pl),
       summary: [
@@ -491,7 +512,6 @@ export class ReportDataService {
       `,
       { type: QueryTypes.SELECT, replacements: { concluded: ORDER_STATE_CONCLUDED, ...range } }
     )
-
     const r = rows[0] ?? { orders: 0, total: 0, gross: 0, discount: 0, tip: 0 }
     const listGross = Number((r as { gross?: number | string | null }).gross ?? 0)
     // Counts, net and ticket come from the sales-indicators engine (single source):
@@ -499,17 +519,23 @@ export class ReportDataService {
     const toIso = (stored: string) => new Date(stored.trim().replace(' ', 'T').replace(/ ?\+00:00$/, 'Z')).toISOString()
     const k = await new GetSalesIndicatorsUseCase(new SequelizeSalesFactsRepository(removeTenantPrefix(this.tenant)))
       .execute({ startAt: toIso(range.startAt), endAt: toIso(range.endAt) }, 'NOW')
+    // The replaced versions of corrected sales leave the list price and the discounts too.
+    const corrections = await periodCorrections(sequelizeSqlPort(removeTenantPrefix(this.tenant), null, this.sequelize), removeTenantPrefix(this.tenant), { startAt: toIso(range.startAt), endAt: toIso(range.endAt) })
+    const replaced = (pick: (correction: PeriodCorrection) => bigint): bigint => corrections.reduce((total, correction) => total + pick(correction), 0n)
     const cop = (minor: bigint) => Number(minor) / 100
+    const without = (amount: number, minor: bigint): string => String((Math.round(amount * 100) - Number(minor)) / 100)
 
     return {
       rows: [
         { metric: 'Ventas originales', value: String(k.grossSalesCount) },
         { metric: 'Ventas devueltas totalmente', value: String(k.fullyRefundedSalesCount) },
         { metric: 'Ventas efectivas', value: String(k.effectiveSalesCount) },
-        { metric: 'Ingreso antes de descuentos', value: String(listGross) },
-        { metric: 'Descuentos', value: String(Number(r.discount ?? 0)) },
+        { metric: 'Ingreso antes de descuentos', value: without(listGross, replaced(correction => correction.listMinor)) },
+        { metric: 'Descuentos', value: without(Number(r.discount ?? 0), replaced(correction => correction.discountMinor)) },
         { metric: 'Ventas brutas', value: String(cop(k.grossSalesAmountMinor)) },
         { metric: 'Devoluciones del periodo', value: String(cop(k.refundAmountMinor)) },
+        { metric: 'Ventas corregidas', value: String(k.correctedSalesCount) },
+        { metric: 'Efecto de las correcciones (ya incluido)', value: String(cop(k.correctionsAmountMinor)) },
         { metric: 'Ventas netas', value: String(cop(k.netSalesAmountMinor)) },
         { metric: 'Ticket promedio', value: String(cop(k.averageTicketMinor)) },
         { metric: 'Propinas', value: String(Number(r.tip ?? 0)) }
@@ -524,7 +550,6 @@ export class ReportDataService {
 
   private async salesDetail(range: StoredRange, timezone: string, filters: ReportFilterValues): Promise<ReportTableData> {
     const paymentFilter = this.asArray(filters.paymentMethod)
-    const payClause = paymentFilter.length ? 'AND o."payId" IN (:paymentIds)' : ''
     const models = await this.sqlModels(range)
     const replacements = {
       concluded: ORDER_STATE_CONCLUDED,
@@ -532,7 +557,6 @@ export class ReportDataService {
       ...this.refundBounds(range),
       ...(paymentFilter.length ? { paymentIds: paymentFilter } : {})
     }
-
     const rows = await this.sequelize.query<{
       code: string
       date: string
@@ -552,7 +576,7 @@ export class ReportDataService {
         ${ORIGINAL_MINOR_SQL} AS "totalMinor",
         COALESCE(o."discountAmount", 0) AS "discount",
         COALESCE(o."tip", 0) AS "tip",
-        pm."name" AS "paymentMethod",
+        ${reportSql.saleMethodLabel(this.tenant)} AS "paymentMethod",
         o."channel" AS "channel"
       FROM ${p.index} i
       INNER JOIN "${this.tenant}.${ORDER_STATUS_TYPE_MODEL}" t ON t."idStatus" = i."idStatus"
@@ -561,7 +585,7 @@ export class ReportDataService {
       WHERE i."idStatus" IN (SELECT st."idStatus" FROM "${this.tenant}.${ORDER_STATUS_TYPE_MODEL}" st WHERE st."state" = :concluded)
         AND i."partitionKey" = '${p.key}'
         AND i."createdAtMs" >= ${msOf(':startAt')} AND i."createdAtMs" < ${msOf(':endAt')}
-        ${payClause}`, 'SELECT NULL AS "code", NULL AS "date", NULL AS "atMs", NULL AS "totalMinor", NULL AS "discount", NULL AS "tip", NULL AS "paymentMethod", NULL AS "channel" WHERE 1 = 0')}) d
+        ${paymentFilter.length ? reportSql.saleMethodFilter(this.tenant) : ''}`, 'SELECT NULL AS "code", NULL AS "date", NULL AS "atMs", NULL AS "totalMinor", NULL AS "discount", NULL AS "tip", NULL AS "paymentMethod", NULL AS "channel" WHERE 1 = 0')}) d
       ORDER BY "atMs" ASC;
       `,
       { type: QueryTypes.SELECT, replacements }
@@ -572,9 +596,10 @@ export class ReportDataService {
       code: string
       date: string | Date
       refundMinor: number | string
+      correction: number | string
       paymentMethod: string | null
       channel: number | null
-    }>(reportSql.salesDetailRefunds(this.tenant, models, payClause), { type: QueryTypes.SELECT, replacements })
+    }>(reportSql.salesDetailRefunds(this.tenant, models, paymentFilter.length > 0), { type: QueryTypes.SELECT, replacements })
     const localDate = zonedDateTime(timezone)
     const channel = (value: number | null) => (value === 1 ? 'Cliente' : 'Tienda')
 
@@ -596,7 +621,7 @@ export class ReportDataService {
         ...refunds.map((r) => ({
           at: instantOf(r.date),
           row: {
-            kind: 'Devolución',
+            kind: Number(r.correction) === 1 ? 'Versión corregida' : 'Devolución',
             code: r.code,
             date: '',
             total: -minorToNumber(BigInt(String(r.refundMinor))),
@@ -607,7 +632,7 @@ export class ReportDataService {
           }
         }))
       ].sort((a, b) => a.at - b.at).map(r => ({ ...r.row, date: localDate(r.at) })),
-      note: 'Las devoluciones aparecen como filas negativas en su fecha de confirmación; la suma del total es el neto del periodo.'
+      note: 'Las devoluciones, y las ventas reemplazadas por su versión corregida, aparecen como filas negativas en su fecha de confirmación; la suma del total es el neto del periodo.' + (paymentFilter.length ? ' Con el filtro de medio, una venta pagada con varios medios aparece por su total: lo que entró por cada uno está en «Ventas por método de pago».' : '')
     }
   }
 
@@ -622,13 +647,14 @@ export class ReportDataService {
     const bounds = this.refundBounds(range)
     const replacements = { concluded: ORDER_STATE_CONCLUDED, ...range, ...bounds }
     const offset = fixedUtcOffsetMinutes(timezone, bounds.refundStart, bounds.refundEnd)
-    const note = `Agrupado por día (zona horaria ${timezone}). Devoluciones restadas en su fecha de confirmación.`
+    const note = `Agrupado por día (zona horaria ${timezone}). Devoluciones restadas en su fecha de confirmación. Una venta corregida cuenta una vez, con su valor final.`
 
     if (offset == null) {
       const events = await this.sequelize.query<SalesDayEventRow>(
         reportSql.salesByDay(this.tenant, (await this.sqlModels(range)), ORIGINAL_MINOR_SQL),
         { type: QueryTypes.SELECT, replacements }
       )
+
       return { rows: groupSalesByCivilDay(events, timezone), note }
     }
 
@@ -638,6 +664,7 @@ export class ReportDataService {
       { type: QueryTypes.SELECT, replacements }
     )
     const minor = (value: number | string | null) => BigInt(String(value ?? 0).split('.')[0] || '0')
+
     return {
       rows: days.map(d => toSalesByDayRow(String(d.at), minor(d.orders), minor(d.saleMinor), minor(d.refundMinor))),
       note
@@ -656,8 +683,8 @@ export class ReportDataService {
       type: QueryTypes.SELECT,
       replacements: { concluded: ORDER_STATE_CONCLUDED, ...range, ...this.refundBounds(range) }
     })
-
     const minor = (value: number | string | null) => BigInt(String(value ?? 0).split('.')[0] || '0')
+
     return {
       rows: rows
         .map((r) => ({
@@ -700,7 +727,6 @@ export class ReportDataService {
         replacements: { concluded: ORDER_STATE_CONCLUDED, ...range, ...this.refundBounds(range) }
       }
     )
-
     // Extras sold, as independent rows with the name of the product they were sold with.
     const extraRows = await this.sequelize.query<{
       product: string | null
@@ -714,7 +740,6 @@ export class ReportDataService {
         replacements: { concluded: ORDER_STATE_CONCLUDED, ...range, ...this.refundBounds(range) }
       }
     )
-
     const rows = combineSalesByProductRows(productRows, extraRows, limit)
 
     return {
@@ -786,7 +811,6 @@ export class ReportDataService {
       reportSql.catalogProducts(this.tenant, (await this.sqlModels())),
       { type: QueryTypes.SELECT }
     )
-
     // All complementos (extras), regardless of manageStock, appear in the
     // catalog as independent items. Extras have no VAT in the model (vat = 0)
     // and their active flag is derived from exState = 1.
@@ -839,7 +863,6 @@ export class ReportDataService {
       reportSql.lowStockProducts(this.tenant, (await this.sqlModels())),
       { type: QueryTypes.SELECT, replacements: { threshold, active: STATE_ACTIVE } }
     )
-
     // Only ACTIVE complementos that manage stock can be "low stock"; extras with
     // manageStock=false are not inventory-controlled, and inactive/archived
     // extras are not current inventory, so neither must appear here.
@@ -877,7 +900,7 @@ export class ReportDataService {
     const threshold = await this.storeThreshold()
     // Products managing stock. CURRENT-inventory semantics: only ACTIVE
     // products (pState = 1) that manage stock count as available inventory.
-    // Inactive/archived products are excluded from current stock.
+    // Inactive/archived products that still hold stock are listed apart (see `inactiveRows`).
     const products = await this.sequelize.query<{
       code: string | null
       name: string | null
@@ -889,7 +912,6 @@ export class ReportDataService {
       reportSql.inventoryCurrentProducts(this.tenant, (await this.sqlModels())),
       { type: QueryTypes.SELECT, replacements: { active: STATE_ACTIVE } }
     )
-
     // Complementos (extras) that manage their own inventory. Extras have no
     // `pCode`; the exPid is used as the identifying code. Only ACTIVE
     // (exState = 1) extras with manageStock=true are real current inventory
@@ -903,13 +925,13 @@ export class ReportDataService {
       reportSql.inventoryCurrentExtras(this.tenant, (await this.sqlModels())),
       { type: QueryTypes.SELECT, replacements: { active: STATE_ACTIVE } }
     )
-
     const toRow = (type: string) => (r: {
       code: string | null; name: string | null; stock: number | string | null; price: number | string | null
       minStock?: number | string | null; maxStock?: number | string | null
     }) => {
       const stock = Number(r.stock ?? 0)
       const price = Number(r.price ?? 0)
+
       return {
         type,
         code: r.code ?? '',
@@ -921,12 +943,26 @@ export class ReportDataService {
       }
     }
 
+    // Fuera del catálogo con existencias: se listan aparte y sin valor estimado, porque no se pueden vender.
+    type InactiveRow = { code: string | null; name: string | null; stock: number | string | null; price: number | string | null }
+    const inactive = async (sql: string): Promise<InactiveRow[]> =>
+      await this.sequelize.query<InactiveRow>(sql, { type: QueryTypes.SELECT, replacements: { active: STATE_ACTIVE } })
+    const sqlModels = await this.sqlModels()
+    const toInactiveRow = (type: string) => (r: InactiveRow) => ({
+      type, code: r.code ?? '', name: r.name ?? '', stock: Number(r.stock ?? 0), status: INACTIVE_WITH_STOCK_LABEL, price: Number(r.price ?? 0), value: null
+    })
+    const inactiveRows = [
+      ...(await inactive(reportSql.inventoryInactiveProducts(this.tenant, sqlModels))).map(toInactiveRow('Producto')),
+      ...(await inactive(reportSql.inventoryInactiveExtras(this.tenant, sqlModels))).map(toInactiveRow('Complemento'))
+    ]
+
     return {
       rows: [
         ...products.map(toRow('Producto')),
-        ...extras.map(toRow('Complemento'))
+        ...extras.map(toRow('Complemento')),
+        ...inactiveRows
       ],
-      note: `Valor estimado = stock × precio de venta (no es costo de adquisición). Incluye complementos que gestionan inventario. Estado con umbral de stock bajo de ${threshold} unidades o el mínimo propio del producto.`
+      note: `Valor estimado = stock × precio de venta (no es costo de adquisición). Incluye complementos que gestionan inventario.${inactiveRows.length > 0 ? ` «${INACTIVE_WITH_STOCK_LABEL}»: está fuera del catálogo y no se vende, pero sigue siendo inventario del negocio hasta darlo de baja; va sin valor estimado.` : ''} Estado con umbral de stock bajo de ${threshold} unidades o el mínimo propio del producto.`
     }
   }
 
@@ -935,7 +971,6 @@ export class ReportDataService {
     const typeClause = typeFilter.length ? 'AND h."type" IN (:types)' : ''
     // F14 kardex valorado: las columnas de costo existen solo en comercios migrados (2.4).
     const valued = await tableHasColumns(sequelizeStockHistoryProbe(this.sequelize, this.tenant), 'stock_history', ['unitCostMinor', 'valueDeltaMinor'])
-
     // Join product and extra names so each movement is identifiable. Extras live
     // in the same stock_history table keyed by exPid.
     const rows = await this.sequelize.query<{
@@ -977,14 +1012,17 @@ export class ReportDataService {
     return {
       rows: rows.map((r) => {
         let reference = ''
+
         if (r.meta) {
           try {
             const meta = JSON.parse(r.meta) as Record<string, unknown>
+
             reference = String(meta.reference ?? meta.pCodeRef ?? meta.requested ?? '')
           } catch {
             reference = ''
           }
         }
+
         return {
           date: localDate(instantOf(r.date)),
           product: r.product ?? '',
@@ -1003,6 +1041,7 @@ export class ReportDataService {
   /** Misma lectura que «Existencias por origen» en pantalla. El permiso del informe (finance.read) habilita costo y proveedor. */
   private async inventoryByOrigin (range: StoredRange): Promise<ReportTableData> {
     const report = await new InventoryLotReader(removeTenantPrefix(this.tenant), true).report(instantOf(range.startAt), instantOf(range.endAt))
+
     return {
       rows: report.rows.map(row => ({
         origin: LOT_ORIGIN_LABELS[row.origin],
@@ -1059,6 +1098,7 @@ export class ReportDataService {
    */
   private asArray(value: string | string[] | undefined): string[] {
     if (!value) return []
+
     return Array.isArray(value) ? value.filter(Boolean) : [value].filter(Boolean)
   }
 }

@@ -108,6 +108,8 @@ export interface CancellationRefund {
   requestedAt: string
   requestedBy: string
   confirmedAt: string | null
+  /** Reparto por medio de una venta mixta; vacío si se pagó con uno solo. */
+  legs?: Array<{ paymentKind: string; amountMinor: string; paymentId: string | null }>
   items: Array<{ shoppingCartId: string; quantity: number; disposition: CancellationDisposition }>
 }
 /** Base e impuesto por código y tarifa (presentación; vacío en ventas sin snapshot fiscal). */

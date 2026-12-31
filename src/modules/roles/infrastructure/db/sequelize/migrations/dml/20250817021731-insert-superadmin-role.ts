@@ -31,10 +31,11 @@ export const up = async (
     const typedModules = modules as { view: string }[]
     const permissions = typedModules.reduce((acc: Record<string, string[]>, module) => {
         const moduleName = module.view.toLowerCase()
+
         acc[moduleName] = allPermissions
+
         return acc
     }, {} as Record<string, string[]>)
-
     // check if SUPERADMIN already exists
     const [results] = await queryInterface.sequelize.query(
         `SELECT "idRole" FROM ${table(ROLE_MODEL)} WHERE "name" = '${TAG}'`

@@ -8,6 +8,7 @@ import { createTenantSandbox } from '../../../cash_management/__tests__/support/
  * sin escribir nada. Omitirlo conserva el comportamiento anterior (clientes existentes).
  */
 const sandbox = createTenantSandbox('store-tax-profile-concurrency', { id: 'owner-tpc' })
+
 jest.setTimeout(120_000)
 
 describe('perfil fiscal: guardado basado en una versión vieja', () => {
@@ -18,6 +19,7 @@ describe('perfil fiscal: guardado basado en una versión vieja', () => {
     const { UpdateStoreLegalProfileUseCase } = require('./update-store-legal-profile.usecase')
     const { SequelizeStoreLegalProfileRepository } = require('../../infrastructure/repositories/sequelize-merchant-legal.repository')
     let now = new Date('2026-12-19T15:00:00.000Z')
+
     await sandbox.db.models.StoreLegalProfile.schema('public').create({
       idStore, personType: 'NATURAL', documentType: 'CC', documentNumber: idStore, businessName: 'Comercio ficticio',
       taxRegime: 'NO_RESPONSABLE_IVA', isFranchise: false, termsVersion: '1', acceptedTermsAt: now, acceptedPrivacyAt: now, acceptedFundsOriginAt: now
@@ -26,6 +28,7 @@ describe('perfil fiscal: guardado basado en una versión vieja', () => {
     const useCase = new UpdateStoreLegalProfileUseCase(repository, () => now)
     const advance = (): void => { now = new Date(now.getTime() + 60_000) }
     const view = async () => await repository.findFiscalView(idStore, now, 20)
+
     return { useCase, advance, view }
   }
   const versions = async (idStore: string): Promise<number> =>
@@ -34,8 +37,10 @@ describe('perfil fiscal: guardado basado en una versión vieja', () => {
   it('la vista expone la versión vigente (null antes del primer cambio)', async () => {
     const STORE = 'store-tpc-view'
     const { useCase, advance, view } = await setup(STORE)
+
     expect((await view()).currentVersionId).toBeNull()
     const { version } = await useCase.execute(STORE, 'owner-tpc', { taxRegime: 'REGIMEN_SIMPLE', isFranchise: false, reason: 'Primer cambio', expectedVersionId: null })
+
     advance()
     expect((await view()).currentVersionId).toBe(version.stpvId)
   })
@@ -44,6 +49,7 @@ describe('perfil fiscal: guardado basado en una versión vieja', () => {
     const STORE = 'store-tpc-race'
     const { useCase, advance, view } = await setup(STORE)
     const seen = (await view()).currentVersionId
+
     await useCase.execute(STORE, 'owner-tpc', { taxRegime: 'REGIMEN_SIMPLE', isFranchise: false, reason: 'Pestaña 1', expectedVersionId: seen })
     advance()
     await expect(useCase.execute(STORE, 'owner-tpc', { taxRegime: 'NO_RESPONSABLE_IVA', isFranchise: false, tradeName: 'Otro nombre', reason: 'Pestaña 2 con caché vieja', expectedVersionId: seen }))
@@ -56,6 +62,7 @@ describe('perfil fiscal: guardado basado en una versión vieja', () => {
     const STORE = 'store-tpc-ok'
     const { useCase, advance, view } = await setup(STORE)
     const first = await useCase.execute(STORE, 'owner-tpc', { taxRegime: 'REGIMEN_SIMPLE', isFranchise: false, reason: 'Uno', expectedVersionId: null })
+
     advance()
     await useCase.execute(STORE, 'owner-tpc', { taxRegime: 'RESPONSABLE_IVA', isFranchise: false, reason: 'Dos', expectedVersionId: first.version.stpvId })
     advance()

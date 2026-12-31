@@ -18,9 +18,11 @@ describe('Cookie de renovación en un POS por http', () => {
 
   it('setRefreshCookie usa la petición real: por http queda HttpOnly, lax y no solo-HTTPS, aun en producción', () => {
     const previous = process.env.NODE_ENV
+
     process.env.NODE_ENV = 'production'
     try {
       const cookie = jest.fn()
+
       setRefreshCookie({ req: { secure: false, headers: {} }, cookie } as never, 'rt-token', 60)
       expect(cookie).toHaveBeenCalledWith('rt', 'rt-token', expect.objectContaining({ httpOnly: true, secure: false, sameSite: 'lax', path: '/api/auth', maxAge: 60_000 }))
     } finally {

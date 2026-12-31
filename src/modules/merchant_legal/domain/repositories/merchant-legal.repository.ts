@@ -1,5 +1,7 @@
 import { EconomicActivity } from '../entities/economic-activity.entity'
-import { StoreFiscalChangeResult, StoreFiscalSnapshot, StoreLegalProfile, StoreLegalProfileView, StoreTaxProfileVersion } from '../entities/store-legal-profile.entity'
+import {
+ StoreFiscalChangeResult, StoreFiscalSnapshot, StoreLegalProfile, StoreLegalProfileView, StoreTaxProfileVersion
+} from '../entities/store-legal-profile.entity'
 
 export interface EconomicActivityRepository {
   /** Actividades activas; filtra por código o nombre si se pasa `search`. */

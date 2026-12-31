@@ -41,8 +41,8 @@ describe('receipt settings', () => {
 })
 
 describe('moneda del recibo', () => {
-  it('lee la moneda regional; valores inválidos caen a COP', () => {
-    expect(normalizeReceiptSettings([{ key: 'currency', value: 'USD' }]).currency).toBe('USD')
+  it('siempre COP: una moneda distinta guardada antes no cambia el recibo', () => {
+    expect(normalizeReceiptSettings([{ key: 'currency', value: 'USD' }]).currency).toBe('COP')
     expect(normalizeReceiptSettings([{ key: 'currency', value: 'pesos' }]).currency).toBe('COP')
   })
 })

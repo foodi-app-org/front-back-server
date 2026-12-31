@@ -1,18 +1,18 @@
 import { randomUUID } from 'node:crypto'
 
-import { col, fn, Op, type Transaction, UniqueConstraintError, type WhereOptions } from 'sequelize'
 import { models } from '@shared/infrastructure/db/sequelize/orm/models'
 import connect from '@shared/infrastructure/db/sequelize/sequelize.connect'
 import { getTenantName } from '@shared/utils/tenant.utils'
+import { col, fn, Op, type Transaction, UniqueConstraintError, type WhereOptions } from 'sequelize'
 
 import type {
  DeliveryStatus, FiscalDelivery, NewDelivery
 } from '../../application/fiscal-delivery'
 import type { FiscalSettings } from '../../domain/eligibility'
+import { manualNoteAllowed } from '../../domain/external-note'
 import type {
  FiscalDocumentType, FiscalEnvironment, FiscalParty
 } from '../../domain/fiscal-document'
-import { manualNoteAllowed } from '../../domain/external-note'
 import type { DocumentStatus } from '../../domain/lifecycle'
 import { openRange } from '../../domain/numbering'
 import {

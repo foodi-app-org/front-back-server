@@ -9,6 +9,7 @@ const memoryRepository = (open: string[] = []) => {
   const repository: TableRepository = {
     createMany: async tables => tables.map(table => {
       const created = new Table(`t-${++seq}`, table.tableName, table.seats, table.section, table.tableState)
+
       rows.set(String(created.tableId), created)
 
       return created
@@ -17,8 +18,10 @@ const memoryRepository = (open: string[] = []) => {
     findById: async id => rows.get(id) ?? null,
     update: async (id, patch) => {
       const current = rows.get(id)
+
       if (!current) return null
       const next = new Table(id, patch.tableName ?? current.tableName, patch.seats ?? current.seats, patch.section ?? current.section, patch.tableState ?? current.tableState)
+
       rows.set(id, next)
 
       return next
@@ -26,6 +29,7 @@ const memoryRepository = (open: string[] = []) => {
     hasActiveSession: async id => open.includes(id),
     deactivateIfFree: async id => {
       const current = rows.get(id)
+
       if (!current) return 'missing'
       if (open.includes(id)) return 'busy'
       rows.set(id, new Table(id, current.tableName, current.seats, current.section, TableStateEnum.UNAVAILABLE))
@@ -38,19 +42,23 @@ const memoryRepository = (open: string[] = []) => {
   return { repository, rows, saved }
 }
 const codeOf = async (promise: Promise<unknown>) => {
-  try { await promise; return 'OK' } catch (error) { return error instanceof TableCatalogError ? error.code : String(error) }
+  try { await promise
+
+ return 'OK' } catch (error) { return error instanceof TableCatalogError ? error.code : String(error) }
 }
 
 describe('ManageTablesUseCase', () => {
   it('crea una mesa normalizando nombre y sección', async () => {
     const { repository } = memoryRepository()
     const [table] = await new ManageTablesUseCase(repository).create([{ tableName: '  Mesa   1 ', seats: 4, section: ' Terraza ' }])
+
     expect(table).toMatchObject({ tableName: 'Mesa 1', seats: 4, section: 'Terraza', tableState: TableStateEnum.ACTIVE })
   })
 
   it('rechaza nombres vacíos, largos, duplicados (sin importar mayúsculas) y asientos fuera de rango', async () => {
     const { repository } = memoryRepository()
     const useCase = new ManageTablesUseCase(repository)
+
     await useCase.create([{ tableName: 'Mesa 1', seats: 4 }])
     expect(await codeOf(useCase.create([{ tableName: ' ', seats: 4 }]))).toBe('TABLE_NAME_REQUIRED')
     expect(await codeOf(useCase.create([{ tableName: 'x'.repeat(41), seats: 4 }]))).toBe('TABLE_NAME_TOO_LONG')
@@ -63,9 +71,11 @@ describe('ManageTablesUseCase', () => {
   it('lote: todas o ninguna; detecta duplicados dentro del mismo lote', async () => {
     const { repository, rows } = memoryRepository()
     const useCase = new ManageTablesUseCase(repository)
+
     expect(await codeOf(useCase.create([{ tableName: 'Mesa 1', seats: 4 }, { tableName: 'MESA 1', seats: 2 }]))).toBe('TABLE_NAME_TAKEN')
     expect(rows.size).toBe(0)
     const created = await useCase.create(Array.from({ length: 5 }, (_, i) => ({ tableName: `Mesa ${i + 1}`, seats: 4, section: 'Salón' })))
+
     expect(created.map(table => table.tableName)).toEqual(['Mesa 1', 'Mesa 2', 'Mesa 3', 'Mesa 4', 'Mesa 5'])
     expect(await codeOf(useCase.create([]))).toBe('TABLE_EMPTY_BATCH')
     expect(await codeOf(useCase.create(Array.from({ length: 51 }, (_, i) => ({ tableName: `X${i}`, seats: 1 }))))).toBe('TABLE_BATCH_TOO_LARGE')
@@ -75,6 +85,7 @@ describe('ManageTablesUseCase', () => {
     const { repository } = memoryRepository()
     const useCase = new ManageTablesUseCase(repository)
     const [a] = await useCase.create([{ tableName: 'Mesa 1', seats: 4 }, { tableName: 'Mesa 2', seats: 4 }])
+
     expect(await useCase.update(String(a.tableId), { tableName: 'mesa 1', seats: 6, section: 'Terraza' })).toMatchObject({ tableName: 'mesa 1', seats: 6, section: 'Terraza' })
     expect(await codeOf(useCase.update(String(a.tableId), { tableName: 'Mesa 2' }))).toBe('TABLE_NAME_TAKEN')
     expect(await codeOf(useCase.update('nope', { seats: 2 }))).toBe('TABLE_NOT_FOUND')
@@ -83,6 +94,7 @@ describe('ManageTablesUseCase', () => {
   it('no desactiva una mesa con cuenta abierta; sí una libre, y se puede reactivar', async () => {
     const { repository } = memoryRepository(['t-1'])
     const useCase = new ManageTablesUseCase(repository)
+
     await useCase.create([{ tableName: 'Mesa 1', seats: 4 }, { tableName: 'Mesa 2', seats: 4 }])
     expect(await codeOf(useCase.update('t-1', { active: false }))).toBe('TABLE_HAS_OPEN_SESSION')
     expect(await useCase.update('t-2', { active: false })).toMatchObject({ tableState: TableStateEnum.UNAVAILABLE })
@@ -92,6 +104,7 @@ describe('ManageTablesUseCase', () => {
   it('guarda la distribución normalizada (todas o ninguna) y rechaza mesas inexistentes o valores absurdos', async () => {
     const { repository, saved } = memoryRepository()
     const useCase = new ManageTablesUseCase(repository)
+
     await useCase.create([{ tableName: 'Mesa 1', seats: 2 }, { tableName: 'Mesa 2', seats: 4 }])
     expect(await useCase.saveLayout([
       { tableId: 't-1', layout: { x: 1.23456, z: -2, rotation: 7, chairs: [{ x: 0.8, z: 0, rotation: Math.PI }] } },
@@ -111,6 +124,7 @@ describe('ManageTablesUseCase', () => {
   it('layout null devuelve la mesa a la distribución automática', async () => {
     const { repository, saved } = memoryRepository()
     const useCase = new ManageTablesUseCase(repository)
+
     await useCase.create([{ tableName: 'Mesa 1', seats: 2 }])
     expect(await useCase.saveLayout([{ tableId: 't-1', layout: null }])).toBe(1)
     expect(saved).toEqual([{ tableId: 't-1', layout: null }])

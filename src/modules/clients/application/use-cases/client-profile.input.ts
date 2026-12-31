@@ -17,7 +17,6 @@ const NAME_MAX = 100
 const ADDRESS_MAX = 500
 const PHONE_MAX = 30
 const DOCUMENT_MAX = 30
-
 const PHONE_PATTERN = /^[0-9+()\-\s]*$/
 const DOCUMENT_PATTERN = /^[0-9A-Za-z.\-]*$/
 const CONTROL_CHARS = /[\u0000-\u001F\u007F]/
@@ -25,6 +24,7 @@ const CONTROL_CHARS = /[\u0000-\u001F\u007F]/
 /** Recorta, colapsa espacios y convierte vacíos en null. */
 export const cleanText = (value: string | null | undefined): string | null => {
   const cleaned = (value ?? '').replace(/\s+/g, ' ').trim()
+
   return cleaned.length > 0 ? cleaned : null
 }
 
@@ -34,7 +34,6 @@ export const cleanText = (value: string | null | undefined): string | null => {
  */
 export const validateClientProfile = (input: ClientProfileInput): ClientProfileValidation => {
   const errors: string[] = []
-
   const clientName = cleanText(input.clientName)
   const clientLastName = cleanText(input.clientLastName)
   const clientAddress = cleanText(input.clientAddress)
@@ -55,6 +54,7 @@ export const validateClientProfile = (input: ClientProfileInput): ClientProfileV
   }
 
   const textFields = [clientName, clientLastName, clientAddress, clientNumber, ccClient]
+
   if (textFields.some(value => value !== null && CONTROL_CHARS.test(value))) {
     errors.push('El texto contiene caracteres no permitidos')
   }

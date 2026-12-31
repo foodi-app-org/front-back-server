@@ -79,11 +79,13 @@ export class DevicePairingService {
   private readonly requiredCache = new Map<string, { value: boolean, at: number }>()
 
   private readonly deviceCache = new Map<string, { value: string | null, at: number }>()
+
   /**
    * Store each account is using in each paired browser (secret hash → user → store), from the
    * operations it runs. Memory only: after a restart nothing is known and nobody is filtered out.
    */
   private readonly presence = new Map<string, Map<string, { idStore: string, at: number }>>()
+
   /** Last store each account used from each browser (cookie, or address + browser when unpaired). */
   private readonly lastStore = new Map<string, string>()
 
@@ -281,7 +283,6 @@ export class DevicePairingService {
     const code = newCode()
     const ttlSeconds = PAIRING_TTL_MINUTES * 60
     const expiresAt = new Date(this.now().getTime() + ttlSeconds * 1000)
-
     const id = randomUUID()
 
     await this.deps.repository.createCode({ id, idStore, codeHash: sha256(code), createdBy: actorId, expiresAt })

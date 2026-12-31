@@ -1,3 +1,4 @@
+import { PRODUCT_MODEL } from '@modules/products/infrastructure/db/sequelize/models/sequelize-product.model'
 import {
   DataTypes,
   INTEGER,
@@ -8,7 +9,6 @@ import {
 } from 'sequelize'
 
 import connect from '../../../../../../shared/infrastructure/db/sequelize/sequelize.connect'
-import { PRODUCT_MODEL } from '@modules/products/infrastructure/db/sequelize/models/sequelize-product.model'
 
 const sequelize = connect()
 
@@ -59,17 +59,29 @@ export class SequelizeProductOptionalExtra
   extends Model<IProductOptionalExtraAttributes, IProductOptionalExtraCreationAttributes>
   implements IProductOptionalExtraAttributes {
   declare opExPid?: string
+
   declare pId: string
+
   declare idStore: string
+
   declare OptionalProName: string
+
   declare code: string
+
   declare originalExtraId?: string // New field for sold model
+
   declare pCodeRef?: string // New field for sold model
+
   declare numbersOptionalOnly: number
+
   declare numbersOptionalMin: number
+
   declare state: StateProductOptionalExtra
+
   declare required: number
+
   declare createdAt?: Date
+
   declare updatedAt?: Date
 }
 
@@ -89,7 +101,7 @@ export const columnsProductOptionalExtra = {
     allowNull: false,
     references: {
       model: PRODUCT_MODEL,
-      key: 'pId',
+      key: 'pId'
     }
   },
   idStore: {

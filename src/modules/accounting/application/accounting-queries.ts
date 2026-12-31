@@ -1,11 +1,13 @@
 import { randomUUID } from 'node:crypto'
-import type { TransactionPort } from '../../cash_management/domain/repositories/cash.repository'
-import { getTenantName } from '@shared/utils/tenant.utils'
+
 import connect from '@shared/infrastructure/db/sequelize/sequelize.connect'
+import { getTenantName } from '@shared/utils/tenant.utils'
+
+import type { TransactionPort } from '../../cash_management/domain/repositories/cash.repository'
+import { salesOf } from '../../status_order/domain/ports/sale-records.port'
 import { AccountingError } from '../domain/journal'
 import { ensureAccountingSchema } from '../infrastructure/accounting-schema'
 import { lockStoreMappings } from './ledger'
-import { salesOf } from '../../status_order/domain/ports/sale-records.port'
 
 /**
  * Read side of the ledger. Every figure is computed here, in exact integer
@@ -21,6 +23,7 @@ export function formatMinor (value: bigint): string {
   const abs = negative ? -value : value
   const units = abs / 100n
   const cents = (abs % 100n).toString().padStart(2, '0')
+
   return `${negative ? '-' : ''}${units}.${cents}`
 }
 
@@ -29,7 +32,9 @@ const toBig = (value: unknown): bigint => BigInt(String(value ?? '0'))
 function range (from?: string | null, to?: string | null): { from: string, to: string } {
   const f = from ?? '0000-01-01'
   const t = to ?? '9999-12-31'
+
   if (!DATE.test(f) || !DATE.test(t) || f > t) throw new AccountingError('ACCOUNTING_INVALID_RANGE', 'Rango de fechas inválido')
+
   return { from: f, to: t }
 }
 
@@ -45,6 +50,7 @@ export async function listAccounts (tx: TransactionPort, store: string): Promise
      WHERE "idStore"=:store ORDER BY "code"`, { store })
   const mappings = await tx.query<{ concept: string, accountId: string }>(
     `SELECT "concept","accountId" FROM ${tx.table('accounting_mappings')} WHERE "idStore"=:store ORDER BY "concept"`, { store })
+
   return accounts.map(account => ({
     ...account,
     active: account.active === true || account.active === 1 || account.active === '1',
@@ -75,12 +81,14 @@ function moneyAlertMessage (code: MoneyAlertCode, accountCode: string, balance: 
 /** API: avisos al corte (por defecto, todo el libro) de todas las cuentas de dinero o de una sola. */
 export async function moneyAlertsAt (tx: TransactionPort, store: string, input: { to?: string | null, accountId?: string | null } = {}): Promise<MoneyAlert[]> {
   await ensure(tx, store)
+
   return moneyAlerts(tx, store, range(null, input.to).to, input.accountId ?? undefined)
 }
 
 /** Avisos de dinero al corte `to`, opcionalmente limitados a una cuenta. Saldos = débitos − créditos de cada cuenta por separado. */
 export async function moneyAlerts (tx: TransactionPort, store: string, to: string, onlyAccountId?: string): Promise<MoneyAlert[]> {
   const kinds = new Map<string, { accountCode: string, code: MoneyAlertCode }>()
+
   for (const pair of await conceptAccounts(tx, store)) {
     if (onlyAccountId !== undefined && pair.accountId !== onlyAccountId) continue
     if (BANK_CONCEPTS.includes(pair.concept)) kinds.set(pair.accountId, { accountCode: pair.code, code: 'BANK_OVERDRAWN' })
@@ -93,13 +101,17 @@ export async function moneyAlerts (tx: TransactionPort, store: string, to: strin
      WHERE e."idStore"=:store AND e."accountingDate" <= :to AND l."accountId" IN (:ids)
      GROUP BY l."accountId"`, { store, to, ids: [...kinds.keys()] })
   const alerts: MoneyAlert[] = []
+
   for (const row of rows) {
     const kind = kinds.get(row.accountId)
     const net = toBig(row.net)
+
     if (!kind || (kind.code === 'BANK_OVERDRAWN' ? net >= 0n : net <= 0n)) continue
     const balance = formatMinor(net)
+
     alerts.push({ code: kind.code, accountId: row.accountId, accountCode: kind.accountCode, balance, message: moneyAlertMessage(kind.code, kind.accountCode, balance) })
   }
+
   return alerts.sort((a, b) => a.code.localeCompare(b.code) || a.accountCode.localeCompare(b.accountCode))
 }
 
@@ -121,15 +133,18 @@ export async function trialBalance (tx: TransactionPort, store: string, input: {
   const out = rows.map(row => {
     const d = toBig(row.debit)
     const c = toBig(row.credit)
+
     totalDebit += d
     totalCredit += c
     const net = d - c
+
     return {
       accountId: row.accountId, code: row.code, name: row.name, type: row.type,
       debit: formatMinor(d), credit: formatMinor(c),
       debitBalance: formatMinor(net > 0n ? net : 0n), creditBalance: formatMinor(net < 0n ? -net : 0n)
     }
   })
+
   return { from, to, rows: out, totalDebit: formatMinor(totalDebit), totalCredit: formatMinor(totalCredit), balanced: totalDebit === totalCredit, alerts: await moneyAlerts(tx, store, to) }
 }
 
@@ -152,6 +167,7 @@ export async function conceptAccounts (tx: TransactionPort, store: string): Prom
   const rows = await tx.query<{ concept: string, accountId: string, code: unknown }>(
     `SELECT ca."concept", ca."accountId", a."code" FROM (${conceptAccountsSql(tx)}) ca
      JOIN ${tx.table('accounting_accounts')} a ON a."id"=ca."accountId" ORDER BY ca."concept", a."code"`, { store })
+
   return rows.map(row => ({ concept: row.concept, accountId: row.accountId, code: String(row.code) }))
 }
 
@@ -164,6 +180,7 @@ async function assertExclusiveConcepts (tx: TransactionPort, store: string, conc
     `SELECT a."concept", b."concept" AS "other" FROM (${conceptAccountsSql(tx)}) a
      JOIN (${conceptAccountsSql(tx)}) b ON b."accountId"=a."accountId" AND b."concept"<>a."concept"
      WHERE a."concept" IN (:concepts) LIMIT 1`, { store, concepts: [...concepts] })
+
   if (shared.length > 0) {
     throw new AccountingError('ACCOUNTING_CONCEPT_SHARED_ACCOUNT',
       `El concepto ${shared[0].concept} comparte cuenta con ${shared[0].other}: su saldo no es exclusivo`)
@@ -181,6 +198,7 @@ export async function conceptBalanceMinor (tx: TransactionPort, store: string, c
      JOIN (${conceptAccountsSql(tx)}) m ON m."accountId"=l."accountId"
      WHERE e."idStore"=:store AND m."concept"=:concept AND e."accountingDate" <= :to`,
     { store, concept, to: range(null, to).to })
+
   return toBig(rows[0]?.net)
 }
 
@@ -193,6 +211,7 @@ export async function conceptBalanceMinor (tx: TransactionPort, store: string, c
 export async function lockedTipsPayableMinor (tx: TransactionPort, store: string): Promise<bigint> {
   await ensure(tx, store)
   await lockStoreMappings(tx, store)
+
   // Pasivo: saldo acreedor. conceptBalanceMinor devuelve débitos - créditos.
   return -(await conceptBalanceMinor(tx, store, 'TIPS_PAYABLE'))
 }
@@ -206,6 +225,7 @@ export async function conceptMovementsMinor (tx: TransactionPort, store: string,
 Promise<Array<{ concept: string, accountCode: string, netCreditMinor: bigint }>> {
   await ensure(tx, store)
   const { from, to } = range(input.from, input.to)
+
   if (concepts.length === 0) return []
   // H15: aquí una cuenta compartida NO se rechaza: cada fila trae su accountCode y el llamador (conciliación
   // fiscal, tax-report C4) detecta la cuenta compartida y advierte en vez de sumar dos veces.
@@ -221,6 +241,7 @@ Promise<Array<{ concept: string, accountCode: string, netCreditMinor: bigint }>>
   const accounts = await tx.query<{ concept: string, accountId: string }>(
     `SELECT ca."concept", ca."accountId" FROM (${conceptAccountsSql(tx)}) ca WHERE ca."concept" IN (:concepts)`, { store, concepts: [...concepts] })
   const rows: Array<{ concept: string, accountCode: string, net: unknown }> = []
+
   for (const row of mapped) {
     const ids = accounts.filter(account => account.concept === row.concept).map(account => account.accountId)
     const [sum] = ids.length ? await tx.query<{ net: unknown }>(
@@ -229,8 +250,10 @@ Promise<Array<{ concept: string, accountCode: string, netCreditMinor: bigint }>>
        WHERE l."accountId" IN (:ids)
          AND (SELECT e."accountingDate" FROM ${tx.table('journal_entries')} e WHERE e."id" = l."entryId" AND e."idStore" = :store) BETWEEN :from AND :to`,
       { store, ids, from, to }) : []
+
     rows.push({ ...row, net: sum?.net ?? 0 })
   }
+
   return rows.map(row => ({ concept: row.concept, accountCode: String(row.accountCode), netCreditMinor: toBig(row.net) }))
 }
 
@@ -245,14 +268,17 @@ const ENTRY_COLUMNS = ['id', 'number', 'sourceType', 'sourceId', 'accountingDate
 
 async function linesOf (tx: TransactionPort, entryIds: readonly string[]): Promise<Map<string, EntryLines>> {
   const byEntry = new Map<string, EntryLines>()
+
   if (!entryIds.length) return byEntry
   const rows = await tx.query<Record<string, unknown>>(
     `SELECT l."entryId", l."lineNo", l."accountId", l."debitMinor", l."creditMinor", l."memo", l."sessionId", l."paymentId",
        l."movementId", l."saleId", a."code" AS "accountCode", a."name" AS "accountName"
      FROM ${tx.table('journal_entry_lines')} l JOIN ${tx.table('accounting_accounts')} a ON a."id"=l."accountId"
      WHERE l."entryId" IN (:ids) ORDER BY l."entryId", l."lineNo"`, { ids: entryIds as string[] })
+
   for (const row of rows) {
     const entry = byEntry.get(String(row.entryId)) ?? { lines: [], debit: 0n, credit: 0n }
+
     entry.debit += toBig(row.debitMinor)
     entry.credit += toBig(row.creditMinor)
     entry.lines.push({
@@ -263,6 +289,7 @@ async function linesOf (tx: TransactionPort, entryIds: readonly string[]): Promi
     })
     byEntry.set(String(row.entryId), entry)
   }
+
   return byEntry
 }
 
@@ -287,19 +314,23 @@ export async function listEntries (tx: TransactionPort, store: string, input: { 
   const { from, to } = range(input.from, input.to)
   const limit = Math.min(Math.max(Number(input.limit ?? 50), 1), PAGE_MAX)
   const before = input.before == null ? 2147483647 : Number(input.before)
+
   if (!Number.isSafeInteger(before)) throw new AccountingError('ACCOUNTING_INVALID_CURSOR', 'Cursor inválido')
   // Asientos de UNA venta (por su referencia T-…): los que tienen una línea de esa venta y los que los revierten.
   // Se resuelven primero por el índice de líneas por venta (sin CAST sobre la columna, que lo anulaba y
   // recorría todas las líneas) y el de reversos; luego se leen por id.
   let entryIds: string[] | null = null
+
   if (input.saleReference) {
     const saleId = await salesOf(tx).saleIdByReference(tx, store, input.saleReference)
+
     if (!saleId) return []
     const direct = (await tx.query<{ entryId: string }>(
       `SELECT DISTINCT l."entryId" FROM ${tx.table('journal_entry_lines')} l WHERE l."saleId" = CAST(:saleId AS VARCHAR(36))`,
       { saleId: String(saleId) })).map(row => String(row.entryId))
     const reversals = direct.length ? (await tx.query<{ id: string }>(
       `SELECT r."id" FROM ${tx.table('journal_entries')} r WHERE r."reversalOf" IN (:direct)`, { direct })).map(row => String(row.id)) : []
+
     entryIds = [...new Set([...direct, ...reversals])]
     if (!entryIds.length) return []
   }
@@ -317,10 +348,12 @@ export async function listEntries (tx: TransactionPort, store: string, input: { 
   // One sale or one source document: a handful of entries, read through their own index and sorted.
   let walkFrom = before
   let materialize = Boolean(entryIds || input.sourceId)
+
   if (dated && !materialize) {
     const [scope] = await tx.query<{ n: number | string, hi: number | string | null }>(
       `SELECT COUNT(*) AS "n", MAX(e."number") AS "hi" FROM ${tx.table('journal_entries')} e
        WHERE e."idStore"=:store AND e."accountingDate" BETWEEN :from AND :to AND e."number" < :before`, params)
+
     if (Number(scope?.n ?? 0) === 0) return []
     materialize = Number(scope.n) <= journalTuning.smallRange
     walkFrom = Math.min(before, Number(scope.hi) + 1)
@@ -336,6 +369,7 @@ export async function listEntries (tx: TransactionPort, store: string, input: { 
        WHERE ${filters} AND e."number" < :walkFrom
        ORDER BY e."number" DESC LIMIT ${limit}`, { ...params, walkFrom })
   const lines = await linesOf(tx, rows.map(row => String(row.id)))
+
   return rows.map(row => toView(row, lines.get(String(row.id)) ?? NO_LINES, (row.reversedBy as string | null) ?? null))
 }
 
@@ -345,8 +379,10 @@ export async function getEntry (tx: TransactionPort, store: string, id: string):
     `SELECT ${ENTRY_COLUMNS}, r."id" AS "reversedBy" FROM ${tx.table('journal_entries')} e
      LEFT JOIN ${tx.table('journal_entries')} r ON r."reversalOf"=e."id"
      WHERE e."idStore"=:store AND e."id"=:id`, { store, id }))[0]
+
   if (!row) return null
   const lines = await linesOf(tx, [id])
+
   return toView(row, lines.get(id) ?? NO_LINES, (row.reversedBy as string | null) ?? null)
 }
 
@@ -360,6 +396,7 @@ export async function generalLedger (tx: TransactionPort, store: string, input: 
   const account = (await tx.query<{ id: string, code: string, name: string, normalSide: string }>(
     `SELECT "id","code","name","normalSide" FROM ${tx.table('accounting_accounts')} WHERE "idStore"=:store AND "id"=:id`,
     { store, id: input.accountId }))[0]
+
   if (!account) throw new AccountingError('ACCOUNTING_ACCOUNT_NOT_FOUND', 'Cuenta no encontrada')
   // Balances are expressed on the account's normal side (positive = normal).
   const sign = account.normalSide === 'DEBIT' ? 1n : -1n
@@ -385,10 +422,13 @@ export async function generalLedger (tx: TransactionPort, store: string, input: 
   const movements = rows.map(row => {
     const d = toBig(row.debit)
     const c = toBig(row.credit)
+
     running += (d - c) * sign
+
     return { entryId: row.entryId, number: Number(row.number), accountingDate: row.accountingDate, description: row.description, debit: formatMinor(d), credit: formatMinor(c), balance: formatMinor(running) }
   })
   const closing = toBig(opening?.net) * sign + toBig(period?.net) * sign
+
   return {
     accountId: account.id, code: account.code, name: account.name, normalSide: account.normalSide, from, to,
     openingBalance, movements, closingBalance: formatMinor(closing), totalMovements: Number(period?.entries ?? 0),

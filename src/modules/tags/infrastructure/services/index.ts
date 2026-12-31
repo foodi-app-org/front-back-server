@@ -1,4 +1,3 @@
-
 import { CreateTagsUseCase } from '../../application/use-cases/create_tags.usecase'
 import { SequelizeTagsRepository } from '../repositories/sequelize.controller.repository'
 

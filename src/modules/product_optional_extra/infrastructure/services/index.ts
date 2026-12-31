@@ -1,5 +1,3 @@
- 
-
 // // import { CreateProductTypeUseCase } from '../../application/use-cases/create-products.usecase'
 // // import { FindProductByIdUseCase } from '../../application/use-cases/'
 // import { SequelizeProductOptionalExtraRepository } from '../repositories/sequelize.controller.repository'

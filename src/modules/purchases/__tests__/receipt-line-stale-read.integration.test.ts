@@ -24,11 +24,12 @@ describe('FV-03: lectura obsoleta de la línea de recepción — integración SQ
   const product = () => sandbox.db.models.Product.schema(sandbox.db.tenant)
   const lineModel = () => receiptModels().SequelizeGoodsReceiptLineModel.schema(sandbox.db.tenant)
   const lineOf = async (id: string) => await lineModel().findOne({ attributes: ['qty', 'qtyInvoiced', 'qtyReturned'], where: { id }, raw: true }) as unknown as { qty: number, qtyInvoiced: number, qtyReturned: number }
-
   const receive = async (code: string) => {
     const unitId = String((await product().create({ pName: code, pCode: code, ProPrice: 10000, pState: 1, idStore: STORE, manageStock: true, stock: 0 })).get('pId'))
     const receipt = await purchases().Mutation.receiveGoods(null, { idempotencyKey: `rec-${code}-0001`, input: { thirdPartyId: supplierId, lines: [{ unitType: 'PRODUCT', unitId, qty: 4, unitCost: '100' }] } }, context())
+
     expect(receipt).toMatchObject({ success: true })
+
     return String(receipt.receipt.lines[0].id)
   }
   /** Otra transacción confirma un cambio de la línea justo antes de que la operación obtenga el bloqueo de la recepción. */
@@ -36,11 +37,13 @@ describe('FV-03: lectura obsoleta de la línea de recepción — integración SQ
     const { SequelizeGoodsReceiptModel } = receiptModels()
     const original = SequelizeGoodsReceiptModel.findOne
     let fired = false
+
     return jest.spyOn(SequelizeGoodsReceiptModel, 'findOne').mockImplementation(async function (this: typeof SequelizeGoodsReceiptModel, options?: Record<string, unknown>) {
       if (!fired && options?.lock && options.transaction) {
         fired = true
         await lineModel().update(change, { where: { id: receiptLineId }, transaction: options.transaction as never })
       }
+
       return await original.call(this, options as never)
     } as never)
   }
@@ -58,10 +61,12 @@ describe('FV-03: lectura obsoleta de la línea de recepción — integración SQ
     const receiptLineId = await receive('STALE-RET')
     const spy = commitBeforeLock(receiptLineId, { qtyInvoiced: 3 })
     let result: { success: boolean, code?: string }
+
     try { result = await purchases().Mutation.returnGoodsToSupplier(null, { idempotencyKey: 'ret-stale-0001', receiptLineId, qty: 2, reason: 'Dañada' }, context()) } finally { spy.mockRestore() }
     expect(spy).toBeDefined()
     expect(result).toMatchObject({ success: false, code: 'PURCHASE_RETURN_EXCEEDS_PENDING' })
     const line = await lineOf(receiptLineId)
+
     expect(Number(line.qtyInvoiced) + Number(line.qtyReturned)).toBeLessThanOrEqual(Number(line.qty))
   })
 
@@ -69,6 +74,7 @@ describe('FV-03: lectura obsoleta de la línea de recepción — integración SQ
     const receiptLineId = await receive('STALE-INV')
     const spy = commitBeforeLock(receiptLineId, { qtyReturned: 3 })
     let result: { success: boolean, code?: string }
+
     try {
       result = await purchases().Mutation.registerSupplierInvoice(null, { idempotencyKey: 'inv-stale-0001', input: {
         thirdPartyId: supplierId, docKind: 'ELECTRONIC_INVOICE', docNumber: 'F-STALE', issueDate: '2026-12-01', lines: [{ receiptLineId, qty: 2, unitPrice: '100', taxCode: 'IVA_19', destination: 'TAXED' }]
@@ -76,6 +82,7 @@ describe('FV-03: lectura obsoleta de la línea de recepción — integración SQ
     } finally { spy.mockRestore() }
     expect(result).toMatchObject({ success: false, code: 'PURCHASE_INVOICE_EXCEEDS_RECEIPT' })
     const line = await lineOf(receiptLineId)
+
     expect(Number(line.qtyInvoiced) + Number(line.qtyReturned)).toBeLessThanOrEqual(Number(line.qty))
   })
 })

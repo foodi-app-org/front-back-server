@@ -1,4 +1,3 @@
-
 import { ConfigurationScope } from './app-configuration.entity'
 
 export enum ConfigurationEventType {

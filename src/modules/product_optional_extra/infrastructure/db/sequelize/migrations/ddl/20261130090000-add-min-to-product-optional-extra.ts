@@ -1,12 +1,10 @@
 import { INTEGER, QueryInterface } from 'sequelize'
 
-import { PRODUCT_OPTIONAL_EXTRA_SOLD_MODEL } from '../../models/sequelize-product-optional-extra-sold.model'
 import { PRODUCT_OPTIONAL_EXTRA_MODEL } from '../../models/sequelize-product-optional-extra.model'
+import { PRODUCT_OPTIONAL_EXTRA_SOLD_MODEL } from '../../models/sequelize-product-optional-extra-sold.model'
 
 const COLUMN = 'numbersOptionalMin'
 const TABLES = [PRODUCT_OPTIONAL_EXTRA_MODEL, PRODUCT_OPTIONAL_EXTRA_SOLD_MODEL]
-
-
 /** Postgres: "schema"."table"; SQLite tenants are tables named "schema.table". */
 const tenantTable = (queryInterface: QueryInterface, schemaName: string, tableName: string): string =>
   queryInterface.sequelize.getDialect() === 'postgres' ? `"${schemaName}"."${tableName}"` : `"${schemaName}.${tableName}"`
@@ -28,6 +26,7 @@ export const up = async (
   for (const tableName of TABLES) {
     const table = { tableName, schema: schemaName }
     let columns: Record<string, unknown>
+
     try {
       columns = await queryInterface.describeTable(table)
     } catch {

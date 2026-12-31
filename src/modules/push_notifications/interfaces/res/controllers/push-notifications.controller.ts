@@ -1,10 +1,9 @@
-import { Request, Response } from 'express'
-
 import { SaveSubscriptionUseCase } from '@modules/push_notifications/application/use-cases/save-subscription.usecase'
 import {
   SendPushNotificationResult,
   SendPushNotificationUseCase
 } from '@modules/push_notifications/application/use-cases/send-push-notification.usecase'
+import { Request, Response } from 'express'
 
 /**
  * REST adapter for the push_notifications module. It only translates HTTP
@@ -29,6 +28,7 @@ export class PushNotificationsController {
   subscribe = async (req: Request, res: Response): Promise<void> => {
     try {
       const { record, created } = await this.saveSubscription.execute(req.body)
+
       res.status(created ? 201 : 200).json({ id: record.id })
     } catch (error) {
       res.status(400).json({ message: toMessage(error, 'Invalid PushSubscription payload.') })
@@ -37,6 +37,7 @@ export class PushNotificationsController {
 
   notify = async (req: Request, res: Response): Promise<void> => {
     const result = await this.sendPushNotification.execute(req.params.id, req.body)
+
     this.respondToSendResult(result, res)
   }
 
@@ -46,6 +47,7 @@ export class PushNotificationsController {
       body: 'Las notificaciones push están funcionando.',
       url: '/'
     })
+
     this.respondToSendResult(result, res)
   }
 
@@ -53,12 +55,15 @@ export class PushNotificationsController {
     switch (result.status) {
       case 'sent':
         res.status(202).json({ success: true })
+
         return
       case 'not-found':
         res.status(404).json({ message: 'Subscription not found.' })
+
         return
       case 'expired':
         res.status(410).json({ message: 'Subscription expired; register this device again.' })
+
         return
       case 'failed':
       default:

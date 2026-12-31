@@ -1,7 +1,9 @@
 import { createHash } from 'node:crypto'
 import type { QueryInterface } from 'sequelize'
 
-import { expenseColumns, expenseLineColumns, expensePaymentColumns } from './models/sequelize-expense.models'
+import {
+ expenseColumns, expenseLineColumns, expensePaymentColumns
+} from './models/sequelize-expense.models'
 
 const tableOf = (schema: string, tableName: string) => ({ tableName, schema })
 
@@ -9,8 +11,10 @@ const tableOf = (schema: string, tableName: string) => ({ tableName, schema })
 export async function createExpenseTables (qi: QueryInterface, schemaName: string): Promise<void> {
   if (schemaName === 'public') return
   const ix = 'exp_' + createHash('sha256').update(schemaName).digest('hex').slice(0, 12)
+
   await qi.sequelize.transaction(async transaction => {
     const expenses = tableOf(schemaName, 'expenses')
+
     await qi.createTable(expenses, expenseColumns, { transaction })
     await qi.addIndex(expenses, ['idStore', 'number'], { unique: true, name: `${ix}_number`, transaction })
     await qi.addIndex(expenses, ['idempotencyKey'], { unique: true, name: `${ix}_idem`, transaction })
@@ -19,9 +23,11 @@ export async function createExpenseTables (qi: QueryInterface, schemaName: strin
     await qi.addIndex(expenses, ['idStore', 'accountingDate'], { name: `${ix}_acct`, transaction })
     await qi.addIndex(expenses, ['thirdPartyId', 'status'], { name: `${ix}_party`, transaction })
     const lines = tableOf(schemaName, 'expense_lines')
+
     await qi.createTable(lines, expenseLineColumns, { transaction })
     await qi.addIndex(lines, ['expenseId', 'lineNo'], { unique: true, name: `${ix}_line`, transaction })
     const payments = tableOf(schemaName, 'expense_payments')
+
     await qi.createTable(payments, expensePaymentColumns, { transaction })
     await qi.addIndex(payments, ['idStore', 'number'], { unique: true, name: `${ix}_pnumber`, transaction })
     await qi.addIndex(payments, ['idempotencyKey'], { unique: true, name: `${ix}_pidem`, transaction })
@@ -35,6 +41,7 @@ export async function dropExpenseTables (qi: QueryInterface, schemaName: string)
 }
 
 const ensured = new Set<string>()
+
 /** Primer uso del proceso: crea las tablas en un comercio que aún no las tiene (sin migración suelta). */
 export async function ensureExpenseTables (qi: QueryInterface, schemaName: string): Promise<void> {
   if (ensured.has(schemaName)) return

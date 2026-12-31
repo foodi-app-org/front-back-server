@@ -19,6 +19,10 @@ export interface PrimaryEconomicActivity {
 export interface TaxProfile {
   /** false (default) → el motor no aplica impuestos: comportamiento actual. */
   taxEnabled: boolean
+  /** Valor GUARDADO de `taxEnabled`: null = nadie lo ha definido (no equivale a «no»). Ausente = no se sabe. */
+  taxEnabledDeclared?: boolean | null
+  /** El comercio ya registró ventas; solo se lee cuando falta definir los impuestos. */
+  hasSales?: boolean
   /** Actividad efectiva: `taxActivity` configurado o, si es null, derivada del CIIU principal. */
   activity: TaxActivity | null
   activitySource: TaxActivitySource | null
@@ -65,6 +69,27 @@ export const isVatResponsible = (profile: Pick<TaxProfile, 'regime' | 'vatRespon
   typeof profile.vatResponsible === 'boolean' ? profile.vatResponsible : vatResponsibleFromRegime(profile.regime)
 
 /**
+ * El perfil legal declarado obliga a decidir si se cobran impuestos: responde por IVA o declaró responder por INC.
+ * El INC derivado (sin declarar) no cuenta: su valor por defecto es «sí» para cualquier comercio.
+ */
+export const requiresTaxDecision = (profile: Pick<TaxProfile, 'regime' | 'vatResponsible' | 'incResponsibleDeclared'>): boolean =>
+  profile.regime !== null && (isVatResponsible(profile) || profile.incResponsibleDeclared === true)
+
+/** H-04: responsable de IVA o INC que nunca definió `taxEnabled`. Un valor guardado, aunque sea «no», se respeta. */
+export const isTaxDecisionPending = (profile: Pick<TaxProfile, 'regime' | 'vatResponsible' | 'incResponsibleDeclared' | 'taxEnabledDeclared'>): boolean =>
+  profile.taxEnabledDeclared === null && requiresTaxDecision(profile)
+
+/**
+ * Impide cobrar solo antes de la primera venta. A quien ya vende (p. ej. actualiza desde una versión sin esta regla) se
+ * le advierte: no se le detiene la caja. Sin saber si hay ventas se exige.
+ */
+export const blocksSaleByTaxDecision = (profile: Parameters<typeof isTaxDecisionPending>[0] & Pick<TaxProfile, 'hasSales'>): boolean =>
+  isTaxDecisionPending(profile) && profile.hasSales !== true
+
+export const TAX_DECISION_REQUIRED = 'TAX_DECISION_REQUIRED'
+export const TAX_DECISION_REQUIRED_MESSAGE = 'No se registró la venta: el comercio figura como responsable de IVA o de INC y aún no ha definido si cobra impuestos. El propietario debe definirlo en Configuración > General > Impuestos.'
+
+/**
  * Categoría por defecto según actividad, régimen y franquicia.
  * Quien no responde por IVA no lo cobra, sea cual sea la actividad.
  */
@@ -85,6 +110,7 @@ export const defaultTaxCodeFor = (
   if (activity === 'RESTAURANT_INC') return incResponsible ? 'INC_8' : 'NO_GRAVADO'
   if (!vatResponsible) return 'NO_GRAVADO'
   if (activity === 'RETAIL_IVA') return 'IVA_19'
+
   return null
 }
 
@@ -98,11 +124,11 @@ export const effectiveTaxActivity = (
 ): { activity: TaxActivity | null, source: TaxActivitySource | null } => {
   if ((TAX_ACTIVITIES as readonly unknown[]).includes(configured)) return { activity: configured as TaxActivity, source: 'CONFIG' }
   const derived = activityFromCiiu(primaryCiiu)
+
   return derived ? { activity: derived, source: 'MERCHANT' } : { activity: null, source: null }
 }
 
 const asBool = (value: unknown): boolean | null => (typeof value === 'boolean' ? value : null)
-
 const isRegime = (value: unknown): value is TaxRegime =>
   typeof value === 'string' && (Object.values(TaxRegime) as string[]).includes(value)
 
@@ -126,8 +152,10 @@ export const buildTaxProfile = (
   const incResp = asBool(incResponsible) ?? settings.taxDefaultCode !== 'NO_GRAVADO'
   // C1: declarado en el perfil legal; null (sin declarar) → derivado del régimen, como antes.
   const vatResp = asBool(vatResponsible) ?? vatResponsibleFromRegime(safeRegime)
+
   return {
     taxEnabled: asBool(settings.taxEnabled) ?? false,
+    taxEnabledDeclared: asBool(settings.taxEnabled),
     activity,
     activitySource: source,
     primaryActivity,

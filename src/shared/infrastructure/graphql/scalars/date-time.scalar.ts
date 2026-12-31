@@ -3,7 +3,6 @@ import {
   Kind,
   ValueNode
 } from 'graphql'
-
 import { DateTime } from 'luxon'
 
 /**
@@ -21,7 +20,6 @@ import { DateTime } from 'luxon'
  */
 const DATE_TIME_ZONE = 'UTC-5'
 const DATE_TIME_FORMAT = 'yyyy-MM-dd HH:mm:ss.SSS ZZZ'
-
 const normalizeDate = (value: unknown): Date => {
   if (value instanceof Date) {
     if (!Number.isFinite(value.getTime())) {
@@ -89,7 +87,6 @@ const normalizeDate = (value: unknown): Date => {
     `Unsupported DateTime value: ${String(value)}`
   )
 }
-
 /**
  * Parses a DateTime provided as a GraphQL input.
  *
@@ -104,7 +101,6 @@ const parseInputDate = (value: unknown): Date => {
   }
 
   const trimmed = value.trim()
-
   let parsed = DateTime.fromISO(trimmed, {
     zone: DATE_TIME_ZONE
   })
@@ -144,7 +140,6 @@ export const dateTimeScalar = new GraphQLScalarType({
    */
   serialize(value: unknown): string {
     const date = normalizeDate(value)
-
     const formatted = DateTime.fromJSDate(date, {
       zone: DATE_TIME_ZONE
     })

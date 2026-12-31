@@ -8,13 +8,17 @@ const run = async (middleware: ReturnType<typeof rateLimitServedOnly>, status: n
   const res = {
     statusCode: status,
     setHeader: () => undefined,
-    status (value: number) { code = value; return this },
+    status (value: number) { code = value
+
+ return this },
     json: () => undefined,
     once: (_: string, cb: () => void) => { finish = cb }
   } as unknown as Response
   let passed = false
+
   await middleware({} as Request, res, () => { passed = true })
   if (passed) { finish(); await new Promise(resolve => setTimeout(resolve, 5)) }
+
   return passed ? 200 : code
 }
 
@@ -23,11 +27,13 @@ describe('rateLimitServedOnly', () => {
 
   it('no cuenta respuestas 5xx', async () => {
     const mw = rateLimitServedOnly(rules, new RateLimiter())
+
     for (let i = 0; i < 5; i++) expect(await run(mw, 503)).toBe(200)
   })
 
   it('bloquea con 429 cuando respuestas atendidas superan el límite', async () => {
     const mw = rateLimitServedOnly(rules, new RateLimiter())
+
     expect(await run(mw, 201)).toBe(200)
     expect(await run(mw, 201)).toBe(200)
     expect(await run(mw, 201)).toBe(429)

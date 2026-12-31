@@ -13,12 +13,13 @@ export class CreateFilterConfigUseCase {
 
   async execute(input: CreateFilterConfigInput): Promise<FilterConfig> {
     const entity = new FilterConfig(
-      '',                           // id assigned by DB
+      '', // id assigned by DB
       input.idStore ?? null,
       input.filterTabs,
       input.active ?? true,
       input.priority ?? 100
     )
+
     return this.repo.create(entity)
   }
 }

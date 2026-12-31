@@ -8,6 +8,7 @@ export async function up (qi: QueryInterface, schemaName: string): Promise<void>
   if (schemaName === 'public') return
   const table = { tableName: 'store_tables', schema: schemaName }
   let columns: Record<string, unknown>
+
   try {
     columns = await qi.describeTable(table)
   } catch {

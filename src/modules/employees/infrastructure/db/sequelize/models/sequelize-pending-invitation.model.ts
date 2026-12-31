@@ -17,11 +17,17 @@ export const PENDING_INVITATION_TABLE = 'pending_invitations'
 
 export class SequelizePendingInvitationModel extends Model {
   declare id: string
+
   declare email: string
+
   declare idStore: string
+
   declare eId: string
+
   declare expiresAt: Date
+
   declare createdAt: Date
+
   declare updatedAt: Date
 }
 

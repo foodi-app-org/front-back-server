@@ -1,9 +1,14 @@
-import { detectDecimalConvention, divideHalfUp, formatBasisPoints, formatSignedMinor, parseMoney, parsePercentToBasisPoints } from './money'
-import { normalizeRow, parseSupplyType, resolveTaxCode, sanitizeRaw } from './normalize-row'
+import {
+ detectDecimalConvention, divideHalfUp, formatBasisPoints, formatSignedMinor, parseMoney, parsePercentToBasisPoints
+} from './money'
+import {
+ normalizeRow, parseSupplyType, resolveTaxCode, sanitizeRaw
+} from './normalize-row'
 import type { RawRow } from './product-import'
 
 const value = (raw: string, convention: Parameters<typeof parseMoney>[1] = null) => {
   const parsed = parseMoney(raw, convention)
+
   return parsed.ok ? parsed.value : parsed.reason
 }
 
@@ -92,12 +97,14 @@ describe('normalizeRow', () => {
 
   it('recorta, compacta espacios y conserva el código de barras como texto con ceros iniciales', () => {
     const { row, issues } = normalizeRow(raw({ name: '  Arroz   Diana  500g ', barcode: ' 0007701234 ', sku: ' arr-01 ', category: ' Granos  y  cereales ', salePrice: '$ 3.500', unitCost: '2100,5', quantity: 12, supplier: ' Andina ', supplierSku: ' A-1 ', taxCode: 'iva 19%' }))
+
     expect(issues).toEqual([])
     expect(row).toEqual({ name: 'Arroz Diana 500g', barcode: '0007701234', sku: 'ARR-01', category: 'Granos y cereales', salePrice: '3500.00', unitCost: '2100.50', quantity: 12, supplier: 'Andina', supplierSku: 'A-1', taxCode: 'IVA_19', purchaseTaxCode: null, costIncludesTax: null })
   })
 
   it('un precio o costo ausente es null, nunca cero', () => {
     const { row, issues } = normalizeRow(raw({ salePrice: '', unitCost: null }))
+
     expect(row).toMatchObject({ salePrice: null, unitCost: null, quantity: null })
     expect(issues).toEqual([])
   })
@@ -133,6 +140,7 @@ describe('normalizeRow', () => {
 
   it('sanitizeRaw acota las celdas y no convierte el código de barras', () => {
     const cell = sanitizeRaw({ name: ` ${'n'.repeat(400)} `, barcode: '00123', quantity: 3, salePrice: '' })
+
     expect(cell.name).toHaveLength(300)
     expect(cell).toMatchObject({ barcode: '00123', quantity: 3, salePrice: null, sku: null })
     expect(normalizeRow(cell).issues.map(issue => issue.code)).toEqual(['NAME_TOO_LONG'])
@@ -141,6 +149,7 @@ describe('normalizeRow', () => {
 
 describe('normalizeRow — impuesto de compra (D-01)', () => {
   const base = { name: 'Arroz', barcode: null, sku: null, category: null, salePrice: null, unitCost: '10000', quantity: 10, supplier: null, supplierSku: null, taxCode: 'IVA 19%' }
+
   it('el impuesto de compra es independiente del de venta; vacío = no declarado; la etiqueta o el código valen', () => {
     expect(normalizeRow({ ...base, purchaseTaxCode: 'IVA 5%', costIncludesTax: null }).row).toMatchObject({ taxCode: 'IVA_19', purchaseTaxCode: 'IVA_5', costIncludesTax: null })
     expect(normalizeRow({ ...base, purchaseTaxCode: null, costIncludesTax: null }).row.purchaseTaxCode).toBeNull()
@@ -149,6 +158,7 @@ describe('normalizeRow — impuesto de compra (D-01)', () => {
   })
   it('valores no reconocidos son incidencias, nunca cero ni «sin IVA»', () => {
     const bad = normalizeRow({ ...base, purchaseTaxCode: 'IVA 16%', costIncludesTax: 'tal vez' })
+
     expect(bad.row).toMatchObject({ purchaseTaxCode: null, costIncludesTax: null })
     expect(bad.issues.map(issue => issue.code)).toEqual(['PURCHASE_TAX_UNKNOWN', 'COST_INCLUDES_TAX_INVALID'])
   })
@@ -156,8 +166,8 @@ describe('normalizeRow — impuesto de compra (D-01)', () => {
   it('el tipo de producto es opcional: se reconoce por su nombre y uno desconocido solo avisa', () => {
     expect(['Preparado', 'lo compro para vender', '', null].map(parseSupplyType)).toEqual(['PREPARED', 'PURCHASED', null, null])
     const { issues } = normalizeRow(sanitizeRaw({ ...base, supplyType: 'Bebida' }))
+
     expect(issues.filter(issue => issue.field === 'supplyType')).toMatchObject([{ code: 'SUPPLY_TYPE_UNKNOWN', level: 'WARNING' }])
     expect(normalizeRow(sanitizeRaw({ ...base, supplyType: null })).issues.filter(issue => issue.field === 'supplyType')).toEqual([])
   })
 })
-

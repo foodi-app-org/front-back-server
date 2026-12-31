@@ -1,10 +1,13 @@
-import { checkInvoicedTax, destinationMatters, dueDateOf, resolvePurchaseLineTax, signedDivHalfUp, splitCostDelta, splitReturnCost } from './supplier-invoice'
+import {
+ checkInvoicedTax, destinationMatters, dueDateOf, resolvePurchaseLineTax, signedDivHalfUp, splitCostDelta, splitReturnCost
+} from './supplier-invoice'
 
 const retail = { vatResponsible: true, activity: 'RETAIL_IVA' as const, isFranchise: false }
 
 describe('factura de proveedor — reglas', () => {
   it('§46.4: descontable solo con documento soporte, IVA, comprador responsable y destino gravado', () => {
     const base = { buyer: retail, docKind: 'ELECTRONIC_INVOICE' as const, family: 'IVA' as const, destination: 'TAXED' as const, taxMinor: 1900n }
+
     expect(resolvePurchaseLineTax(base)).toEqual({ deductibleMinor: 1900n, nonRecoverableMinor: 0n, reason: 'DEDUCTIBLE' })
     expect(resolvePurchaseLineTax({ ...base, docKind: 'POS_TICKET' }).reason).toBe('DOC_NOT_SUPPORTING')
     expect(resolvePurchaseLineTax({ ...base, family: 'INC' }).reason).toBe('NOT_VAT_FAMILY')
@@ -17,6 +20,7 @@ describe('factura de proveedor — reglas', () => {
 
   it('la destinación solo se exige cuando cambia el tratamiento del impuesto', () => {
     const buyer = { vatResponsible: true, activity: 'RETAIL_IVA' as const, isFranchise: false }
+
     expect(destinationMatters({ buyer, docKind: 'ELECTRONIC_INVOICE', family: 'IVA', taxMinor: 100n })).toBe(true)
     expect(destinationMatters({ buyer, docKind: 'ELECTRONIC_INVOICE', family: 'IVA', taxMinor: 0n })).toBe(false)
     expect(destinationMatters({ buyer, docKind: 'POS_TICKET', family: 'IVA', taxMinor: 100n })).toBe(false)
@@ -50,6 +54,7 @@ describe('factura de proveedor — reglas', () => {
   it('splitCostDelta conserva el delta exacto y rechaza estados o cantidades inválidas', () => {
     for (const [delta, qty, onHand, value] of [[7n, 3, 1, 5n], [-7n, 3, 1, 5n], [-9n, 3, 3, 2n]] as const) {
       const split = splitCostDelta(delta, qty, onHand, value)
+
       expect(split.inStockMinor + split.soldMinor).toBe(delta)
       expect(value + split.inStockMinor).toBeGreaterThanOrEqual(0n)
     }

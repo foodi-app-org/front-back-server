@@ -43,6 +43,7 @@ describe('Flujo interno de estados — integración SQLite', () => {
 
   it('crear un estado siempre lo deja interno aunque pidan state 4', async () => {
     const result = await lazy().statusTypes.Mutation.createOrderStatusType(null, { data: { name: 'empacando', state: 4, priority: 1, color: '#000000', backgroundColor: '#ffffff' } }, context())
+
     expect(result).toMatchObject({ success: true, data: { name: 'EMPACANDO', state: 2 } })
     await reload()
     expect(byName('EMPACANDO')).toMatchObject({ category: 'INTERNAL', custom: true })
@@ -54,6 +55,7 @@ describe('Flujo interno de estados — integración SQLite', () => {
   it('no permite nombres del sistema ni duplicados', async () => {
     for (const name of ['CONCLUIDA', 'Empacando']) {
       const result = await lazy().statusTypes.Mutation.createOrderStatusType(null, { data: { name } }, context())
+
       expect(result.success).toBe(false)
     }
   })
@@ -62,12 +64,15 @@ describe('Flujo interno de estados — integración SQLite', () => {
     const espera = byName('ESPERA').idStatus
     const empacando = byName('EMPACANDO').idStatus
     const bad = await save({ enabled: true, transitions: [{ fromStatusId: espera, toStatusId: byName('CONCLUIDA').idStatus }], lockedStatusIds: [], expectedVersion: 0 })
+
     expect(bad).toMatchObject({ success: false, code: 'WORKFLOW_FINANCIAL_STATUS' })
 
     const ok = await save({ enabled: true, transitions: [{ fromStatusId: espera, toStatusId: empacando }], lockedStatusIds: [empacando], expectedVersion: 0 })
+
     expect(ok).toMatchObject({ success: true, workflow: { enabled: true, version: 1 } })
 
     const stale = await save({ enabled: false, transitions: [], lockedStatusIds: [], expectedVersion: 0 })
+
     expect(stale).toMatchObject({ success: false, code: 'WORKFLOW_VERSION_CONFLICT' })
   })
 
@@ -75,6 +80,7 @@ describe('Flujo interno de estados — integración SQLite', () => {
     const { version, transitions } = await lazy().workflow.Query.getOrderWorkflow(null, {}, context())
     const locked = [byName('EMPACANDO').idStatus]
     const results = await Promise.all([1, 2].map(() => save({ enabled: true, transitions, lockedStatusIds: locked, expectedVersion: version })))
+
     expect(results.map(r => r.success).sort()).toEqual([false, true])
     expect(results.find(r => !r.success)).toMatchObject({ code: 'WORKFLOW_VERSION_CONFLICT' })
   })
@@ -83,6 +89,7 @@ describe('Flujo interno de estados — integración SQLite', () => {
     const cols = await columns()
     const empacando = cols.find((c: { id: string }) => c.id === byName('EMPACANDO').idStatus)
     const espera = cols.find((c: { id: string }) => c.id === byName('ESPERA').idStatus)
+
     expect(empacando).toMatchObject({ category: 'INTERNAL', locked: true, itemsDraggable: true, allowedTargets: [] })
     expect(espera).toMatchObject({ category: 'INTERNAL', locked: false, allowedTargets: [byName('EMPACANDO').idStatus] })
     expect(cols.find((c: { id: string }) => c.id === byName('CONCLUIDA').idStatus)).toMatchObject({ category: 'FINANCIAL' })
@@ -92,6 +99,7 @@ describe('Flujo interno de estados — integración SQLite', () => {
     const espera = byName('ESPERA').idStatus
     const empacando = byName('EMPACANDO').idStatus
     const proceso = byName('EN PROCESO').idStatus
+
     await createOrder('WF-1', espera)
 
     expect(await move('WF-1', espera, proceso)).toMatchObject({ success: false, code: 'WORKFLOW_TRANSITION_NOT_ALLOWED' })
@@ -108,19 +116,24 @@ describe('Flujo interno de estados — integración SQLite', () => {
 
   it('no elimina un estado con órdenes; sí uno vacío y limpia el flujo', async () => {
     const empacando = byName('EMPACANDO').idStatus
+
     await expect(lazy().statusTypes.Mutation.deleteOrderStatusType(null, { idStatus: empacando }, context())).rejects.toBeTruthy()
     await expect(lazy().statusTypes.Mutation.deleteOrderStatusType(null, { idStatus: byName('CONCLUIDA').idStatus }, context())).rejects.toBeTruthy()
 
     const created = await lazy().statusTypes.Mutation.createOrderStatusType(null, { data: { name: 'Revisión' } }, context())
     const id = created.data.idStatus
     const current = (await lazy().workflow.Query.getOrderWorkflow(null, {}, context()))
+
     await save({ enabled: true, transitions: [...current.transitions, { fromStatusId: byName('ESPERA').idStatus, toStatusId: id }], lockedStatusIds: [empacando], expectedVersion: current.version })
     const before = (await lazy().workflow.Query.getOrderWorkflow(null, {}, context())).version
+
     await lazy().statusTypes.Mutation.deleteOrderStatusType(null, { idStatus: id }, context())
     const after = await lazy().workflow.Query.getOrderWorkflow(null, {}, context())
+
     // Removing a status changes the workflow: open editors must reload instead of overwriting.
     expect(after.version).toBe(before + 1)
     const listed = await lazy().statusTypes.Query.getAllOrderStatusTypes(null, {}, context())
+
     expect(listed.data.some((s: Status) => s.idStatus === id)).toBe(false)
     expect(after.statuses.some((s: Status) => s.idStatus === id)).toBe(false)
     expect(after.transitions.some((t: { toStatusId: string }) => t.toStatusId === id)).toBe(false)
@@ -130,6 +143,7 @@ describe('Flujo interno de estados — integración SQLite', () => {
     await reload()
     const concluida = byName('CONCLUIDA')
     const result = await lazy().statusTypes.Mutation.updateOrderStatusPriorities(null, { data: [{ idStatus: concluida.idStatus, priority: 0 }, { idStatus: byName('EMPACANDO').idStatus, priority: 0 }] }, context())
+
     expect(result.success).toBe(true)
     await reload()
     expect(byName('CONCLUIDA').priority).toBe(concluida.priority)
@@ -139,10 +153,12 @@ describe('Flujo interno de estados — integración SQLite', () => {
   it('recrear un estado eliminado lo reactiva (mismo id) y no deja renombrar a un nombre inactivo', async () => {
     const created = await lazy().statusTypes.Mutation.createOrderStatusType(null, { data: { name: 'Lavado' } }, context())
     const id = created.data.idStatus
+
     await lazy().statusTypes.Mutation.deleteOrderStatusType(null, { idStatus: id }, context())
 
     // "name" is unique: the inactive row still holds it, so the status is revived and its history keeps resolving.
     const again = await lazy().statusTypes.Mutation.createOrderStatusType(null, { data: { name: 'lavado', color: '#111111' } }, context())
+
     expect(again).toMatchObject({ success: true, data: { idStatus: id, name: 'LAVADO', state: 2, color: '#111111' } })
     await reload()
     expect(byName('LAVADO')).toMatchObject({ idStatus: id, category: 'INTERNAL' })
@@ -155,6 +171,7 @@ describe('Flujo interno de estados — integración SQLite', () => {
   it('no reactiva como interno un estado financiero inactivo (semillas antiguas)', async () => {
     const legacy = await sandbox.db.models.StatusOrderTypes.schema(sandbox.db.tenant).create({ name: 'CONCLUDES', state: 4, priority: 98, active: false })
     const result = await lazy().statusTypes.Mutation.createOrderStatusType(null, { data: { name: 'concludes' } }, context())
+
     expect(result).toMatchObject({ success: false, errors: [{ type: 'WORKFLOW_STATUS_NAME_TAKEN' }] })
     await legacy.reload()
     expect(legacy.get('state')).toBe(4)
@@ -163,6 +180,7 @@ describe('Flujo interno de estados — integración SQLite', () => {
 
   it('no renombra ni elimina un estado financiero aunque su nombre no sea del sistema (semillas antiguas)', async () => {
     const financial = await sandbox.db.models.StatusOrderTypes.schema(sandbox.db.tenant).create({ name: 'PAGADA', state: 4, priority: 99, active: true })
+
     await expect(lazy().statusTypes.Mutation.updateOrderStatusType(null, { data: { idStatus: financial.get('idStatus'), name: 'Cobrada' } }, context()))
       .rejects.toMatchObject({ extensions: { code: 'WORKFLOW_SYSTEM_STATUS' } })
     await expect(lazy().statusTypes.Mutation.deleteOrderStatusType(null, { idStatus: financial.get('idStatus') }, context()))
@@ -171,6 +189,7 @@ describe('Flujo interno de estados — integración SQLite', () => {
 
   it('dos altas simultáneas con el mismo nombre: una gana y la otra recibe WORKFLOW_STATUS_NAME_TAKEN', async () => {
     const results = await Promise.all([1, 2].map(() => lazy().statusTypes.Mutation.createOrderStatusType(null, { data: { name: 'Doble' } }, context())))
+
     expect(results.filter(r => r.success)).toHaveLength(1)
     expect(results.find(r => !r.success)).toMatchObject({ errors: [{ type: 'WORKFLOW_STATUS_NAME_TAKEN' }] })
   })

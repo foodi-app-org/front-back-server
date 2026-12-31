@@ -9,6 +9,7 @@ export const indexPendingInvitation = async (
   input: { email?: string | null, idStore: string, eId: string, expiresAt: Date }
 ): Promise<void> => {
   const email = (input.email ?? '').trim().toLowerCase()
+
   if (!email) return
 
   try {

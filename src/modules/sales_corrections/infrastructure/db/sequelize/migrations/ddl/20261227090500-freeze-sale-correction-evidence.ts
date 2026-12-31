@@ -1,6 +1,5 @@
-import type { QueryInterface } from 'sequelize'
-
 import { type Dialect, table } from '@modules/cash_management/infrastructure/db/sequelize/migrations/cash-schema'
+import type { QueryInterface } from 'sequelize'
 
 /** Lo que vio y firmó cada persona: no cambia en ningún estado. */
 const EVIDENCE = ['id', 'idStore', 'saleId', 'saleReference', 'kind', 'draft', 'quote', 'quoteHash', 'reasonCode', 'reason', 'requestedBy', 'requestedAt', 'sessionId', 'originalSessionId', 'originalPaymentId', 'soldBy', 'idempotencyKey']
@@ -14,10 +13,10 @@ export function freezeCorrectionsDDL (d: Dialect, schema: string): string[] {
   const name = (value: string): string => d === 'sqlite' ? `"${schema}.${value}"` : `"${value}"`
   const differs = (column: string): string => d === 'sqlite' ? `NEW."${column}" IS NOT OLD."${column}"` : `NEW."${column}" IS DISTINCT FROM OLD."${column}"`
   const changed = `${EVIDENCE.map(differs).join(' OR ')} OR (NEW."status"='APPLIED' AND (OLD."status"<>'APPROVED' OR ${differs('approvedBy')} OR ${differs('approvedAt')}))`
-  const born = `NEW."status"<>'REQUESTED' OR NEW."approvedBy" IS NOT NULL OR NEW."appliedBy" IS NOT NULL`
+  const born = 'NEW."status"<>\'REQUESTED\' OR NEW."approvedBy" IS NOT NULL OR NEW."appliedBy" IS NOT NULL'
 
   if (d === 'sqlite') {
-    const abort = `BEGIN SELECT RAISE(ABORT, 'SALE_CORRECTION_IMMUTABLE'); END`
+    const abort = 'BEGIN SELECT RAISE(ABORT, \'SALE_CORRECTION_IMMUTABLE\'); END'
 
     return [
       `DROP TRIGGER IF EXISTS ${name('sale_corrections_evidence')}`,
@@ -41,7 +40,7 @@ export async function up (qi: QueryInterface, schema: string): Promise<void> {
   const dialect: Dialect = qi.sequelize.getDialect() === 'postgres' ? 'postgres' : 'sqlite'
   const corrections = table(dialect, schema, 'sale_corrections')
   const present = dialect === 'postgres'
-    ? (await qi.sequelize.query(`SELECT 1 FROM information_schema.columns WHERE table_schema=:schema AND table_name='sale_corrections' AND column_name='soldBy'`, { replacements: { schema } }))[0].length > 0
+    ? (await qi.sequelize.query('SELECT 1 FROM information_schema.columns WHERE table_schema=:schema AND table_name=\'sale_corrections\' AND column_name=\'soldBy\'', { replacements: { schema } }))[0].length > 0
     : ((await qi.sequelize.query(`PRAGMA table_info(${corrections})`))[0] as Array<{ name: string }>).some(column => column.name === 'soldBy')
 
   if (!present) await qi.sequelize.query(`ALTER TABLE ${corrections} ADD COLUMN "soldBy" VARCHAR(100)`)

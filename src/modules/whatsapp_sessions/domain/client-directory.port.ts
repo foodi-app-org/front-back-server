@@ -48,7 +48,9 @@ const COLOMBIA = '57'
  */
 export const phoneKey = (raw: string | null | undefined): string | null => {
   const digits = (raw ?? '').replace(/\D/g, '')
+
   if (digits.length === 10 && digits.startsWith('3')) return `${COLOMBIA}${digits}`
+
   return digits.length >= 7 && digits.length <= 15 ? digits : null
 }
 

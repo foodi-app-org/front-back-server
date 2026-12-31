@@ -1,5 +1,7 @@
 /** @jest-environment node */
-import { DataTypes, QueryTypes, Sequelize } from 'sequelize'
+import {
+ DataTypes, QueryTypes, Sequelize
+} from 'sequelize'
 
 const mockDb = new Sequelize({ dialect: 'sqlite', storage: ':memory:', logging: false })
 const mockProduct = mockDb.define('Product', {
@@ -10,10 +12,11 @@ const mockProduct = mockDb.define('Product', {
   taxCode: { type: DataTypes.STRING, allowNull: true },
   priceIncludesTax: { type: DataTypes.BOOLEAN, allowNull: true }
 }, { tableName: 'product_models' })
+
 jest.mock('../../../shared/infrastructure/db/sequelize/orm/models', () => ({ models: { Product: mockProduct } }))
 
-import { SequelizeProductRepository } from '../infrastructure/repositories/sequelize.controller.repository'
 import { up } from '../infrastructure/db/sequelize/migrations/ddl/20261201100000-create-product-tax-changes'
+import { SequelizeProductRepository } from '../infrastructure/repositories/sequelize.controller.repository'
 
 /**
  * R2.07 (DAT-9): producto e historial fiscal en la MISMA transacción (SQLite real). Si el historial
@@ -47,6 +50,7 @@ describe('product_tax_changes: atomicidad con el producto', () => {
       actorId: 'owner-2', source: 'EDIT', changes: [{ field: 'taxCode', previousValue: 'INC_8', nextValue: 'IVA_19' }]
     })
     const { total, rows } = await repo.listTaxChanges('p-1', { page: 1, max: 10 })
+
     expect(total).toBe(2)
     expect(rows.map(r => [r.source, r.actorId, r.previousValue, r.nextValue]).sort()).toEqual([
       ['CREATE', 'owner-1', null, 'INC_8'],
@@ -68,6 +72,7 @@ describe('product_tax_changes: atomicidad con el producto', () => {
     const createSpy = jest.spyOn(scoped, 'create')
     const updateSpy = jest.spyOn(scoped, 'update')
     const schemaSpy = jest.spyOn(mockProduct, 'schema').mockReturnValue(scoped as never)
+
     try {
       await repo.create({ pId: 'p-tx', pName: 'Tx', taxCode: 'INC_8' } as never, audit('owner-1'))
       await repo.update('p-tx', { taxCode: 'IVA_19' } as never, {
@@ -86,6 +91,7 @@ describe('product_tax_changes: atomicidad con el producto', () => {
     await repo.create({ pId: 'p-2', pName: 'Bebida' } as never)
     await repo.create({ pId: 'p-3', pName: 'Archivado', pState: -1 } as never)
     const { total, rows } = await repo.listUnclassified({ page: 1, max: 10 })
+
     expect(total).toBe(1)
     expect(rows.map(r => r.pId)).toEqual(['p-2'])
   })

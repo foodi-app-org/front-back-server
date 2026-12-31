@@ -3,9 +3,8 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { QueryTypes, Sequelize } from 'sequelize'
-
 import type { SqlPort } from '@shared/infrastructure/persistence/partitioning'
+import { QueryTypes, Sequelize } from 'sequelize'
 
 import {
   compareSaleTotals, installSaleTotals, readSaleTotals, rebuildSaleTotals, reconcileSaleTotals, saleTotalsLiveSql
@@ -47,12 +46,14 @@ const refund = async (db: Sequelize, id: string, saleId: string, status: string,
 }
 const counters = async (db: Sequelize, status: string) => {
   const [row] = await readSaleTotals(port(db), [status])
+
   return row ? { sales: row.sales, gross: row.grossMinor, discount: row.discountMinor, net: row.netMinor, refunded: row.refundedMinor } : null
 }
 const exact = async (db: Sequelize): Promise<void> => { expect(await compareSaleTotals(port(db))).toEqual([]) }
 
 describe('Contadores transaccionales de ventas (SQLite)', () => {
   let db: Sequelize
+
   beforeEach(async () => {
     db = new Sequelize({ dialect: 'sqlite', storage: ':memory:', logging: false })
     await schema(db)
@@ -135,16 +136,20 @@ describe('Contadores transaccionales de ventas (SQLite)', () => {
     const original = db.query.bind(db)
     let interleaved = false
     const reader = Object.create(db) as Sequelize
+
     reader.query = (async (sql: unknown, options?: unknown) => {
       const result = await original(sql as string, options as never)
+
       if (!interleaved && String(sql).includes('WITH e AS')) {
         interleaved = true
         await sale(db, 's2', 'DONE', { gross: 9000, discount: 500, net: 8500 })
         await refund(db, 'r1', 's1', 'COMPLETED', 1200)
       }
+
       return result
     }) as Sequelize['query']
     const result = await reconcileSaleTotals(db, 'totals', reader)
+
     expect(interleaved).toBe(true)
     expect(result).toMatchObject({ repaired: true })
     expect(result?.differences.map(d => d.column).sort()).toEqual(['netMinor', 'sales'])
@@ -157,6 +162,7 @@ describe('Contadores transaccionales de ventas (SQLite)', () => {
     for (let i = 0; i < 50; i++) await sale(db, `s${i}`, i % 7 === 0 ? 'CANCELLED' : 'DONE', { gross: 1000 + i, discount: i, net: 1000 })
     await refund(db, 'r1', 's3', 'COMPLETED', 400)
     const before = await readSaleTotals(port(db), ['DONE', 'CANCELLED'])
+
     await db.query(`UPDATE "${T}.sale_totals" SET "grossMinor" = "grossMinor" + 1 WHERE "idStatus" = 'DONE'`)
     expect(await compareSaleTotals(port(db))).toEqual([{ idStatus: 'DONE', column: 'grossMinor', counter: expect.any(String), expected: expect.any(String) }])
     await rebuildSaleTotals(port(db))
@@ -167,12 +173,14 @@ describe('Contadores transaccionales de ventas (SQLite)', () => {
 
 describe('Contadores con escritores concurrentes (archivo SQLite, dos conexiones)', () => {
   const dir = mkdtempSync(join(tmpdir(), 'sale-totals-'))
+
   afterAll(() => { rmSync(dir, { recursive: true, force: true }) })
 
   it('ventas, devoluciones y anulaciones intercaladas desde dos conexiones quedan exactas', async () => {
     const storage = join(dir, 'concurrent.sqlite')
     const open = (): Sequelize => new Sequelize({ dialect: 'sqlite', storage, logging: false, retry: { max: 50 } })
     const a = open(); const b = open()
+
     await a.query('PRAGMA journal_mode = WAL')
     for (const db of [a, b]) await db.query('PRAGMA busy_timeout = 5000')
     await schema(a)
@@ -187,9 +195,11 @@ describe('Contadores con escritores concurrentes (archivo SQLite, dos conexiones
         })
       }
     }
+
     await Promise.all([work(a, 'a'), work(b, 'b')])
     expect(await compareSaleTotals(port(a))).toEqual([])
     const live = await port(a).query<{ sales: number }>(`SELECT SUM("sales") AS "sales" FROM (${saleTotalsLiveSql(`"${T}.sale_index"`, `"${T}.sale_refunds"`)})`)
+
     expect(Number(live[0].sales)).toBe(120)
     await a.close(); await b.close()
   })

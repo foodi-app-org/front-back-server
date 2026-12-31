@@ -1,7 +1,9 @@
 /** @jest-environment node */
 jest.mock('../main/factories/app-configuration-services.factory', () => ({ AppConfigurationServices: { getAll: { execute: jest.fn() } } }))
 
-import { DEFAULT_STORE_TIMEZONE, loadStoreTimezone, loadStoreTimezoneSetting, parseTimezone } from './store-timezone.reader'
+import {
+ DEFAULT_STORE_TIMEZONE, loadStoreTimezone, loadStoreTimezoneSetting, parseTimezone
+} from './store-timezone.reader'
 
 describe('D8: zona horaria regional del comercio', () => {
   const reader = (value: unknown) => async () => [{ key: 'currency', value: 'COP' }, { key: 'timezone', value }]

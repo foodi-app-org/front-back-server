@@ -3,7 +3,9 @@ import { createHash } from 'node:crypto'
 import { ALL_PARTITION } from '@shared/domain/partitioning/partition-key'
 
 import type { PartitionCatalog } from './partition-catalog'
-import { type PartitionRecord, PartitionRegistry, physicalPartitionName } from './partition-registry'
+import {
+ type PartitionRecord, PartitionRegistry, physicalPartitionName
+} from './partition-registry'
 import type { PartitionRouter } from './partition-router'
 import type { SqlPort } from './sql-port'
 
@@ -39,13 +41,16 @@ export class PartitionLifecycle {
   /** Applies missing template steps. Each partition is upgraded on the port given (one transaction per call is advised). */
   async upgradeTemplates (sql: SqlPort): Promise<Array<{ logicalTable: string, partitionKey: string, from: number, to: number }>> {
     const upgraded: Array<{ logicalTable: string, partitionKey: string, from: number, to: number }> = []
+
     for (const record of await this.registry.all(sql)) {
       // Another catalog (a module not loaded in this process) owns that group: not ours to touch.
       if (!this.catalog.has(record.partitionGroup)) continue
       const group = this.catalog.group(record.partitionGroup)
       const table = group.tables.find(candidate => candidate.name === record.logicalTable)
+
       if (!table || record.templateVersion >= group.templateVersion) continue
       const names = this.router.names(sql, group, table.name, record.partitionKey)
+
       for (let version = record.templateVersion + 1; version <= group.templateVersion; version++) {
         for (const statement of table.upgrades?.[version]?.(names) ?? []) await sql.exec(statement)
         // Recorded step by step: an interruption resumes from the next version.
@@ -66,19 +71,24 @@ export class PartitionLifecycle {
   private async createMissingTables (sql: SqlPort): Promise<Array<{ logicalTable: string, partitionKey: string, from: number, to: number }>> {
     const created: Array<{ logicalTable: string, partitionKey: string, from: number, to: number }> = []
     const byPartition = new Map<string, PartitionRecord[]>()
+
     for (const record of await this.registry.all(sql)) {
       if (!this.catalog.has(record.partitionGroup)) continue
       const key = `${record.partitionGroup}|${record.partitionKey}`
+
       byPartition.set(key, [...byPartition.get(key) ?? [], record])
     }
     for (const records of byPartition.values()) {
       const [head] = records
       const group = this.catalog.group(head.partitionGroup)
+
       if (records.some(record => record.state === 'ARCHIVED')) continue
       const have = new Set(records.map(record => record.logicalTable))
+
       for (const table of group.tables) {
         if (have.has(table.name)) continue
         const names = this.router.names(sql, group, table.name, head.partitionKey)
+
         for (const statement of table.create(names)) await sql.exec(statement)
         await this.registry.record(sql, {
           logicalTable: table.name, partitionKey: head.partitionKey, partitionGroup: group.name, physicalName: physicalPartitionName(table.name, head.partitionKey),
@@ -94,6 +104,7 @@ export class PartitionLifecycle {
   async sealClosedPeriods (sql: SqlPort, now: Date, graceDays = 15): Promise<string[]> {
     const limit = now.getTime() - graceDays * 24 * 60 * 60_000
     const sealed: string[] = []
+
     for (const record of await this.registry.all(sql)) {
       if (!this.catalog.has(record.partitionGroup)) continue
       if (record.state !== 'OPEN' || record.partitionKey === ALL_PARTITION || !record.rangeEndUtc) continue
@@ -107,9 +118,11 @@ export class PartitionLifecycle {
 
   async verify (sql: SqlPort): Promise<PartitionIssue[]> {
     const issues: PartitionIssue[] = []
+
     for (const record of await this.registry.all(sql)) {
       if (!this.catalog.has(record.partitionGroup) || record.state !== 'SEALED') continue
       let facts: { rowCount: number, contentHash: string }
+
       try {
         facts = await this.facts(sql, record)
       } catch (error) {
@@ -131,8 +144,10 @@ export class PartitionLifecycle {
     const hash = createHash('sha256')
     let rowCount = 0
     let last = -Infinity
+
     for (;;) {
       const rows = await sql.query<Record<string, unknown>>(`SELECT rowid AS "__rowid", * FROM ${table} WHERE rowid > :last ORDER BY rowid LIMIT ${BATCH}`, { last: Number.isFinite(last) ? last : -1 })
+
       for (const row of rows) {
         last = Number(row.__rowid)
         hash.update(JSON.stringify(Object.entries(row)))

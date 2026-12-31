@@ -12,7 +12,7 @@ interface ResponseOrderStatusType {
 /**
  * Use case responsible for summing the price of shopping cart items by reference code.
  */
-export class SumPriceShoppingCartUseCase  {
+export class SumPriceShoppingCartUseCase {
   constructor(
     private readonly shoppingCartRepository: ShoppingCartRepository
   ) {}
@@ -33,6 +33,7 @@ export class SumPriceShoppingCartUseCase  {
       }
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : 'Unknown error occurred'
+
       return {
         success: false,
         message: `Failed to calculate sum price: ${message}`,

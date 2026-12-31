@@ -1,7 +1,6 @@
-import { Op } from 'sequelize'
-
 import { models } from '@shared/infrastructure/db/sequelize/orm/models'
 import { getTenantName } from '@shared/utils/tenant.utils'
+import { Op } from 'sequelize'
 
 /** Catalog row of a tab line's product (ProductFood parent) plus its category name. */
 export type SessionProductRow = Record<string, unknown> & {
@@ -26,6 +25,7 @@ export interface SessionProductLoader {
 export const fetchSessionProducts = async (storeId: string, pIds: readonly string[]): Promise<Map<string, SessionProductRow>> => {
   const tenant = getTenantName(storeId)
   const ids = [...new Set(pIds)]
+
   if (ids.length === 0) return new Map()
   // Inactive products are returned too: an old line still shows what was sold.
   const rows = await models.Product.schema(tenant).findAll({ where: { pId: { [Op.in]: ids } }, raw: true }) as unknown as Array<Record<string, unknown>>
@@ -47,6 +47,7 @@ export const fetchSessionProducts = async (storeId: string, pIds: readonly strin
   return new Map(rows.map(row => {
     const carProId = typeof row.carProId === 'string' ? row.carProId : null
     const tgId = typeof row.tgId === 'string' ? row.tgId : null
+
     return [String(row.pId), {
       ...row,
       pId: String(row.pId),
@@ -71,36 +72,40 @@ export const sessionProductLoader = (
   fetch: typeof fetchSessionProducts = fetchSessionProducts
 ): SessionProductLoader => {
   const cached = loaders.get(context)
+
   if (cached) return cached
 
   const results = new Map<string, Promise<SessionProductRow | null>>()
   let queue: Pending[] = []
-
   const flush = async (): Promise<void> => {
     const batch = queue
+
     queue = []
     try {
       const rows = await fetch(storeId, batch.map(entry => entry.pId))
+
       for (const entry of batch) entry.resolve(rows.get(entry.pId) ?? null)
     } catch (error) {
       // A failed batch must not stay cached: the next request retries.
       for (const entry of batch) { results.delete(entry.pId); entry.reject(error) }
     }
   }
-
   const loader: SessionProductLoader = {
     load: (pId: string) => {
       const existing = results.get(pId)
+
       if (existing) return existing
       const promise = new Promise<SessionProductRow | null>((resolve, reject) => {
         queue.push({ pId, resolve, reject })
         if (queue.length === 1) setTimeout(() => { void flush() }, 0)
       })
+
       results.set(pId, promise)
 
       return promise
     }
   }
+
   loaders.set(context, loader)
 
   return loader

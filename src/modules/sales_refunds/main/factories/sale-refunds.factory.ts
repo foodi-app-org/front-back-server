@@ -4,5 +4,6 @@ import { SequelizeSaleRefundsRepository } from '../../infrastructure/repositorie
 
 export function SaleRefundServicesTenantFactory(actor: Actor) {
   const repository = new SequelizeSaleRefundsRepository(actor.storeId)
+
   return { refunds: new ManageSaleRefundsUseCase(repository, actor) }
 }

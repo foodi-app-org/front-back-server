@@ -12,16 +12,27 @@ export const PASSWORD_RECOVERY_CHALLENGE_TABLE = 'password_recovery_challenges'
  */
 export class SequelizePasswordRecoveryChallengeModel extends Model {
   declare id: string
+
   declare challengeHash: string
+
   declare userId: string
+
   declare idStore: string
+
   declare phone: string
+
   declare codeHash: string
+
   declare attempts: number
+
   declare expiresAt: Date
+
   declare consumedAt: Date | null
+
   declare requestIp: string | null
+
   declare createdAt: Date
+
   declare updatedAt: Date
 }
 

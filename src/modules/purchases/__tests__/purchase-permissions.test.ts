@@ -3,15 +3,17 @@
  * Permiso de cada operación de compras y proveedores ejecutando la política REAL (applyAuthorization), como en
  * RT-06. El oráculo es la regla de negocio de cada fila, no la tabla de políticas.
  */
-import { fullPermissions, type PermissionMap } from '@shared/infrastructure/authorization/permission-catalog'
 import { applyAuthorization } from '@shared/infrastructure/authorization/authorize'
+import { fullPermissions, type PermissionMap } from '@shared/infrastructure/authorization/permission-catalog'
 
 const STORE = 'perm-store-a'
 const mockMemberships = new Map<string, { isOwner: boolean, permissions: PermissionMap }>()
+
 jest.mock('@shared/infrastructure/authorization/access-resolver', () => ({
   ...jest.requireActual('@shared/infrastructure/authorization/access-resolver'),
   getMembership: jest.fn(async (_ctx: unknown, userId: string, idStore: string) => {
     const membership = mockMemberships.get(`${userId}@${idStore}`)
+
     return membership ? { idStore, userId, eId: null, role: { idRole: null, name: userId }, ...membership } : null
   })
 }))
@@ -54,11 +56,12 @@ const ALLOWED: Record<string, string[]> = {
   scheduleThirdPartyTaxProfile: ['editor'],
   archiveThirdParty: ['archivo']
 }
-
 const names = Object.keys(ALLOWED)
 const executed = jest.fn()
 const wrapped = applyAuthorization({
-  Query: {}, Mutation: Object.fromEntries(names.map(name => [name, async () => { executed(name); return 'ALLOWED' }]))
+  Query: {}, Mutation: Object.fromEntries(names.map(name => [name, async () => { executed(name)
+
+ return 'ALLOWED' }]))
 }) as { Mutation: Record<string, (...args: unknown[]) => Promise<unknown>> }
 const run = async (user: string | null, operation: string, store = STORE): Promise<string> => {
   try {
@@ -78,13 +81,16 @@ describe('permisos de compras y proveedores', () => {
   it('la tabla cubre todas las mutaciones de los dos módulos', () => {
     const { purchasesResolvers } = require('../interfaces/graphql/resolvers/purchases.resolver')
     const { thirdPartiesResolvers } = require('@modules/third_parties/interfaces/graphql/resolvers/third-parties.resolver')
+
     expect([...Object.keys(purchasesResolvers.Mutation), ...Object.keys(thirdPartiesResolvers.Mutation)].sort()).toEqual([...names].sort())
   })
 
   it.each(names)('%s: solo quien tiene el permiso, el dueño y nunca otro comercio ni sin sesión', async operation => {
     const granted: string[] = []
+
     for (const role of Object.keys(ROLES)) {
       const result = await run(role, operation)
+
       if (result === 'ALLOWED') granted.push(role)
       else expect(result).toBe('FORBIDDEN')
     }

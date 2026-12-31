@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+
 import { DataTypes, type QueryInterface } from 'sequelize'
 
 /**
@@ -16,6 +17,7 @@ export async function up(qi: QueryInterface, schema: string): Promise<void> {
   const S = (n: number, allowNull = false) => ({ type: DataTypes.STRING(n), allowNull })
   const INT = (allowNull = false) => ({ type: DataTypes.INTEGER, allowNull })
   const key = (n: number) => ({ ...S(n), primaryKey: true })
+
   await qi.sequelize.transaction(async transaction => {
     await qi.addColumn(t('rewards_profiles'), 'confirmedLevel', S(40, true), { transaction })
     await qi.addColumn(t('rewards_profiles'), 'confirmedXp', S(20, true), { transaction })

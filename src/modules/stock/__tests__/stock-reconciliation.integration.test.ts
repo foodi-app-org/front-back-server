@@ -35,6 +35,7 @@ describe('R7.01 kardex conciliable — integración SQLite', () => {
   it('crear un producto con stock 10 deja Σ delta = 10 (RESTOCK initial)', async () => {
     const created = await load().products.create({ pName: 'Gaseosa', ProPrice: 3000, idStore: STORE, manageStock: true, stock: 10 })
     const pId = String(created.get('pId'))
+
     expect(await kardex(pId)).toEqual([{ delta: 10, type: 'RESTOCK', meta: { initial: true, reason: 'initial-stock' } }])
     expect(await sum(pId)).toBe(await stockOf(pId))
   })
@@ -42,20 +43,24 @@ describe('R7.01 kardex conciliable — integración SQLite', () => {
   it('crear gestionado con stock 0 no escribe movimiento inicial (N25)', async () => {
     const created = await load().products.create({ pName: 'Agotado', ProPrice: 3000, idStore: STORE, manageStock: true, stock: 0 })
     const pId = String(created.get('pId'))
+
     expect(await kardex(pId)).toEqual([])
     expect(await stockOf(pId)).toBe(0)
   })
 
   it('crear sin control de inventario no escribe en el kardex', async () => {
     const created = await load().products.create({ pName: 'Servicio', ProPrice: 3000, idStore: STORE, manageStock: false, stock: 0 })
+
     expect(await kardex(String(created.get('pId')))).toEqual([])
   })
 
   it('activar manageStock con 5 registra delta 5 y el kardex cuadra', async () => {
     const pId = String((await load().products.create({ pName: 'Jugo', ProPrice: 2000, idStore: STORE, manageStock: true, stock: 5 })).get('pId'))
+
     await load().stock.updateProductManageStock(pId, false)
     expect(await sum(pId)).toBe(0)
     const result = await load().stock.updateProductManageStock(pId, true)
+
     expect(result).toMatchObject({ manageStock: true, stock: 5 })
     expect((await kardex(pId)).at(-1)).toMatchObject({ delta: 5, type: 'ADJUST', meta: { reason: 'manage-stock-enabled' } })
     expect(await sum(pId)).toBe(5)
@@ -63,8 +68,10 @@ describe('R7.01 kardex conciliable — integración SQLite', () => {
 
   it('la conciliación lista los descuadrados y la migración los deja en 0 sin tocar stock (idempotente)', async () => {
     const short = await legacy('Legado faltante', 7)
+
     await history().create({ pId: short, delta: -3, type: 'DECREMENT', meta: '{}', createdAt: new Date(), updatedAt: new Date() })
     const excess = await legacy('Legado sobrante', 0)
+
     await history().create({ pId: excess, delta: 2, type: 'RESTOCK', meta: '{}', createdAt: new Date(), updatedAt: new Date() })
     // Fuera de alcance (H11): sin control de inventario o archivado, aunque stock ≠ Σ delta.
     const unmanaged = await legacy('Legado no gestionado', 4, { manageStock: false })
@@ -76,6 +83,7 @@ describe('R7.01 kardex conciliable — integración SQLite', () => {
     ])
 
     const qi = sandbox.db.connect().getQueryInterface()
+
     await load().migration.up(qi, sandbox.db.tenant)
     expect((await kardex(short)).at(-1)).toEqual({ delta: 10, type: 'RESTOCK', meta: { reason: 'opening-balance', stock: 7, kardex: -3, initial: true } })
     expect((await kardex(excess)).at(-1)).toEqual({ delta: -2, type: 'ADJUST', meta: { reason: 'opening-balance', stock: 0, kardex: 2 } })
@@ -89,16 +97,19 @@ describe('R7.01 kardex conciliable — integración SQLite', () => {
     expect(await stockOf(unmanaged)).toBe(4)
 
     const before = await history().count()
+
     await load().migration.up(qi, sandbox.db.tenant)
     expect(await history().count()).toBe(before)
   })
 
   it('la migración ignora un tenant sin tablas y relanza cualquier otro error (H10)', async () => {
     const qi = sandbox.db.connect().getQueryInterface()
+
     await expect(load().migration.up(qi, 'tenant_sin-tablas')).resolves.toBeUndefined()
     const failing = Object.assign(Object.create(qi), {
       sequelize: Object.assign(Object.create(qi.sequelize), { query: async () => { throw new Error('disk I/O error') } })
     })
+
     await expect(load().migration.up(failing, sandbox.db.tenant)).rejects.toThrow('disk I/O error')
   })
 })

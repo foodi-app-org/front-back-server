@@ -27,6 +27,7 @@ export class FindClientUseCase {
     try {
       // Persist in repository
       const data = await this.clientsRepository.findById(id)
+
       return {
         success: true,
         message: 'Client found successfully',

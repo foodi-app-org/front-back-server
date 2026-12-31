@@ -2,9 +2,13 @@ import { GraphQLError } from 'graphql'
 
 import type { StoreMembership } from '../../../shared/infrastructure/authorization/access-resolver'
 import { hasPermission } from '../../../shared/infrastructure/authorization/permission-catalog'
-import { type ClientDirectoryPort, isSendableKey, phoneKey, toClientNumber } from '../domain/client-directory.port'
+import {
+ type ClientDirectoryPort, isSendableKey, phoneKey, toClientNumber
+} from '../domain/client-directory.port'
 import type { WhatsappGatewayPort } from '../domain/whatsapp-gateway.port'
-import { type ContactsFailure, readStoreContacts, type StoreSessionResolver } from './whatsapp-contact-import.service'
+import {
+ type ContactsFailure, readStoreContacts, type StoreSessionResolver
+} from './whatsapp-contact-import.service'
 
 export type WhatsappRecipientSource = 'CLIENTS' | 'WHATSAPP'
 
@@ -37,12 +41,11 @@ export interface WhatsappRecipientsOutcome {
 const forbidden = (message: string): never => {
   throw new GraphQLError(message, { extensions: { code: 'FORBIDDEN' } })
 }
-
 const normalize = (value: string): string => value.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase()
-
 const recipientFor = (id: string, name: string | null, rawPhone: string, saved: boolean | null): WhatsappRecipient => {
   const key = phoneKey(rawPhone)
   const sendable = isSendableKey(key)
+
   return { id, name, displayPhone: key ? toClientNumber(key) : rawPhone, phone: sendable ? `+${key}` : null, sendable, saved }
 }
 
@@ -63,6 +66,7 @@ export class WhatsappRecipientsService {
   async search (source: WhatsappRecipientSource, search = '', limit = DEFAULT_RECIPIENT_LIMIT): Promise<WhatsappRecipientsOutcome> {
     const bounded = Math.min(MAX_RECIPIENT_LIMIT, Math.max(1, Math.trunc(limit) || DEFAULT_RECIPIENT_LIMIT))
     const term = search.trim().slice(0, 80)
+
     return source === 'CLIENTS' ? await this.fromClients(term, bounded) : await this.fromWhatsapp(term, bounded)
   }
 
@@ -76,11 +80,13 @@ export class WhatsappRecipientsService {
       .filter(row => !needle || normalize(row.name).includes(needle) || (digits.length >= 3 && row.clientNumber.replace(/\D/g, '').includes(digits)))
       .sort((a, b) => (a.name || '\uffff').localeCompare(b.name || '\uffff', 'es'))
     const recipients = matches.slice(0, limit).map(row => recipientFor(row.id, row.name || null, row.clientNumber, null))
+
     return { success: true, code: null, message: '', recipients, truncated: matches.length > limit }
   }
 
   private async fromWhatsapp (term: string, limit: number): Promise<WhatsappRecipientsOutcome> {
     const read = await readStoreContacts(this.sessions, this.gateway)
+
     if (!read.ok) return { success: false, code: read.code, message: read.message, recipients: [], truncated: false }
     const needle = normalize(term)
     const digits = term.replace(/\D/g, '')
@@ -91,6 +97,7 @@ export class WhatsappRecipientsService {
       .sort((a, b) => Number(b.saved) - Number(a.saved) ||
         (a.name ?? a.pushname ?? '￿').localeCompare(b.name ?? b.pushname ?? '￿', 'es'))
     const recipients = matches.slice(0, limit).map(contact => recipientFor(contact.phone, contact.name ?? contact.pushname, contact.phone, contact.saved))
+
     return { success: true, code: null, message: '', recipients, truncated: matches.length > limit }
   }
 }

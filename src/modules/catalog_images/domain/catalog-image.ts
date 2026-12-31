@@ -36,6 +36,16 @@ export interface CatalogImage {
   createdAt?: Date
 }
 
+/** Units a table row can point to. */
+export type CatalogUnitType = 'PRODUCT' | 'EXTRA'
+export interface CatalogUnitRef { unitType: CatalogUnitType, unitId: string }
+
+/** What a table row needs to identify a unit: its cover and its SKU (complements have none). */
+export interface CatalogUnitCard extends CatalogUnitRef { image: string | null, sku: string | null }
+
+/** Maximum units per request. */
+export const CATALOG_UNIT_CARDS_LIMIT = 500
+
 /**
  * Picks the cover: the image flagged as cover, otherwise the first by position.
  * The cover is mirrored into the legacy single-image column of the entity so
@@ -44,6 +54,7 @@ export interface CatalogImage {
 export const pickCover = (images: CatalogImage[]): CatalogImage | null => {
   if (images.length === 0) return null
   const ordered = [...images].sort((a, b) => a.position - b.position)
+
   return ordered.find(image => image.isCover) ?? ordered[0]
 }
 

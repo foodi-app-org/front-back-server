@@ -1,8 +1,8 @@
 import type { GraphQLContext } from '@shared/types/context'
 import { GraphQLError } from 'graphql'
 
-import { clientDeviceName, parseExtendedUserAgent } from '../../../../shared/utils/deviceInfo.utils'
 import { pubsubAccessEvents } from '../../../../shared/infrastructure/realtime/access-events'
+import { clientDeviceName, parseExtendedUserAgent } from '../../../../shared/utils/deviceInfo.utils'
 import { DevicePairingError } from '../../domain/device-pairing'
 import { devicePairing } from '../../main/device-pairing.factory'
 import { deviceOriginOf, isServerAddress } from '../http/device-origin'

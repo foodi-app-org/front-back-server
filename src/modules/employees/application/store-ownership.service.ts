@@ -1,6 +1,6 @@
+import { type StoreMembership,SUPERADMIN_ROLE } from '../../../shared/infrastructure/authorization/access-resolver'
 import { models } from '../../../shared/infrastructure/db/sequelize/orm/models'
 import connect from '../../../shared/infrastructure/db/sequelize/sequelize.connect'
-import { SUPERADMIN_ROLE, type StoreMembership } from '../../../shared/infrastructure/authorization/access-resolver'
 import type { AccessEventsPort } from '../../../shared/infrastructure/realtime/access-events'
 import { getTenantName } from '../../../shared/utils/tenant.utils'
 import type { SecurityAuditPort } from '../../auth/domain/ports/security-audit.port'
@@ -73,6 +73,7 @@ export class StoreOwnershipService {
   async transfer (input: TransferOwnershipInput): Promise<TransferOwnershipResult> {
     const { access } = this.deps
     const idStore = access.idStore
+
     if (!access.isOwner) {
       throw new EmployeeError('FORBIDDEN', 'Solo el propietario puede transferir el comercio.')
     }
@@ -80,6 +81,7 @@ export class StoreOwnershipService {
     const store = await models.Store.schema('public').findOne({
       attributes: ['idStore', 'id', 'storeName'], where: { idStore }, raw: true
     }) as { idStore: string, id: string, storeName: string } | null
+
     if (!store || store.id !== access.userId) {
       throw new EmployeeError('FORBIDDEN', 'Solo el propietario puede transferir el comercio.')
     }
@@ -99,8 +101,8 @@ export class StoreOwnershipService {
 
     const tenant = getTenantName(idStore)
     const employees = SequelizeEmployeeModel.schema(tenant)
-
     const target = await employees.findOne({ where: { eId: input.eId, idStore } })
+
     if (
       !target ||
       target.status !== EmployeeStatus.ACTIVE ||
@@ -116,20 +118,22 @@ export class StoreOwnershipService {
     const users = models.User.schema('public')
     const newOwner = await users.findOne({ where: { id: target.idUser }, raw: true }) as UserRow | null
     const previousOwner = await users.findOne({ where: { id: access.userId }, raw: true }) as UserRow | null
+
     if (!newOwner || !previousOwner) {
       throw new EmployeeError('BAD_USER_INPUT', 'No encontramos la cuenta del nuevo propietario.')
     }
 
     const ownsAnother = await models.Store.schema('public').count({ where: { id: newOwner.id } })
+
     if (ownsAnother > 0) {
       throw new EmployeeError('BAD_USER_INPUT', 'Esa persona ya es propietaria de otro comercio. Cada cuenta puede ser dueña de un solo comercio.')
     }
 
     const roles = models.Role.schema(tenant)
     const superadmin = await roles.findOne({ where: { name: SUPERADMIN_ROLE }, raw: true }) as RoleRow | null
-
     const keepRoleId = String(input.previousOwnerRole ?? '').trim()
     let keepRole: RoleRow | null = null
+
     if (keepRoleId) {
       keepRole = await roles.findOne({ where: { idRole: keepRoleId, state: 1 }, raw: true }) as RoleRow | null
       if (!keepRole || keepRole.name.trim().toUpperCase() === SUPERADMIN_ROLE) {
@@ -155,6 +159,7 @@ export class StoreOwnershipService {
       await target.update({ idRole: superadmin?.idRole ?? target.idRole }, { transaction })
 
       let previousEId: string | null = previousRow?.eId ?? null
+
       if (keepRole) {
         if (previousRow) {
           await previousRow.update({ idRole: keepRole.idRole, status: EmployeeStatus.ACTIVE, eState: 1 }, { transaction })
@@ -170,6 +175,7 @@ export class StoreOwnershipService {
             acceptedAt: now,
             invitedBy: newOwner.id
           }, { transaction })
+
           previousEId = created.eId
         }
       } else if (previousRow) {
@@ -216,6 +222,7 @@ const upsertIndex = async (
   transaction: unknown
 ): Promise<void> => {
   const existing = await index.findOne({ where: { userId, idStore }, transaction: transaction as never })
+
   if (existing) {
     await existing.update({ status, eId }, { transaction: transaction as never })
   } else {

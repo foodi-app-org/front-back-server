@@ -10,10 +10,9 @@ jest.mock('@shared/infrastructure/authorization/access-resolver', () => ({
   resolveMembership: jest.fn()
 }))
 
-import { resolveMembership } from '@shared/infrastructure/authorization/access-resolver'
-
 import { LicensingError } from '@modules/licensing/domain/license'
 import { LicensingServices } from '@modules/licensing/main/licensing.factory'
+import { resolveMembership } from '@shared/infrastructure/authorization/access-resolver'
 
 import { TableSessionsFactory } from '../../../main/factories/table-sessions.factory'
 import { actorOf, tableSessionsResolvers } from './table-sessions.resolver'
@@ -87,6 +86,7 @@ describe('openTableSession · licencia (abrir una cuenta es una venta nueva)', (
 
   it('agregar a una cuenta abierta: comercio habilitado no lee la cuenta; bloqueado, solo dentro de la gracia', async () => {
     const get = jest.fn(async () => ({ session: { openedAt: '2027-03-01T10:00:00.000Z' } }))
+
     jest.mocked(TableSessionsFactory).mockReturnValue({ open, addItems, get } as never)
     const gate = jest.mocked(LicensingServices.license.gate)
     const add = () => tableSessionsResolvers.Mutation.addTableSessionItems({}, { input: { sessionId: 's1' } } as never, context)
@@ -96,6 +96,7 @@ describe('openTableSession · licencia (abrir una cuenta es una venta nueva)', (
     expect(get).not.toHaveBeenCalled()
 
     const openOrder = jest.fn((_openedAt: Date) => null as string | null)
+
     gate.mockResolvedValue({ newSale: 'Tu suscripción venció', openOrder, settleOrder: () => null })
     await expect(add()).resolves.toMatchObject({ success: true })
     expect(openOrder).toHaveBeenCalledWith(new Date('2027-03-01T10:00:00.000Z'))
@@ -109,9 +110,11 @@ describe('openTableSession · licencia (abrir una cuenta es una venta nueva)', (
 
   it('mover productos entrega al servicio el veredicto de venta nueva (solo una mesa libre lo necesita)', async () => {
     const moveItems = jest.fn(async () => null)
+
     jest.mocked(TableSessionsFactory).mockReturnValue({ moveItems } as never)
     jest.mocked(LicensingServices.license.gate).mockResolvedValue({ newSale: 'Tu suscripción venció', openOrder: () => null, settleOrder: () => null })
     const input = { sessionId: 's1', itemIds: ['i1'], toTableId: 't2' }
+
     await expect(tableSessionsResolvers.Mutation.moveTableSessionItems({}, { input } as never, context)).resolves.toMatchObject({ success: true })
     expect(moveItems).toHaveBeenCalledWith(input, expect.objectContaining({ id: 'owner-1' }), 'Tu suscripción venció')
   })

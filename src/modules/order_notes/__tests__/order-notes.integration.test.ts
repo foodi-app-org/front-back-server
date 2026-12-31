@@ -27,6 +27,7 @@ describe('Notas del pedido — integración SQLite', () => {
     expect(await add('T-1', '  Sin cebolla  ', 'req-00000001')).toMatchObject({ success: true, note: { body: 'Sin cebolla', authorId: 'owner-1' } })
     expect(await add('T-1', 'Entregar en portería', 'req-00000002', context(STORE, 'owner-3'))).toMatchObject({ success: true })
     const { notes } = await list('T-1')
+
     expect(notes.map((n: { body: string }) => n.body)).toEqual(['Entregar en portería', 'Sin cebolla'])
     expect(notes[0]).toMatchObject({ authorId: 'owner-3' })
     expect(typeof notes[0].authorName).toBe('string')
@@ -36,6 +37,7 @@ describe('Notas del pedido — integración SQLite', () => {
   it('es idempotente por requestId y rechaza reutilizarlo en otro pedido', async () => {
     const first = await add('T-1', 'Una vez', 'req-00000003')
     const again = await add('T-1', 'Una vez', 'req-00000003')
+
     expect(again.note.id).toBe(first.note.id)
     expect((await list('T-1')).notes.filter((n: { body: string }) => n.body === 'Una vez')).toHaveLength(1)
     expect(await add('T-2', 'Una vez', 'req-00000003')).toMatchObject({ success: false, code: 'ORDER_NOTE_INVALID_REQUEST' })

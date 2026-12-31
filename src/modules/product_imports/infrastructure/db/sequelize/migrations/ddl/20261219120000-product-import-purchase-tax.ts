@@ -1,6 +1,5 @@
-import type { QueryInterface } from 'sequelize'
-
 import { ensureProductImportColumns } from '@modules/product_imports/infrastructure/db/sequelize/product-imports-schema'
+import type { QueryInterface } from 'sequelize'
 
 /**
  * D-01 (auditoría 2026-12): columnas `purchaseTaxCode` y `costIncludesTax` de las filas de importación. Incremental e
@@ -9,6 +8,7 @@ import { ensureProductImportColumns } from '@modules/product_imports/infrastruct
 async function exists (qi: QueryInterface, schema: string, tableName: string): Promise<boolean> {
   try {
     await qi.describeTable({ schema, tableName })
+
     return true
   } catch { return false }
 }

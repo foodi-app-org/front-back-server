@@ -9,20 +9,20 @@ import { IProductOptionalExtraRepo } from '../../domain/repositories/product-opt
 import { type SequelizeProductOptionalExtra, StateProductOptionalExtra } from '../db/sequelize/models/sequelize-product-optional-extra.model'
 export class SequelizeProductOptionalExtraRepository implements IProductOptionalExtraRepo {
   private readonly genericService: GenericService<SequelizeProductOptionalExtra>
-  private readonly tenant: string
 
+  private readonly tenant: string
 
   constructor(tenant?: string) {
     this.tenant = tenant ?? MigrationFolder.Public
     this.genericService = new GenericService(models.ProductOptionalExtra)
   }
 
-
   async create(data: ProductOptionalExtra): Promise<ProductOptionalExtra | null> {
     try {
       const created = await models.ProductOptionalExtra.schema(this.tenant).create({
         ...data
       })
+
       return created
     } catch (e) {
       if (e instanceof Error) {
@@ -44,6 +44,7 @@ export class SequelizeProductOptionalExtraRepository implements IProductOptional
           ]
         }
       })
+
       return scheduleStore
     } catch (e) {
       if (e instanceof Error) {
@@ -77,10 +78,12 @@ export class SequelizeProductOptionalExtraRepository implements IProductOptional
       const updated = await models.ProductOptionalExtra.schema(this.tenant).findOne({
         where: { code }
       })
+
       if (!updated) {
         throw new Error('Product not found')
       }
       await updated.update(data)
+
       return updated
     } catch (e) {
       if (e instanceof Error) {
@@ -95,10 +98,12 @@ export class SequelizeProductOptionalExtraRepository implements IProductOptional
       const updated = await models.ProductOptionalExtra.schema(this.tenant).findOne({
         where: { opExPid: id }
       })
+
       if (!updated) {
         throw new Error('Product not found')
       }
       await updated.update(data)
+
       return updated
     } catch (e) {
       if (e instanceof Error) {
@@ -113,6 +118,7 @@ export class SequelizeProductOptionalExtraRepository implements IProductOptional
       const product = await models.ProductOptionalExtra.schema(this.tenant).findOne({
         where: { opExPid: id }
       })
+
       return product
     } catch (e) {
       if (e instanceof Error) {
@@ -148,7 +154,7 @@ export class SequelizeProductOptionalExtraRepository implements IProductOptional
       const products = await models.ProductOptionalExtra
         .schema(this.tenant)
         .findAll({
-          where: { 
+          where: {
             pId,
             state: deleted ? StateProductOptionalExtra.INACTIVE : StateProductOptionalExtra.ACTIVE
           },
@@ -174,4 +180,3 @@ export class SequelizeProductOptionalExtraRepository implements IProductOptional
   }
 
 }
-

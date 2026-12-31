@@ -5,8 +5,10 @@
  * payment methods come from sale_payments, byDay groups in SQL with a fixed
  * offset (same result as the code path) and the tax drill-down per sale.
  */
+import { ORIGINAL_MINOR_SQL } from '@modules/sales/infrastructure/repositories/sequelize-sales-facts.repository'
 import { QueryTypes, Sequelize } from 'sequelize'
 
+import { insertSales, saleHistorySchema } from '../../status_order/__tests__/support/sale-history-fixture'
 import {
   civilDaySql,
   fixedUtcOffsetMinutes,
@@ -16,8 +18,6 @@ import {
   SalesDayEventRow,
   toSalesByDayRow
 } from '../infrastructure/data/report-data.helpers'
-import { ORIGINAL_MINOR_SQL } from '@modules/sales/infrastructure/repositories/sequelize-sales-facts.repository'
-import { insertSales, saleHistorySchema } from '../../status_order/__tests__/support/sale-history-fixture'
 
 jest.mock('@shared/infrastructure/db/sequelize/sequelize.connect', () => ({ __esModule: true, default: jest.fn() }))
 
@@ -30,7 +30,6 @@ const SEP = { startAt: '2026-09-01 05:00:00.000 +00:00', endAt: '2026-10-01 05:0
 const OCT = { startAt: '2026-10-01 05:00:00.000 +00:00', endAt: '2026-11-01 05:00:00.000 +00:00', refundStart: '2026-10-01T05:00:00.000Z', refundEnd: '2026-11-01T05:00:00.000Z' }
 const NOV = { startAt: '2026-11-01 05:00:00.000 +00:00', endAt: '2026-12-01 05:00:00.000 +00:00', refundStart: '2026-11-01T05:00:00.000Z', refundEnd: '2026-12-01T05:00:00.000Z' }
 const DEC = { startAt: '2026-12-01 05:00:00.000 +00:00', endAt: '2027-01-01 05:00:00.000 +00:00', refundStart: '2026-12-01T05:00:00.000Z', refundEnd: '2027-01-01T05:00:00.000Z' }
-
 let db: Sequelize
 const run = async <R = Record<string, unknown>>(sql: string, replacements: Record<string, unknown>): Promise<R[]> =>
   db.query(sql, { type: QueryTypes.SELECT, replacements }) as Promise<R[]>
@@ -44,8 +43,10 @@ beforeAll(async () => {
   await saleHistorySchema(db, T)
   await exec(`CREATE TABLE "${T}.sale_refunds" ("id" TEXT PRIMARY KEY, "idStore" TEXT, "saleId" TEXT, "status" TEXT,
     "amountMinor" INTEGER, "confirmedAt" TEXT, "paymentId" TEXT, "taxEngineVersion" INTEGER)`)
+  await exec(`CREATE TABLE "${T}.sale_corrections" ("id" TEXT PRIMARY KEY, "refundId" TEXT, "kind" TEXT, "status" TEXT)`)
   await exec(`CREATE TABLE "${T}.sale_refund_items" ("id" TEXT PRIMARY KEY, "refundId" TEXT, "idStore" TEXT, "taxCode" TEXT,
     "taxRate" REAL, "taxBaseMinor" INTEGER, "taxAmountMinor" INTEGER)`)
+  await exec(`CREATE TABLE "${T}.sale_refund_legs" ("refundId" TEXT, "originalPaymentId" TEXT)`)
   await exec(`CREATE TABLE "${T}.sale_payments" ("id" TEXT PRIMARY KEY, "saleId" TEXT, "payId" TEXT, "methodNameSnapshot" TEXT,
     "direction" TEXT, "status" TEXT, "settlementAmountMinor" INTEGER, "confirmedAt" TEXT, "amountAppliedMinor" INTEGER)`)
 
@@ -84,13 +85,16 @@ beforeAll(async () => {
     ('pay-sep', 'sale-sep', 'card', 'Tarjeta', 'COLLECTION', 'CONFIRMED', 10000, '2026-09-10T15:00:00.000Z', 10000),
     ('pay-sep-r', 'sale-sep', 'card', 'Tarjeta', 'REFUND', 'CONFIRMED', 4000, '2026-09-12T15:00:00.000Z', 4000)`)
   await exec(`INSERT INTO "${T}.sale_refunds" VALUES ('ref-sep', 'store', 'sale-sep', 'COMPLETED', 4000, '2026-09-12T15:00:00.000Z', 'pay-sep-r', 1)`)
+  await exec(`ALTER TABLE "${T}.sale_payments" ADD COLUMN "paymentKind" TEXT`)
   const { salePartitionKeys, salePartitionTables } = require('../../status_order/infrastructure/persistence/sale-history.views') as typeof import('../../status_order/infrastructure/persistence/sale-history.views')
   const port = { query: async (sql: string, params?: Record<string, unknown>) => await db.query(sql, { type: QueryTypes.SELECT, replacements: params ?? {} }) as never[], table: (name: string) => `"${T}.${name}"` }
   const parts = await salePartitionTables(port, await salePartitionKeys(port, { all: true }))
+
   M = { PRODUCT_MODEL: 'product_models', EXTRA_PRODUCT_MODEL: 'products_extras', ORDER_STATUS_TYPE_MODEL: 'orders_statuses_types', PAYMENT_METHOD_MODEL: 'payment_methods', parts, refundParts: parts }
   // Tax snapshot of the November sale (one row per code, kind and rate): 400 + 432,41 base, 32 + 34,59 tax.
   const [nov] = await run<{ partitionKey: string, saleNo: number }>(`SELECT "partitionKey", "saleNo" FROM "${T}.sale_index" WHERE "saleId" = 'sale-nov'`, {})
   const tax = parts.find(p => p.key === nov.partitionKey)!.tax
+
   await exec(`INSERT INTO ${tax} ("saleNo","taxCode","taxKind","rate","base","tax","lineCount") VALUES (${nov.saleNo}, 'INC_8', 'PERCENT', 8, 832.41, 66.59, 2)`)
 })
 
@@ -98,9 +102,11 @@ afterAll(async () => { await db.close() })
 
 const byDaySql = async (range: typeof NOV) => {
   const offset = fixedUtcOffsetMinutes(BOGOTA, range.refundStart, range.refundEnd)
+
   expect(offset).toBe(-300)
   const rows = await run<SalesDayEventRow & { at: string }>(
     reportSql.salesByDay(T, M, ORIGINAL_MINOR_SQL, c => civilDaySql(c, 'sqlite', offset as number)), { concluded: 4, ...range })
+
   return rows.map(r => toSalesByDayRow(r.at, minor(r.orders), minor(r.saleMinor), minor(r.refundMinor)))
 }
 const byDayCode = async (range: typeof NOV) =>
@@ -112,41 +118,45 @@ describe('sales.byDay (R3.06 + R3.08)', () => {
       { day: '2026-11-20', orders: 1, refunds: 0, total: 899 },
       { day: '2026-11-30', orders: 1, refunds: 0, total: 100000 }
     ]
+
     expect(await byDaySql(NOV)).toEqual(expected)
     expect(await byDayCode(NOV)).toEqual(expected)
   })
 
   it('December: the refund of a November sale subtracts on its confirmation day', async () => {
     const expected = [{ day: '2026-12-02', orders: 0, refunds: 300, total: -300 }]
+
     expect(await byDaySql(DEC)).toEqual(expected)
     expect(await byDayCode(DEC)).toEqual(expected)
   })
 
   it('Σ byDay over both months = sales − refunds (net of sales.summary)', async () => {
     const all = [...await byDaySql(NOV), ...await byDaySql(DEC)]
+
     expect(all.reduce((sum, r) => sum + Math.round(r.total * 100), 0)).toBe(89900 + 10000000 - 30000)
   })
 
   it('fixed offset only for zones without DST over the range', () => {
     expect(fixedUtcOffsetMinutes('America/New_York', '2026-01-01T05:00:00.000Z', '2027-01-01T05:00:00.000Z')).toBeNull()
     expect(fixedUtcOffsetMinutes('America/New_York', '2026-07-01T04:00:00.000Z', '2026-07-08T04:00:00.000Z')).toBe(-240)
-    expect(civilDaySql('o."createdAt"', 'postgres', -300)).toContain("-300 * INTERVAL '1 minute'")
+    expect(civilDaySql('o."createdAt"', 'postgres', -300)).toContain('-300 * INTERVAL \'1 minute\'')
   })
 })
 
 describe('sales.detail refunds (R3.06)', () => {
   it('December lists the November sale refund with the method it was paid back through', async () => {
     expect(await run(reportSql.salesDetailRefunds(T, M), { concluded: 4, ...DEC })).toEqual([
-      { code: 'T-NOV', date: '2026-12-02T15:00:00.000Z', refundMinor: 30000, paymentMethod: 'Efectivo', channel: 0 }
+      { code: 'T-NOV', date: '2026-12-02T15:00:00.000Z', refundMinor: 30000, correction: 0, paymentMethod: 'Efectivo', channel: 0 }
     ])
     expect(await run(reportSql.salesDetailRefunds(T, M), { concluded: 4, ...NOV })).toEqual([])
   })
 
   it('the payment filter uses the refund method, not the sale header', async () => {
     const filtered = (paymentIds: string[]) =>
-      run(reportSql.salesDetailRefunds(T, M, 'AND o."payId" IN (:paymentIds)'), { concluded: 4, ...SEP, paymentIds })
+      run(reportSql.salesDetailRefunds(T, M, true), { concluded: 4, ...SEP, paymentIds })
+
     expect(await filtered(['card'])).toEqual([
-      { code: 'T-SEP', date: '2026-09-12T15:00:00.000Z', refundMinor: 4000, paymentMethod: 'Tarjeta', channel: 0 }
+      { code: 'T-SEP', date: '2026-09-12T15:00:00.000Z', refundMinor: 4000, correction: 0, paymentMethod: 'Tarjeta', channel: 0 }
     ])
     expect(await filtered(['cash'])).toEqual([])
   })
@@ -180,6 +190,7 @@ describe('financial.taxesDetail drill-down (R3.08)', () => {
   it('one row per sale and rate (lines summed), refunds by confirmation with their payment', async () => {
     const q = { idStore: 'store', concluded: 4 }
     const sales = await run<Record<string, unknown>>(reportSql.taxDetailSales(T, M), { ...q, ...NOV })
+
     expect(sales).toHaveLength(1)
     expect(sales[0]).toMatchObject({ saleId: 'sale-nov', code: 'T-NOV', taxCode: 'INC_8', rate: 8 })
     expect(Math.round(Number(sales[0].base) * 100)).toBe(83241)
@@ -188,6 +199,7 @@ describe('financial.taxesDetail drill-down (R3.08)', () => {
       { saleId: 'sale-nov', paymentId: 'pay-r1', code: 'T-NOV', date: '2026-12-02T15:00:00.000Z', taxCode: 'INC_8', rate: 8, baseMinor: 27778, taxMinor: 2222 }
     ])
     const filtered = 'AND @."taxCode" IN (:codes)'
+
     expect(await run(reportSql.taxDetailSales(T, M, filtered), { ...q, ...NOV, codes: ['IVA_19'] })).toEqual([])
     expect(await run(reportSql.taxDetailRefunds(T, M, filtered), { ...q, ...DEC, codes: ['INC_8'] })).toHaveLength(1)
   })
@@ -197,6 +209,7 @@ describe('financial.taxesDetail drill-down (R3.08)', () => {
     await exec(`INSERT INTO "${T}.sale_refund_items" VALUES ('it-rej', 'ref-rej', 'store', 'IVA_19', 19, 10000000, 1900000)`)
     try {
       const rows = await run<Record<string, unknown>>(reportSql.taxDetailRefunds(T, M), { idStore: 'store', concluded: 4, ...DEC })
+
       expect(rows.map(r => [r.saleId, r.taxCode, r.taxMinor])).toEqual([['sale-nov', 'INC_8', 2222]])
     } finally {
       await exec(`DELETE FROM "${T}.sale_refund_items" WHERE "id"='it-rej'`)

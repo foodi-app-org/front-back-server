@@ -1,4 +1,3 @@
-
 import {
   DataTypes,
   Model,
@@ -7,7 +6,6 @@ import {
 } from 'sequelize'
 
 import connect from '../../../../../../shared/infrastructure/db/sequelize/sequelize.connect'
-
 import {
   ConfigurationScope
 } from '../../../../domain/entities/app-configuration.entity'
@@ -54,9 +52,11 @@ export class SequelizeAppConfigurationModel
   declare id: string
 
   declare scope: ConfigurationScope
+
   declare ownerId: string
 
   declare componentName: string
+
   declare key: string
 
   declare value: unknown
@@ -66,9 +66,11 @@ export class SequelizeAppConfigurationModel
   declare version: number
 
   declare createdBy?: string | null
+
   declare updatedBy?: string | null
 
   declare readonly createdAt: Date
+
   declare readonly updatedAt: Date
 }
 

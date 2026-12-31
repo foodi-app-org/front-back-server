@@ -1,6 +1,8 @@
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
-import { isOrchestrated, publicOrigin } from '../../../shared/infrastructure/runtime/orchestration'
+import {
+ createHash, randomBytes, timingSafeEqual
+} from 'node:crypto'
 
+import { isOrchestrated, publicOrigin } from '../../../shared/infrastructure/runtime/orchestration'
 import { getLocalIpv4, lanHostname } from '../../../shared/utils/network.utils'
 
 /**
@@ -10,6 +12,7 @@ import { getLocalIpv4, lanHostname } from '../../../shared/utils/network.utils'
  */
 export const createInvitationToken = (idStore: string): { token: string, tokenHash: string } => {
   const secret = randomBytes(32).toString('base64url')
+
   return { token: `${idStore}.${secret}`, tokenHash: hashSecret(secret) }
 }
 
@@ -19,6 +22,7 @@ export const parseInvitationToken = (token: unknown): { idStore: string, tokenHa
   if (typeof token !== 'string' || token.length > 200) return null
 
   const separator = token.lastIndexOf('.')
+
   if (separator <= 0) return null
 
   const idStore = token.slice(0, separator)
@@ -32,6 +36,7 @@ export const parseInvitationToken = (token: unknown): { idStore: string, tokenHa
 export const sameHash = (a: string, b: string): boolean => {
   const left = Buffer.from(a, 'hex')
   const right = Buffer.from(b, 'hex')
+
   return left.length === right.length && timingSafeEqual(left, right)
 }
 
@@ -52,12 +57,15 @@ export const INVITATION_TTL_HOURS = Math.min(
  */
 export const invitationBaseUrl = (): string => {
   const runtime = publicOrigin()
+
   if (isOrchestrated() && process.env.POS_SERVICES_FILE && runtime) return runtime
 
   const explicit = process.env.INVITATION_BASE_URL?.trim()
+
   if (explicit) return explicit.replace(/\/+$/, '')
 
   const configured = process.env.ADMIN_APP_URL ?? process.env.FRONT_URL
+
   if (process.env.NODE_ENV === 'production' && configured) return configured.replace(/\/+$/, '')
 
   if (runtime) return runtime
@@ -65,6 +73,7 @@ export const invitationBaseUrl = (): string => {
   if (process.env.NODE_ENV !== 'production') {
     const port = process.env.ADMIN_APP_PORT ?? '3000'
     const ip = getLocalIpv4()
+
     return `http://${ip ? lanHostname(ip) : 'localhost'}:${port}`
   }
 

@@ -12,6 +12,7 @@ const STORE = 'rt05-fault-it'
 const cashier = { id: 'cashier-1', storeId: STORE }
 const sandbox = createTenantSandbox(STORE, cashier)
 const profile = { taxEnabled: true, activity: null, activitySource: null, primaryActivity: null, regime: null, defaultTaxCode: null, pricesIncludeTax: true, deliveryTaxable: true }
+
 jest.mock('@modules/taxes/infrastructure/load-tax-profile', () => ({ loadTaxProfile: jest.fn(async () => ({ ...profile })) }))
 jest.setTimeout(180_000)
 
@@ -73,9 +74,11 @@ describe('RT-05 fault injection — venta real con caja (SQLite)', () => {
     await sandbox.setup()
     const { cash } = lazy()
     const register = await cash.operations.saveRegister({ code: 'CAJA-1', name: 'Caja', defaultFloat: '100000.00', minimumFloat: '50000.00', closingTolerance: '0.00', blindCountRequired: false, active: true })
+
     cashMethodId = (await cash.financialMethodReader.findAll(STORE)).find((x: { financialKind: string }) => x.financialKind === 'CASH').payId
     sessionId = (await cash.operations.open({ registerId: register.id, details: [{ denominationMinor: '5000000', quantity: 2 }], source: 'TREASURY', reference: 'Fondo', idempotencyKey: 'open-1', selectedPaymentMethodIds: [cashMethodId] })).id
     const row = await sandbox.db.models.Product.schema(t()).create({ pName: 'IVA19', pCode: 'P-IVA', ProPrice: 11900, pState: 1, idStore: STORE, manageStock: true, stock: 500, taxCode: 'IVA_19', priceIncludesTax: true })
+
     pId = String(row.get('pId'))
     await sandbox.db.models.StockHistory.schema(t()).create({ pId, delta: 500, type: 'RESTOCK', meta: '{}', createdAt: new Date(), updatedAt: new Date() })
   })
@@ -87,12 +90,13 @@ describe('RT-05 fault injection — venta real con caja (SQLite)', () => {
       id, ticket: `ESP-${id.slice(-4)}`, itemCount: 1, total: '11900', snapshot: JSON.stringify({ products: [{ pId, pName: 'x', ProQuantity: 1, ProPrice: 11900 }], values: {} })
     }, cashier.id)
   }
-
   let n = 0
+
   for (const point of POINTS) {
     it(`fallo ${point.when === 'before' ? 'ANTES' : 'DESPUÉS'} de: ${point.name} → todo o nada; reintento sin doble cobro`, async () => {
       const ref = `FI-${++n}`
       const pending = point.name === 'finalizar pendiente' ? `order_fault_${String(n).padStart(4, '0')}` : null
+
       if (pending) await savePending(pending)
       const extra = pending ? { pendingSaleId: pending } : {}
       const before = await snapshot(ref)
@@ -102,12 +106,16 @@ describe('RT-05 fault injection — venta real con caja (SQLite)', () => {
       const spy = jest.spyOn(obj, method as never).mockImplementation((async (...args: unknown[]) => {
         if (fired++ === 0 && point.when === 'before') throw new Error(`FAULT ${point.name}`)
         const out = await original.apply(obj, args)
+
         if (fired === 1 && point.when === 'after') throw new Error(`FAULT after ${point.name}`)
+
         return out
       }) as never)
       const res = await sell(ref, extra)
+
       spy.mockRestore()
       const mid = await snapshot(ref)
+
       expect(fired).toBeGreaterThan(0)
       // Todo o nada: si falló, nada persistido; si "tuvo éxito", todo persistido.
       if (res.success) {
@@ -118,6 +126,7 @@ describe('RT-05 fault injection — venta real con caja (SQLite)', () => {
       // Reintento con la misma referencia: una sola venta, un solo cobro.
       const retry = await sell(ref, extra)
       const after = await snapshot(ref)
+
       expect(retry.success).toBe(true)
       expect([after.orders, after.payments, after.allPayments - before.allPayments, after.stock, after.kardex, after.balance])
         .toEqual([1, 1, 1, before.stock - 1, before.kardex - 1, before.balance + 1190000n])
@@ -129,10 +138,12 @@ describe('RT-05 fault injection — venta real con caja (SQLite)', () => {
   it('post-commit: pubsub.publish lanza → venta confirmada, respuesta éxito y reintento idempotente', async () => {
     const ref = 'FI-PUBSUB'
     const before = await snapshot(ref)
+
     publish.mockImplementationOnce(async () => { throw new Error('pubsub down') })
     const res = await sell(ref)
     const retry = await sell(ref)
     const after = await snapshot(ref)
+
     expect([res.success, retry.success, after.orders, after.payments, after.balance]).toEqual([true, true, 1, 1, before.balance + 1190000n])
   })
 
@@ -143,38 +154,48 @@ describe('RT-05 fault injection — venta real con caja (SQLite)', () => {
     const flushSpy = jest.spyOn(relay, 'scheduleInventoryFlush').mockImplementationOnce(() => { throw new Error('timer queue full') })
     const res = await sell(ref)
     const committed = await snapshot(ref)
+
     expect(flushSpy).toHaveBeenCalled()
     expect(committed.orders).toBe(1)
     // Un "fallo" aquí invita a cobrar de nuevo con OTRA referencia (doble cobro real).
     expect({ success: res.success, message: res.message }).toEqual({ success: true, message: expect.any(String) })
     const retry = await sell(ref)
+
     expect(retry.success).toBe(true)
     expect((await snapshot(ref)).balance).toBe(before.balance + 1190000n)
   })
 
   it('post-commit: el flush del outbox falla (eventBus) → filas quedan pendientes y un flush posterior las publica', async () => {
     const relay = require('../../stock/infrastructure/outbox/inventory-outbox.relay')
+
     await relay.settleInventoryFlushes()
     const { eventBus } = require('@shared/infrastructure/event-bus')
+
     jest.spyOn(eventBus, 'publish').mockImplementation(() => { throw new Error('bus down') })
     const res = await sell('FI-BUS')
+
     await relay.settleInventoryFlushes()
     const pendingRows = await one(`SELECT COUNT(*) FROM "${t()}.outbox_events" WHERE "publishedAt" IS NULL`)
+
     jest.restoreAllMocks()
     jest.spyOn(eventBus, 'publish').mockImplementation(() => undefined)
     await relay.flushInventoryOutbox(STORE)
     const left = await one(`SELECT COUNT(*) FROM "${t()}.outbox_events" WHERE "publishedAt" IS NULL`)
+
     expect([res.success, pendingRows > 0, left]).toEqual([true, true, 0])
   })
 
   it('post-commit: fallo de notificación + reintento con referencia NUEVA (lo que hace un POS) → doble cobro', async () => {
     const relay = require('../../stock/infrastructure/outbox/inventory-outbox.relay')
     const before = await snapshot('FI-NEW-A')
+
     jest.spyOn(relay, 'scheduleInventoryFlush').mockImplementationOnce(() => { throw new Error('boom') })
     const first = await sell('FI-NEW-A')
+
     if (first.success) return // Sin fallo visible no hay incentivo a recobrar: el escenario no aplica.
     await sell('FI-NEW-B')
     const after = await snapshot('FI-NEW-B')
+
     // Documenta: la UI recibió fallo de una venta confirmada; un segundo cobro con otra referencia se registra.
     expect(after.balance - before.balance).toBe(1190000n)
   })

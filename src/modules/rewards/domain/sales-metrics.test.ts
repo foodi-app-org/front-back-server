@@ -1,6 +1,8 @@
-import { salesMetricSnapshot, readSalesMetric, SALES_METRICS } from './sales-metrics'
+import type { RefundFact,SaleFacts } from '../../sales/domain/sale-settlement'
 import { evaluateRewardRule } from './rule-engine'
-import type { SaleFacts, RefundFact } from '../../sales/domain/sale-settlement'
+import {
+ readSalesMetric, SALES_METRICS,salesMetricSnapshot
+} from './sales-metrics'
 
 const start = '2026-12-01T05:00:00.000Z', end = '2027-01-01T05:00:00.000Z'
 const sale = (saleId: string, refunds: RefundFact[] = [], orderState = 4): SaleFacts => ({ saleId, saleReference: saleId, orderState, createdAt: '2026-12-02T05:00:00.000Z', originalMinor: 10000n, soldUnits: 1, refunds })
@@ -13,6 +15,7 @@ describe('reward sales metrics', () => {
       sale('full', [refund('COMPLETED', 10000n, '2026-12-06T05:00:00.000Z')]),
       sale('pending', [refund('PENDING_EXTERNAL', 10000n, null)]), sale('unpaid', [], 1)
     ], start, end)
+
     expect(snapshot.readings.get('sales.effective.count')?.value).toBe('3')
     expect(snapshot.readings.get('sales.net.amount')?.value).toBe('27000')
     expect(evaluateRewardRule({ metric: 'sales.net.amount', op: 'gte', value: '27000', unit: 'COP_minor', window: { kind: 'calendar_month', timeZone: 'America/Bogota' } }, SALES_METRICS, c => readSalesMetric(snapshot, c)).matched).toBe(true)

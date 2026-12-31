@@ -21,15 +21,14 @@ export const convertTimezone = (
     const dt = DateTime.fromJSDate(
       date instanceof Date ? date : new Date(date),
       { zone: 'utc' } // Always interpret input as UTC for clarity
-    );
+    )
 
-    if (!dt.isValid) throw new Error('Invalid date input');
+    if (!dt.isValid) throw new Error('Invalid date input')
 
-    const converted = dt.setZone(zone);
+    const converted = dt.setZone(zone)
 
-    return converted.toJSDate();
-  } catch (err) {
-    console.error('convertTimezone error:', err);
-    return new Date(0); // fallback papu
+    return converted.toJSDate()
+  } catch {
+    return new Date(0)
   }
-};
+}

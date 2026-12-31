@@ -1,4 +1,3 @@
-
 import { QueryInterface } from 'sequelize'
 
 import {

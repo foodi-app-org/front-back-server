@@ -19,8 +19,6 @@ const dataExtraItemSchema = Joi.object({
   manageStock: Joi.boolean().optional(),
   stock: Joi.number().integer().optional().allow(null)
 })
-
-
 // Un sub-opcional puede identificarse por su UUID real (`opSubExPid`) o por su
 // `exCode` corto cuando es "custom" (ver `isCustomSubOpExPid` en el flujo de
 // edición/borrado de sub-opcionales). Por eso los identificadores NO se fuerzan
@@ -40,7 +38,6 @@ const subOptionalSchema = Joi.object({
   updatedAt: Joi.date().optional().allow(null),
   check: Joi.boolean().optional()
 })
-
 // Un opcional también puede ser "custom" e identificarse por su `code` corto.
 // En ese caso el `opExPid` que viaja en el payload es ese code (no un UUID),
 // por lo que aceptamos string genérico. El repositorio lo persiste como
@@ -129,7 +126,6 @@ export const statusOrderSchema = Joi.object({
     .default(() => new Date())
 })
 
-
 export const shoppingCartItemSchema = Joi.object({
   pId: Joi.string()
     .required()
@@ -164,4 +160,3 @@ export const shoppingCartItemSchema = Joi.object({
   dataExtra: Joi.array().items(dataExtraItemSchema).optional().default([]),
   dataOptional: Joi.array().items(dataOptionalSchema).optional().default([])
 })
-

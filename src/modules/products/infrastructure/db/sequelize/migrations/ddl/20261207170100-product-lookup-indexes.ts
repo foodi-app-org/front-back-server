@@ -1,6 +1,5 @@
-import type { QueryInterface } from 'sequelize'
-
 import { addPerformanceIndexes, type PerformanceIndex, removePerformanceIndexes } from '@shared/infrastructure/db/sequelize/migrations/performance-index'
+import type { QueryInterface } from 'sequelize'
 
 /**
  * Catalog lookups by barcode, reference, category and name prefix, and sold lines by sale reference, were full scans.
@@ -8,6 +7,7 @@ import { addPerformanceIndexes, type PerformanceIndex, removePerformanceIndexes 
  * Additive, tenant-scoped and idempotent.
  */
 const TAG = 'prx'
+
 export const INDEXES: readonly PerformanceIndex[] = [
   { table: 'product_models', fields: ['ProBarCode'], name: 'barcode' },
   { table: 'product_models', fields: ['pCode'], name: 'code' },

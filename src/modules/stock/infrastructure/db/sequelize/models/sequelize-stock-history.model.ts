@@ -1,8 +1,9 @@
 // File: models/stockHistory.model.ts
 import { connect } from '@shared/infrastructure/db/sequelize/sequelize.connect'
-import { Model, DataTypes } from 'sequelize'
+import { DataTypes,Model } from 'sequelize'
 
 const sequelize = connect()
+
 /**
  * Sequelize model sample for StockHistory
  */
@@ -10,15 +11,25 @@ export const STOCK_HISTORY_MODEL = 'stock_history'
 
 export class SequelizeStockHistory extends Model {
   declare id: string
+
   declare pId: string
+
   declare delta: number
+
   declare type: string
+
   declare meta: string
+
   declare unitCostMinor: string | number | null
+
   declare valueDeltaMinor: string | number | null
+
   declare sourceDocType: string | null
+
   declare sourceDocId: string | null
+
   declare readonly createdAt: Date
+
   declare readonly updatedAt: Date
 }
 
@@ -55,7 +66,6 @@ export const columnsStockHistory = {
     defaultValue: DataTypes.NOW
   }
 }
-
 
 SequelizeStockHistory.init(
   {

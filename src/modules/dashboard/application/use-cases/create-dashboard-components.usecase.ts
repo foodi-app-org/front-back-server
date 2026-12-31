@@ -1,5 +1,3 @@
-
-
 import { IDashboardComponents } from '../../domain/entities/dashboard-components.entity'
 import { DashboardComponentsRepository } from '../../domain/repositories/dashboard-components.repository'
 
@@ -17,6 +15,7 @@ export class GetAllDashboardComponentsUseCase {
    */
   async execute(): Promise<IDashboardComponents[] | null> {
     const created = await this.dashboardComponentsRepository.getAll() as IDashboardComponents[] | null
+
     return created ?? []
   }
 }

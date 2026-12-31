@@ -21,6 +21,8 @@ export interface DisableProductInput {
   pId: string
   inventory?: string | null
   reason?: string | null
+  /** Estado que vio quien confirma. Si otra persona lo cambió se rechaza: una baja no puede volver a desactivar lo restaurado. */
+  expectedState?: number | null
 }
 
 export interface DisableImpactUnit extends InventoryUnitRef {
@@ -69,19 +71,17 @@ const EXTRAS = 'products_extras'
 const ACTIVE = 1
 const DISABLED = 0
 const MAX_LOCK_PASSES = 3
-
 const managed = (value: unknown): boolean => value === null || value === undefined ? true : value === true || Number(value) === 1
-
 /**
  * Estado del producto, sus unidades con control de inventario (el producto y sus extras ACTIVOS) y lo
  * comprometido en mesas abiertas / lista de espera. Lee dentro de la transacción del llamador.
  */
 const loadImpact = async (tx: TransactionPort, storeId: string, pId: string): Promise<DisableProductImpact> => {
   const [product] = await tx.query<Row>(`SELECT "pId","pName","pState","stock","manageStock" FROM ${tx.table(PRODUCTS)} WHERE "pId"=:pId`, { pId })
+
   if (!product) throw new DisableProductError('PRODUCT_NOT_FOUND', 'El producto no existe')
   const extras = await tx.query<Row>(
     `SELECT "exPid","extraName","stock","manageStock" FROM ${tx.table(EXTRAS)} WHERE "pId"=:pId AND "exState"=:active`, { pId, active: ACTIVE })
-
   const base: Array<InventoryUnitRef & { name: string, stock: number }> = [
     ...(managed(product.manageStock)
       ? [{ unitType: 'PRODUCT' as const, unitId: String(product.pId), name: String(product.pName ?? product.pId), stock: Number(product.stock ?? 0) }]
@@ -128,9 +128,11 @@ export const lockDisableImpact = async (
   let impact = await loadImpact(tx, storeId, pId)
   const locked = new Set<string>()
   let stable = false
+
   for (let attempt = 0; attempt < MAX_LOCK_PASSES && !stable; attempt++) {
     const pending = [{ unitType: 'PRODUCT' as const, unitId: pId }, ...impact.units.filter(unit => unit.unitType === 'EXTRA')]
       .filter(unit => !locked.has(unitKey(unit)))
+
     await ledger.lock(pending)
     pending.forEach(unit => locked.add(unitKey(unit)))
     impact = await loadImpact(tx, storeId, pId)
@@ -143,6 +145,7 @@ export const lockDisableImpact = async (
   }
 
   const accounts = impact.totalReserved - impact.totalBlocked
+
   if (accounts > 0 && !actor.canApprove) {
     throw new DisableProductError('PRODUCT_HAS_COMMITMENTS',
       `Hay ${accounts} unidades comprometidas en mesas abiertas o pedidos en espera. Se necesita autorización para desactivar este producto. Esas cuentas no se podrán cobrar hasta reactivar el producto o anular la línea.${impact.totalBlocked > 0 ? ` Además hay ${impact.totalBlocked} apartadas por daño o vencimiento.` : ''}`,
@@ -151,6 +154,7 @@ export const lockDisableImpact = async (
 
   if (impact.openTabs + impact.openOrders > 0 && !actor.canApprove) {
     const { openAccountsText } = require('@modules/product_extra/infrastructure/open-accounts-with-extra') as typeof import('@modules/product_extra/infrastructure/open-accounts-with-extra')
+
     throw new DisableProductError('PRODUCT_HAS_COMMITMENTS',
       `«${impact.name}» está en ${openAccountsText({ tabs: impact.openTabs, orders: impact.openOrders })}. Se necesita autorización para desactivarlo. Esas cuentas no se podrán cobrar hasta reactivar el producto o anular la línea.`,
       { openTabs: impact.openTabs, openOrders: impact.openOrders })
@@ -179,6 +183,7 @@ export class DisableProductInventoryUseCase {
   /** Vista previa para el diálogo de confirmación: no modifica nada. No lanza con archivados: devuelve `state: -1`. */
   async impact (pId: string): Promise<DisableProductImpact> {
     const id = String(pId ?? '').trim()
+
     if (id === '') throw new DisableProductError('PRODUCT_REQUIRED', 'El identificador del producto es requerido')
     const read = (this.repository.read ? this.repository.read.bind(this.repository) : this.repository.transaction.bind(this.repository))
 
@@ -187,14 +192,17 @@ export class DisableProductInventoryUseCase {
 
   async execute (input: DisableProductInput, actor: { id: string, canApprove: boolean }): Promise<DisableProductResult> {
     const pId = String(input?.pId ?? '').trim()
+
     if (pId === '') throw new DisableProductError('PRODUCT_REQUIRED', 'El identificador del producto es requerido')
     const mode: DisableInventoryMode = input.inventory === 'WRITE_OFF' ? 'WRITE_OFF' : 'KEEP'
+
     if (input.inventory != null && input.inventory !== 'KEEP' && input.inventory !== 'WRITE_OFF') {
       throw new DisableProductError('INVENTORY_MODE_INVALID', 'El tratamiento del inventario debe ser KEEP o WRITE_OFF')
     }
     const reason = typeof input.reason === 'string' ? input.reason.trim() : ''
+
     if (mode === 'WRITE_OFF' && reason === '') {
-      throw new DisableProductError('INVENTORY_REASON_REQUIRED', 'Indica el motivo de la baja de inventario (merma, daño, devolución al proveedor…)')
+      throw new DisableProductError('INVENTORY_REASON_REQUIRED', 'Indica el motivo de la baja de inventario (merma, daño, vencimiento…). Lo devuelto al proveedor va con su nota crédito, no como baja')
     }
     if (mode === 'WRITE_OFF' && reason.length > 500) {
       throw new DisableProductError('INVENTORY_REASON_TOO_LONG', 'El motivo de la baja de inventario no puede superar 500 caracteres')
@@ -204,21 +212,29 @@ export class DisableProductInventoryUseCase {
       const ledger = new InventoryLedger(tx, this.storeId)
       const impact = await lockDisableImpact(tx, this.storeId, pId, actor)
 
+      if (input.expectedState != null && Number(input.expectedState) !== impact.state) {
+        throw new DisableProductError('PRODUCT_STATE_CHANGED', 'Otra persona cambió el estado de este producto. Actualiza la lista y revisa antes de continuar.', { state: impact.state })
+      }
+
       const at = new Date().toISOString()
       const writtenOff: DisableProductResult['writtenOff'] = []
+
       if (mode === 'WRITE_OFF') {
         for (const unit of impact.units.filter(candidate => candidate.stock > 0)) {
           // Lo comprometido en cuentas se conserva (se podrá cobrar al restaurar). Lo apartado por daño o vencimiento sale: no
           // se puede vender y en un producto desactivado quedaría atascado.
           const target = Math.min(unit.stock, Math.max(0, unit.reserved - unit.blocked))
           const units = unit.stock - target
+
           if (units <= 0) continue
           const table = unit.unitType === 'PRODUCT' ? PRODUCTS : EXTRAS
           const pk = unit.unitType === 'PRODUCT' ? 'pId' : 'exPid'
+
           await tx.exec(`UPDATE ${tx.table(table)} SET "stock"=:target,"previousStock"=:previous WHERE "${pk}"=:id AND "stock"=:previous`,
             { target, previous: unit.stock, id: unit.unitId })
           // exec no informa filas afectadas: el guard `stock=:previous` se verifica releyendo.
           const [after] = await tx.query<Row>(`SELECT "stock" FROM ${tx.table(table)} WHERE "${pk}"=:id`, { id: unit.unitId })
+
           if (Number(after?.stock) !== target) throw new DisableProductError('PRODUCT_STOCK_CHANGED', 'El inventario cambió mientras se desactivaba. Intenta de nuevo.')
           const adjustmentId = randomUUID()
           const detail = `Producto desactivado: ${reason}`
@@ -228,6 +244,7 @@ export class DisableProductInventoryUseCase {
             ? await new (require('@modules/inventory_valuation/application/sale-costing') as typeof import('@modules/inventory_valuation/application/sale-costing')).SaleCosting(this.storeId, tx.transaction as never)
               .writeOff(tx, { unit: { unitType: unit.unitType, unitId: unit.unitId }, qty: units, stockAfter: target, adjustmentId, reason: detail, actorId: actor.id, accountingDate: bogotaDate() })
             : null
+
           await insert(tx, 'stock_history', {
             id: adjustmentId, pId: unit.unitId, delta: -units, type: 'ADJUST',
             meta: JSON.stringify({
@@ -247,6 +264,7 @@ export class DisableProductInventoryUseCase {
 
       // 3) El estado: solo si estaba activo (idempotente; no reabre ni archiva).
       let stateChanged = false
+
       if (impact.state === ACTIVE) {
         await tx.exec(`UPDATE ${tx.table(PRODUCTS)} SET "pState"=:disabled,"updatedAt"=:at WHERE "pId"=:pId AND "pState"=:active`,
           { disabled: DISABLED, active: ACTIVE, at, pId })
@@ -255,6 +273,7 @@ export class DisableProductInventoryUseCase {
 
       // 4) Disponibilidad (outbox, se publica tras el commit) del producto y de cada extra.
       const affected: InventoryUnitRef[] = [{ unitType: 'PRODUCT', unitId: pId }, ...impact.units.filter(unit => unit.unitType === 'EXTRA').map(({ unitType, unitId }) => ({ unitType, unitId }))]
+
       await ledger.enqueue(affected)
 
       return {

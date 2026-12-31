@@ -1,4 +1,6 @@
-import { BOOLEAN, DataTypes, Model, Optional, STRING, UUIDV4 } from 'sequelize'
+import {
+ BOOLEAN, DataTypes, Model, Optional, STRING, UUIDV4
+} from 'sequelize'
 
 import connect from '../../../../../../shared/infrastructure/db/sequelize/sequelize.connect'
 import {
@@ -20,25 +22,45 @@ export class SequelizeStoreLegalProfileModel
   extends Model<StoreLegalProfile, ProfileCreation>
   implements StoreLegalProfile {
   declare slpId: string
+
   declare idStore: string
+
   declare personType: PersonType
+
   declare documentType: DocumentType
+
   declare documentNumber: string
+
   declare verificationDigit: string | null
+
   declare businessName: string
+
   declare legalRepresentative: string | null
+
   declare legalRepresentativeDocument: string | null
+
   declare taxRegime: TaxRegime
+
   declare isFranchise: boolean
+
   declare incResponsible: boolean | null
+
   declare vatResponsible: boolean | null
+
   declare exemptProducer: boolean | null
+
   declare tradeName: string | null
+
   declare termsVersion: string
+
   declare acceptedTermsAt: Date
+
   declare acceptedPrivacyAt: Date
+
   declare acceptedFundsOriginAt: Date
+
   declare createdAt: Date
+
   declare updatedAt: Date
 }
 
@@ -82,9 +104,13 @@ export class SequelizeStoreEconomicActivityModel
   extends Model<StoreEconomicActivity, ActivityCreation>
   implements StoreEconomicActivity {
   declare seaId: string
+
   declare idStore: string
+
   declare eaId: string
+
   declare isPrimary: boolean
+
   declare createdAt: Date
 }
 

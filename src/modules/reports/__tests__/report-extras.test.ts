@@ -15,20 +15,23 @@
 import xlsx from 'xlsx'
 
 import { REPORT_DEFINITIONS } from '../domain/catalog/report-catalog'
+import { ReportTable } from '../domain/types'
 import { combineSalesByProductRows } from '../infrastructure/data/report-data.helpers'
 import { CsvExportService } from '../infrastructure/export/csv-export.service'
 import { XlsxExportService } from '../infrastructure/export/xlsx-export.service'
-import { ReportTable } from '../domain/types'
 
 const fieldKeys = (id: string): string[] => {
   const def = REPORT_DEFINITIONS.find((d) => d.id === id)
+
   if (!def) throw new Error(`report not found: ${id}`)
+
   return def.availableFields.map((f) => f.key)
 }
 
 describe('catalog: extras columns added without dropping existing ones', () => {
   it('inventory.current exposes a type column before the existing ones', () => {
     const keys = fieldKeys('inventory.current')
+
     expect(keys[0]).toBe('type')
     // Existing columns preserved.
     expect(keys).toEqual(expect.arrayContaining(['code', 'name', 'stock', 'price', 'value']))
@@ -36,18 +39,21 @@ describe('catalog: extras columns added without dropping existing ones', () => {
 
   it('products.catalog keeps all legacy columns and adds type', () => {
     const keys = fieldKeys('products.catalog')
+
     expect(keys).toEqual(expect.arrayContaining(['code', 'name', 'price', 'vat', 'stock', 'manageStock', 'active']))
     expect(keys).toContain('type')
   })
 
   it('products.lowStock adds type and keeps code/name/stock', () => {
     const keys = fieldKeys('products.lowStock')
+
     expect(keys).toEqual(expect.arrayContaining(['type', 'code', 'name', 'stock']))
   })
 
   it('sales.byProduct and sales.topProducts add type and parent', () => {
     for (const id of ['sales.byProduct', 'sales.topProducts']) {
       const keys = fieldKeys(id)
+
       expect(keys).toEqual(expect.arrayContaining(['type', 'product', 'parent', 'units', 'total']))
     }
   })
@@ -55,6 +61,7 @@ describe('catalog: extras columns added without dropping existing ones', () => {
   it('consolidated revenue reports are left unchanged (no type/parent columns added)', () => {
     for (const id of ['sales.summary', 'sales.detail', 'sales.byDay', 'sales.byPaymentMethod']) {
       const keys = fieldKeys(id)
+
       expect(keys).not.toContain('parent')
     }
     // sales.detail / byDay / byPaymentMethod never had a 'type' column; ensure
@@ -79,9 +86,11 @@ describe('combineSalesByProductRows: extras as independent lines, no double coun
     const rows = combineSalesByProductRows(productRows, extraRows)
     const productos = rows.filter((r) => r.type === 'Producto')
     const extras = rows.filter((r) => r.type === 'Complemento')
+
     expect(productos).toHaveLength(2)
     expect(extras).toHaveLength(2)
     const queso = extras.find((r) => r.product === 'Queso adicional')
+
     expect(queso?.parent).toBe('Hamburguesa')
     expect(queso?.units).toBe(2)
     expect(queso?.total).toBe(6000)
@@ -90,6 +99,7 @@ describe('combineSalesByProductRows: extras as independent lines, no double coun
   it('does NOT add extra revenue onto the parent product row', () => {
     const rows = combineSalesByProductRows(productRows, extraRows)
     const burger = rows.find((r) => r.type === 'Producto' && r.product === 'Hamburguesa')
+
     // Parent keeps its base revenue only (30000), not 30000 + 6000.
     expect(burger?.total).toBe(30000)
   })
@@ -97,12 +107,14 @@ describe('combineSalesByProductRows: extras as independent lines, no double coun
   it('grand total = products + extras, counted exactly once each', () => {
     const rows = combineSalesByProductRows(productRows, extraRows)
     const grand = rows.reduce((acc, r) => acc + r.total, 0)
+
     // 30000 + 8000 (products) + 6000 + 2000 (extras) = 46000. No duplication.
     expect(grand).toBe(46000)
   })
 
   it('ranks the combined set by units and applies the limit after merging', () => {
     const top = combineSalesByProductRows(productRows, extraRows, 2)
+
     expect(top).toHaveLength(2)
     // Highest units first: Hamburguesa(3) then Queso(2).
     expect(top[0].product).toBe('Hamburguesa')
@@ -111,6 +123,7 @@ describe('combineSalesByProductRows: extras as independent lines, no double coun
 
   it('handles empty extras (behaves like products-only)', () => {
     const rows = combineSalesByProductRows(productRows, [])
+
     expect(rows.every((r) => r.type === 'Producto')).toBe(true)
     expect(rows).toHaveLength(2)
   })
@@ -135,6 +148,7 @@ describe('export: Excel/CSV render extra rows and new columns', () => {
 
   it('CSV includes the new headers and the extra row with its parent', () => {
     const csv = new CsvExportService().render(salesTable)
+
     expect(csv).toContain('Tipo,Producto,Producto principal,Unidades,Ingreso')
     expect(csv).toContain('Complemento,Queso adicional,Hamburguesa,2,6000')
   })
@@ -146,10 +160,13 @@ describe('export: Excel/CSV render extra rows and new columns', () => {
     const aoa = xlsx.utils.sheet_to_json<any[]>(sheet, { header: 1 })
     // Header row + 2 data rows.
     const header = aoa[0]
+
     expect(header).toEqual(['Tipo', 'Producto', 'Producto principal', 'Unidades', 'Ingreso'])
     const extraRow = aoa.find((r) => r[0] === 'Complemento')
+
     expect(extraRow).toBeTruthy()
     const row = extraRow as any[]
+
     // Numeric columns stay numbers (not strings).
     expect(typeof row[3]).toBe('number')
     expect(row[3]).toBe(2)

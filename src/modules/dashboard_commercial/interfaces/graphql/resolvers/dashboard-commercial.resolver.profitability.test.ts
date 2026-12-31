@@ -1,6 +1,7 @@
 /** @jest-environment node */
 const mockTrend = jest.fn()
 const mockUnprofitable = jest.fn()
+
 jest.mock('@modules/app_configurations/infrastructure/store-timezone.reader', () => ({
   DEFAULT_STORE_TIMEZONE: 'America/Bogota',
   loadStoreTimezoneSetting: jest.fn(async () => null)
@@ -47,6 +48,7 @@ describe('rentabilidad: tendencia por producto y productos no rentables', () => 
   it('no rentables: últimos 30 días del comercio por defecto y límite acotado', async () => {
     await getUnprofitableProducts(root, { limit: 500 }, context(['read']))
     const [filter, limit] = mockUnprofitable.mock.calls[0] as [{ startAt: string, endAt: string }, number]
+
     expect(limit).toBe(100)
     expect(Date.parse(filter.endAt) - Date.parse(filter.startAt)).toBe(30 * 86_400_000)
   })

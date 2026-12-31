@@ -167,7 +167,9 @@ describe('Costo desconocido y cancelaciones en reportes y tablero', () => {
   })
 
   it('margen por producto: con ventas sin línea de costo el margen queda pendiente, aunque las netas igualen a las costeadas', async () => {
-    const day = newDay(); const id = await product('Guante', 3000, { manageStock: true }); await receive(id, 20, '1000')
+    const day = newDay(); const id = await product('Guante', 3000, { manageStock: true })
+
+ await receive(id, 20, '1000')
     const row = async () => (await report('financial.productMargin', day)).rows.find((r: { product: string }) => r.product === 'Guante')
 
     await sell(id, 5, 15000)

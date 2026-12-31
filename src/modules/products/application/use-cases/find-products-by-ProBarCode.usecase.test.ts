@@ -23,7 +23,6 @@ describe('FindProductByBarcodeUseCase', () => {
     createProductSold: jest.fn(),
     getAllProductSoldByPCodeRef: jest.fn()
   } as unknown as jest.Mocked<ProductRepository>
-
   const useCase = new FindProductByBarcodeUseCase(mockRepo)
 
   beforeEach(() => {
@@ -32,6 +31,7 @@ describe('FindProductByBarcodeUseCase', () => {
 
   it('devuelve INVALID y NO consulta la BD cuando el código es inválido', async () => {
     const result = await useCase.execute('   ')
+
     expect(result.status).toBe(FindByBarcodeStatus.INVALID)
     expect(result.success).toBe(false)
     expect(result.data).toBeNull()
@@ -40,6 +40,7 @@ describe('FindProductByBarcodeUseCase', () => {
 
   it('devuelve NOT_FOUND cuando el código es válido pero no existe el producto', async () => {
     const code = generateEAN13Barcode()
+
     mockRepo.findByProBarCode.mockResolvedValueOnce(null)
 
     const result = await useCase.execute(code)
@@ -54,6 +55,7 @@ describe('FindProductByBarcodeUseCase', () => {
   it('devuelve FOUND con el producto cuando existe', async () => {
     const code = generateEAN13Barcode()
     const product = new Product({ pId: 'p1', pName: 'Coca-Cola', ProBarCode: code })
+
     mockRepo.findByProBarCode.mockResolvedValueOnce(product)
 
     const result = await useCase.execute(code)
@@ -66,6 +68,7 @@ describe('FindProductByBarcodeUseCase', () => {
 
   it('normaliza el código (trim) antes de consultar', async () => {
     const code = generateEAN13Barcode()
+
     mockRepo.findByProBarCode.mockResolvedValueOnce(null)
 
     await useCase.execute(`  ${code}\n`)

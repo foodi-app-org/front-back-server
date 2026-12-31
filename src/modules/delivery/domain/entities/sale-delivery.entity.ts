@@ -1,4 +1,6 @@
-import type { DeliveryMode, DeliveryParty, DeliveryProvider, MinorAmount } from './delivery-method.entity'
+import type {
+ DeliveryMode, DeliveryParty, DeliveryProvider, MinorAmount
+} from './delivery-method.entity'
 export type DeliveryStatus = 'NOT_REQUIRED' | 'PENDING' | 'DISPATCHED' | 'DELIVERED' | 'CANCELLED'
 export interface DeliveryTerms {
   methodId: string

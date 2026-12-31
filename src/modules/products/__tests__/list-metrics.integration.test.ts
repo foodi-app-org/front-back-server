@@ -5,29 +5,29 @@
  * y la detección de métricas pedidas en `productFoodsAll` sobre queries parseadas.
  */
 
-import { GraphQLResolveInfo, Kind, parse, FragmentDefinitionNode, OperationDefinitionNode, FieldNode } from 'graphql'
+import {
+ FieldNode,FragmentDefinitionNode, GraphQLResolveInfo, Kind, OperationDefinitionNode, parse
+} from 'graphql'
 import { QueryTypes, Sequelize } from 'sequelize'
 
+import { models } from '../../../shared/infrastructure/db/sequelize/orm/models'
+import { EXTRA_PRODUCT_MODEL } from '../../product_extra/infrastructure/db/sequelize/models/sequelize-product-extra.model/sequelize-product-extra.model'
+import { PRODUCT_OPTIONAL_EXTRA_MODEL } from '../../product_optional_extra/infrastructure/db/sequelize/models/sequelize-product-optional-extra.model'
+import { insertSales, saleHistorySchema } from '../../status_order/__tests__/support/sale-history-fixture'
+import { salePartitionKeys, salePartitionTables } from '../../status_order/infrastructure/persistence/sale-history.views'
+import { ORDER_STATUS_TYPE_MODEL } from '../../status_order_types/infrastructure/db/sequelize/models/sequelize-status_orders_types.model'
 import {
   LIST_METRICS_REPLACEMENTS,
   listMetricsExtrasSql,
   listMetricsSoldSql,
   SequelizeProductRepository
 } from '../infrastructure/repositories/sequelize.controller.repository'
-import { models } from '../../../shared/infrastructure/db/sequelize/orm/models'
 import { requestedListMetrics } from '../interfaces/graphql/resolvers/products.resolver'
-import { insertSales, saleHistorySchema } from '../../status_order/__tests__/support/sale-history-fixture'
-import { salePartitionKeys, salePartitionTables } from '../../status_order/infrastructure/persistence/sale-history.views'
-import { ORDER_STATUS_TYPE_MODEL } from '../../status_order_types/infrastructure/db/sequelize/models/sequelize-status_orders_types.model'
-import { EXTRA_PRODUCT_MODEL } from '../../product_extra/infrastructure/db/sequelize/models/sequelize-product-extra.model/sequelize-product-extra.model'
-import { PRODUCT_OPTIONAL_EXTRA_MODEL } from '../../product_optional_extra/infrastructure/db/sequelize/models/sequelize-product-optional-extra.model'
 
 const T = 'tenant_test'
 const tbl = (name: string) => `"${T}.${name}"`
 const IDS = ['p1', 'p2', 'p3', 'p4']
-
 let db: Sequelize
-
 const toMap = (rows: Array<Record<string, unknown>>, key: string) =>
   Object.fromEntries(rows.map(row => [row.pId, Number(row[key])]))
 
@@ -40,6 +40,7 @@ beforeAll(async () => {
     `CREATE TABLE ${tbl(EXTRA_PRODUCT_MODEL)} ("exPid" TEXT PRIMARY KEY, "pId" TEXT, "exState" INTEGER)`,
     `CREATE TABLE ${tbl(PRODUCT_OPTIONAL_EXTRA_MODEL)} ("opExPid" TEXT PRIMARY KEY, "pId" TEXT, "state" INTEGER)`
   ]
+
   for (const sql of ddl) await db.query(sql)
 
   const seed = [
@@ -50,6 +51,7 @@ beforeAll(async () => {
     `INSERT INTO ${tbl(EXTRA_PRODUCT_MODEL)} VALUES ('e1', 'p1', 1), ('e2', 'p1', 1), ('e3', 'p1', 0)`,
     `INSERT INTO ${tbl(PRODUCT_OPTIONAL_EXTRA_MODEL)} VALUES ('x1', 'p1', 1), ('x2', 'p2', 1), ('x3', 'p2', 0)`
   ]
+
   for (const sql of seed) await db.query(sql)
   // Historial ligero (ADR-P10): o1 concluido (state 4) con p1, p3 y p4; o2 no concluido con p2.
   await saleHistorySchema(db, T)
@@ -72,6 +74,7 @@ describe('getListMetrics SQL (SQLite)', () => {
       type: QueryTypes.SELECT,
       replacements: { concluded: LIST_METRICS_REPLACEMENTS.concluded, ids: IDS }
     })
+
     expect(toMap(rows, 'units')).toEqual({ p1: 3, p3: 2, p4: 3 })
   })
 
@@ -80,6 +83,7 @@ describe('getListMetrics SQL (SQLite)', () => {
       type: QueryTypes.SELECT,
       replacements: { active: LIST_METRICS_REPLACEMENTS.active, ids: IDS }
     })
+
     expect(toMap(rows, 'total')).toEqual({ p1: 3, p2: 1 })
   })
 })
@@ -90,12 +94,14 @@ describe('SequelizeProductRepository.getListMetrics (selección e idStore)', () 
     const schema = jest.spyOn(models.AvailableProduct, 'schema').mockReturnValue({ findAll } as never)
     const query = jest.fn().mockResolvedValue([])
     const original = Object.getOwnPropertyDescriptor(models.Product, 'sequelize')
+
     Object.defineProperty(models.Product, 'sequelize', { value: { query }, configurable: true, writable: true })
     const restore = () => {
       schema.mockRestore()
       if (original) Object.defineProperty(models.Product, 'sequelize', original)
       else delete (models.Product as { sequelize?: unknown }).sequelize
     }
+
     return { findAll, query, restore }
   }
 
@@ -103,6 +109,7 @@ describe('SequelizeProductRepository.getListMetrics (selección e idStore)', () 
     const { findAll, query, restore } = setup()
     const result = await new SequelizeProductRepository(T)
       .getListMetrics(['p1'], { sold: false, extras: false, availability: false }, 'store-1')
+
     restore()
     expect(findAll).not.toHaveBeenCalled()
     expect(query).not.toHaveBeenCalled()
@@ -113,6 +120,7 @@ describe('SequelizeProductRepository.getListMetrics (selección e idStore)', () 
     const { findAll, query, restore } = setup()
     const result = await new SequelizeProductRepository(T)
       .getListMetrics(['p1'], { sold: false, extras: false, availability: true }, 'store-1')
+
     restore()
     expect(query).not.toHaveBeenCalled()
     expect(findAll.mock.calls[0][0].where).toMatchObject({ idStore: 'store-1' })
@@ -121,6 +129,7 @@ describe('SequelizeProductRepository.getListMetrics (selección e idStore)', () 
 
   it('sin idStore no añade el filtro', async () => {
     const { findAll, restore } = setup()
+
     await new SequelizeProductRepository(T)
       .getListMetrics(['p1'], { sold: false, extras: false, availability: true })
     restore()
@@ -137,6 +146,7 @@ describe('requestedListMetrics (selección GraphQL de productFoodsAll)', () => {
         .filter((d): d is FragmentDefinitionNode => d.kind === Kind.FRAGMENT_DEFINITION)
         .map(d => [d.name.value, d])
     )
+
     return { fieldNodes: [op.selectionSet.selections[0] as FieldNode], fragments } as unknown as GraphQLResolveInfo
   }
 
@@ -150,6 +160,7 @@ describe('requestedListMetrics (selección GraphQL de productFoodsAll)', () => {
       query { productFoodsAll { data { sold: totalSold ...F } } }
       fragment F on ProductFood { ... on ProductFood { getAllAvailableProduct { pId } } }
     `)
+
     expect(requestedListMetrics(info)).toEqual({ sold: true, extras: false, availability: true })
   })
 

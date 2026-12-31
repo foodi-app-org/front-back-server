@@ -1,7 +1,11 @@
-import { DataTypes, DATE, DECIMAL, INTEGER, Model, Optional, STRING, UUIDV4 } from 'sequelize'
+import {
+ DataTypes, DATE, DECIMAL, INTEGER, Model, Optional, STRING, UUIDV4
+} from 'sequelize'
+
 import connect from '../../../../../../shared/infrastructure/db/sequelize/sequelize.connect'
 
 const sequelize = connect()
+
 export const STATUS_ORDER_MODEL = 'orders_statuses'
 
 export interface IStatusOrderStoreAttributes {
@@ -50,36 +54,67 @@ export class SequelizeStatusOrderModel
   extends Model<IStatusOrderStoreAttributes, IStatusOrderStoreCreationAttributes>
   implements IStatusOrderStoreAttributes {
   declare stPId?: string
+
   declare id?: string
+
   declare tableId?: string
+
   declare tableNameSnapshot?: string | null
+
   declare tableSectionSnapshot?: string | null
+
   declare tableSessionId?: string | null
+
   declare idStatus: string
+
   declare boardStatusId?: string | null
+
   declare idStore?: string
+
   declare shoppingCartRefCode: string
+
   declare pSState: number
+
   declare valueDelivery?: number
+
   declare locationUser?: string
+
   declare discount?: number
+
   declare discountType?: string | null
+
   declare discountValue?: number | null
+
   declare discountAppliedBy?: string | null
+
   declare discountAmount?: number | null
+
   declare netTotal?: number | null
+
   declare tip?: number
+
   declare change?: number
+
   declare pCodeRef: string
+
   declare totalProductsPrice: number
+
   declare taxEngineVersion?: number | null
+
   declare taxIncludedTotal?: number | string | null
+
   declare taxAddedTotal?: number | string | null
+
   declare payId?: string
+
   declare pickUp?: number
+
   declare channel?: number
+
   declare pPDate?: Date
+
   declare readonly createdAt: Date
+
   declare readonly updatedAt: Date
 }
 

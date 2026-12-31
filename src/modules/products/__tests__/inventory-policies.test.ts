@@ -3,6 +3,7 @@ import { enforcePolicy } from '@shared/infrastructure/authorization/authorize'
 import { MUTATION_POLICIES } from '@shared/infrastructure/authorization/operation-policies'
 
 const mockMember = { permissions: {} as Record<string, string[]> }
+
 jest.mock('@shared/infrastructure/authorization/access-resolver', () => ({
   ...jest.requireActual('@shared/infrastructure/authorization/access-resolver'),
   getMembership: jest.fn(async (_user: string, idStore: string) => ({ idStore, isOwner: false, permissions: mockMember.permissions }))
@@ -13,12 +14,12 @@ jest.mock('@modules/device_pairing/main/device-pairing.factory', () => ({ device
 const STORE = 'store-policies'
 const as = (permissions: Record<string, string[]>) => {
   mockMember.permissions = permissions
+
   return { restaurant: STORE, User: { id: 'u-1' } } as unknown as Parameters<typeof enforcePolicy>[1]
 }
 const READER = { products: ['read'], inventory: ['read'], sales: ['read', 'create'] }
 const editor = { products: ['update'] }
 const creator = { products: ['create'] }
-
 const CASES: Array<[string, Record<string, string[]>]> = [
   ...['editProductFoods', 'updateStatusProduct', 'updateProductCategory', 'setImageProducts', 'registerTagToProduct', 'registerAvailableProduct', 'updateAvailableProduct',
     'editExtraProductFoods', 'deleteExtraProduct', 'updateMultipleExtProduct', 'setImageExtraProduct', 'saveProductRecipe', 'removeProductRecipe'].map(name => [name, editor] as [string, Record<string, string[]>]),

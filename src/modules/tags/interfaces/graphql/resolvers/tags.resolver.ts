@@ -20,6 +20,7 @@ export const tagsResolvers = {
         throw new Error('Restaurant is required in context')
       }
       const services = TagsServicesTenantFactory(context.restaurant)
+
       return services.getAll.execute(context.restaurant)
     },
     getOneTags: async (
@@ -31,6 +32,7 @@ export const tagsResolvers = {
         throw new Error('Restaurant is required in context')
       }
       const services = TagsServicesTenantFactory(context.restaurant)
+
       return services.getOne.execute({
         idStore: context.restaurant,
         tgId: args?.tgId,
@@ -48,6 +50,7 @@ export const tagsResolvers = {
         throw new Error('Restaurant is required in context')
       }
       const services = TagsServicesTenantFactory(context.restaurant)
+
       return services.create.execute(
         {
           tgId: input?.tgId,
@@ -64,6 +67,7 @@ export const tagsResolvers = {
         throw new Error('Restaurant is required in context')
       }
       const services = TagsServicesTenantFactory(context.restaurant)
+
       return services.registerMultiple.execute(input, context.restaurant)
     },
     deleteOneTag: async (

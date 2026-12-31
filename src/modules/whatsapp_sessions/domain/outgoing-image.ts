@@ -14,6 +14,7 @@ export const imageKind = (bytes: Buffer): ImageKind | null => {
   if (startsWith(bytes, [0xff, 0xd8, 0xff])) return 'jpg'
   if (startsWith(bytes, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) return 'png'
   if (startsWith(bytes, [0x52, 0x49, 0x46, 0x46]) && startsWith(bytes, [0x57, 0x45, 0x42, 0x50], 8)) return 'webp'
+
   return null
 }
 
@@ -28,8 +29,10 @@ export const toOutgoingImage = (bytes: Buffer, filename: string): ImageValidatio
   if (bytes.length === 0) return { ok: false, message: 'La imagen está vacía.' }
   if (bytes.length > MAX_WHATSAPP_IMAGE_BYTES) return { ok: false, message: 'La imagen supera 5 MB.' }
   const kind = imageKind(bytes)
+
   if (!kind) return { ok: false, message: 'Solo se admiten imágenes JPG, PNG o WebP.' }
   const base = (filename.split(/[\\/]/).pop() ?? '').replace(/\.[^.]*$/, '').replace(/[^\p{L}\p{N} _-]/gu, '').trim().slice(0, 60)
+
   return { ok: true, image: { data: bytes.toString('base64'), filename: `${base || 'imagen'}.${kind}` } }
 }
 
@@ -48,5 +51,6 @@ export const validateOutgoingContent = (
   if (!received.ok) return received
   if (text.length > MAX_WHATSAPP_CAPTION_LENGTH) return { ok: false, message: `Con imagen, el texto admite máximo ${MAX_WHATSAPP_CAPTION_LENGTH} caracteres.` }
   const validated = toOutgoingImage(received.bytes, received.filename)
+
   return validated.ok ? { ok: true, image: validated.image } : validated
 }

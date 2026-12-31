@@ -1,7 +1,6 @@
 import { QueryInterface } from 'sequelize'
+
 import { columnsCountries, COUNTRIES_MODEL } from '../../../models/sequelize-countries.model'
-
-
 
 /**
  * Creates the `countries` table in the provided schema.
@@ -12,7 +11,7 @@ import { columnsCountries, COUNTRIES_MODEL } from '../../../models/sequelize-cou
  */
 export const up = async (
     queryInterface: QueryInterface,
-    schemaName: string,
+    schemaName: string
 ): Promise<void> => {
     await queryInterface.createTable(
         {

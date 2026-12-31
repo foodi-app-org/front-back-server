@@ -19,7 +19,6 @@ const MIME = {
   csv: 'text/csv',
   zip: 'application/zip'
 }
-
 /**
  * Turns a human name into a filesystem/sheet-safe slug.
  */
@@ -66,6 +65,7 @@ export class ReportExportService {
 
     if (format === 'XLSX') {
       const content = this.xlsx.render(tables)
+
       return {
         fileName: `Reporte_POS_${stamp}.xlsx`,
         content,
@@ -76,6 +76,7 @@ export class ReportExportService {
     // CSV path
     if (tables.length === 1) {
       const content = Buffer.from(this.csv.render(tables[0]), 'utf8')
+
       return {
         fileName: `${slug(tables[0].name)}_${stamp}.csv`,
         content,
@@ -88,7 +89,6 @@ export class ReportExportService {
       name: `${String(i + 1).padStart(2, '0')}_${slug(t.name)}.csv`,
       content: Buffer.from(this.csv.render(t), 'utf8')
     }))
-
     const manifest = [
       'Reporte POS',
       `Generado: ${DateTime.now().setZone(meta.timezone).toISO()}`,

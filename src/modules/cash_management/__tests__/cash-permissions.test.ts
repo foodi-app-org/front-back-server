@@ -8,10 +8,12 @@ import { fullPermissions, type PermissionMap } from '@shared/infrastructure/auth
 
 const STORE = 'perm-cash-a'
 const mockMemberships = new Map<string, { isOwner: boolean, permissions: PermissionMap }>()
+
 jest.mock('@shared/infrastructure/authorization/access-resolver', () => ({
   ...jest.requireActual('@shared/infrastructure/authorization/access-resolver'),
   getMembership: jest.fn(async (_ctx: unknown, userId: string, idStore: string) => {
     const membership = mockMemberships.get(`${userId}@${idStore}`)
+
     return membership ? { idStore, userId, eId: null, role: { idRole: null, name: userId }, ...membership } : null
   })
 }))
@@ -19,6 +21,8 @@ jest.mock('@shared/infrastructure/authorization/access-resolver', () => ({
 const ROLES: Record<string, PermissionMap> = {
   consulta: { finance: ['read'] },
   cajero: { finance: ['read', 'create'], orders: ['read', 'create'] },
+  cajaPropia: { cash: ['read', 'create'], orders: ['read', 'create'] },
+  soloMiraSuCaja: { cash: ['read'] },
   corrector: { finance: ['read', 'update'] },
   supervisor: { finance: ['read', 'approve'] },
   vendedor: { orders: ['read', 'create', 'update', 'cancel'], products: ['read'] },
@@ -28,14 +32,14 @@ const ROLES: Record<string, PermissionMap> = {
 }
 const ALLOWED: Record<string, string[]> = {
   saveCashRegister: ['corrector'],
-  openCashSession: ['cajero'],
-  recordCashMovement: ['cajero'],
-  recordDeliveryCashPayout: ['cajero'],
+  openCashSession: ['cajaPropia', 'cajero'],
+  recordCashMovement: ['cajaPropia', 'cajero'],
+  recordDeliveryCashPayout: ['cajaPropia', 'cajero'],
   reverseCashMovement: ['corrector'],
-  beginCashClose: ['cajero', 'corrector'],
-  submitCashCount: ['cajero', 'corrector'],
-  recountCashClose: ['cajero', 'corrector'],
-  finalizeCashClose: ['cajero', 'corrector'],
+  beginCashClose: ['cajaPropia', 'cajero', 'corrector'],
+  submitCashCount: ['cajaPropia', 'cajero', 'corrector'],
+  recountCashClose: ['cajaPropia', 'cajero', 'corrector'],
+  finalizeCashClose: ['cajaPropia', 'cajero', 'corrector'],
   approveCashClose: ['supervisor'],
   registerExpense: ['aprobador', 'cajero'],
   payExpense: ['cajero'],
@@ -44,7 +48,9 @@ const ALLOWED: Record<string, string[]> = {
 const names = Object.keys(ALLOWED)
 const executed = jest.fn()
 const wrapped = applyAuthorization({
-  Query: {}, Mutation: Object.fromEntries(names.map(name => [name, async () => { executed(name); return 'ALLOWED' }]))
+  Query: {}, Mutation: Object.fromEntries(names.map(name => [name, async () => { executed(name)
+
+ return 'ALLOWED' }]))
 }) as { Mutation: Record<string, (...args: unknown[]) => Promise<unknown>> }
 const run = async (user: string | null, operation: string, store = STORE): Promise<string> => {
   try {
@@ -63,13 +69,16 @@ describe('permisos de caja y gastos', () => {
 
   it('la tabla cubre todas las mutaciones de gastos', () => {
     const { expensesResolvers } = require('@modules/expenses/interfaces/graphql/resolvers/expenses.resolver')
+
     expect(names).toEqual(expect.arrayContaining(Object.keys(expensesResolvers.Mutation)))
   })
 
   it.each(names)('%s: solo los roles que deben, el dueño y nunca otro comercio ni sin sesión', async operation => {
     const granted: string[] = []
+
     for (const role of Object.keys(ROLES)) {
       const result = await run(role, operation)
+
       if (result === 'ALLOWED') granted.push(role)
       else expect(result).toBe('FORBIDDEN')
     }

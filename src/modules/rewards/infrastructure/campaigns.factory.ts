@@ -7,11 +7,13 @@ import { createRewardsRepository } from './sqlite-repository'
 /** Campaigns, budgets and deliveries live only on the central authority. */
 export function createRewardsCampaigns(storeId: string): RewardsCampaigns {
   if (!isCentralRewardsAvailable()) throw new Error('REWARDS_CENTRAL_UNAVAILABLE')
+
   return new RewardsCampaigns(createRewardsRepository(storeId))
 }
 
 export function createRewardsDeliveries(storeId: string): RewardsDeliveries {
   if (!isCentralRewardsAvailable()) throw new Error('REWARDS_CENTRAL_UNAVAILABLE')
+
   return new RewardsDeliveries(createRewardsRepository(storeId), deliveryProviderFromEnv())
 }
 

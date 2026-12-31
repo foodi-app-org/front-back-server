@@ -73,10 +73,15 @@ export class SequelizeDashboardComponentsModel
   extends Model<IStatusOrderStoreAttributes, IStatusOrderStoreCreationAttributes>
   implements IStatusOrderStoreAttributes {
   declare readonly id: string
+
   declare readonly idStore: string
+
   declare readonly title: string
+
   declare readonly name: string
+
   declare readonly state: StateDashboardComponents
+
   declare readonly coordinates: {
     x: number
     y: number
@@ -87,10 +92,11 @@ export class SequelizeDashboardComponentsModel
     static: boolean
     title: string
   }
+
   declare readonly createdAt: Date
+
   declare readonly updatedAt: Date
 }
-
 
 export const columnsDashboardComponents = {
   id: {

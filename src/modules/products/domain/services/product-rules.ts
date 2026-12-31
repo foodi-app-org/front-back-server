@@ -7,5 +7,6 @@ export const isCategoryUsable = (category: { pState?: unknown } | null | undefin
 export const stockLimitsProblem = (minStock: unknown, maxStock: unknown): string | null => {
   if (maxStock === null || maxStock === undefined || maxStock === '') return null
   const minimum = Number(minStock ?? 0)
+
   return Number(maxStock) < minimum ? `El stock máximo debe ser al menos ${minimum}, el stock mínimo.` : null
 }

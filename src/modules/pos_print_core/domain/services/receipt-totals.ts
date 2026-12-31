@@ -4,9 +4,8 @@
  * el `vat` de ProductSold no se suma y el descuento sale de discountType/discountValue persistidos.
  * Función pura.
  */
+import { isTaxCode,TAX_CATALOG } from '@modules/taxes/domain/tax-catalog'
 import { moneyNumber, productMinor } from 'exact-cart-totals'
-
-import { TAX_CATALOG, isTaxCode } from '@modules/taxes/domain/tax-catalog'
 
 /** Subconjunto estructural de mapSaleFinancials(...) que usa el recibo. */
 export interface ReceiptFinancialView {
@@ -67,15 +66,19 @@ export interface ReceiptTotals {
 /** H11: un monto ausente o no numérico nunca se imprime como 0: el ticket no se emite. */
 const fin = (value: unknown): number => {
   const n = typeof value === 'number' ? value : typeof value === 'string' && value.trim() !== '' ? Number(value) : Number.NaN
+
   if (!Number.isFinite(n)) throw new Error(`Recibo con monto inválido (${String(value)}): no se imprime`)
+
   return n
 }
 
 /** "IVA 19%", "INC 8%", "Bolsa x$73"; código desconocido → el propio código + tarifa. */
 export const receiptTaxLabel = (row: Pick<ReceiptTaxRow, 'taxCode' | 'taxKind' | 'rate'>): string => {
   const category = isTaxCode(row.taxCode) ? TAX_CATALOG[row.taxCode] : null
+
   if (row.taxKind === 'PER_UNIT') return `${category?.family === 'INC' ? 'INC bolsa' : row.taxCode} x$${fin(row.rate)}`
   if (category && category.family !== 'NONE' && fin(row.rate) > 0) return `${category.family} ${fin(row.rate)}%`
+
   return category?.label ?? `${row.taxCode} ${fin(row.rate)}%`
 }
 
@@ -87,18 +90,23 @@ export const receiptTaxLabel = (row: Pick<ReceiptTaxRow, 'taxCode' | 'taxKind' |
 export function taxAddedRows (totalVat: number, taxIncluded: number, rows: readonly ReceiptTaxRow[]): Array<{ label: string, amount: number }> {
   if (!(totalVat > 0)) return []
   const generic = [{ label: 'Impuestos:', amount: totalVat }]
+
   if (taxIncluded > 0 || rows.length === 0) return generic
   // R9.09 (MON-3): suma por familia en centavos exactos con el motor (HALF_UP al centavo), sin float.
   const cents = (value: number): bigint => productMinor(value, 1, 'half-up', 'receipt.tax')
   const byFamily = new Map<string, bigint>()
+
   for (const row of rows) {
     if (!(fin(row.tax) > 0)) continue
     const family = isTaxCode(row.taxCode) ? TAX_CATALOG[row.taxCode].family : null
+
     if (family !== 'IVA' && family !== 'INC') return generic
     byFamily.set(family, (byFamily.get(family) ?? BigInt(0)) + cents(fin(row.tax)))
   }
   const sum = [...byFamily.values()].reduce((a, b) => a + b, BigInt(0))
+
   if (sum !== cents(totalVat)) return generic
+
   return ['IVA', 'INC'].filter(f => byFamily.has(f)).map(f => ({ label: `${f}:`, amount: moneyNumber(byFamily.get(f)!) }))
 }
 
@@ -109,6 +117,7 @@ export function taxAddedRows (totalVat: number, taxIncluded: number, rows: reado
 const merchandiseNetOf = (gross: number, discount: number): number | null => {
   try {
     const net = productMinor(gross, 1, 'half-up', 'receipt.gross') - productMinor(discount, 1, 'half-up', 'receipt.discount')
+
     return net < BigInt(0) ? null : moneyNumber(net)
   } catch {
     return null
@@ -123,6 +132,7 @@ export function buildReceiptTotals (view: ReceiptFinancialView, taxSummary: read
   const taxIncluded = view.tax ? fin(view.tax.includedTotal) : 0
   const totalVat = view.tax ? fin(view.tax.addedTotal) : 0
   const externalDelivery = view.settlement?.externalCharge != null ? fin(view.settlement.externalCharge) : 0
+
   return {
     subtotal: fin(view.gross),
     totalExtras: 0,

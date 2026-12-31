@@ -1,4 +1,6 @@
-import { ALL_PARTITION, isGranularity, isPartitionKey, partitionKeyOf, type PartitionGranularity, partitionRange, partitionSuffix } from '@shared/domain/partitioning/partition-key'
+import {
+ ALL_PARTITION, isGranularity, isPartitionKey, type PartitionGranularity, partitionKeyOf, partitionRange, partitionSuffix
+} from '@shared/domain/partitioning/partition-key'
 
 import { assertIdentifier } from './partition-catalog'
 import type { SqlPort } from './sql-port'
@@ -58,6 +60,7 @@ const DEFAULT_POLICY: PartitionPolicy = { granularity: 'NONE', activeFrom: null 
 
 export const physicalPartitionName = (logical: string, key: string): string => {
   const name = `${assertIdentifier(logical, 'Tabla lógica')}_p_${partitionSuffix(key)}`
+
   if (!PHYSICAL_NAME.test(name)) throw new PartitionRegistryError(`Nombre físico inválido: ${name}`, 'INVALID_PHYSICAL_NAME')
 
   return name
@@ -84,6 +87,7 @@ export class PartitionRegistry {
   async policy (sql: SqlPort, group: string): Promise<PartitionPolicy> {
     const [row] = await sql.query<{ granularity: string, activeFromUtc: string | null }>(
       `SELECT "granularity", "activeFromUtc" FROM ${sql.table(POLICY_TABLE)} WHERE "partitionGroup" = :group`, { group })
+
     if (!row) return DEFAULT_POLICY
     if (!isGranularity(row.granularity)) throw new PartitionRegistryError(`Granularidad desconocida en la política de ${group}`, 'INVALID_POLICY')
 
@@ -100,9 +104,11 @@ export class PartitionRegistry {
     if (!isGranularity(granularity) || (granularity as PartitionGranularity) === 'NONE') throw new PartitionRegistryError('Granularidad inválida', 'INVALID_POLICY')
     if (Number.isNaN(activeFrom.getTime())) throw new PartitionRegistryError('Instante de activación inválido', 'INVALID_POLICY')
     const current = await this.policy(sql, group)
+
     if (current.granularity === granularity && current.activeFrom?.getTime() === activeFrom.getTime()) return
     if (current.granularity !== 'NONE') throw new PartitionRegistryError(`El grupo ${group} ya tiene particiones ${current.granularity}`, 'POLICY_ALREADY_ACTIVE')
     const from = activeFrom.toISOString()
+
     await sql.exec(
       `INSERT INTO ${sql.table(POLICY_TABLE)} ("partitionGroup", "granularity", "activeFromUtc", "updatedAt") VALUES (:group, :granularity, :from, :now)
        ON CONFLICT ("partitionGroup") DO UPDATE SET "granularity" = excluded."granularity", "activeFromUtc" = excluded."activeFromUtc", "updatedAt" = excluded."updatedAt"`,

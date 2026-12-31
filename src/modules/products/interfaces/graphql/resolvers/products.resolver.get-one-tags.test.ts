@@ -2,6 +2,7 @@
 import type { GraphQLContext } from '@shared/types/context'
 
 const execute = jest.fn()
+
 jest.mock('../../../../tags/main/factories/store-services.factory', () => ({
   TagsServicesTenantFactory: jest.fn(() => ({ getOne: { execute: (...args: unknown[]) => execute(...args) } }))
 }))
@@ -16,6 +17,7 @@ describe('ProductFood.getOneTags', () => {
 
   it('respeta el tag pre-resuelto en lote sin consultar', async () => {
     const tag = { tgId: 't1', nameTag: 'Picante' }
+
     await expect(getOneTags({ tgId: 't1', getOneTags: tag }, undefined, context)).resolves.toBe(tag)
     expect(execute).not.toHaveBeenCalled()
   })

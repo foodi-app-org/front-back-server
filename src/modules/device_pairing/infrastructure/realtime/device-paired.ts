@@ -1,13 +1,13 @@
 import { randomUUID } from 'node:crypto'
 
-import { GraphQLNonNull, GraphQLObjectType, GraphQLString } from 'graphql'
-import type { PubSub } from 'graphql-subscriptions'
-
-import { authorizeCashSubscriber } from '@modules/cash_management/infrastructure/validators/cash-access'
+import { authorizeSubscription } from '@modules/cash_management/infrastructure/validators/cash-access'
 import type { DomainEvent, DomainSubscriber } from '@shared/domain/EventBus'
 import { QUERY_POLICIES } from '@shared/infrastructure/authorization/operation-policies'
 import { eventBus } from '@shared/infrastructure/event-bus'
+import { authorizedEvents } from '@shared/infrastructure/realtime/authorized-events'
 import { storeEventStream } from '@shared/infrastructure/realtime/store-event-stream'
+import { GraphQLNonNull, GraphQLObjectType, GraphQLString } from 'graphql'
+import type { PubSub } from 'graphql-subscriptions'
 
 export const DEVICE_PAIRED_EVENT = 'device_pairing.device_paired'
 
@@ -64,29 +64,19 @@ const eventType = new GraphQLObjectType({
 
 interface SocketContext { pubsub: PubSub, connectionParams?: Record<string, unknown> }
 
-/** devicePaired(storeId): codes of the store redeemed (whoever may see the devices settings). */
+/** devicePaired(storeId): codes of the store redeemed (whoever may see the devices settings). Authorized when subscribing and for every event. */
 export const devicePaired = {
   type: new GraphQLNonNull(eventType),
   args: { storeId: { type: new GraphQLNonNull(GraphQLString) } },
   subscribe: async (_root: unknown, args: { storeId: string }, ctx: SocketContext): Promise<AsyncIterableIterator<{ devicePaired: DevicePaired }>> => {
-    await authorizeCashSubscriber(ctx.connectionParams, args.storeId, QUERY_POLICIES.devicePaired)
+    const { recheck } = await authorizeSubscription(ctx.connectionParams, args.storeId, QUERY_POLICIES.devicePaired)
     const source = await storeEventStream<DevicePaired>(
       ctx.pubsub,
       devicePairedTopic(args.storeId),
       event => event.storeId === args.storeId,
       () => ({ eventId: randomUUID(), kind: 'READY', storeId: args.storeId, codeId: null, deviceId: null, deviceName: null, at: new Date().toISOString() })
     )
-    const iterator: AsyncIterableIterator<{ devicePaired: DevicePaired }> = {
-      [Symbol.asyncIterator] () { return iterator },
-      async next () {
-        const item = await source.next()
 
-        return item.done ? { done: true, value: undefined } : { done: false, value: { devicePaired: item.value } }
-      },
-      async return () { await source.return?.(); return { done: true, value: undefined } },
-      async throw (error?: unknown) { await source.return?.(); throw error }
-    }
-
-    return iterator
+    return authorizedEvents(source, recheck, event => ({ devicePaired: event }))
   }
 }

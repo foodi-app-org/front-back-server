@@ -17,6 +17,7 @@ export const up = async (
 ): Promise<void> => {
   const table = { tableName: CATEGORY_PRODUCT_MODEL, schema: schemaName }
   let columns: Record<string, unknown>
+
   try {
     columns = await queryInterface.describeTable(table)
   } catch {

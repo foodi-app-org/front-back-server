@@ -1,6 +1,5 @@
-import type { QueryInterface } from 'sequelize'
-
 import { addPerformanceIndexes, type PerformanceIndex, removePerformanceIndexes } from '@shared/infrastructure/db/sequelize/migrations/performance-index'
+import type { QueryInterface } from 'sequelize'
 
 import { installProductSearchIndex, removeProductSearchIndex } from '../../product-search-index'
 
@@ -13,6 +12,7 @@ import { installProductSearchIndex, removeProductSearchIndex } from '../../produ
  * Incremental e idempotente: corre en comercios nuevos y existentes (runTenantMigrations).
  */
 const TAG = 'pcs'
+
 export const INDEXES: readonly PerformanceIndex[] = [
   { table: 'product_models', fields: ['createdAt', 'pId'], name: 'created' }
 ]

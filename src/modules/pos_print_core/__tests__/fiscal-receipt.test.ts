@@ -30,7 +30,7 @@ describe('tirilla con documento electrónico', () => {
     expect(lines.slice(at + 1, at + 1 + 96 / width).join('')).toBe(fiscal.code)
     expect(plain(lines)).toContain('Adquirente: Ana Peña')
     expect(plain(lines)).toContain('Ajustado por: NC1')
-    expect(plain(lines)).not.toContain('no fiscal')
+    expect(plain(lines)).not.toContain('Comprobante interno')
     expect(lines.filter(line => !line.startsWith('[QR')).every(line => line.length <= width)).toBe(true)
   })
 
@@ -39,6 +39,17 @@ describe('tirilla con documento electrónico', () => {
     expect(ticket(null)).toContain('[QR:V-1]')
     expect(plain(ticket(null))).toContain(plain([NON_FISCAL_RECEIPT_LEGEND]))
     expect(plain(ticket(fiscal, 32, null))).not.toContain('CUFE')
+  })
+})
+
+describe('rótulo no fiscal del papel (H-03)', () => {
+  it.each([32, 48])('%i columnas: completo, una sola vez y sin pasarse del ancho; la comanda no lo lleva', width => {
+    const lines = ticket(null, width)
+
+    expect(NON_FISCAL_RECEIPT_LEGEND).toBe('Comprobante interno. No es factura ni documento equivalente.')
+    expect(plain(lines).split(NON_FISCAL_RECEIPT_LEGEND)).toHaveLength(2)
+    expect(lines.every(line => line.length <= width)).toBe(true)
+    expect(plain(ticket(null, width, null))).not.toContain('Comprobante interno')
   })
 })
 

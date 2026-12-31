@@ -1,6 +1,10 @@
 import { LatestOnly } from '../application/latest-only'
-import { countExplains, nextReference, normalizeDraft } from '../domain/sale-correction'
-import { type CostRow, netCost, recipeProblem, returnedCosts } from '../domain/sale-costs'
+import {
+ countExplains, nextReference, normalizeDraft
+} from '../domain/sale-correction'
+import {
+ type CostRow, netCost, recipeProblem, returnedCosts
+} from '../domain/sale-costs'
 
 const row = (over: Partial<CostRow>): CostRow => ({ unitType: 'PRODUCT', unitId: 'pan', sourceUnitId: null, kind: 'SALE', qty: 1, costMinor: 100n, ...over })
 
@@ -32,7 +36,9 @@ describe('LatestOnly', () => {
     const queue = new LatestOnly(() => new Error('reemplazada')); const log: string[] = []; let free = (): void => undefined
     const first = queue.run('a', async () => { log.push('1'); await new Promise<void>(resolve => { free = resolve }); throw new Error('falló') }).catch((e: Error) => e.message)
     const second = queue.run('a', async () => { log.push('2') }).catch((e: Error) => e.message)
-    const third = queue.run('a', async () => { log.push('3'); return 'ok' })
+    const third = queue.run('a', async () => { log.push('3')
+
+ return 'ok' })
 
     await queue.run('b', async () => { log.push('b') }); expect(await second).toBe('reemplazada'); expect(log).toEqual(['1', 'b']); free()
     expect(await first).toBe('falló'); expect(await third).toBe('ok'); expect(log).toEqual(['1', 'b', '3']); expect(await queue.run('a', async () => 'libre')).toBe('libre')

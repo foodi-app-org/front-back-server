@@ -52,13 +52,21 @@ export class SequelizeRoleModel
   implements IRoleAttributes
 {
   declare idRole: string
+
   declare idStore: string
+
   declare priority: number
+
   declare name: string
+
   declare description?: string
+
   declare state: StateRole.ACTIVE
+
   declare permissions: Record<string, unknown>
+
   declare readonly createdAt: Date
+
   declare readonly updatedAt: Date
 }
 

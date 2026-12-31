@@ -1,6 +1,10 @@
-import { CLIENT_STATUS, ClientStatus, isDefaultClient } from '../../domain/entities/clients.entity'
+import {
+ CLIENT_STATUS, ClientStatus, isDefaultClient
+} from '../../domain/entities/clients.entity'
 import { ClientsRepository } from '../../domain/repositories/clients.repository'
-import { ClientResult, fail, ok } from './client-result'
+import {
+ ClientResult, fail, ok
+} from './client-result'
 
 const REVERSIBLE_STATUSES: ClientStatus[] = [CLIENT_STATUS.ACTIVE, CLIENT_STATUS.INACTIVE]
 
@@ -19,11 +23,13 @@ export class SetClientStatusUseCase {
     }
 
     const current = await this.clientsRepository.findAnyById(cliId)
+
     if (!current || current.idStore !== idStore || current.clState === CLIENT_STATUS.DELETED) {
       return fail('NOT_FOUND', 'Cliente no encontrado')
     }
 
     const target = status as ClientStatus
+
     if (current.clState === target) {
       return ok(target === CLIENT_STATUS.ACTIVE ? 'El cliente ya está activo' : 'El cliente ya está inactivo', undefined)
     }
@@ -33,6 +39,7 @@ export class SetClientStatusUseCase {
     }
 
     const changed = await this.clientsRepository.setStatus(cliId, idStore, target)
+
     if (!changed) return fail('NOT_FOUND', 'Cliente no encontrado')
 
     if (target !== CLIENT_STATUS.ACTIVE && await this.clientsRepository.countOpenOrdersReferencing(cliId, idStore) > 0) {

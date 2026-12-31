@@ -1,12 +1,12 @@
 import { randomUUID } from 'node:crypto'
 
-import { GraphQLNonNull, GraphQLObjectType, GraphQLString } from 'graphql'
-import type { PubSub } from 'graphql-subscriptions'
-
-import { authorizeCashSubscriber } from '@modules/cash_management/infrastructure/validators/cash-access'
+import { authorizeSubscription } from '@modules/cash_management/infrastructure/validators/cash-access'
 import type { DomainEvent, DomainSubscriber } from '@shared/domain/EventBus'
 import { QUERY_POLICIES } from '@shared/infrastructure/authorization/operation-policies'
+import { authorizedEvents } from '@shared/infrastructure/realtime/authorized-events'
 import { storeEventStream } from '@shared/infrastructure/realtime/store-event-stream'
+import { GraphQLNonNull, GraphQLObjectType, GraphQLString } from 'graphql'
+import type { PubSub } from 'graphql-subscriptions'
 
 export const EMPLOYEE_SIGNED_IN_EVENT = 'device_pairing.employee_signed_in'
 
@@ -71,30 +71,20 @@ interface SocketContext { pubsub: PubSub, connectionParams?: Record<string, unkn
 
 /**
  * employeeSignedIn(storeId): employees of the store signing in, for whoever may see the team
- * (employees:read). Authorized when subscribing.
+ * (employees:read). Authorized when subscribing and again for every event: a revoked viewer stops receiving.
  */
 export const employeeSignedIn = {
   type: new GraphQLNonNull(eventType),
   args: { storeId: { type: new GraphQLNonNull(GraphQLString) } },
   subscribe: async (_root: unknown, args: { storeId: string }, ctx: SocketContext): Promise<AsyncIterableIterator<{ employeeSignedIn: EmployeeSignIn }>> => {
-    await authorizeCashSubscriber(ctx.connectionParams, args.storeId, QUERY_POLICIES.employeeSignedIn)
+    const { recheck } = await authorizeSubscription(ctx.connectionParams, args.storeId, QUERY_POLICIES.employeeSignedIn)
     const source = await storeEventStream<EmployeeSignIn>(
       ctx.pubsub,
       employeeSignInTopic(args.storeId),
       event => event.storeId === args.storeId,
       () => ({ eventId: randomUUID(), kind: 'READY', via: null, storeId: args.storeId, userId: null, name: null, email: null, deviceName: null, paired: false, ip: null, at: new Date().toISOString() })
     )
-    const iterator: AsyncIterableIterator<{ employeeSignedIn: EmployeeSignIn }> = {
-      [Symbol.asyncIterator] () { return iterator },
-      async next () {
-        const item = await source.next()
 
-        return item.done ? { done: true, value: undefined } : { done: false, value: { employeeSignedIn: item.value } }
-      },
-      async return () { await source.return?.(); return { done: true, value: undefined } },
-      async throw (error?: unknown) { await source.return?.(); throw error }
-    }
-
-    return iterator
+    return authorizedEvents(source, recheck, event => ({ employeeSignedIn: event }))
   }
 }

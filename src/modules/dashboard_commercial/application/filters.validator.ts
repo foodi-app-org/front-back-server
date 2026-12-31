@@ -45,6 +45,7 @@ const DEFAULT_PAGE_SIZE = 10
 /** Persisted order states (order_status_types.state): 0 WAITING … 5 REJECTED. */
 const MAX_ORDER_STATE = 5
 const MAX_CURSOR_LENGTH = 200
+
 /** Allowlist of recent-orders sortable fields mapped to their physical columns. */
 export const RECENT_ORDERS_SORT_ALLOWLIST: Record<string, string> = {
   createdAt: 'createdAt',
@@ -62,7 +63,6 @@ const SORT_BY_ALLOWLIST = new Set([
   'revenue',
   'unitsSold'
 ])
-
 /**
  * Sanitizes an id array: drops empties, trims, caps length.
  *
@@ -79,10 +79,12 @@ const sanitizeIds = (
   const clean = ids
     .filter((id): id is string => typeof id === 'string' && id.trim() !== '')
     .map((id) => id.trim())
+
   if (clean.length === 0) return undefined
   if (clean.length > MAX_IDS) {
     throw new DashboardFilterError(`${field} exceeds the maximum of ${MAX_IDS} ids`)
   }
+
   return clean
 }
 
@@ -100,19 +102,21 @@ export const normalizeDashboardFilter = (
   storeTimezone?: string | null
 ): DashboardFilter => {
   const raw = input ?? {}
-
   const preset = (raw.preset ?? 'day') as PeriodPreset
+
   if (!VALID_PRESETS.includes(preset)) {
     throw new DashboardFilterError(`Invalid preset: ${String(raw.preset)}`)
   }
 
   // Mismo orden que reports y conciliación: comercio → cliente → America/Bogota.
   const timezone = storeTimezone?.trim() || raw.timezone?.trim() || DEFAULT_TIMEZONE
+
   if (!isValidTimezone(timezone)) {
     throw new DashboardFilterError(`Invalid timezone: ${String(raw.timezone)}`)
   }
 
   let range
+
   try {
     range = getPeriodRange({
       preset,
@@ -129,27 +133,32 @@ export const normalizeDashboardFilter = (
   }
 
   const search = typeof raw.search === 'string' ? raw.search.trim() : undefined
+
   if (search && search.length > MAX_SEARCH_LENGTH) {
     throw new DashboardFilterError(`search exceeds ${MAX_SEARCH_LENGTH} characters`)
   }
 
   const page = raw.page != null ? Math.trunc(raw.page) : 1
+
   if (!Number.isFinite(page) || page < 1) {
     throw new DashboardFilterError('page must be a positive integer')
   }
 
   let pageSize = raw.pageSize != null ? Math.trunc(raw.pageSize) : DEFAULT_PAGE_SIZE
+
   if (!Number.isFinite(pageSize) || pageSize < 1) {
     throw new DashboardFilterError('pageSize must be a positive integer')
   }
   pageSize = Math.min(pageSize, MAX_PAGE_SIZE)
 
   const sortBy = raw.sortBy ?? 'createdAt'
+
   if (!SORT_BY_ALLOWLIST.has(sortBy)) {
     throw new DashboardFilterError(`sortBy not allowed: ${String(raw.sortBy)}`)
   }
 
   const sortDirection = (raw.sortDirection ?? 'DESC').toUpperCase()
+
   if (sortDirection !== 'ASC' && sortDirection !== 'DESC') {
     throw new DashboardFilterError('sortDirection must be ASC or DESC')
   }
@@ -157,6 +166,7 @@ export const normalizeDashboardFilter = (
   // 'auto' / absent = resolved from the range length by the repository.
   const rawGranularity = raw.granularity?.trim().toLowerCase()
   const granularity = VALID_GRANULARITIES.find((value) => value === rawGranularity)
+
   if (rawGranularity && rawGranularity !== 'auto' && !granularity) {
     throw new DashboardFilterError(`Invalid granularity: ${String(raw.granularity)}`)
   }

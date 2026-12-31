@@ -1,13 +1,12 @@
-
+import { CountriesRepository } from '@modules/geolocations/domain/repositories/countries.repository'
 import { Transaction } from 'sequelize'
 
-import { ICountries, Countries } from '../../domain/entities/countries.entity'
-import { CountriesRepository } from '@modules/geolocations/domain/repositories/countries.repository'
+import { Countries,ICountries } from '../../domain/entities/countries.entity'
 
 /**
  * Input DTO to create a Countries.
  */
-export type CreateICountriesDTO = ICountries  
+export type CreateICountriesDTO = ICountries
 
 interface ResponseCountries {
   success: boolean
@@ -32,7 +31,6 @@ export class CreateICountriesTypeUseCase {
     const newICountries = new Countries({
       ...input
     })
-
     const created = await this.countriesRepository.create(newICountries, transaction)
 
     return {

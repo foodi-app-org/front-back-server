@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
-
-import type { NextFunction, Request, Response } from 'express'
+import type {
+ NextFunction, Request, Response
+} from 'express'
 
 /**
  * Where attempts are counted. Sliding window: an attempt is allowed when
@@ -24,12 +25,14 @@ export class MemoryRateLimitStore implements RateLimitStore {
 
   async hit (key: string, limit: number, windowMs: number, now: number): Promise<number[]> {
     const recent = (this.hits.get(key) ?? []).filter(at => now - at < windowMs)
+
     if (recent.length < limit) {
       this.hits.set(key, [...recent, now])
       if (this.hits.size > 50_000) this.prune(windowMs, now)
     } else {
       this.hits.set(key, recent)
     }
+
     return recent
   }
 
@@ -56,6 +59,18 @@ export class MemoryRateLimitStore implements RateLimitStore {
 const RETENTION_MS = 24 * 60 * 60 * 1000
 /** Purge old rows about once every this many recorded attempts. */
 const PURGE_EVERY = 500
+/** A database that does not answer in this time counts as unavailable: the limiter goes on with its in-memory store. */
+const HIT_TIMEOUT_MS = 5_000
+
+class StoreTimeout extends Error {}
+
+/** The time counts from the start of the work, not the wait in the queue: a slow database must not send a burst to memory. */
+const inTime = async <T>(work: Promise<T>): Promise<T> => {
+  let timer: NodeJS.Timeout | undefined
+  const deadline = new Promise<never>((_resolve, reject) => { timer = setTimeout(() => { reject(new StoreTimeout()) }, HIT_TIMEOUT_MS) })
+
+  return await Promise.race([work, deadline]).finally(() => { clearTimeout(timer) })
+}
 
 /**
  * Database store: limits survive restarts and are shared by every server
@@ -65,29 +80,62 @@ const PURGE_EVERY = 500
 export class DatabaseRateLimitStore implements RateLimitStore {
   private recorded = 0
 
+  /** Last attempt in progress per key; false when the database did not answer it in time. */
+  private readonly queue = new Map<string, Promise<boolean>>()
+
+  /** Attempts on one key run one after another: reading and recording is two steps, and a burst would slip between them. */
   async hit (key: string, limit: number, windowMs: number, now: number): Promise<number[]> {
+    const turn = (this.queue.get(key) ?? Promise.resolve(true)).then(async answered => {
+      // The attempt ahead got no answer: this one does not wait for its own deadline too.
+      if (!answered) throw new StoreTimeout()
+
+      return await inTime(this.reserve(key, limit, windowMs, now))
+    })
+    const settled = turn.then(() => true, error => !(error instanceof StoreTimeout))
+
+    this.queue.set(key, settled)
+    void settled.then(() => { if (this.queue.get(key) === settled) this.queue.delete(key) })
+
+    return await turn
+  }
+
+  private async reserve (key: string, limit: number, windowMs: number, now: number): Promise<number[]> {
     /* eslint-disable @typescript-eslint/no-require-imports */
     const { SequelizeRateLimitHitModel } = require('../../../modules/auth/infrastructure/db/sequelize/models/sequelize-rate-limit-hit.model')
     const { Op } = require('sequelize')
     /* eslint-enable @typescript-eslint/no-require-imports */
     const table = SequelizeRateLimitHitModel.schema('public')
     const hashed = createHash('sha256').update(key).digest('hex')
+    const read = async (except: number | null): Promise<number[]> => {
+      const rows = await table.findAll({
+        attributes: ['at'],
+        where: { key: hashed, at: { [Op.gt]: new Date(now - windowMs) }, ...(except === null ? {} : { id: { [Op.ne]: except } }) },
+        order: [['at', 'ASC']],
+        limit,
+        raw: true
+      }) as Array<{ at: Date | string }>
 
-    const rows = await table.findAll({
-      attributes: ['at'],
-      where: { key: hashed, at: { [Op.gt]: new Date(now - windowMs) } },
-      order: [['at', 'ASC']],
-      limit,
-      raw: true
-    }) as Array<{ at: Date | string }>
-    const recent = rows.map(row => new Date(row.at).getTime())
+      return rows.map(row => new Date(row.at).getTime())
+    }
+    let recent = await read(null)
 
     if (recent.length < limit) {
-      await table.create({ key: hashed, at: new Date(now) })
+      const mine = await table.create({ key: hashed, at: new Date(now) })
+
+      // Another server may have recorded between the read and the insert: with the row already visible, count the others
+      // again and give the slot back if they filled it. Two servers can both be refused, but while the database answers
+      // the limit is not exceeded. If only these last steps fail, the first count decides: nothing is counted twice.
+      recent = await read(mine.id).catch(() => recent)
+      if (recent.length >= limit) {
+        await table.destroy({ where: { id: mine.id } }).catch(() => undefined)
+
+        return recent
+      }
       if (++this.recorded % PURGE_EVERY === 0) {
         await table.destroy({ where: { at: { [Op.lt]: new Date(now - RETENTION_MS) } } }).catch(() => undefined)
       }
     }
+
     return recent
   }
 
@@ -102,6 +150,7 @@ export class DatabaseRateLimitStore implements RateLimitStore {
       order: [['at', 'ASC']],
       raw: true
     }) as Array<{ at: Date | string }>
+
     return rows.map(row => new Date(row.at).getTime())
   }
 
@@ -109,6 +158,7 @@ export class DatabaseRateLimitStore implements RateLimitStore {
     if (keys.length === 0) return
     /* eslint-disable @typescript-eslint/no-require-imports */
     const { SequelizeRateLimitHitModel } = require('../../../modules/auth/infrastructure/db/sequelize/models/sequelize-rate-limit-hit.model')
+
     /* eslint-enable @typescript-eslint/no-require-imports */
     await SequelizeRateLimitHitModel.schema('public').destroy({
       where: { key: keys.map(key => createHash('sha256').update(key).digest('hex')) }
@@ -135,6 +185,7 @@ export class RateLimiter {
   async consume (key: string, limit: number, windowMs: number): Promise<{ allowed: boolean, retryAfterSeconds: number, remaining: number }> {
     const now = this.now()
     let recent: number[]
+
     try {
       recent = await this.store.hit(key, limit, windowMs, now)
     } catch {
@@ -144,6 +195,7 @@ export class RateLimiter {
     if (recent.length >= limit) {
       return { allowed: false, retryAfterSeconds: Math.max(1, Math.ceil((recent[0] + windowMs - now) / 1000)), remaining: 0 }
     }
+
     // `recent` excludes the hit just recorded.
     return { allowed: true, retryAfterSeconds: 0, remaining: Math.max(0, limit - recent.length - 1) }
   }
@@ -152,9 +204,11 @@ export class RateLimiter {
   async peek (key: string, limit: number, windowMs: number): Promise<{ blocked: boolean, retryAfterSeconds: number }> {
     const now = this.now()
     const recent = await this.store.recent(key, windowMs, now).catch(async () => await this.fallback.recent(key, windowMs, now))
+
     if (recent.length < limit) return { blocked: false, retryAfterSeconds: 0 }
     // A slot frees when the (length - limit + 1)-th oldest attempt leaves the window.
     const freeing = recent[recent.length - limit]
+
     return { blocked: true, retryAfterSeconds: Math.max(1, Math.ceil((freeing + windowMs - now) / 1000)) }
   }
 
@@ -181,7 +235,9 @@ export class RateLimiter {
  */
 export const rateLimitStoreMode = (env: NodeJS.ProcessEnv = process.env): 'database' | 'memory' => {
   const value = String(env.RATE_LIMIT_STORE ?? '').trim().toLowerCase()
+
   if (value === 'memory' || value === 'database') return value
+
   return env.JEST_WORKER_ID ? 'memory' : 'database'
 }
 
@@ -205,6 +261,7 @@ export const clientIp = (req: Request): string =>
 
 export const bodyEmail = (req: Request): string | null => {
   const email = (req.body as { email?: unknown } | undefined)?.email
+
   return typeof email === 'string' && email.trim() ? email.trim().toLowerCase() : null
 }
 
@@ -215,7 +272,9 @@ export const bodyEmail = (req: Request): string | null => {
  */
 export const bodyDeviceId = (req: Request): string | null => {
   const deviceId = (req.body as { deviceId?: unknown } | undefined)?.deviceId
+
   if (typeof deviceId !== 'string' || !/^[A-Za-z0-9_-]{16,128}$/.test(deviceId)) return null
+
   return createHash('sha256').update(deviceId).digest('hex')
 }
 
@@ -224,8 +283,10 @@ export const rateLimit = (rules: RateRule[], limiter: RateLimiter = authRateLimi
   async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     for (const rule of rules) {
       const key = rule.key(req)
+
       if (!key) continue
       const result = await limiter.consume(`${rule.name}:${key}`, rule.limit, rule.windowMs)
+
       if (!result.allowed) {
         res.setHeader('Retry-After', String(result.retryAfterSeconds))
         res.status(429).json({
@@ -235,6 +296,7 @@ export const rateLimit = (rules: RateRule[], limiter: RateLimiter = authRateLimi
           limit: rule.name,
           retryAfterSeconds: result.retryAfterSeconds
         })
+
         return
       }
       // Attempts left per bucket after this one, for handlers that report it.
@@ -252,12 +314,15 @@ export const rateLimit = (rules: RateRule[], limiter: RateLimiter = authRateLimi
 export const rateLimitServedOnly = (rules: RateRule[], limiter: RateLimiter = authRateLimiter) =>
   async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     const keyed: Array<{ rule: RateRule, key: string }> = []
+
     for (const rule of rules) {
       const key = rule.key(req)
+
       if (key) keyed.push({ rule, key: `${rule.name}:${key}` })
     }
     for (const { rule, key } of keyed) {
       const state = await limiter.peek(key, rule.limit, rule.windowMs)
+
       if (state.blocked) {
         res.setHeader('Retry-After', String(state.retryAfterSeconds))
         res.status(429).json({
@@ -266,6 +331,7 @@ export const rateLimitServedOnly = (rules: RateRule[], limiter: RateLimiter = au
           limit: rule.name,
           retryAfterSeconds: state.retryAfterSeconds
         })
+
         return
       }
     }

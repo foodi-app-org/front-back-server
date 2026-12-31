@@ -1,4 +1,6 @@
-import type { ProductProfitAssessment, ProfitReason, ProfitRecommendation, ProfitVerdict } from './metrics/profitability-engine'
+import type {
+ ProductProfitAssessment, ProfitReason, ProfitRecommendation, ProfitVerdict
+} from './metrics/profitability-engine'
 /**
  * Domain types for the commercial + inventory dashboard aggregations.
  *
@@ -95,6 +97,10 @@ export interface TrendPoint {
   unitsSold: number
   /** `grossRevenue / orders` of the bucket (0 without sales). */
   averageTicket: number
+  /** Effect of the content corrections applied in the bucket (value in force − replaced), already inside `grossRevenue`. */
+  corrections: number
+  /** Content corrections applied in the bucket. */
+  correctionCount: number
   /** `closed`, `open` (contains now) or `future` (no confirmed figure yet). */
   status: 'closed' | 'open' | 'future'
   /** Solo con métricas pedidas: valores en el orden pedido (null = no determinable). */
@@ -186,6 +192,10 @@ export interface SalesTrend {
   totalUnitsSold: number
   /** Completed refunds confirmed in the period (count). */
   totalRefundCount: number
+  /** Sales whose content was corrected in the period; they count once, with their final value. */
+  totalCorrectedSales: number
+  /** Final minus previous value of those sales, already inside the gross and net figures. */
+  totalCorrections: number
   /** Refunds requested on the period's sales and not confirmed yet (not deducted). */
   pendingRefunds: number
   /** Sales of the period cancelled before/after collection (never revenue). */

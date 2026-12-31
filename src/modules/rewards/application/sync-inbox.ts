@@ -1,8 +1,13 @@
-import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
+import {
+ createHash, randomBytes, randomUUID, timingSafeEqual
+} from 'node:crypto'
+
 import type { CashRepository, TransactionPort } from '../../cash_management/domain/repositories/cash.repository'
 import { bogotaMonthKey, rewardsMonth } from '../domain/monthly-period'
-import { RewardsProgramService, type CentralStatus } from './program-service'
-import { isSyncId, parseSaleSyncEvent, SYNC_MAX_BATCH, type SyncAckStatus } from '../domain/sync-events'
+import {
+ isSyncId, parseSaleSyncEvent, SYNC_MAX_BATCH, type SyncAckStatus
+} from '../domain/sync-events'
+import { type CentralStatus,RewardsProgramService } from './program-service'
 
 export type SyncBatchInput = {
   installationId: string
@@ -38,33 +43,40 @@ export class RewardsSyncInbox {
 
   async register(actorId: string, label: string): Promise<{ installationId: string; token: string }> {
     const clean = typeof label === 'string' ? label.trim() : ''
+
     if (!clean || clean.length > 80 || !actorId) throw new Error('REWARDS_INVALID_INPUT')
     const installationId = randomUUID()
     const token = randomBytes(32).toString('base64url')
+
     await this.repository.transaction(tx => tx.exec(`INSERT INTO ${tx.table('rewards_sync_installations')}
       ("idStore","installationId","label","tokenHash","status","createdBy","createdAt")
       VALUES (:store,:installationId,:label,:tokenHash,'ACTIVE',:actorId,:now)`, {
       store: this.store, installationId, label: clean, tokenHash: hashToken(token), actorId, now: this.clock().toISOString()
     }))
+
     return { installationId, token }
   }
 
   async revoke(actorId: string, installationId: string): Promise<boolean> {
     if (!isSyncId(installationId) || !actorId) throw new Error('REWARDS_INVALID_INPUT')
+
     return this.repository.transaction(async tx => {
       const rows = await tx.query<{ status: string }>(`SELECT "status" FROM ${tx.table('rewards_sync_installations')}
         WHERE "idStore"=:store AND "installationId"=:installationId`, { store: this.store, installationId })
+
       if (!rows.length) throw new Error('REWARDS_SYNC_INSTALLATION_NOT_FOUND')
       if (rows[0].status === 'REVOKED') return true
       await tx.exec(`UPDATE ${tx.table('rewards_sync_installations')} SET "status"='REVOKED',"revokedBy"=:actorId,"revokedAt"=:now
         WHERE "idStore"=:store AND "installationId"=:installationId`,
       { store: this.store, installationId, actorId, now: this.clock().toISOString() })
+
       return true
     })
   }
 
   async installations(): Promise<SyncInstallation[]> {
     const read = this.repository.read?.bind(this.repository) ?? this.repository.transaction.bind(this.repository)
+
     return read(tx => tx.query<SyncInstallation>(`SELECT "installationId","label","status","createdBy","createdAt",
         "revokedAt","coverageFrom","watermark","lastSeenAt"
       FROM ${tx.table('rewards_sync_installations')} WHERE "idStore"=:store ORDER BY "createdAt","installationId"`, { store: this.store }))
@@ -77,6 +89,7 @@ export class RewardsSyncInbox {
     { store: this.store, installationId })
     const expected = Buffer.from(row?.tokenHash ?? hashToken(randomUUID()), 'hex')
     const actual = Buffer.from(hashToken(token), 'hex')
+
     if (!row || row.status !== 'ACTIVE' || !timingSafeEqual(expected, actual)) throw new SyncAuthenticationError()
   }
 
@@ -84,8 +97,10 @@ export class RewardsSyncInbox {
   async status(installationId: string, token: string): Promise<CentralStatus> {
     const program = new RewardsProgramService(this.repository, this.clock)
     const read = this.repository.read?.bind(this.repository) ?? this.repository.transaction.bind(this.repository)
+
     return read(async tx => {
       await this.authenticate(tx, installationId, token)
+
       return program.centralStatus(tx)
     })
   }
@@ -93,17 +108,20 @@ export class RewardsSyncInbox {
   async accept(input: SyncBatchInput): Promise<SyncBatchAck[]> {
     if (!Array.isArray(input.events) || input.events.length > SYNC_MAX_BATCH) throw new Error('REWARDS_SYNC_BATCH_INVALID')
     const now = this.clock().toISOString()
+
     return this.repository.transaction(async tx => {
       // The first statement is a write: it takes the SQLite lock before anything is read.
       await tx.exec(`UPDATE ${tx.table('rewards_sync_installations')} SET "lastSeenAt"="lastSeenAt"
         WHERE "idStore"=:store AND "installationId"=:installationId`, { store: this.store, installationId: String(input.installationId) })
       await this.authenticate(tx, input.installationId, input.token)
       const acks: SyncBatchAck[] = []
+
       for (const raw of input.events) acks.push(await this.acceptOne(tx, input.installationId, raw, now))
 
       const mark = input.watermark
       const watermarkValid = mark && typeof mark.coverageFrom === 'string' && ISO.test(mark.coverageFrom) &&
         typeof mark.capturedThrough === 'string' && ISO.test(mark.capturedThrough) && mark.capturedThrough <= now
+
       await tx.exec(`UPDATE ${tx.table('rewards_sync_installations')}
         SET "lastSeenAt"=:now,
             "coverageFrom"=CASE WHEN :valid THEN :coverageFrom ELSE "coverageFrom" END,
@@ -112,6 +130,7 @@ export class RewardsSyncInbox {
         store: this.store, installationId: input.installationId, now, valid: watermarkValid ? 1 : 0,
         coverageFrom: watermarkValid ? mark.coverageFrom : null, capturedThrough: watermarkValid ? mark.capturedThrough : null
       })
+
       return acks
     })
   }
@@ -119,10 +138,12 @@ export class RewardsSyncInbox {
   private async acceptOne(tx: TransactionPort, installationId: string, raw: unknown, now: string): Promise<SyncBatchAck> {
     const store = this.store
     const rawId = raw && typeof raw === 'object' ? (raw as { eventId?: unknown }).eventId : null
+
     if (isSyncId(rawId)) {
       const [previous] = await tx.query<{ status: SyncAckStatus; reason: string | null }>(`SELECT "status","reason"
         FROM ${tx.table('rewards_sync_inbox')} WHERE "idStore"=:store AND "installationId"=:installationId AND "eventId"=:eventId`,
       { store, installationId, eventId: rawId })
+
       // A retry after a lost acknowledgement receives the stored result; nothing is applied twice.
       if (previous) return { eventId: rawId, status: previous.status, reason: previous.reason }
     }
@@ -136,23 +157,26 @@ export class RewardsSyncInbox {
       aggregateId: event?.aggregateId ?? null, aggregateVersion: event?.aggregateVersion ?? null,
       type: event?.type ?? null, schemaVersion: event?.schemaVersion ?? null
     })
-
     const parsed = parseSaleSyncEvent(raw, store, installationId)
+
     if (!parsed.ok) {
       // Incompatible or invalid payloads stay in durable quarantine; they are never applied silently.
       if (parsed.eventId) await record(parsed.eventId, 'QUARANTINED', parsed.reason)
+
       return { eventId: parsed.eventId, status: 'QUARANTINED', reason: parsed.reason }
     }
     const event = parsed.event
     const [sameVersion] = await tx.query<{ eventId: string }>(`SELECT "eventId" FROM ${tx.table('rewards_sync_inbox')}
       WHERE "idStore"=:store AND "installationId"=:installationId AND "aggregateId"=:aggregateId AND "aggregateVersion"=:version`,
     { store, installationId, aggregateId: event.aggregateId, version: event.aggregateVersion })
+
     if (sameVersion) return { eventId: event.eventId, status: 'DUPLICATE', reason: 'BUSINESS_KEY_REPLAYED' }
 
     const [projection] = await tx.query<{ installationId: string; aggregateVersion: number }>(`SELECT "installationId","aggregateVersion"
       FROM ${tx.table('rewards_synced_sales')} WHERE "idStore"=:store AND "saleId"=:saleId`, { store, saleId: event.aggregateId })
     let status: SyncAckStatus = 'ACCEPTED'
     let reason: string | null = null
+
     if (projection && projection.installationId !== installationId) {
       status = 'QUARANTINED'
       reason = 'SALE_OWNER_CONFLICT'
@@ -173,10 +197,12 @@ export class RewardsSyncInbox {
     })
     // A fact for an already closed month brings its recalculation forward; open months wait for the close.
     const month = bogotaMonthKey(new Date(event.payload.createdAt))
+
     if (rewardsMonth(month).endAt <= now) {
       await tx.exec(`UPDATE ${tx.table('rewards_reconcile_jobs')} SET "dueAt"=:now
         WHERE "idStore"=:store AND "monthKey"=:month AND "leaseId" IS NULL AND "dueAt" > :now`, { store, month, now })
     }
+
     return { eventId: event.eventId, status, reason }
   }
 }

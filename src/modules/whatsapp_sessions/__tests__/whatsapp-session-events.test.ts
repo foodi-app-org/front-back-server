@@ -3,9 +3,8 @@
  */
 import { EventEmitter } from 'node:events'
 import type { AddressInfo } from 'node:net'
-
 import { PubSub } from 'graphql-subscriptions'
-import { WebSocketServer, type WebSocket } from 'ws'
+import { type WebSocket,WebSocketServer } from 'ws'
 
 import {
   forgetWhatsappSessionsForTests,
@@ -13,8 +12,8 @@ import {
   toIncomingMessage,
   toSessionChange,
   WhatsappEventRelay,
-  whatsappSessionTopic,
-  type WhatsappSessionChangeEnvelope
+  type WhatsappSessionChangeEnvelope,
+  whatsappSessionTopic
 } from '../infrastructure/realtime/whatsapp-session-events'
 import { canReceive } from '../interfaces/graphql/subscriptions/whatsapp-session-changed.subscription'
 
@@ -22,9 +21,9 @@ const event = (seq: number, sessionId = 'vt_store', type = 'session.status.chang
   v: 1, type, seq, sessionId, generation: 2, at: '2026-12-04T00:00:00.000Z',
   snapshot: { phase: 'ready', status: 'ready', qrGeneration: 3 }
 })
-
 const until = async (check: () => boolean, ms = 3000): Promise<void> => {
   const end = Date.now() + ms
+
   while (!check()) {
     if (Date.now() > end) throw new Error('timeout')
     await new Promise(resolve => setTimeout(resolve, 10))
@@ -41,12 +40,14 @@ describe('Eventos de sesiones de WhatsApp', () => {
   it('solo enruta eventos de sesiones conocidas y nunca incluye QR ni teléfono', () => {
     expect(toSessionChange({ ...event(1, 'vt_unknown') })).toBeNull()
     const change = toSessionChange({ ...event(1), qr: 'SECRET', phone: '573' } as never)!
+
     expect(change).toMatchObject({ storeId: 'store-a', sessionId: 'row-1', eventType: 'STATUS_CHANGED', phase: 'ready', sequence: 1 })
     expect(JSON.stringify(change)).not.toMatch(/SECRET|573/)
   })
 
   it('actividad de mensajes se reenvía como invalidación sin contenido', () => {
     const change = toSessionChange({ ...event(3), type: 'session.message.activity', direction: 'incoming' } as never)!
+
     expect(change).toMatchObject({ eventType: 'MESSAGE_ACTIVITY', storeId: 'store-a' })
     expect(JSON.stringify(change)).not.toContain('incoming')
   })
@@ -54,6 +55,7 @@ describe('Eventos de sesiones de WhatsApp', () => {
   it('sesión personal solo para su dueño; sesión del comercio requiere whatsapp:read', () => {
     const personal = toSessionChange(event(1, 'vt_user'))!
     const store = toSessionChange(event(2))!
+
     expect(canReceive(personal, 'user-1', {})).toBe(true)
     expect(canReceive(personal, 'user-2', { whatsapp: ['read', 'update'] } as never)).toBe(false)
     expect(canReceive(store, 'user-2', { whatsapp: ['read'] } as never)).toBe(true)
@@ -62,10 +64,12 @@ describe('Eventos de sesiones de WhatsApp', () => {
 
   it('relay: publica en el tópico del comercio, descarta duplicados/desordenados y resincroniza al reconectar', async () => {
     const wss = new WebSocketServer({ port: 0, host: '127.0.0.1' })
+
     await new Promise(resolve => wss.once('listening', resolve))
     const { port } = wss.address() as AddressInfo
     const headers: string[] = []
     const sockets: WebSocket[] = []
+
     wss.on('connection', (ws, req) => {
       headers.push(String(req.headers['x-api-key']))
       sockets.push(ws)
@@ -74,11 +78,14 @@ describe('Eventos de sesiones de WhatsApp', () => {
 
     const pubsub = new PubSub()
     const received: WhatsappSessionChangeEnvelope[] = []
+
     await pubsub.subscribe(whatsappSessionTopic('store-a'), (change: WhatsappSessionChangeEnvelope) => { received.push(change) })
     const otherStore: unknown[] = []
+
     await pubsub.subscribe(whatsappSessionTopic('store-b'), (change: unknown) => { otherStore.push(change) })
 
     const relay = new WhatsappEventRelay(pubsub, { url: `http://127.0.0.1:${port}`, token: 'tok', minDelayMs: 20, maxDelayMs: 50 })
+
     relay.start()
     await until(() => sockets.length === 1)
     await until(() => received.some(c => c.eventType === 'READY'))
@@ -107,6 +114,7 @@ describe('Eventos de sesiones de WhatsApp', () => {
     rememberWhatsappSession('vt_other', { idStore: 'store-b', sessionId: 'row-3', scope: 'STORE', ownerUserId: null })
     const pubsub = new PubSub()
     const ready: string[] = []
+
     for (const store of ['store-a', 'store-b']) {
       await pubsub.subscribe(whatsappSessionTopic(store), (change: WhatsappSessionChangeEnvelope) => {
         if (change.eventType === 'READY') ready.push(change.storeId)
@@ -120,10 +128,13 @@ describe('Eventos de sesiones de WhatsApp', () => {
       maxDelayMs: 5,
       createSocket: () => {
         const socket = Object.assign(new EventEmitter(), { terminate: () => {} })
+
         sockets.push(socket)
+
         return socket as unknown as WebSocket
       }
     })
+
     relay.start()
     sockets[0].emit('open')
     sockets[0].emit('close')
@@ -144,9 +155,11 @@ describe('Eventos de sesiones de WhatsApp', () => {
     try {
       const pubsub = new PubSub()
       const published: WhatsappSessionChangeEnvelope[] = []
+
       jest.spyOn(pubsub, 'publish').mockImplementation(async (_topic: string, change: WhatsappSessionChangeEnvelope) => { published.push(change) })
       const socket = Object.assign(new EventEmitter(), { terminate: () => {} })
       const relay = new WhatsappEventRelay(pubsub, { url: 'http://svc.test', token: 'tok', activityWindowMs: 3000, createSocket: () => socket as unknown as WebSocket })
+
       relay.start()
       const send = (seq: number, sessionId: string, type: string): void => { socket.emit('message', JSON.stringify(event(seq, sessionId, type))) }
       const seen = (): Array<[string, string | null, number | null]> => published.map(change => [change.eventType, change.sessionId, change.sequence])
@@ -204,6 +217,7 @@ describe('Eventos de sesiones de WhatsApp', () => {
 
     it('código de venta: T- y 8 dígitos exactos, aislado', () => {
       const code = (text: string): string | null => toIncomingMessage({ id: 'm', text })!.saleCode
+
       expect(code('T-61449539')).toBe('T-61449539')
       expect(code('ticket:T-12345678.')).toBe('T-12345678')
       expect(code('T-123456789')).toBeNull()
@@ -215,6 +229,7 @@ describe('Eventos de sesiones de WhatsApp', () => {
     it('el contenido solo llega a quien administra la sesión (whatsapp:update); la personal solo a su dueño', () => {
       const store = toSessionChange(received(1))!
       const personal = toSessionChange(received(2, 'vt_user'))!
+
       expect(canReceive(store, 'user-2', { whatsapp: ['read'] } as never)).toBe(false)
       expect(canReceive(store, 'user-2', { whatsapp: ['read', 'update'] } as never)).toBe(true)
       expect(canReceive(personal, 'user-1', {})).toBe(true)
@@ -226,12 +241,15 @@ describe('Eventos de sesiones de WhatsApp', () => {
       try {
         const pubsub = new PubSub()
         const published: WhatsappSessionChangeEnvelope[] = []
+
         jest.spyOn(pubsub, 'publish').mockImplementation(async (_topic: string, change: WhatsappSessionChangeEnvelope) => { published.push(change) })
         const socket = Object.assign(new EventEmitter(), { terminate: () => {} })
         const relay = new WhatsappEventRelay(pubsub, { url: 'http://svc.test', token: 'tok', maxReceivedPerMinute: 3, createSocket: () => socket as unknown as WebSocket })
+
         relay.start()
         let seq = 0
         const send = (sessionId: string): void => { socket.emit('message', JSON.stringify(received(++seq, sessionId))) }
+
         for (let i = 0; i < 5; i++) send('vt_store')
         send('vt_user')
         expect(published.map(change => change.sessionId)).toEqual(['row-1', 'row-1', 'row-1', 'row-2'])
@@ -250,6 +268,7 @@ describe('Eventos de sesiones de WhatsApp', () => {
 
   describe('relay: URL del servicio', () => {
     const env = { url: process.env.WHATSAPP_SERVICE_URL, nodeEnv: process.env.NODE_ENV }
+
     afterEach(() => {
       if (env.url === undefined) delete process.env.WHATSAPP_SERVICE_URL
       else process.env.WHATSAPP_SERVICE_URL = env.url
@@ -262,9 +281,11 @@ describe('Eventos de sesiones de WhatsApp', () => {
         token: 'tok',
         createSocket: (url) => {
           urls.push(url)
+
           return Object.assign(new EventEmitter(), { terminate: () => {} }) as unknown as WebSocket
         }
       })
+
       return { urls, relay }
     }
 
@@ -272,6 +293,7 @@ describe('Eventos de sesiones de WhatsApp', () => {
       delete process.env.WHATSAPP_SERVICE_URL
       process.env.NODE_ENV = 'development'
       const { urls, relay } = capture()
+
       relay.start()
       relay.stop()
       expect(urls).toEqual(['ws://localhost:3001/api/v1/sessions/events'])
@@ -281,6 +303,7 @@ describe('Eventos de sesiones de WhatsApp', () => {
       delete process.env.WHATSAPP_SERVICE_URL
       process.env.NODE_ENV = 'production'
       const { urls, relay } = capture()
+
       relay.start()
       relay.stop()
       expect(urls).toEqual([])

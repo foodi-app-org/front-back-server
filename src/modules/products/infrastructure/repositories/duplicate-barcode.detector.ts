@@ -15,5 +15,6 @@ export const isDuplicateBarcodeError = (error: unknown): boolean => {
     error.message,
     ...Object.keys(error.fields ?? {})
   ].filter(Boolean).join(' ')
+
   return text.includes(PRODUCT_BARCODE_UNIQUE_INDEX) || text.includes('ProBarCode')
 }

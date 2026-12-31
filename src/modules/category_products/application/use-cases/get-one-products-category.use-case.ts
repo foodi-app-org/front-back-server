@@ -20,9 +20,11 @@ export class GetOneCategoryProductsUseCase {
         try {
             if (!carProId) return null
             const category = await this.categoryProductRepository.findById(carProId)
+
             return category
         } catch (error) {
             console.error('Error in GetOneCategoryProductsUseCase:', error)
+
             return null
         }
     }

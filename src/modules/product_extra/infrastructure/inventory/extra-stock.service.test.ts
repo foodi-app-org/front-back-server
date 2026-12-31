@@ -25,6 +25,7 @@ type HistoryRow = {
  */
 class InMemoryExtraRepo implements IProductRepository {
   public row: ProductStockRow
+
   public history: HistoryRow[] = []
 
   constructor(initial: ProductStockRow) {
@@ -51,7 +52,6 @@ class InMemoryExtraRepo implements IProductRepository {
 
 describe('Product extra inventory (as a real product)', () => {
   const EX_PID = '11111111-1111-1111-1111-111111111111'
-
   const makeService = (initialStock: number, manageStock = true) => {
     const repo = new InMemoryExtraRepo({
       pId: EX_PID,
@@ -60,17 +60,18 @@ describe('Product extra inventory (as a real product)', () => {
       previousStock: initialStock
     })
     const service = new StockService({ repository: repo })
+
     return { repo, service }
   }
 
   it('OUT on sale: decrements extra stock and records a DECREMENT movement', async () => {
     const { repo, service } = makeService(10)
-
     const res = await service.decrementStock(EX_PID, 3, 'store-1')
 
     expect(res.remaining).toBe(7)
     expect(repo.row.stock).toBe(7)
     const dec = repo.history.filter((h) => h.type === 'DECREMENT')
+
     expect(dec).toHaveLength(1)
     expect(dec[0].delta).toBe(-3)
   })
@@ -86,7 +87,6 @@ describe('Product extra inventory (as a real product)', () => {
 
   it('bypasses decrement when the extra does not manage stock', async () => {
     const { repo, service } = makeService(0, false)
-
     const res = await service.decrementStock(EX_PID, 4, 'store-1')
 
     expect(res.decremented).toBe(0)
@@ -97,12 +97,12 @@ describe('Product extra inventory (as a real product)', () => {
 
   it('IN (restock): increases stock and records a RESTOCK movement', async () => {
     const { repo, service } = makeService(5)
-
     const res = await service.restock(EX_PID, 4)
 
     expect(res.remaining).toBe(9)
     expect(repo.row.stock).toBe(9)
     const restock = repo.history.filter((h) => h.type === 'RESTOCK')
+
     expect(restock).toHaveLength(1)
     expect(restock[0].delta).toBe(4)
   })
@@ -126,6 +126,7 @@ describe('Product extra inventory (as a real product)', () => {
     await service.decrementStock(EX_PID, 1, 'store-1') // -1
 
     const netDelta = repo.history.reduce((acc, h) => acc + h.delta, 0)
+
     expect(netDelta).toBe(2) // 10 -> 12
     expect(repo.row.stock).toBe(12)
   })

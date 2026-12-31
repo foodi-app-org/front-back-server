@@ -47,6 +47,7 @@ describe('listTableAssignees', () => {
 
   it('dueño + empleados activos cuyo rol atiende mesas; solo id y nombre', async () => {
     const result = await listTableAssignees('store-1')
+
     expect(result).toEqual([{ userId: 'owner', name: 'Ana' }, { userId: 'w1', name: 'Beto' }])
     expect(employee.findAll).toHaveBeenCalledWith(expect.objectContaining({ where: { idStore: 'store-1', status: 'ACTIVE' } }))
   })

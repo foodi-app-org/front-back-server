@@ -1,7 +1,6 @@
 import {
   ConfigurationEventFilters
 } from '../../domain/entities/configuration-event.entity'
-
 import {
   ConfigurationRepository
 } from '../../domain/repositories/app-configuration.repository'

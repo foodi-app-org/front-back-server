@@ -41,28 +41,35 @@ export interface Metrics {
 
 export class JobRegistry {
   private readonly jobs = new Map<string, JobRecord>()
+
   readonly metrics: Metrics = { received: 0, accepted: 0, simulated: 0, failed: 0, unknown: 0, latencyMsTotal: 0, latencyMsMax: 0, errorsByCode: {}, errorsByTransport: {} }
+
   constructor(private readonly capacity = 500) {}
 
   create(id: string, printer: string, commands: number, idempotencyKey?: string): JobRecord {
     const now = Date.now()
     const job: JobRecord = { id, printer, state: 'QUEUED', commands, idempotencyKey, createdAt: now, updatedAt: now }
+
     this.jobs.set(id, job)
     this.metrics.received++
     while (this.jobs.size > this.capacity) {
       const oldest = this.jobs.keys().next().value as string
+
       this.jobs.delete(oldest)
     }
+
     return job
   }
 
   transition(id: string, state: JobState, patch: Partial<Omit<JobRecord, 'id' | 'state'>> = {}): JobRecord | undefined {
     const job = this.jobs.get(id)
+
     if (!job) return undefined
     if (!allowed[job.state].includes(state)) throw Error(`Invalid job transition ${job.state} -> ${state}`)
     Object.assign(job, patch, { state, updatedAt: Date.now() })
     if (terminal.has(state)) {
       const latency = job.updatedAt - job.createdAt
+
       this.metrics.latencyMsTotal += latency
       this.metrics.latencyMsMax = Math.max(this.metrics.latencyMsMax, latency)
       if (state === 'ACCEPTED') this.metrics.accepted++
@@ -74,8 +81,11 @@ export class JobRegistry {
         if (job.transport) this.metrics.errorsByTransport[job.transport] = (this.metrics.errorsByTransport[job.transport] ?? 0) + 1
       }
     }
+
     return job
   }
 
-  get(id: string): JobRecord | undefined { const j = this.jobs.get(id); return j && { ...j } }
+  get(id: string): JobRecord | undefined { const j = this.jobs.get(id)
+
+ return j && { ...j } }
 }

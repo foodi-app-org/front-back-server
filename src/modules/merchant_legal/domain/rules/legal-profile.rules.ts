@@ -20,7 +20,6 @@ const DOCUMENTS_BY_PERSON: Record<PersonType, DocumentType[]> = {
   [PersonType.NATURAL]: [DocumentType.CC, DocumentType.CE, DocumentType.PPT, DocumentType.PA, DocumentType.NIT],
   [PersonType.JURIDICA]: [DocumentType.NIT]
 }
-
 const DIGITS_ONLY = /^\d{5,15}$/
 const ALPHANUMERIC = /^[A-Za-z0-9]{5,15}$/
 const CIIU_CODE = /^\d{4}$/
@@ -33,6 +32,7 @@ export const computeNitVerificationDigit = (nit: string): string => {
   const digits = String(nit).replaceAll(/\D/g, '').split('').reverse()
   const sum = digits.reduce((acc, d, i) => acc + Number(d) * weights[i], 0)
   const mod = sum % 11
+
   return String(mod > 1 ? 11 - mod : mod)
 }
 
@@ -62,11 +62,13 @@ export const validateStoreLegalInput = (input: StoreLegalInput | null | undefine
 
   const doc = normalizeDocumentNumber(input.documentNumber)
   const docPattern = input.documentType === DocumentType.PA ? ALPHANUMERIC : DIGITS_ONLY
+
   if (!docPattern.test(doc)) {
     errors.push('Número de documento inválido (5 a 15 caracteres)')
   }
 
   const businessName = String(input.businessName ?? '').trim()
+
   if (businessName.length < 3 || businessName.length > 150) {
     errors.push('La razón social / nombre debe tener entre 3 y 150 caracteres')
   }
@@ -97,6 +99,7 @@ export const validateStoreLegalInput = (input: StoreLegalInput | null | undefine
 
   const primary = String(input.primaryActivity ?? '').trim()
   const secondary = (input.secondaryActivities ?? []).map(c => String(c).trim()).filter(Boolean)
+
   if (!CIIU_CODE.test(primary)) {
     errors.push('Debes seleccionar la actividad económica principal')
   }
@@ -151,8 +154,10 @@ export const fiscalResponsibilityErrors = (
   const errors: string[] = []
   // C1: una persona jurídica solo deja de responder por IVA dentro del SIMPLE (art. 437 par. 4 ET).
   const outsideSimple = fiscal.taxRegime !== TaxRegime.REGIMEN_SIMPLE
+
   if (fiscal.taxRegime === TaxRegime.NO_RESPONSABLE_IVA || (fiscal.vatResponsible === false && outsideSimple)) errors.push(LEGAL_ENTITY_VAT_ERROR)
   if (fiscal.incResponsible === false) errors.push(LEGAL_ENTITY_INC_ERROR)
+
   return errors
 }
 
@@ -169,21 +174,26 @@ export const validateLegalProfileUpdate = (
   now: Date
 ): { errors: string[], effectiveFrom: Date } => {
   const errors: string[] = []
+
   if (!input) return { errors: ['Datos del perfil requeridos'], effectiveFrom: now }
   if (!(Object.values(TaxRegime) as string[]).includes(String(input.taxRegime))) errors.push('Régimen tributario no válido')
   if (typeof input.isFranchise !== 'boolean') errors.push('Indica si el comercio opera como franquicia')
   if (vatResponsibilityMismatch(input.taxRegime, input.vatResponsible)) errors.push(VAT_REGIME_MISMATCH_ERROR)
   const reason = String(input.reason ?? '').trim()
+
   if (!reason) errors.push('El motivo del cambio es obligatorio')
   if (reason.length > 255) errors.push('El motivo no puede superar 255 caracteres')
   if (String(input.tradeName ?? '').trim().length > 150) errors.push('El nombre comercial no puede superar 150 caracteres')
   let effectiveFrom = now
+
   if (input.effectiveFrom) {
     const parsed = new Date(input.effectiveFrom)
+
     if (Number.isNaN(parsed.getTime())) errors.push('Fecha de vigencia no válida')
     else if (parsed.getTime() < now.getTime() - EFFECTIVE_FROM_CLOCK_SKEW_MS) errors.push('La vigencia no puede ser retroactiva')
     else effectiveFrom = parsed.getTime() < now.getTime() ? now : parsed
   }
+
   return { errors, effectiveFrom }
 }
 
@@ -198,5 +208,6 @@ export const fiscalVersionStatus = (
 ): FiscalVersionStatus => {
   if (version.supersededAt != null) return FiscalVersionStatus.REPLACED
   if (new Date(version.effectiveFrom).getTime() > now.getTime()) return FiscalVersionStatus.SCHEDULED
+
   return version.stpvId === currentId ? FiscalVersionStatus.CURRENT : FiscalVersionStatus.PAST
 }

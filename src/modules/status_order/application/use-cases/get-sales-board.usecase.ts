@@ -14,7 +14,7 @@ export interface SalesBoardReader {
 
 export interface SalesBoardDeps {
   reader: SalesBoardReader
-  /** Board column ids in display order (status columns + REFUNDED), as getOrderBoardColumns builds them. */
+  /** Board column ids in display order (status columns + REFUNDED and CORRECTED), as getOrderBoardColumns builds them. */
   columns (): Promise<string[]>
   /** Columns ordered by date even in the MANUAL order (stage setting). Absent: none. */
   dateOrderColumns? (): Promise<string[]>
@@ -57,10 +57,12 @@ const hasTimezone = (value: string): boolean => /(Z|[+-]\d{2}:\d{2})$/i.test(val
  */
 export function boardRange (fromDate: string, toDate: string, zone: string): { fromMs: number, toMs: number } {
   const from = fromDate?.trim(); const to = toDate?.trim()
+
   if (!from || !to) throw new SalesBoardError('DATE_RANGE_REQUIRED')
   if (!hasTimezone(from) || !hasTimezone(to)) throw new SalesBoardError('DATE_TIMEZONE_REQUIRED')
   const start = DateTime.fromISO(from, { setZone: true }).setZone(zone)
   const end = DateTime.fromISO(to, { setZone: true }).setZone(zone)
+
   if (!start.isValid || !end.isValid) throw new SalesBoardError('INVALID_DATE_RANGE')
   if (start.toMillis() > end.toMillis()) throw new SalesBoardError('INVALID_DATE_RANGE_ORDER')
 
@@ -77,6 +79,7 @@ export class GetSalesBoardUseCase {
 
   async execute (input: SalesBoardInput): Promise<SalesBoardResult> {
     const pageSize = input.pageSize ?? SALES_BOARD_DEFAULT_PAGE_SIZE
+
     if (!Number.isInteger(pageSize) || pageSize < 1 || pageSize > SALE_BOARD_MAX_PAGE_SIZE) throw new SalesBoardError('INVALID_PAGE_SIZE')
     if (input.pages.length > SALE_BOARD_MAX_PAGES) throw new SalesBoardError('TOO_MANY_PAGES')
     for (const page of input.pages) {
@@ -98,6 +101,7 @@ export class GetSalesBoardUseCase {
     const sort = input.sort ?? 'NEWEST'
     // Pages are read one after the other: a single SQLite connection gains nothing from parallel reads.
     const pages: SaleBoardPage[] = []
+
     for (const page of input.pages) {
       pages.push(await this.deps.reader.page(scope, byColumn, { columnIds: page.columnIds ?? [], page: page.page ?? 1, sort, pageSize }))
     }

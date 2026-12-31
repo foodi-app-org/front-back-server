@@ -1,8 +1,8 @@
+import { LogInfo } from '@shared/utils/logger.utils'
 import { QueryInterface } from 'sequelize'
 import { v4 as uuidv4 } from 'uuid'
 
 import { StateTypeRoadEnum, TYPE_ROAD_MODEL } from '../../../models/sequelize-type-road.model'
-import { LogInfo } from '@shared/utils/logger.utils'
 
 const TYPE_ROADS = [
   'Avenida', 'Calle', 'Boulevard', 'Carretera', 'Plaza', 'Camino', 'Diagonal',
@@ -14,6 +14,7 @@ const TYPE_ROADS = [
  */
 export const up = async (queryInterface: QueryInterface, schemaName: string): Promise<void> => {
   const now = new Date()
+
   await queryInterface.bulkInsert(
     { schema: schemaName, tableName: TYPE_ROAD_MODEL },
     TYPE_ROADS.map(rName => ({

@@ -17,8 +17,10 @@ const cache = new Map<string, { value: number, at: number }>()
 export const loadLowStockThreshold = async (idStore: string, now: () => number = Date.now): Promise<number> => {
   if (!idStore) return DEFAULT_LOW_STOCK_THRESHOLD
   const cached = cache.get(idStore)
+
   if (cached && now() - cached.at < CACHE_TTL_MS) return cached.value
   let value = DEFAULT_LOW_STOCK_THRESHOLD
+
   try {
     const rows = await AppConfigurationServices.getAll.execute({
       scope: ConfigurationScope.STORE,
@@ -28,11 +30,13 @@ export const loadLowStockThreshold = async (idStore: string, now: () => number =
       offset: 0
     }) as unknown as Array<{ key: string, value: unknown }>
     const row = (Array.isArray(rows) ? rows : []).find(item => item?.key === 'lowStockThreshold')
+
     value = parseLowStockThreshold(row?.value) ?? DEFAULT_LOW_STOCK_THRESHOLD
   } catch (error) {
     console.warn('[products] low stock threshold unavailable, using default:', error instanceof Error ? error.message : error)
   }
   cache.set(idStore, { value, at: now() })
+
   return value
 }
 

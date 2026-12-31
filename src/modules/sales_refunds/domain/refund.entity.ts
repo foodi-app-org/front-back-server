@@ -41,6 +41,18 @@ export interface SaleRefundItem {
   taxBaseMinor?: string | null
   taxAmountMinor?: string | null
 }
+/** Tramo de una devolución de venta mixta; `paymentId` aparece cuando el dinero salió. */
+export interface SaleRefundLeg {
+  id: string
+  idStore: string
+  refundId: string
+  originalPaymentId: string
+  paymentKind: string
+  position: number
+  amountMinor: string
+  settlementMinor: string
+  paymentId: string | null
+}
 export interface RefundLineRequest {
   shoppingCartId: string
   quantity: number

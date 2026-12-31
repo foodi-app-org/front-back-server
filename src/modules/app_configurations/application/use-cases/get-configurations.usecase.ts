@@ -1,7 +1,6 @@
 import {
   ConfigurationListFilters
 } from '../../domain/entities/app-configuration.entity'
-
 import {
   ConfigurationRepository
 } from '../../domain/repositories/app-configuration.repository'

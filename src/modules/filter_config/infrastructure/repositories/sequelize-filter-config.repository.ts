@@ -52,6 +52,7 @@ export class SequelizeFilterConfigRepository implements FilterConfigRepository {
     const row = await SequelizeFilterConfigModel.schema(this.tenant).findOne({
       where: { id }
     })
+
     return row ? toEntity(row) : null
   }
 
@@ -65,6 +66,7 @@ export class SequelizeFilterConfigRepository implements FilterConfigRepository {
       createdAt: entity.createdAt,
       updatedAt: entity.updatedAt ?? new Date()
     })
+
     return toEntity(row)
   }
 }

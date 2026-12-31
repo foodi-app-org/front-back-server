@@ -1,4 +1,3 @@
-import { installPostgresSchemaIntrospection } from './postgres-schema-introspection'
 /* eslint-disable no-console */
 // src/infrastructure/db/index.ts
 
@@ -9,11 +8,12 @@ import os from 'os'
 import path from 'path'
 import { Options, Sequelize } from 'sequelize'
 
+import { loadDesktopEnv } from '../../../../configs/desktop-env'
 import {
   assertIsolatedDataPath, assertIsolatedPostgres, shouldLoadDotenv
 } from './db-isolation'
+import { installPostgresSchemaIntrospection } from './postgres-schema-introspection'
 import { reuseSqliteTransactionConnections } from './sqlite-connection-reuse'
-import { loadDesktopEnv } from '../../../../configs/desktop-env'
 
 // Pruebas y benchmarks fijan POS_SKIP_DOTENV=true: el .env del desarrollador no debe decidir a qué base se conectan.
 if (shouldLoadDotenv()) {
@@ -44,11 +44,13 @@ let sequelize: Sequelize | null = null
  */
 function getWritablePath(): string {
   const basePath = path.join(os.homedir(), PATH_EXTERNAL_OS)
+
   // Con aislamiento activo (pruebas, benchmarks) una ruta fuera del directorio autorizado se rechaza ANTES de crearla.
   assertIsolatedDataPath(basePath)
   if (!fs.existsSync(basePath)) {
     fs.mkdirSync(basePath, { recursive: true })
   }
+
   return basePath
 }
 
@@ -102,7 +104,6 @@ const connectConfig: Options = useSQLITE
             }
           : {}
     }
-
 /**
  * Milliseconds a SQLite statement waits for the write lock before SQLITE_BUSY.
  * Keep it SHORT: node-sqlite3 waits inside libuv's 4-thread pool, so several
@@ -137,7 +138,6 @@ export const sqliteSynchronous = (raw: string | undefined = process.env.SQLITE_S
  */
 const SQLITE_WAL_AUTOCHECKPOINT_PAGES: number = Number(process.env.SQLITE_WAL_AUTOCHECKPOINT_PAGES) || 4000
 const SQLITE_JOURNAL_SIZE_LIMIT_BYTES: number = Number(process.env.SQLITE_JOURNAL_SIZE_LIMIT_BYTES) || 64 * 1024 * 1024
-
 const SQLITE_PRAGMAS: string = [
   `PRAGMA busy_timeout = ${SQLITE_BUSY_TIMEOUT_MS};`,
   'PRAGMA journal_mode = WAL;',
@@ -159,6 +159,7 @@ function applySqlitePragmas(instance: Sequelize): void {
   manager.getConnection = async (options?: unknown) => {
     const connection = await getConnection(options)
     let pending = ready.get(connection)
+
     if (!pending) {
       pending = new Promise<void>((resolve, reject) => {
         connection.exec(SQLITE_PRAGMAS, (error: Error | null) => (error ? reject(error) : resolve()))
@@ -166,6 +167,7 @@ function applySqlitePragmas(instance: Sequelize): void {
       ready.set(connection, pending)
     }
     await pending
+
     return connection
   }
 }
@@ -186,11 +188,13 @@ function serializeSqliteTransactions(instance: Sequelize): void {
 
   ;(instance as any).transaction = (optionsOrWork?: unknown, maybeWork?: unknown) => {
     const work = typeof optionsOrWork === 'function' ? optionsOrWork : maybeWork
+
     if (typeof work !== 'function' || inside.getStore()) {
       return transaction(...[optionsOrWork, maybeWork].filter(arg => arg !== undefined))
     }
     const run = tail.then(() => inside.run(true, () =>
       typeof optionsOrWork === 'function' ? transaction(work) : transaction(optionsOrWork, work)))
+
     tail = run.catch(() => undefined)
 
     return run
@@ -225,6 +229,7 @@ export function connect(): Sequelize {
     }
 
     installPostgresSchemaIntrospection(sequelize)
+
     return sequelize
   } catch (error) {
     if (error instanceof Error && error.name === 'DbIsolationError') throw error

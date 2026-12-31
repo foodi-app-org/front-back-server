@@ -5,6 +5,7 @@ import { WHATSAPP_SESSION_TABLE, whatsappSessionColumns } from '../../models/seq
 export const up = async (queryInterface: QueryInterface, schemaName: string): Promise<void> => {
   try {
     await queryInterface.describeTable({ tableName: WHATSAPP_SESSION_TABLE, schema: schemaName })
+
     return
   } catch {
     // Table does not exist yet.

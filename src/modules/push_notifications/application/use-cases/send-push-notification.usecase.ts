@@ -24,6 +24,7 @@ export class SendPushNotificationUseCase {
     payload: Parameters<typeof PushNotification.create>[0]
   ): Promise<SendPushNotificationResult> {
     const stored = await this.repository.findById(subscriptionId)
+
     if (!stored) {
       return { status: 'not-found' }
     }

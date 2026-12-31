@@ -1,11 +1,10 @@
 // web-push ships without type declarations; a minimal local typing keeps this
 // adapter type-safe without pulling an extra @types dependency.
-import webpush from 'web-push'
-
 import { PushNotification } from '@modules/push_notifications/domain/entities/push-notification.entity'
 import { PushSubscription } from '@modules/push_notifications/domain/entities/push-subscription.entity'
 import { PushSenderPort, PushSendResult } from '@modules/push_notifications/domain/ports/push-sender.port'
 import { getVapidConfig } from '@modules/push_notifications/infrastructure/config/vapid.config'
+import webpush from 'web-push'
 
 /**
  * Web Push transport adapter. This is the ONLY place that depends on web-push.
@@ -23,6 +22,7 @@ export class WebPushSenderAdapter implements PushSenderPort {
   private ensureVapidConfigured(): void {
     if (this.vapidConfigured) return
     const { subject, publicKey, privateKey } = getVapidConfig()
+
     webpush.setVapidDetails(subject, publicKey, privateKey)
     this.vapidConfigured = true
   }
@@ -38,6 +38,7 @@ export class WebPushSenderAdapter implements PushSenderPort {
         JSON.stringify(notification.toJSON()),
         { TTL: 60 * 60, urgency: 'normal' }
       )
+
       return { status: 'sent' }
     } catch (error) {
       const statusCode = getWebPushStatusCode(error)
@@ -57,5 +58,6 @@ function getWebPushStatusCode(error: unknown): number | undefined {
     return undefined
   }
   const statusCode = (error as { statusCode?: unknown }).statusCode
+
   return typeof statusCode === 'number' ? statusCode : undefined
 }

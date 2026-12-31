@@ -10,8 +10,8 @@ import { createTenantSandbox } from '../../cash_management/__tests__/support/ten
 const STORE = 'store-rt03-matrix'
 const cashier = { id: 'cashier-rt03', storeId: STORE }
 const sandbox = createTenantSandbox(STORE, cashier)
-
 let mockProfile: Record<string, unknown> = {}
+
 jest.mock('@modules/taxes/infrastructure/load-tax-profile', () => ({ loadTaxProfile: jest.fn(async () => ({ ...mockProfile })) }))
 jest.setTimeout(180_000)
 jest.useFakeTimers({
@@ -30,7 +30,6 @@ const lazy = () => ({
 const supervisor = () => require('../../sales_refunds/main/factories/sale-refunds.factory').SaleRefundServicesTenantFactory({ id: 'supervisor-rt03', storeId: STORE }).refunds
 // D-12: las cortesías y descuentos de la matriz los aplica un rol con orders.approve.
 const context = { restaurant: STORE, User: { id: cashier.id, restaurant: { idStore: STORE } }, access: { idStore: STORE, isOwner: false, permissions: { orders: ['create', 'approve'] } }, pubsub: { publish: jest.fn(async () => undefined) } }
-
 /** Perfil desde la función real buildTaxProfile (settings + régimen + CIIU principal + franquicia). */
 const useProfile = (settings: Record<string, unknown>, regime: string | null = 'RESPONSABLE_IVA', ciiu: string | null = null, franchise = false) => {
   mockProfile = lazy().build({ taxEnabled: true, pricesIncludeTax: true, ...settings }, regime, ciiu ? { code: ciiu, name: ciiu } : null, franchise) as never
@@ -59,6 +58,7 @@ const PRODUCTS = {
   UNKNOWN: { price: 10000, taxCode: 'IVA_19' }, // se corrompe a 'IVA_16' por SQL en beforeAll
   WITH_BAG_EXTRA: { price: 11900, taxCode: 'IVA_19' }
 } satisfies Record<string, P>
+
 type Key = keyof typeof PRODUCTS
 
 describe('RT-03 matriz tributaria — camino real de venta (SQLite)', () => {
@@ -77,6 +77,7 @@ describe('RT-03 matriz tributaria — camino real de venta (SQLite)', () => {
     const { cash } = lazy()
     const register = await cash.operations.saveRegister({ code: 'CAJA-1', name: 'Caja', defaultFloat: '100000.00', minimumFloat: '50000.00', closingTolerance: '0.00', blindCountRequired: false, active: true })
     const methods = await cash.financialMethodReader.findAll(STORE)
+
     cashMethodId = methods.find((x: { financialKind: string }) => x.financialKind === 'CASH').payId
     cardMethodId = methods.find((x: { financialKind: string }) => x.financialKind === 'CARD').payId
     sessionId = (await cash.operations.open({ registerId: register.id, details: [{ denominationMinor: '5000000', quantity: 4 }], source: 'TREASURY', reference: 'Fondo', idempotencyKey: 'open-rt03', selectedPaymentMethodIds: [cashMethodId, cardMethodId] })).id
@@ -88,20 +89,24 @@ describe('RT-03 matriz tributaria — camino real de venta (SQLite)', () => {
       REST: String((await Cat.create({ idStore: STORE, pName: 'Restaurante', eaId: await ea('5611') })).get('carProId')),
       EMPTY: String((await Cat.create({ idStore: STORE, pName: 'Sin clasificar' })).get('carProId'))
     }
+
     for (const [key, p] of Object.entries(PRODUCTS) as Array<[Key, P]>) {
       const row = await sandbox.db.models.Product.schema(t()).create({
         pName: `Producto ${key}`, pCode: `P-${key}`, ProPrice: p.price, pState: 1, idStore: STORE, manageStock: false, stock: 0,
         taxCode: p.taxCode, priceIncludesTax: p.inc === undefined ? true : p.inc, ...(p.cat ? { carProId: cats[p.cat] } : {})
       })
+
       ids[key] = String(row.get('pId'))
     }
     await db().query(`UPDATE "${t()}.product_models" SET "taxCode"='IVA_16' WHERE "pId"=:id`, { replacements: { id: ids.UNKNOWN } })
     const extra = await sandbox.db.models.ProductExtra.schema(t()).create({ pId: ids.WITH_BAG_EXTRA, idStore: STORE, exState: 1, extraName: 'Bolsa plástica', extraPrice: 100, manageStock: false, stock: 0, previousStock: 0 })
+
     bagExtraId = String(extra.get('exPid'))
   })
   afterAll(async () => { jest.useRealTimers(); await sandbox.teardown() })
 
   const bagExtra = () => [{ exPid: bagExtraId, pId: ids.WITH_BAG_EXTRA, exState: 1, extraName: 'Bolsa plástica', extraPrice: 100, quantity: 1 }]
+
   type Line = { key: Key, quantity?: number, free?: boolean, extras?: Array<Record<string, unknown>> }
   const sell = (ref: string, lines: Line[], total: number, extra: Record<string, unknown> = {}) =>
     lazy().orders.Mutation.registerSalesStore(null, {
@@ -115,7 +120,9 @@ describe('RT-03 matriz tributaria — camino real de venta (SQLite)', () => {
   /** sale_tax_lines como [código, base, impuesto] (pesos). */
   const lines = async (ref: string) => {
     const h = await header(ref)
+
     if (!h) return null
+
     return (await db().query(`SELECT "taxCode","base","tax","family","dianCode" FROM ${(await v()).taxLines} WHERE "saleId"=:id ORDER BY "taxCode","rate"`,
       { replacements: { id: h.stPId }, type: 'SELECT' as never }) as Array<Record<string, unknown>>).map(r => [r.taxCode, Number(r.base), Number(r.tax)])
   }
@@ -123,14 +130,18 @@ describe('RT-03 matriz tributaria — camino real de venta (SQLite)', () => {
     { replacements: { ref }, type: 'SELECT' as never }) as Array<Record<string, unknown>>)
   const ok = async (ref: string, ls: Line[], total: number, extra: Record<string, unknown> = {}) => {
     const r = await sell(ref, ls, total, extra)
+
     if (!r?.success) throw new Error(`${ref}: ${JSON.stringify(r?.errors ?? r?.message)}`)
+
     return r
   }
   const refundOne = async (ref: string, key: Key, idem: string) => {
     const preview = await lazy().refunds.preview(ref)
     const line = preview.lines.find((l: { productName: string }) => l.productName === `Producto ${key}`)
     const refund = await lazy().refunds.request({ saleReference: ref, scope: 'SELECTED', cashSessionId: sessionId, items: [{ shoppingCartId: line.shoppingCartId, quantity: 1, disposition: 'NO_STOCK' }], reason: 'RT03', idempotencyKey: idem })
+
     if (refund.status !== 'PENDING_EXTERNAL') return refund
+
     return supervisor().confirmExternal({ refundId: refund.id, idempotencyKey: `${idem}-ok`, externalReference: `EXT-${idem}`, externallyVerified: true })
   }
   const refundTax = async (refundId: string) => (await db().query(`SELECT "taxCode","taxRate","taxBaseMinor","taxAmountMinor" FROM "${t()}.sale_refund_items" WHERE "refundId"=:refundId`,
@@ -196,10 +207,12 @@ describe('RT-03 matriz tributaria — camino real de venta (SQLite)', () => {
       await ok('C7', [{ key: 'INC' }, { key: 'IVA19' }, { key: 'IVA5' }, { key: 'EXCL' }, { key: 'EXEN' }], 47880, { discount: { type: 'PERCENT', value: 10 } })
       expect(await lines('C7')).toEqual([['INC_8', 9000, 720], ['IVA_19', 9000, 1710], ['IVA_5', 9000, 450], ['IVA_EXCLUIDO', 9000, 0], ['IVA_EXENTO', 9000, 0]])
       const h = (await header('C7'))!
+
       expect([Number(h.discountAmount), Number(h.netTotal), Number(h.taxIncludedTotal)]).toEqual([5320, 47880, 2880])
     })
     it('caso 8 (sobre C7 propio): devolver IVA19 → base 9.000, IVA 1.710, monto 10.710', async () => {
       const refund = await refundOne('C7', 'IVA19', 'rt03-c8')
+
       expect(refund.amountMinor).toBe('1071000')
       expect(await refundTax(refund.id)).toEqual([['IVA_19', 19, '900000', '171000']])
     })
@@ -209,6 +222,7 @@ describe('RT-03 matriz tributaria — camino real de venta (SQLite)', () => {
       // super 10.000/1.900; vacía (default tienda 4711 → IVA19) 10.000/1.900; restaurante 11.900/1,08 = 11.018,52 / 881,48
       expect(await lines('C13-MIX')).toEqual([['INC_8', 11018.52, 881.48], ['IVA_19', 20000, 3800]])
       const s = await sold('C13-MIX')
+
       expect(s.map(r => [r.taxCode, r.eaId == null ? null : 'ea'])).toEqual([['INC_8', 'ea'], ['IVA_19', 'ea'], ['IVA_19', null]])
       useProfile({}, 'RESPONSABLE_IVA', '5611')
       await ok('C13-REST', [{ key: 'BEV_EMPTY' }], 11900)
@@ -264,6 +278,7 @@ describe('RT-03 matriz tributaria — camino real de venta (SQLite)', () => {
     it('descuento fijo 1.000 con IVA19 + bolsa → la bolsa conserva 73; total 11.000', async () => {
       await ok('B5', [{ key: 'IVA19' }, { key: 'BAG' }], 11000, { discount: { type: 'AMOUNT', value: 1000 } })
       const l = await lines('B5')
+
       expect(l!.find(r => r[0] === 'INC_BOLSA')![2]).toBe(73)
       expect(l!.reduce((s, r) => s + Math.round(Number(r[1]) * 100) + Math.round(Number(r[2]) * 100), 0)).toBe(1100000)
     })
@@ -274,6 +289,7 @@ describe('RT-03 matriz tributaria — camino real de venta (SQLite)', () => {
     })
     it('RT-03-02 (D-14): 2 bolsas en cortesía → cliente 0; INC_BOLSA 146 a cargo del comercio', async () => {
       const r = await sell('B7', [{ key: 'BAG', free: true, quantity: 2 }], 0)
+
       expect(r).toMatchObject({ success: true })
       expect(await lines('B7')).toEqual([['INC_BOLSA', 0, 146]])
       // Pendiente 4: venta de total 0 (solo cortesías) → ¿pago y asiento Dr gasto / Cr 2495?
@@ -281,6 +297,7 @@ describe('RT-03 matriz tributaria — camino real de venta (SQLite)', () => {
       const book = await db().query(`SELECT a."code", SUM(CAST(l."debitMinor" AS INTEGER) - CAST(l."creditMinor" AS INTEGER)) AS "net"
         FROM "${t()}.journal_entry_lines" l JOIN "${t()}.accounting_accounts" a ON a."id"=l."accountId"
         WHERE l."saleId"=:saleId GROUP BY a."code" ORDER BY a."code"`, { replacements: { saleId: h!.stPId }, type: 'SELECT' })
+
       expect(book.map((r: Record<string, unknown>) => [r.code, Number(r.net)]).filter(([, n]) => n !== 0)).toEqual([['2495', -14600], ['5195', 14600]])
     })
     it('D-14: IVA19 + bolsa en cortesía → cobra 1.000; sale_tax_lines INC_BOLSA 0/73 e IVA 840,34/159,66', async () => {
@@ -289,6 +306,7 @@ describe('RT-03 matriz tributaria — camino real de venta (SQLite)', () => {
     })
     it.failing('RT-03-03: bolsa como EXTRA de un producto IVA19 → hereda IVA19; no se causa INC_BOLSA', async () => {
       const r = await sell('B8', [{ key: 'WITH_BAG_EXTRA', extras: bagExtra() }], 12000)
+
       expect(r).toMatchObject({ success: true })
       expect((await lines('B8'))!.map(x => x[0])).toContain('INC_BOLSA')
     })
@@ -298,6 +316,7 @@ describe('RT-03 matriz tributaria — camino real de venta (SQLite)', () => {
     })
     it('devolución de 1 bolsa vendida a precio 0 + impuesto excluido (B2) → monto 73, impuesto 73', async () => {
       const refund = await refundOne('B2', 'BAG_EXC', 'rt03-bag-exc').catch((e: Error) => ({ error: e.message }))
+
       expect(refund).toMatchObject({ amountMinor: '7300' })
       expect(await refundTax((refund as { id: string }).id)).toEqual([['INC_BOLSA', 0, '0', '7300']])
     })
@@ -305,16 +324,19 @@ describe('RT-03 matriz tributaria — camino real de venta (SQLite)', () => {
       await ok('B9', [{ key: 'BAG', quantity: 3 }], 299, { discount: { type: 'AMOUNT', value: 1 } })
       expect(await lines('B9')).toEqual([['INC_BOLSA', 80, 219]])
       const refund = await refundOne('B9', 'BAG', 'rt03-b9')
+
       expect((await refundTax(refund.id))[0][3]).toBe('7300')
     })
     it('RT-03-07: la devolución de 1 de 3 bolsas con descuento → importe 99,66 = base 26,66 + INC 73,00', async () => {
       await ok('B10', [{ key: 'BAG', quantity: 3 }], 299, { discount: { type: 'AMOUNT', value: 1 } })
       const refund = await refundOne('B10', 'BAG', 'rt03-b10')
+
       expect(refund.amountMinor).toBe('9966')
       expect(await refundTax(refund.id)).toEqual([['INC_BOLSA', 0, '2666', '7300']])
     })
     it('devolución de 1 bolsa de B1 → base 27, impuesto 73', async () => {
       const refund = await refundOne('B1', 'BAG', 'rt03-bag')
+
       expect(refund.amountMinor).toBe('10000')
       expect(await refundTax(refund.id)).toEqual([['INC_BOLSA', 0, '2700', '7300']])
     })
@@ -326,10 +348,12 @@ describe('RT-03 matriz tributaria — camino real de venta (SQLite)', () => {
       await ok('U1', [{ key: 'NONE_119K' }], 119000)
       expect(await lines('U1')).toEqual([['NO_GRAVADO', 119000, 0]])
       const s = (await sold('U1'))[0]
+
       expect([s.taxCode, s.taxFamily, s.taxDianCode]).toEqual(['NO_GRAVADO', 'NONE', null])
     })
     it('RT-03-04 (D-13): la línea NO_GRAVADO por falta de clasificación queda marcada taxSource UNCLASSIFIED', async () => {
       const s = (await sold('U1'))[0] as Record<string, unknown>
+
       expect([s.taxCode, s.taxSource]).toEqual(['NO_GRAVADO', 'UNCLASSIFIED'])
     })
     it('categoría vacía y tienda sin default → NO_GRAVADO', async () => {
@@ -346,15 +370,18 @@ describe('RT-03 matriz tributaria — camino real de venta (SQLite)', () => {
     it('código de producto desconocido ("IVA_16") → la venta se rechaza y no persiste nada (fail-safe)', async () => {
       useProfile({}, 'RESPONSABLE_IVA', '4711')
       const r = await sell('U4', [{ key: 'UNKNOWN' }], 10000).catch((e: Error) => ({ success: false, thrown: e.message }))
+
       expect(r).toMatchObject({ success: false })
       expect(await header('U4')).toBeNull()
     })
     it('código vencido (IVA_5 sin tasa vigente hoy) → la venta se rechaza y no persiste nada', async () => {
       const { catalog } = lazy()
       const original = catalog.IVA_5.rates
+
       ;(catalog.IVA_5 as { rates: unknown }).rates = [{ rate: 5, validFrom: '2017-01-01', validTo: '2026-11-30' }]
       try {
         const r = await sell('U5', [{ key: 'IVA5' }], 10500).catch((e: Error) => ({ success: false, thrown: e.message }))
+
         expect(r).toMatchObject({ success: false })
         expect(await header('U5')).toBeNull()
       } finally { (catalog.IVA_5 as { rates: unknown }).rates = original }
@@ -370,6 +397,7 @@ describe('RT-03 matriz tributaria — camino real de venta (SQLite)', () => {
       expect(await lines('V1')).toEqual([['IVA_19', 10000, 1900]])
       expect(await lines('V2')).toEqual([['NO_GRAVADO', 11900, 0]])
       const refund = await refundOne('V1', 'IVA19', 'rt03-v1')
+
       expect(await refundTax(refund.id)).toEqual([['IVA_19', 19, '1000000', '190000']])
     })
   })
@@ -380,14 +408,18 @@ describe('RT-03 matriz tributaria — camino real de venta (SQLite)', () => {
       const report = await queryTaxReport(db(), t(), STORE, '2026-12-01', '2026-12-01')
       const [st] = await db().query(`SELECT CAST(ROUND(SUM("tax")*100) AS INTEGER) AS "c" FROM ${(await v()).taxLines}`, { type: 'SELECT' as never }) as Array<{ c: number }>
       const [rf] = await db().query(`SELECT COALESCE(SUM("taxAmountMinor"),0) AS "c" FROM "${t()}.sale_refund_items" WHERE "taxCode" IS NOT NULL`, { type: 'SELECT' as never }) as Array<{ c: number }>
+
       expect(Math.round(report.totals.netTax * 100)).toBe(Number(st.c) - Number(rf.c))
       const bolsa = report.totals.byFamily.find((f: { family: string }) => f.family === 'BOLSA')
+
       expect(bolsa).toBeDefined()
       const byActivity = await queryTaxReportByActivity(db(), t(), STORE, '2026-12-01', '2026-12-01', async (eaIds: string[]) => new Map(eaIds.map(id => [id, { code: id, name: id }])))
       const sum = byActivity.reduce((s: number, r: { salesTax: number }) => s + Math.round(r.salesTax * 100), 0)
+
       expect(sum).toBe(Math.round(report.totals.netTax * 100))
       // N18: C13-MIX tiene IVA19 en dos líneas (super con eaId, vacía sin eaId): byActivity las separa desde product_models_sold.
       const iva = byActivity.filter((r: { concept: string, taxCode: string }) => r.concept === 'ACTIVITY' && r.taxCode === 'IVA_19')
+
       expect(iva.some((r: { eaId: string | null }) => r.eaId != null) && iva.some((r: { eaId: string | null }) => r.eaId == null)).toBe(true)
     })
     it('actividad y sin clasificar por trimestre cuadran con las proyecciones de todo el historial', async () => {
@@ -400,30 +432,36 @@ describe('RT-03 matriz tributaria — camino real de venta (SQLite)', () => {
         .sort((x, y) => JSON.stringify(x).localeCompare(JSON.stringify(y)))
       const expectedActivity = norm(await db().query(q.taxReportActivitySql(t(), legacy), { type: 'SELECT' as never, replacements }) as never)
       const byActivity = await q.queryTaxReportByActivity(db(), t(), STORE, '2026-12-01', '2026-12-01', async (eaIds: string[]) => new Map(eaIds.map(id => [id, { code: id, name: id }])))
+
       expect(expectedActivity.length).toBeGreaterThan(0)
       const activityTax = expectedActivity.reduce((sum: number, r: Record<string, unknown>) => sum + Math.round(Number(r.tax) * 100), 0)
       const reportedTax = byActivity.filter((r: { concept: string }) => r.concept === 'ACTIVITY').reduce((sum: number, r: { salesTax: number }) => sum + Math.round(r.salesTax * 100), 0)
+
       expect(reportedTax).toBe(activityTax)
       // Row by row: same groups, bases, taxes and sale counts.
       const views = require('@modules/status_order/infrastructure/persistence/sale-history.views')
       const port = { query: async (sql: string, params?: Record<string, unknown>) => await db().query(sql, { type: 'SELECT' as never, replacements: params ?? {} }), table: (name: string) => `"${t()}.${name}"` }
       const fromMs = Date.parse('2026-12-01T05:00:00.000Z'), toMs = Date.parse('2026-12-02T05:00:00.000Z')
       const parts = await views.salePartitionTables(port, await views.salePartitionKeys(port, { fromMs, toMs }))
+
       expect(norm(await db().query(q.taxReportActivityPartitionedSql(t(), parts), { type: 'SELECT' as never, replacements: { ...replacements, fromMs, toMs } }) as never)).toEqual(expectedActivity)
       const [expectedUnclassified] = await db().query(q.taxReportUnclassifiedSql(t(), legacy), { type: 'SELECT' as never, replacements }) as Array<{ base: unknown, lineCount: unknown, saleCount: unknown }>
       const unclassified = await q.queryTaxReportUnclassified(db(), t(), STORE, '2026-12-01', '2026-12-01')
+
       expect(unclassified).toEqual(require('@modules/taxes/domain/tax-report').buildUnclassifiedSummary(expectedUnclassified))
     })
     it('conciliación real 2408/2495 (loadTaxReport) del día: diario vs reporte por concepto', async () => {
       const { loadTaxReport } = require('@modules/taxes/infrastructure/tax-report.query')
       const report = await loadTaxReport(STORE, new Date('2026-12-01T10:00:00-05:00'), new Date('2026-12-01T10:00:00-05:00'))
       const recon = report.reconciliation.lines.map((l: Record<string, unknown>) => [l.concept, l.accountCode, l.reportNetTax, l.ledgerNetTax, l.difference, l.unexplainedDifference])
+
       // Esperado a mano: IVA = Σ IVA ventas − devoluciones IVA; INC = INC + bolsa − devolución bolsa. Todas cobradas el mismo día → diferencia 0.
       expect(report.reconciliation.balanced).toBe(true)
       expect(recon.every((l: unknown[]) => l[4] === 0)).toBe(true)
     })
     it('formato de sale_refunds.confirmedAt en el camino real (el filtro del reporte compara texto contra ISO Z)', async () => {
       const rows = await db().query(`SELECT "confirmedAt" FROM "${t()}.sale_refunds" WHERE "status"='COMPLETED'`, { type: 'SELECT' as never }) as Array<{ confirmedAt: unknown }>
+
       expect(rows.length).toBeGreaterThan(0)
       for (const r of rows) expect(String(r.confirmedAt)).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/)
     })

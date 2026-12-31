@@ -2,7 +2,6 @@ import os from 'node:os'
 
 /** Virtual/tunnel interfaces that are never the Wi‑Fi/LAN address. */
 const VIRTUAL_INTERFACE = /^(lo|docker|br-|veth|vmnet|vboxnet|utun|awdl|llw|bridge|tun|tap|zt|tailscale|wg)/i
-
 /** Wi‑Fi / primary Ethernet names first (macOS en0, Linux wl*, Windows "Wi-Fi"). */
 const PREFERRED_INTERFACE = /^(en0|wlan|wl|wi-?fi|wireless|eth0|en1|ethernet)/i
 
@@ -25,6 +24,7 @@ export const getLocalIpv4 = (
   }
 
   const preferred = candidates.find(candidate => PREFERRED_INTERFACE.test(candidate.name))
+
   return (preferred ?? candidates[0])?.address ?? null
 }
 
@@ -42,7 +42,9 @@ export const isPrivateIpv4 = (ip: string): boolean => PRIVATE_IPV4.test(ip)
  */
 export const lanHostname = (ip: string, suffix = process.env.INVITATION_LAN_DNS ?? 'off'): string => {
   const domain = suffix.trim().toLowerCase()
+
   if (!isPrivateIpv4(ip) || !domain || domain === 'off' || !/^[a-z0-9.-]+$/.test(domain)) return ip
+
   return `${ip.replace(/\./g, '-')}.${domain}`
 }
 
@@ -54,8 +56,10 @@ const DEV_LAN_ORIGIN = /^http:\/\/((?:\d{1,3}\.){3}\d{1,3}|((?:\d{1,3}-){3}\d{1,
  */
 export const isDevLanOrigin = (origin: string): boolean => {
   const match = DEV_LAN_ORIGIN.exec(origin)
+
   if (!match) return false
   const ip = match[2] ? match[2].replace(/-/g, '.') : match[1]
+
   return isPrivateIpv4(ip)
 }
 
@@ -70,6 +74,7 @@ export const trustedLanOrigin = (origin: string | null | undefined): string | nu
   try {
     const parsed = new URL(origin)
     const web = parsed.protocol === 'http:' || parsed.protocol === 'https:'
+
     return web && parsed.origin === origin && !parsed.username && !parsed.password ? parsed.origin : null
   } catch {
     return null

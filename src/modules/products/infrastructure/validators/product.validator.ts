@@ -1,6 +1,5 @@
-import Joi from 'joi'
-
 import { TAX_CODES } from '@modules/taxes/domain/tax-catalog'
+import Joi from 'joi'
 
 import { MEASURE_UNITS } from '../../domain/measure-unit'
 import { SUPPLY_TYPES } from '../../domain/supply-type'
@@ -116,12 +115,12 @@ const FIELD_LABELS: Record<string, string> = {
   vat: 'El impuesto',
   pState: 'El estado'
 }
-
 const reasonFor = (type: string): string => {
   if (type.endsWith('.max')) return 'supera el máximo permitido'
   if (type.endsWith('.min')) return 'es menor al mínimo permitido'
   if (type.endsWith('.integer')) return 'debe ser un número entero'
   if (type.endsWith('.empty')) return 'es obligatorio'
+
   return 'no es válido'
 }
 
@@ -133,6 +132,8 @@ const reasonFor = (type: string): string => {
 export const describeProductValidationError = (error: Joi.ValidationError): string => {
   const detail = error.details[0]
   const label = FIELD_LABELS[String(detail?.path?.[0] ?? '')]
+
   if (!label) return 'Hay un dato del producto que no es válido.'
+
   return `${label} ${reasonFor(detail.type)}.`
 }

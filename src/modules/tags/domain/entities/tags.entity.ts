@@ -19,10 +19,11 @@ export class TagProductEntity {
   ) { }
 }
 
-
 export class PaginationMeta {
   public totalRecords: number
+
   public totalPages: number
+
   public currentPage: number
 
   constructor(totalRecords: number, pageSize: number, currentPage: number) {
@@ -37,8 +38,11 @@ export class PaginationMeta {
  */
 export class ShoppingCartPagination {
   public success: boolean
+
   public message: string
+
   public data: TagProductEntity[]
+
   public pagination: PaginationMeta
 
   constructor(

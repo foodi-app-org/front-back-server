@@ -1,13 +1,11 @@
-
 import {
   AppConfiguration,
   ConfigurationIdentity,
   ConfigurationListFilters,
+  ConfigurationReadContext,
   ResolvedConfiguration,
-  UpsertConfigurationDTO,
-  ConfigurationReadContext
+  UpsertConfigurationDTO
 } from '../entities/app-configuration.entity'
-
 import {
   ConfigurationEvent,
   ConfigurationEventFilters,

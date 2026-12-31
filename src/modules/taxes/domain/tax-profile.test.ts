@@ -13,8 +13,10 @@ describe('R4.06 franquicia (art. 426 par. E.T.)', () => {
 
   it('CIIU 56 + franquicia: producto sin taxCode a 119.000 con IVA incluido → base 100.000, IVA 19.000', () => {
     const store = buildTaxProfile({ taxEnabled: true, pricesIncludeTax: true }, 'RESPONSABLE_IVA', { code: '5611', name: 'Restaurante' }, true)
+
     expect(store).toMatchObject({ activity: 'RESTAURANT_INC', activitySource: 'MERCHANT', isFranchise: true, defaultTaxCode: 'IVA_19' })
     const tax = resolveLineTax({ product: { taxCode: null }, store, at: new Date('2026-12-01T15:00:00Z') })
+
     expect(tax).toMatchObject({ code: 'IVA_19', rate: 19, included: true })
     expect(computeTaxPreview(119_000, tax!)).toEqual({ base: 100_000, tax: 19_000 })
   })
@@ -41,12 +43,13 @@ describe('defaultTaxCodeFor', () => {
 describe('buildTaxProfile', () => {
   it('sin configuración: impuestos desactivados (nada cambia)', () => {
     expect(buildTaxProfile({}, null)).toEqual({
-      taxEnabled: false, activity: null, activitySource: null, primaryActivity: null, regime: null, isFranchise: false, vatResponsible: true, exemptProducer: null, incResponsible: true, incResponsibleDeclared: null, defaultTaxCode: null, pricesIncludeTax: null, deliveryTaxable: true
+      taxEnabled: false, taxEnabledDeclared: null, activity: null, activitySource: null, primaryActivity: null, regime: null, isFranchise: false, vatResponsible: true, exemptProducer: null, incResponsible: true, incResponsibleDeclared: null, defaultTaxCode: null, pricesIncludeTax: null, deliveryTaxable: true
     })
   })
 
   it('lee las llaves de StoreSettings y el régimen; taxDefaultCode explícito gana', () => {
     const settings = { taxEnabled: true, taxActivity: 'RESTAURANT_INC', pricesIncludeTax: false, deliveryTaxable: false }
+
     expect(buildTaxProfile(settings, 'REGIMEN_SIMPLE')).toMatchObject({
       taxEnabled: true, activity: 'RESTAURANT_INC', regime: 'REGIMEN_SIMPLE', defaultTaxCode: 'INC_8', pricesIncludeTax: false, deliveryTaxable: false
     })
@@ -55,6 +58,7 @@ describe('buildTaxProfile', () => {
 
   it('valores inválidos caen al default seguro', () => {
     const p = buildTaxProfile({ taxEnabled: 'yes', taxActivity: 'X', taxDefaultCode: 'IVA_16', pricesIncludeTax: 1 }, 'OTRO')
+
     expect(p).toMatchObject({ taxEnabled: false, activity: null, regime: null, defaultTaxCode: null, pricesIncludeTax: null })
   })
 })

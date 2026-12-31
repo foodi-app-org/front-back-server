@@ -1,4 +1,3 @@
-
 import {
   DataTypes,
   Model,
@@ -7,14 +6,12 @@ import {
 } from 'sequelize'
 
 import connect from '../../../../../../shared/infrastructure/db/sequelize/sequelize.connect'
-
 import {
   ConfigurationScope
 } from '../../../../domain/entities/app-configuration.entity'
-
 import {
-  ConfigurationEventType,
-  ConfigurationEventSource
+  ConfigurationEventSource,
+  ConfigurationEventType
 } from '../../../../domain/entities/configuration-event.entity'
 
 const sequelize = connect()
@@ -59,21 +56,27 @@ export class SequelizeConfigurationEventModel
   implements IConfigurationEventAttributes {
 
   declare id: string
+
   declare configurationId?: string | null
 
   declare scope: ConfigurationScope
+
   declare ownerId: string
 
   declare componentName: string
+
   declare key: string
 
   declare eventType: ConfigurationEventType
+
   declare source: ConfigurationEventSource
 
   declare previousValue?: unknown
+
   declare newValue?: unknown
 
   declare actorId?: string | null
+
   declare correlationId?: string | null
 
   declare readonly createdAt: Date

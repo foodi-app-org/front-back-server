@@ -8,6 +8,7 @@ describe('computeTaxPreview', () => {
     expect(computeTaxPreview(10000, pct(19, true))).toEqual({ base: 8403.36, tax: 1596.64 })
     expect(computeTaxPreview(10800, pct(8, true))).toEqual({ base: 10000, tax: 800 })
     const r = computeTaxPreview(3333.33, pct(19, true))
+
     expect(Math.round((r.base + r.tax) * 100)).toBe(333333)
   })
 
@@ -23,6 +24,7 @@ describe('computeTaxPreview', () => {
 
   it('PER_UNIT (bolsa)', () => {
     const bag: ResolvedLineTax = { code: 'INC_BOLSA', kind: 'PER_UNIT', rate: 0, amountPerUnit: 73, included: true, deductible: false }
+
     expect(computeTaxPreview(200, bag)).toEqual({ base: 127, tax: 73 })
     expect(computeTaxPreview(200, { ...bag, included: false })).toEqual({ base: 200, tax: 73 })
   })
@@ -35,6 +37,7 @@ describe('computeTaxPreview', () => {
 describe('computeTaxPreview delega en el motor', () => {
   it('PER_UNIT incluido mayor que el precio → error (sin base negativa)', () => {
     const bag: ResolvedLineTax = { code: 'INC_BOLSA', kind: 'PER_UNIT', rate: 0, amountPerUnit: 300, included: true, deductible: false }
+
     expect(() => computeTaxPreview(200, bag)).toThrow()
   })
 })

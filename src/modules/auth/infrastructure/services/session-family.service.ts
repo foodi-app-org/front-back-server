@@ -12,5 +12,6 @@ export async function isSessionFamilyActive(userId: string, familyId: unknown): 
       expiresAt: { [Op.gt]: now }, absoluteExpiresAt: { [Op.gt]: now }
     }
   })
+
   return Boolean(row)
 }

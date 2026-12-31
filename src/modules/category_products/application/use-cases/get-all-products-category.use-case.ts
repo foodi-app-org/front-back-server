@@ -1,7 +1,6 @@
 import { ProductCategory } from '../../domain/entities/category_products.entity'
 import { CategoryProductRepository } from '../../domain/repositories/category_products.repository'
 
-
 /**
  * Output DTO after creating a category
  */
@@ -23,6 +22,7 @@ export class GetAllCategoryProductsUseCase {
 
         try {
             const categories = await this.categoryProductRepository.getAll()
+
             return {
                 success: true,
                 message: 'Categorías obtenidas exitosamente',
@@ -30,6 +30,7 @@ export class GetAllCategoryProductsUseCase {
             }
         } catch (error) {
             console.error('Error in GetAllCategoryProductsUseCase:', error)
+
             return {
                 success: false,
                 message: 'Error al obtener las categorías'

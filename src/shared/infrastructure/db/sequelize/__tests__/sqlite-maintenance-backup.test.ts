@@ -5,7 +5,7 @@ import path from 'path'
 import { QueryTypes, Sequelize } from 'sequelize'
 
 import {
- backupIsDue, backupSettings, backupSqlite, listBackups, verifyBackup
+ backupIsDue, backupSettings, backupSqlite, listBackups, startBackupSchedule, verifyBackup
 } from '../sqlite-backup'
 import {
   analyzeStaleTables,
@@ -295,6 +295,18 @@ describe('mantenimiento y respaldo de SQLite', () => {
       expect(await scalar('SELECT count(*) FROM t')).toBe(401)
     })
 
+    it('verifica una base con índice de búsqueda FTS5 (regresión: ninguna copia automática pasaba desde el buscador de productos)', async () => {
+      await db.query('CREATE VIRTUAL TABLE t_fts USING fts5(v)')
+      await db.query('INSERT INTO t_fts (v) VALUES (\'pan de queso\'), (\'café\')')
+      const made = await backupSqlite(file(), backups())
+      const copy = new Sequelize({ dialect: 'sqlite', storage: path.join(backups(), made.file), logging: false })
+
+      try {
+        expect(made.quickCheck).toBe('ok')
+        expect(await copy.query('SELECT v FROM t_fts WHERE t_fts MATCH \'queso\'', { type: QueryTypes.SELECT })).toEqual([{ v: 'pan de queso' }])
+      } finally { await copy.close() }
+    })
+
     it('conserva solo los últimos N respaldos propios y no toca otros archivos', async () => {
       fs.mkdirSync(backups(), { recursive: true })
       fs.writeFileSync(path.join(backups(), 'database.pre-migracion.sqlite'), 'manual')
@@ -314,6 +326,36 @@ describe('mantenimiento y respaldo de SQLite', () => {
 
       fs.writeFileSync(corrupt, Buffer.concat([Buffer.from('SQLite format 3\0'), Buffer.alloc(8192, 7)]))
       await expect(verifyBackup(corrupt)).rejects.toThrow()
+    })
+
+    it('borra las copias a medias de un proceso cerrado; no una en curso ni archivos ajenos', async () => {
+      fs.mkdirSync(backups(), { recursive: true })
+      const put = (name: string, minutes: number): void => {
+        const target = path.join(backups(), name); const at = new Date(Date.now() - minutes * 60_000)
+
+        fs.writeFileSync(target, 'x'); fs.utimesSync(target, at, at)
+      }
+
+      for (const suffix of ['', '-journal', '-wal', '-shm']) put(`database.auto-20270101-080000.sqlite.partial${suffix}`, 90)
+      put('database.auto-20270102-080000.sqlite.partial', 1); put('database.auto-20270103-080000.sqlite', 90); put('mi-copia.sqlite.partial', 90)
+      const made = await backupSqlite(file(), backups())
+
+      expect(fs.readdirSync(backups()).sort()).toEqual(['database.auto-20270102-080000.sqlite.partial', 'database.auto-20270103-080000.sqlite', made.file, `${made.file}.json`, 'mi-copia.sqlite.partial'].sort())
+    })
+
+    it('no copia nada más arrancar: un reinicio seguido no deja una copia cortada', () => {
+      jest.useFakeTimers()
+      try {
+        const results: unknown[] = []
+        const stop = startBackupSchedule(path.join(dir, 'no-existe.sqlite'), backups(), { onResult: result => results.push(result) })
+
+        jest.advanceTimersByTime(119_000); expect(fs.existsSync(backups())).toBe(false)
+        stop(); jest.advanceTimersByTime(3 * 60 * 60_000); expect(fs.existsSync(backups())).toBe(false)
+
+        const again = startBackupSchedule(path.join(dir, 'no-existe.sqlite'), backups())
+
+        jest.advanceTimersByTime(120_000); expect(fs.existsSync(backups())).toBe(true); again()
+      } finally { jest.useRealTimers() }
     })
 
     it('sabe cuándo toca un respaldo nuevo', async () => {

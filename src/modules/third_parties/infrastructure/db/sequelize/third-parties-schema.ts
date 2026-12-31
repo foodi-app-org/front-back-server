@@ -1,7 +1,9 @@
 import { createHash } from 'node:crypto'
 import type { QueryInterface } from 'sequelize'
 
-import { displayNameOrder, thirdPartyColumns, thirdPartyTaxProfileColumns } from './models/sequelize-third-party.model'
+import {
+ displayNameOrder, thirdPartyColumns, thirdPartyTaxProfileColumns
+} from './models/sequelize-third-party.model'
 
 /**
  * DDL del maestro de terceros y su perfil tributario versionado (roadmap 07 F2). Tablas nuevas, por tenant.
@@ -12,6 +14,7 @@ export async function createThirdPartiesTables (qi: QueryInterface, schemaName: 
   const parties = { tableName: 'third_parties', schema: schemaName }
   const profiles = { tableName: 'third_party_tax_profiles', schema: schemaName }
   const ix = 'tp_' + createHash('sha256').update(schemaName).digest('hex').slice(0, 12)
+
   await qi.sequelize.transaction(async transaction => {
     await qi.createTable(parties, thirdPartyColumns, { transaction })
     // Un documento identifica a un solo tercero del comercio.

@@ -5,7 +5,6 @@ import { CreateScheduleStoreDTO,CreateScheduleStoreUseCase } from './create-sche
 describe('CreateScheduleStoreUseCase', () => {
   let mockRepository: jest.Mocked<ScheduleStoreRepository>
   let useCase: CreateScheduleStoreUseCase
-
   const baseDTO: CreateScheduleStoreDTO = {
     idStore: 'store-123',
     schDay: 1,
@@ -13,7 +12,6 @@ describe('CreateScheduleStoreUseCase', () => {
     schHoEnd: '17:00',
     schState: 1
   }
-
   const existingSchedule = new ScheduleStore(
     'sch-001',
     'store-123',
@@ -39,6 +37,7 @@ describe('CreateScheduleStoreUseCase', () => {
   it('should create a new schedule when no existing schedule is found', async () => {
     mockRepository.findByDay.mockResolvedValue(null)
     const createdSchedule = { ...existingSchedule, schId: 'sch-new' }
+
     mockRepository.create.mockResolvedValue(createdSchedule as ScheduleStore)
 
     const result = await useCase.execute(baseDTO)
@@ -53,6 +52,7 @@ describe('CreateScheduleStoreUseCase', () => {
   it('should update an existing schedule when found', async () => {
     mockRepository.findByDay.mockResolvedValue(existingSchedule)
     const updatedSchedule = { ...existingSchedule, schHoSta: '09:00' }
+
     mockRepository.update.mockResolvedValue(updatedSchedule as ScheduleStore)
 
     const result = await useCase.execute({
@@ -107,14 +107,17 @@ describe('CreateScheduleStoreUseCase', () => {
 
   it('rechaza un horario activo con apertura igual al cierre sin tocar el repositorio', async () => {
     const result = await useCase.execute({ ...baseDTO, schHoSta: '08:00', schHoEnd: '08:00' })
+
     expect(result.success).toBe(false)
     expect(mockRepository.findByDay).not.toHaveBeenCalled()
   })
 
   it('rechaza un nocturno que invade la apertura del día siguiente', async () => {
     const tuesday = new ScheduleStore('sch-002', 'store-123', 'id-123', 2, '02:00', '10:00', 1, new Date(), new Date())
+
     mockRepository.findByDay.mockImplementation(async (value: number) => (value === 2 ? tuesday : null))
     const result = await useCase.execute({ ...baseDTO, schHoSta: '22:00', schHoEnd: '03:00' })
+
     expect(result.success).toBe(false)
     expect(result.message).toMatch(/termina a las 03:00 del martes/)
     expect(mockRepository.create).not.toHaveBeenCalled()

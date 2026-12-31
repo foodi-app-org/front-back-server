@@ -2,7 +2,9 @@ import { randomBytes } from 'node:crypto'
 
 import type { Encrypter } from '../../domain/interfaces/encrypter.interface'
 import type { GoogleIdentity, GoogleIdTokenVerifier } from '../../domain/interfaces/google-id-token-verifier.interface'
-import type { AccountRecord, AccountRepository, IdentityRepository } from '../../domain/repositories/account.repository'
+import type {
+ AccountRecord, AccountRepository, IdentityRepository
+} from '../../domain/repositories/account.repository'
 import type { RefreshTokenRepository } from '../../domain/repositories/refresh-token.repository'
 import type { UserSecurityRepository } from '../../domain/repositories/user-security.repository'
 
@@ -39,6 +41,7 @@ export class GoogleLoginUseCase {
 
   async execute (idToken: string): Promise<GoogleLoginResult> {
     const identity = await this.verifier.verify(idToken)
+
     return await this.executeVerified(identity)
   }
 
@@ -46,9 +49,12 @@ export class GoogleLoginUseCase {
   async executeVerified (identity: GoogleIdentity): Promise<GoogleLoginResult> {
 
     const known = await this.identities.findBySubject(GOOGLE_PROVIDER, identity.subject)
+
     if (known) {
       const account = await this.accounts.findById(known.userId)
+
       if (!account) throw new Error('La cuenta vinculada no existe.')
+
       return { account, authVersion: (await this.security.get(account.id)).authVersion, created: false, linked: false }
     }
 
@@ -56,14 +62,15 @@ export class GoogleLoginUseCase {
 
     if (existing) {
       const state = await this.security.get(existing.id)
-
       // Link first: the unique (provider, subject) index settles races.
       const link = await this.identities.link({
         userId: existing.id, provider: GOOGLE_PROVIDER, subject: identity.subject, email: identity.email
       })
+
       if (link.userId !== existing.id) throw new Error('La identidad de Google ya pertenece a otra cuenta.')
 
       let authVersion = state.authVersion
+
       if (!state.emailVerifiedAt) {
         // Email never proven: whatever password/sessions exist were not
         // necessarily created by the email owner.
@@ -82,18 +89,21 @@ export class GoogleLoginUseCase {
       email: identity.email,
       passwordHash: await this.encrypter.hash(randomBytes(32).toString('base64url'))
     })
-
     const link = await this.identities.link({
       userId: account.id, provider: GOOGLE_PROVIDER, subject: identity.subject, email: identity.email
     })
+
     if (link.userId !== account.id) {
       // Lost a race against a concurrent first login of the same Google user.
       const winner = await this.accounts.findById(link.userId)
+
       if (!winner) throw new Error('No fue posible vincular la cuenta de Google.')
+
       return { account: winner, authVersion: (await this.security.get(winner.id)).authVersion, created: false, linked: false }
     }
 
     await this.security.markEmailVerified(account.id, this.now())
+
     return { account, authVersion: 0, created: true, linked: true }
   }
 }

@@ -1,5 +1,6 @@
-import type { ResetMailTemplates } from '../../application/use-cases/password-reset.use-case'
 import { BRAND_NAME } from '@shared/constants/brand'
+
+import type { ResetMailTemplates } from '../../application/use-cases/password-reset.use-case'
 
 const escapeHtml = (value: string): string => value
   .replace(/&/g, '&amp;')
@@ -7,7 +8,6 @@ const escapeHtml = (value: string): string => value
   .replace(/>/g, '&gt;')
   .replace(/"/g, '&quot;')
   .replace(/'/g, '&#39;')
-
 const layout = (body: string): string => `<!doctype html>
 <html lang="es"><body style="margin:0;padding:24px;background:#f5f5f5;font-family:Arial,sans-serif;color:#282828">
   <table role="presentation" width="100%" style="max-width:520px;margin:0 auto;background:#ffffff;border-radius:8px;padding:32px"><tr><td>${body}</td></tr></table>

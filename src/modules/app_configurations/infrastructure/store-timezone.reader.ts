@@ -19,12 +19,14 @@ const readStoreSettings: ReadStoreSettings = async idStore => {
     limit: 200,
     offset: 0
   }) as unknown as Array<{ key: string, value: unknown }>
+
   return Array.isArray(rows) ? rows : []
 }
 
 /** IANA válida o null. */
 export const parseTimezone = (value: unknown): string | null => {
   const zone = typeof value === 'string' ? value.trim() : ''
+
   return zone && DateTime.local().setZone(zone).isValid ? zone : null
 }
 
@@ -35,6 +37,7 @@ export const loadStoreTimezoneSetting = async (idStore: string, read: ReadStoreS
     return parseTimezone((await read(idStore)).find(row => row?.key === 'timezone')?.value)
   } catch (error) {
     console.warn('[app_configurations] timezone unavailable, using default:', error instanceof Error ? error.message : error)
+
     return null
   }
 }

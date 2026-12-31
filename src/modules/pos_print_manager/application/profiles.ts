@@ -1,5 +1,9 @@
-import { defaultProfile, Device, PrinterProfile, ProfileKey, Protocol, Provenance } from '../domain/types'
-import { estimateWidth, identify, ModelEntry } from '../domain/model-profiles'
+import {
+ estimateWidth, identify, ModelEntry
+} from '../domain/model-profiles'
+import {
+ defaultProfile, Device, PrinterProfile, ProfileKey, Protocol, Provenance
+} from '../domain/types'
 
 export interface ProfileSources {
   /** config.json → devices[name].profile */
@@ -37,16 +41,19 @@ export function resolveProfile(device: Pick<Device, 'name' | 'description'>, sou
     }
   }
   const width = estimateWidth(device)
+
   if (width !== undefined) apply({ widthDots: width }, 'estimated')
   else if (id.source === 'none' || id.source === 'estimated') apply({ widthDots: 384 }, 'default') // conservative: fits 58 and 80 mm; not a paper estimate
   apply(withoutDrawer(id.profile), id.source === 'documented' ? 'documented' : 'estimated')
   apply(sources.envGlobal, 'env')
   apply(sources.envDevice, 'env')
   apply(sources.configured, 'configured')
+
   return { profile, provenance, protocol: sources.protocol ?? id.protocol, model: id.model }
 }
 
 const withoutDrawer = (p: Partial<PrinterProfile>): Partial<PrinterProfile> => {
   const { drawer: _drawer, ...rest } = p
+
   return rest
 }

@@ -24,6 +24,7 @@ export interface FinancialPolicyProposal {
 }
 const record = (value: unknown): Record<string, unknown> => {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('La propuesta financiera debe ser un objeto')
+
   return value as Record<string, unknown>
 }
 const keys = (value: Record<string, unknown>, allowed: string[]) => {
@@ -32,8 +33,10 @@ const keys = (value: Record<string, unknown>, allowed: string[]) => {
 const string = (value: unknown, limit = 500) => {
   if (typeof value !== 'string' || value.length > limit) throw new Error('Texto de configuración financiera inválido')
 }
+
 export const assertFinancialPolicyProposal = (input: unknown): void => {
   const value = record(input)
+
   keys(value, ['version', 'status', 'accountingGroup', 'businessType', 'evidence', 'inventoryAccounts', 'withholdingRules'])
   if (value.version !== 1 || value.status !== 'DRAFT') throw new Error('Esta ruta solo guarda propuestas: no permite aprobar políticas contables')
   if (value.accountingGroup !== null && !['1', '2', '3'].includes(value.accountingGroup as string)) throw new Error('Grupo contable inválido')
@@ -41,8 +44,11 @@ export const assertFinancialPolicyProposal = (input: unknown): void => {
   string(value.evidence, 2000)
   if (!Array.isArray(value.inventoryAccounts) || value.inventoryAccounts.length > INVENTORY_NATURES.length) throw new Error('Clasificación del inventario inválida')
   const seen = new Set()
+
   for (const item of value.inventoryAccounts) {
-    const row = record(item); keys(row, ['nature', 'accountId'])
+    const row = record(item)
+
+ keys(row, ['nature', 'accountId'])
     if (!(INVENTORY_NATURES as readonly unknown[]).includes(row.nature) || seen.has(row.nature)) throw new Error('Naturaleza de inventario desconocida o duplicada')
     seen.add(row.nature)
     if (row.accountId !== null) string(row.accountId, 100)
@@ -50,6 +56,7 @@ export const assertFinancialPolicyProposal = (input: unknown): void => {
   if (!Array.isArray(value.withholdingRules) || value.withholdingRules.length > 40) throw new Error('Máximo 40 reglas por propuesta')
   for (const item of value.withholdingRules) {
     const row = record(item)
+
     keys(row, ['kind', 'direction', 'responsibility', 'establishmentId', 'municipalityCode', 'activityCode', 'rate', 'validFrom', 'validTo', 'source'])
     if (!['INCOME', 'VAT', 'ICA'].includes(String(row.kind)) || !['APPLIED', 'RECEIVED'].includes(String(row.direction)) || !['PENDING', 'AGENT', 'NOT_AGENT'].includes(String(row.responsibility))) throw new Error('Regla de retención inválida')
     for (const key of ['establishmentId', 'municipalityCode', 'activityCode', 'rate', 'validFrom', 'validTo', 'source']) string(row[key])

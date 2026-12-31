@@ -34,7 +34,9 @@ export class GetAllDevicesUseCase {
    */
   private keyOf(device: Device): string {
     const account = device.userId ?? ''
+
     if (this.isServerAddress(device.ip)) return `server\u0000${device.deviceName}\u0000${account}`
+
     return `${device.deviceId}\u0000${account}`
   }
 
@@ -46,14 +48,17 @@ export class GetAllDevicesUseCase {
   async execute(viewer: DevicesViewer): Promise<ListedDevice[] | null> {
     if (!viewer.isOwner && !viewer.userId) return []
     const rows = await this.deviceRepository.getAll(DEVICES_FETCH_LIMIT, viewer.isOwner ? undefined : viewer.userId ?? undefined)
+
     if (!rows) return rows
     const scoped = !viewer.isOwner && viewer.deviceId ? rows.filter(device => device.deviceId === viewer.deviceId) : rows
     // Most recent entry of each identity; the asking browser's own entry wins inside its group, so
     // the screen can still mark it as "this device".
     const byKey = new Map<string, Device>()
+
     for (const device of scoped) {
       const key = this.keyOf(device)
       const kept = byKey.get(key)
+
       if (!kept) { byKey.set(key, device); continue }
       // Rows come most recent first: the group's last access is the first one seen.
       if (viewer.deviceId && device.deviceId === viewer.deviceId && kept.deviceId !== viewer.deviceId) {

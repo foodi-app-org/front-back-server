@@ -1,4 +1,6 @@
-import { DataTypes, Sequelize, UniqueConstraintError } from 'sequelize'
+import {
+ DataTypes, Sequelize, UniqueConstraintError
+} from 'sequelize'
 
 import { isDuplicateBarcodeError } from '../../../../repositories/duplicate-barcode.detector'
 
@@ -60,6 +62,7 @@ describe('Índice único (idStore, ProBarCode) — comportamiento', () => {
   it('RECHAZA el mismo código duplicado dentro de la MISMA tienda', async () => {
     await Product.create({ idStore: 'storeC', pName: 'P3', ProBarCode: '2111111111118' })
     let error: unknown = null
+
     try {
       await Product.create({ idStore: 'storeC', pName: 'P3-dup', ProBarCode: '2111111111118' })
     } catch (e) {
@@ -80,6 +83,7 @@ describe('Índice único (idStore, ProBarCode) — comportamiento', () => {
   it('rechaza duplicado aunque el estado (pState) difiera (índice no distingue estado)', async () => {
     await Product.create({ idStore: 'storeE', pName: 'A', ProBarCode: '2222222222226', pState: 1 })
     let error: unknown = null
+
     try {
       // Mismo idStore+código pero inactivo: igual colisiona.
       await Product.create({ idStore: 'storeE', pName: 'B', ProBarCode: '2222222222226', pState: 0 })

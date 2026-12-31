@@ -18,6 +18,7 @@ export class ValuationError extends Error {
 /** División entera half-up para operandos no negativos (mismo criterio que `quantize` del motor). */
 export function divHalfUp (numerator: bigint, denominator: bigint): bigint {
   if (denominator <= 0n || numerator < 0n) throw new ValuationError('VALUATION_ARITHMETIC', 'División de valoración inválida')
+
   return (numerator * 2n + denominator) / (denominator * 2n)
 }
 
@@ -28,6 +29,7 @@ export function receive (state: LayerState, qty: number, costMinor: bigint): Lay
   if (state.valueMinor === null) {
     throw new ValuationError('VALUATION_OPENING_REQUIRED', 'El producto tiene unidades sin costo: registra primero su inventario inicial valorado')
   }
+
   return { qtyOnHand: state.qtyOnHand + qty, valueMinor: state.valueMinor + costMinor }
 }
 
@@ -42,6 +44,7 @@ export function issue (state: LayerState, qty: number): { next: LayerState, cost
   // Agotadas las unidades sin costo no queda nada por valorar: la siguiente compra parte de cero.
   if (state.valueMinor === null) return { next: { qtyOnHand: state.qtyOnHand - qty, valueMinor: qty === state.qtyOnHand ? 0n : null }, costMinor: null }
   const costMinor = qty === state.qtyOnHand ? state.valueMinor : divHalfUp(state.valueMinor * BigInt(qty), BigInt(state.qtyOnHand))
+
   return { next: { qtyOnHand: state.qtyOnHand - qty, valueMinor: state.valueMinor - costMinor }, costMinor }
 }
 
@@ -52,5 +55,6 @@ export function unitCost (costMinor: bigint, qty: number): bigint {
 
 export function averageCost (state: LayerState): bigint | null {
   if (state.valueMinor === null || state.qtyOnHand <= 0) return null
+
   return divHalfUp(state.valueMinor, BigInt(state.qtyOnHand))
 }

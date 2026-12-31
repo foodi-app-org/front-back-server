@@ -1,9 +1,8 @@
 import { GraphQLInt, GraphQLNonNull, GraphQLObjectType, GraphQLString } from 'graphql'
-import type { PubSub } from 'graphql-subscriptions'
-
 import { authorizeCashSubscriber, authorizeSubscriber } from '@modules/cash_management/infrastructure/validators/cash-access'
 import { QUERY_POLICIES } from '@shared/infrastructure/authorization/operation-policies'
 import { hasPermission } from '@shared/infrastructure/authorization/permission-catalog'
+import type { PubSub } from 'graphql-subscriptions'
 
 import { rememberStoreWhatsappSessions } from '../../../application/whatsapp-sessions.service'
 import {
@@ -26,7 +25,6 @@ const incomingMessageType = new GraphQLObjectType({
     saleCode: { type: GraphQLString }
   }
 })
-
 const eventType = new GraphQLObjectType({
   name: 'WhatsappSessionChangedEvent',
   fields: {
@@ -57,6 +55,7 @@ export const canReceive = (
   if (event.scope === 'USER') return event.ownerUserId === userId
   // Who wrote and what: personal data, only for whoever manages the store's WhatsApp.
   if (event.eventType === 'MESSAGE_RECEIVED' || event.eventType === 'MESSAGE_SENT') return hasPermission(permissions, 'whatsapp', 'update')
+
   return hasPermission(permissions, 'whatsapp', 'read')
 }
 
@@ -72,20 +71,23 @@ export const whatsappSessionChanged = {
   args: { storeId: { type: new GraphQLNonNull(GraphQLString) } },
   subscribe: async (_root: unknown, args: { storeId: string }, ctx: Context): Promise<AsyncIterableIterator<{ whatsappSessionChanged: WhatsappSessionChange }>> => {
     const policy = QUERY_POLICIES.whatsappSessionChanged
+
     await authorizeCashSubscriber(ctx.connectionParams, args.storeId, policy)
     // Without it, events of this store are dropped until a session is read (e.g. after a restart).
     await rememberStoreWhatsappSessions(args.storeId)
     const source = await whatsappSessionStream(ctx.pubsub, args.storeId)
-
     const iterator: AsyncIterableIterator<{ whatsappSessionChanged: WhatsappSessionChange }> = {
       [Symbol.asyncIterator] () { return iterator },
       async next () {
         try {
           for (;;) {
             const result = await source.next()
+
             if (result.done === true) return { done: true, value: undefined }
             const { userId, access } = await authorizeSubscriber(ctx.connectionParams, args.storeId, policy)
+
             if (!canReceive(result.value, userId, access?.permissions ?? {})) continue
+
             return { done: false, value: { whatsappSessionChanged: strip(result.value) } }
           }
         } catch (error) {
@@ -93,7 +95,9 @@ export const whatsappSessionChanged = {
           throw error
         }
       },
-      async return () { await source.return?.(); return { done: true, value: undefined } },
+      async return () { await source.return?.()
+
+ return { done: true, value: undefined } },
       async throw (error?: unknown) { await source.return?.(); throw error }
     }
 

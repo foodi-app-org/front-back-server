@@ -1,4 +1,3 @@
-
 /**
  * Enum for exState of the extra product
  */
@@ -12,18 +11,31 @@ export enum StateProductExtra {
  */
 export class ProductExtra {
   public readonly exPid?: string
+
   public pId?: string
+
   public readonly idStore?: string
+
   public readonly extraName: string
+
   public readonly extraImage?: string | null
+
   public readonly extraPrice?: number
+
   public readonly exState?: StateProductExtra
+
   public readonly required: number
+
   public readonly manageStock?: boolean
+
   public readonly stock?: number
+
   public readonly previousStock?: number
+
   public readonly createdAt?: Date
+
   public readonly updatedAt?: Date
+
   constructor(props: {
     exPid?: string
     pId: string
@@ -55,11 +67,11 @@ export class ProductExtra {
   }
 }
 
-
-
 export class PaginationMeta {
   public totalRecords: number
+
   public totalPages: number
+
   public currentPage: number
 
   constructor(totalRecords: number, pageSize: number, currentPage: number) {
@@ -74,8 +86,11 @@ export class PaginationMeta {
  */
 export class ProductExtraPagination {
   public success: boolean
+
   public message: string
+
   public data: ProductExtra[]
+
   public pagination: PaginationMeta
 
   constructor(

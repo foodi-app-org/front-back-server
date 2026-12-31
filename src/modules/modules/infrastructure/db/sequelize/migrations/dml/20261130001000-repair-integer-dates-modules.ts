@@ -11,6 +11,7 @@ import { SUB_MODULES_MODEL } from '../../models/sequelize-sub-modules.model'
  */
 export const up = async (queryInterface: QueryInterface, schemaName: string): Promise<void> => {
   const sequelize = queryInterface.sequelize
+
   if (schemaName === 'public' || sequelize.getDialect() !== 'sqlite') return
 
   for (const tableName of [MODULES_MODEL, SUB_MODULES_MODEL]) {

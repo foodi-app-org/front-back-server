@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+
 import { DataTypes, type QueryInterface } from 'sequelize'
 
 export async function up (qi: QueryInterface, schema: string): Promise<void> {
@@ -9,8 +10,10 @@ export async function up (qi: QueryInterface, schema: string): Promise<void> {
   const id = { type: DataTypes.STRING(36), primaryKey: true, allowNull: false }
   const instant = { type: DataTypes.STRING(24), allowNull: false }
   const actor = { type: DataTypes.STRING(100), allowNull: false }
+
   await qi.sequelize.transaction(async transaction => {
     const options = { transaction }
+
     await qi.createTable(table('rewards_coin_wallets'), {
       idStore: { ...store, primaryKey: true },
       balance: { type: DataTypes.INTEGER, allowNull: false, defaultValue: 0 }

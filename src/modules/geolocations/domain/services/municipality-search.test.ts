@@ -58,6 +58,7 @@ describe('municipality search', () => {
     expect(searchMunicipalities(index, 'a', 2)).toHaveLength(2)
     const many = buildMunicipalityIndex(
       Array.from({ length: 80 }, (_, i) => ({ cityCode: `66.${String(i + 100).padStart(3, '0')}`, name: `Pueblo ${i}` })), departments)
+
     expect(searchMunicipalities(many, 'pueblo', 500)).toHaveLength(MUNICIPALITY_SEARCH_MAX_LIMIT)
   })
 })
@@ -66,6 +67,7 @@ describe('SearchMunicipalitiesUseCase', () => {
   it('carga el catálogo una vez y resuelve por código', async () => {
     const load = jest.fn().mockResolvedValue({ cities, departments })
     const useCase = new SearchMunicipalitiesUseCase({ load })
+
     await expect(useCase.execute({ code: '66.001' })).resolves.toEqual([{ code: '66001', name: 'Pereira', department: 'Risaralda' }])
     await expect(useCase.execute({ code: '99999' })).resolves.toEqual([])
     await expect(useCase.execute({ search: 'soacha' })).resolves.toEqual([{ code: '25754', name: 'Soacha', department: 'Cundinamarca' }])
@@ -77,6 +79,7 @@ describe('SearchMunicipalitiesUseCase', () => {
       .mockRejectedValueOnce(new Error('db down'))
       .mockResolvedValueOnce({ cities, departments })
     const useCase = new SearchMunicipalitiesUseCase({ load })
+
     await expect(useCase.execute({ search: 'pereira' })).rejects.toThrow('db down')
     await expect(useCase.execute({ search: 'pereira' })).resolves.toHaveLength(1)
     expect(load).toHaveBeenCalledTimes(2)

@@ -25,28 +25,35 @@ export interface StockSnapshot {
 const toNumber = (value: unknown): number | null => {
   if (value === null || value === undefined || value === '') return null
   const number = Number(value)
+
   return Number.isFinite(number) ? number : null
 }
 
 /** Mínimo con el que se considera "stock bajo": el del producto o el de la tienda. */
 export const effectiveLowStockMin = (minStock: unknown, storeThreshold: number): number => {
   const own = toNumber(minStock)
+
   return own !== null && own > 0 ? own : Math.max(0, storeThreshold)
 }
 
 export const resolveStockStatus = (item: StockSnapshot, storeThreshold: number = DEFAULT_LOW_STOCK_THRESHOLD): StockStatus => {
   if (item.manageStock === false) return 'UNMANAGED'
   const stock = toNumber(item.stock) ?? 0
+
   if (stock <= 0) return 'OUT_OF_STOCK'
   if (stock <= effectiveLowStockMin(item.minStock, storeThreshold)) return 'LOW_STOCK'
   const max = toNumber(item.maxStock)
+
   if (max !== null && max > 0 && stock > max) return 'OVERSTOCK'
+
   return 'AVAILABLE'
 }
 
 /** Normaliza el valor guardado en configuración (entero 0..10000); null si no es válido. */
 export const parseLowStockThreshold = (value: unknown): number | null => {
   const number = toNumber(value)
+
   if (number === null) return null
+
   return Math.min(10000, Math.max(0, Math.floor(number)))
 }

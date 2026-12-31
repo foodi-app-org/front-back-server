@@ -246,6 +246,7 @@ export const warning = (code: string, field: string | null, message: string): Is
  * (misma regla que la búsqueda de productos de compras: `foldName` del repositorio de órdenes de compra).
  */
 const NAME_FOLDS: ReadonlyArray<readonly [string, string]> = [['á', 'a'], ['é', 'e'], ['í', 'i'], ['ó', 'o'], ['ú', 'u'], ['ü', 'u']]
+
 export const foldName = (text: string | null | undefined): string =>
   NAME_FOLDS.reduce((value, [from, to]) => value.split(from).join(to), String(text ?? '').normalize('NFC').toLowerCase().replace(/\s+/g, ' ').trim())
 
@@ -301,6 +302,7 @@ export interface RowResult {
 /** Capacidades que exige procesar una fila lista. `approveInventory` no se exige: se evalúa al ajustar. */
 export function requiredCapabilities (row: Pick<NormalizedRow, 'taxCode'>, evaluation: Pick<RowEvaluation, 'action' | 'updateFields' | 'createCategory' | 'linkSupplier' | 'stockMode'>): ImportCapability[] {
   const needs: ImportCapability[] = []
+
   if (evaluation.action === 'CREATE') {
     needs.push('createProducts')
     if (row.taxCode !== null) needs.push('manageTax')
@@ -314,6 +316,7 @@ export function requiredCapabilities (row: Pick<NormalizedRow, 'taxCode'>, evalu
   if (evaluation.stockMode === 'OPENING') needs.push('openInventory')
   if (evaluation.stockMode === 'PURCHASE') needs.push('registerPurchases')
   if (evaluation.stockMode === 'ADJUST') needs.push('adjustInventory')
+
   return needs
 }
 

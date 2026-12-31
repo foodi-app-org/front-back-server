@@ -13,19 +13,23 @@ export const readImageUpload = async (upload: unknown, maxBytes = MAX_WHATSAPP_I
   // graphql-upload resolves to the file, or exposes it as `{ promise }`.
   const wrapped = (upload as { promise?: Promise<UploadedFile> } | null)?.promise
   const file = (await (wrapped ?? (upload as Promise<UploadedFile | null> | UploadedFile | null))) as UploadedFile | null
+
   if (!file || typeof file.createReadStream !== 'function') return { ok: false, message: 'No se recibió la imagen.' }
 
   const filename = typeof file.filename === 'string' ? file.filename : 'imagen'
   const stream = file.createReadStream()
   const chunks: Buffer[] = []
   let size = 0
+
   return await new Promise<ReceivedImage>((resolve) => {
     stream.on('data', (chunk: Buffer | string) => {
       const part = typeof chunk === 'string' ? Buffer.from(chunk) : chunk
+
       size += part.length
       if (size > maxBytes) {
         resolve({ ok: false, message: 'La imagen supera 5 MB.' })
         ;(stream as NodeJS.ReadableStream & { destroy?: () => void }).destroy?.()
+
         return
       }
       chunks.push(part)

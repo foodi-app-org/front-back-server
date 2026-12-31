@@ -18,6 +18,7 @@ describe('push notifications routes', () => {
       testNotification: jest.fn()
     }
     const app = express()
+
     app.use(createPushNotificationsRouter(controller as never))
     const server = app.listen(0)
 

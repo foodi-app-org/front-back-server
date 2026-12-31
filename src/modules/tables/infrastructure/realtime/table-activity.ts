@@ -1,10 +1,9 @@
 import { randomUUID } from 'node:crypto'
 
-import type { PubSub } from 'graphql-subscriptions'
-
 import { handlesTab } from '@shared/infrastructure/authorization/visibility-scope'
 import { eventBus } from '@shared/infrastructure/event-bus'
 import { storeEventStream } from '@shared/infrastructure/realtime/store-event-stream'
+import type { PubSub } from 'graphql-subscriptions'
 
 import type { TableActivityEvent, TableActivityPublisher } from '../../application/table-sessions.ports'
 import { TABLE_ACTIVITY_EVENT, type TableActivityDomainEvent } from '../../domain/events/table-activity.event'
@@ -45,10 +44,12 @@ export const createTabLookupMemo = (
     const key = `${storeId}:${eventId}`
     const at = now()
     const hit = cache.get(key)
+
     if (hit && at - hit.at < ttlMs) return await hit.value
     for (const [entryKey, entry] of cache) if (at - entry.at >= ttlMs) cache.delete(entryKey)
     while (cache.size >= max) cache.delete(cache.keys().next().value as string)
     const value = load(storeId, sessionId)
+
     cache.set(key, { at, value })
     value.catch(() => { if (cache.get(key)?.value === value) cache.delete(key) })
 
@@ -66,9 +67,11 @@ export const visibleTableEvent = async (
   findTab: (sessionId: string) => Promise<TabHandler | null>
 ): Promise<DeliveredTableActivity> => {
   let handles = false
+
   if (viewer.scope === 'OWN' && event.eventType !== 'READY' && event.actorId !== viewer.userId && event.sessionId) {
     try {
       const tab = await findTab(event.sessionId)
+
       handles = tab !== null && handlesTab(tab, viewer.userId)
     } catch {
       handles = false
@@ -82,6 +85,7 @@ export const visibleTableEvent = async (
 export const busTableActivityPublisher: TableActivityPublisher = {
   publish (event) {
     const domainEvent: TableActivityDomainEvent = { name: TABLE_ACTIVITY_EVENT, occurredOn: new Date(event.occurredAt), payload: event }
+
     try {
       eventBus.publish(domainEvent)
     } catch {

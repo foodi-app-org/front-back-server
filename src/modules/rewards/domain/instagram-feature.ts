@@ -25,6 +25,7 @@ export const INSTAGRAM_FEATURE: Readonly<ProgramFeature> = Object.freeze({
 export function withInstagramFeature (program: ProgramDefinition): ProgramDefinition {
   if (program.features.some(f => f.key === INSTAGRAM_FEATURE.key)) return program
   if (!program.achievements.some(a => a.code === UNLOCKER && a.status === 'ACTIVE')) return program
+
   return {
     ...program,
     achievements: program.achievements.map(a => a.code === UNLOCKER ? { ...a, unlocks: [...a.unlocks, INSTAGRAM_FEATURE.key] } : a),

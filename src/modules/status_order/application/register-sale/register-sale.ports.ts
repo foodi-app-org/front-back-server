@@ -1,12 +1,12 @@
-import type { LineTax, TaxSummaryRow } from 'exact-cart-totals'
 import type { CategoryTaxInput, ProductTaxInput, ResolvedLineTax } from '@modules/taxes/domain/resolve-line-tax'
 import type { SoldTaxSnapshot } from '@modules/taxes/domain/sale-tax-snapshot'
 import type { TaxProfile } from '@modules/taxes/domain/tax-profile'
-import type { OptionalRule } from './optional-selection'
+import type { LineTax, TaxSummaryRow } from 'exact-cart-totals'
 import type { SaleSettlement } from 'exact-cart-totals'
 
 import type { FinancialSaleRequest } from '../sale-payment-registration'
 import type { PricingRow } from '../sale-pricing'
+import type { OptionalRule } from './optional-selection'
 
 /**
  * Ports used by RegisterSaleUseCase. Every write receives the sale

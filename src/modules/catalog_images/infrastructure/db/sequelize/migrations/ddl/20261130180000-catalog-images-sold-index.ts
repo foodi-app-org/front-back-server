@@ -5,10 +5,10 @@ import { PRODUCT_MODEL_SOLD } from '../../../../../../products/infrastructure/db
 /** Unique per schema (Postgres index names are global within a schema; SQLite tenants share one file). */
 const soldImageIndexName = (schemaName: string): string =>
   `${schemaName.replace(/[^a-zA-Z0-9]/g, '_')}_product_models_sold_proimage_idx`
-
 const tableExists = async (queryInterface: QueryInterface, schemaName: string, tableName: string): Promise<boolean> => {
   try {
     await queryInterface.describeTable({ tableName, schema: schemaName })
+
     return true
   } catch {
     return false
@@ -27,8 +27,8 @@ export const up = async (
   if (!(await tableExists(queryInterface, schemaName, PRODUCT_MODEL_SOLD))) return
   const table = { tableName: PRODUCT_MODEL_SOLD, schema: schemaName }
   const name = soldImageIndexName(schemaName)
-
   const indexes = (await queryInterface.showIndex(table)) as unknown as Array<{ name: string }>
+
   if (indexes.some(index => index.name === name)) return
 
   await queryInterface.addIndex(table, ['ProImage'], { name })

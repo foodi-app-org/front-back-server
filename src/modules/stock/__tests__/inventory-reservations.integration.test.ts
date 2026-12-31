@@ -22,12 +22,10 @@ describe('Reservas de inventario — integración SQLite', () => {
   let TableSessionError: typeof import('../../tables/domain/table-session').TableSessionError
   let StockServicesTenantFactory: typeof import('../main/factories/stock.factory').StockServicesTenantFactory
   let InsufficientStockError: typeof import('../domain/errors/errors').InsufficientStockError
-
   const table = (name: string) => `"${sandbox.db.tenant}.${name}"`
   const sql = async <T = Record<string, unknown>>(query: string, replacements: Record<string, unknown> = {}) =>
     await sandbox.db.connect().query(query, { type: 'SELECT', replacements }) as T[]
   const exec = async (query: string, replacements: Record<string, unknown> = {}) => { await sandbox.db.connect().query(query, { replacements }) }
-
   const catalog = {
     product: async (pId: string) => ({ pId, name: pId, unitPriceMinor: '100000' }),
     extras: async (_pId: string, selections: readonly { exPid: string; quantity: number }[]) =>
@@ -71,11 +69,13 @@ describe('Reservas de inventario — integración SQLite', () => {
     ;({ StockServicesTenantFactory } = await import('../main/factories/stock.factory'))
     ;({ InsufficientStockError } = await import('../domain/errors/errors'))
     const { models } = await import('@shared/infrastructure/db/sequelize/orm/models')
+
     for (const [pId, stock, manageStock] of [['combo', 12, true], ['coffee', 0, false]] as const) {
       await models.Product.schema(sandbox.db.tenant).create({ pId, pName: pId, pCode: pId, pState: 1, sTateLogistic: 1, ProPrice: 1000, stock, manageStock } as never)
     }
     await models.ProductExtra.schema(sandbox.db.tenant).create({ exPid: 'cheese', pId: 'combo', idStore: STORE, extraName: 'Queso', extraPrice: 100, exState: 1, stock: 3, manageStock: true } as never)
     const now = new Date().toISOString()
+
     for (const [tableId, name] of [[T1, 'Mesa 1'], [T2, 'Mesa 2'], [T3, 'Mesa 3']] as const) {
       await exec(`INSERT INTO ${table('store_tables')} ("tableId","tableName","seats","section","tableState","createdAt","updatedAt")
         VALUES (:tableId,:name,4,'Salón',1,:now,:now)`, { tableId, name, now })
@@ -95,12 +95,14 @@ describe('Reservas de inventario — integración SQLite', () => {
 
   it('escenario de la spec: 12 / mesa 7 / venta 6 rechazada / venta 3 / la mesa paga sus 7 → quedan 2', async () => {
     const tab = await openWith(T1, 'combo', 7)
+
     expect(await code(directSale('combo', 6))).toBe('INSUFFICIENT_STOCK')
     expect(await code(directSale('combo', 3))).toBe('OK')
     expect([await stockOf('combo'), await reservedOf('combo')]).toEqual([9, 7])
     // Disponible 2 y otra venta de 3 tampoco pasa: las 7 de la mesa siguen protegidas.
     expect(await code(directSale('combo', 3))).toBe('INSUFFICIENT_STOCK')
     const repository = new SequelizeTableSessionRepository(STORE)
+
     await sandbox.db.connect().transaction(async tx => {
       await TableSessionService.consume(repository.bind(tx), { sessionId: tab.session.sessionId, tableId: T1 })
       await StockServicesTenantFactory(STORE, undefined as never).decrement('combo', 7, STORE, tx)
@@ -115,6 +117,7 @@ describe('Reservas de inventario — integración SQLite', () => {
 
   it('dos empleados reservan 7 de 12 a la vez: solo una reserva se confirma', async () => {
     const results = await Promise.all([code(openWith(T1, 'combo', 7)), code(openWith(T2, 'combo', 7))])
+
     expect(results.sort()).toEqual(['OK', 'TABLE_STOCK_UNAVAILABLE'])
     expect(await reservedOf('combo')).toBe(7)
   })
@@ -122,6 +125,7 @@ describe('Reservas de inventario — integración SQLite', () => {
   it('un pedido sin disponibilidad no deja nada (rollback total) y explica el motivo', async () => {
     const first = await openWith(T1, 'combo', 7)
     const { session } = await service().open({ tableId: T2 }, actor)
+
     await expect(service().addItems({ sessionId: session.sessionId, items: [{ pId: 'combo', quantity: 6 }] }, actor))
       .rejects.toMatchObject({ code: 'TABLE_STOCK_UNAVAILABLE', details: { unitId: 'combo', requested: 6, available: 5, reserved: 7, onHand: 12 } })
     expect((await service().get(session.sessionId))!.items).toHaveLength(0)
@@ -132,12 +136,15 @@ describe('Reservas de inventario — integración SQLite', () => {
   it('anular libera solo esa línea; cancelar libera todo; trasladar conserva', async () => {
     const view = await openWith(T1, 'combo', 3)
     const more = await service().addItems({ sessionId: view.session.sessionId, items: [{ pId: 'combo', quantity: 4 }] }, actor)
+
     expect(await reservedOf('combo')).toBe(7)
     await service().voidItem({ sessionId: more.session.sessionId, itemId: more.items[0].itemId, reason: 'error' }, actor)
     expect(await reservedOf('combo')).toBe(4)
     const moved = await service().transfer({ sessionId: view.session.sessionId, toTableId: T3 }, actor)
+
     expect(await reservedOf('combo')).toBe(4)
     const [row] = await sql<{ tableId: string }>(`SELECT DISTINCT "tableId" FROM ${table('inventory_reservations')} WHERE "sessionId"=:s AND "status"='ACTIVE'`, { s: moved.session.sessionId })
+
     expect(row.tableId).toBe(T3)
     await service().cancel({ sessionId: moved.session.sessionId, reason: 'cliente se fue' }, actor, { canApprove: true })
     expect(await reservedOf('combo')).toBe(0)
@@ -145,10 +152,12 @@ describe('Reservas de inventario — integración SQLite', () => {
 
   it('cobrar la mesa usa sus unidades comprometidas: sin competir y sin doble descuento', async () => {
     const tab = await openWith(T1, 'combo', 7)
+
     await openWith(T2, 'combo', 5)
     // Available is 0 now: a direct sale fails, but the tab being charged must succeed.
     expect(await code(directSale('combo', 1))).toBe('INSUFFICIENT_STOCK')
     const repository = new SequelizeTableSessionRepository(STORE)
+
     await sandbox.db.connect().transaction(async tx => {
       await TableSessionService.consume(repository.bind(tx), { sessionId: tab.session.sessionId, tableId: T1 })
       await StockServicesTenantFactory(STORE, undefined as never).decrement('combo', 7, STORE, tx)
@@ -156,12 +165,14 @@ describe('Reservas de inventario — integración SQLite', () => {
     expect(await stockOf('combo')).toBe(5)
     expect(await reservedOf('combo')).toBe(5)
     const [consumed] = await sql<{ status: string; consumedQty: number }>(`SELECT "status","consumedQty" FROM ${table('inventory_reservations')} WHERE "sessionId"=:s`, { s: tab.session.sessionId })
+
     expect(consumed).toMatchObject({ status: 'CONSUMED', consumedQty: 7 })
   })
 
   it('si la venta falla después de consumir, la reserva vuelve a estar activa', async () => {
     const tab = await openWith(T1, 'combo', 7)
     const repository = new SequelizeTableSessionRepository(STORE)
+
     await expect(sandbox.db.connect().transaction(async tx => {
       await TableSessionService.consume(repository.bind(tx), { sessionId: tab.session.sessionId, tableId: T1 })
       throw new Error('payment failed')
@@ -172,6 +183,7 @@ describe('Reservas de inventario — integración SQLite', () => {
   it('reintento de la misma operación no reserva dos veces', async () => {
     const { session } = await service().open({ tableId: T1 }, actor)
     const input = { sessionId: session.sessionId, items: [{ pId: 'combo', quantity: 4 }], requestKey: 'inv-retry-000001' }
+
     await service().addItems(input, actor)
     await service().addItems(input, actor)
     expect(await reservedOf('combo')).toBe(4)
@@ -191,17 +203,21 @@ describe('Reservas de inventario — integración SQLite', () => {
 
   it('cada cambio deja un evento en el outbox dentro de la misma transacción', async () => {
     const before = (await sql<{ n: number }>(`SELECT COUNT(*) AS "n" FROM ${table('outbox_events')}`))[0].n
+
     await openWith(T1, 'combo', 1)
     const after = (await sql<{ n: number }>(`SELECT COUNT(*) AS "n" FROM ${table('outbox_events')}`))[0].n
+
     expect(Number(after)).toBeGreaterThan(Number(before))
   })
 
   it('el relay publica la disponibilidad actual y marca el outbox (al menos una vez, sin republicar)', async () => {
     const { flushInventoryOutbox, INVENTORY_AVAILABILITY_EVENT } = await import('../infrastructure/outbox/inventory-outbox.relay')
     const { eventBus } = await import('@shared/infrastructure/event-bus')
+
     await flushInventoryOutbox(STORE)
     const received: Array<{ units: Array<{ unitId: string; available: number; reserved: number; onHand: number }> }> = []
     const unsubscribe = eventBus.subscribe({ eventName: INVENTORY_AVAILABILITY_EVENT, options: { type: 'light' }, handler: async (event: { payload: never }) => { received.push(event.payload) } } as never)
+
     await openWith(T1, 'combo', 7)
     // The repository schedules a flush right after commit; give it a tick, then sweep anything left.
     await new Promise(resolve => setTimeout(resolve, 100))
@@ -209,8 +225,10 @@ describe('Reservas de inventario — integración SQLite', () => {
     await new Promise(resolve => setTimeout(resolve, 50))
     // Clients keep the newest version: the last event for the unit is what they show.
     const combo = received.flatMap(event => event.units).filter(unit => unit.unitId === 'combo').at(-1)
+
     expect(combo).toMatchObject({ onHand: 12, reserved: 7, available: 5 })
     const [{ n }] = await sql<{ n: number }>(`SELECT COUNT(*) AS "n" FROM ${table('outbox_events')} WHERE "publishedAt" IS NULL`)
+
     expect(Number(n)).toBe(0)
     expect(await flushInventoryOutbox(STORE)).toBe(0)
     if (typeof unsubscribe === 'function') unsubscribe()
@@ -221,6 +239,7 @@ describe('Reservas de inventario — integración SQLite', () => {
     const listen = async () => {
       const { flushInventoryOutbox, INVENTORY_AVAILABILITY_EVENT } = await import('../infrastructure/outbox/inventory-outbox.relay')
       const { eventBus } = await import('@shared/infrastructure/event-bus')
+
       await flushInventoryOutbox(STORE)
       const received: Array<{ units: Array<{ unitType: string; unitId: string; available: number; reserved: number; onHand: number; managed?: boolean }> }> = []
       const unsubscribe = eventBus.subscribe({ eventName: INVENTORY_AVAILABILITY_EVENT, options: { type: 'light' }, handler: async (event: { payload: never }) => { received.push(event.payload) } } as never)
@@ -252,7 +271,9 @@ describe('Reservas de inventario — integración SQLite', () => {
       return new AdjustInventoryUseCase(STORE, new SequelizeCashRepository(STORE))
         .execute({ unitType: 'PRODUCT', unitId: 'combo', reason: 'Conteo físico', ...input } as never, { id: 'owner-1', canApprove })
     }
-    const errorCode = async (promise: Promise<unknown>) => { try { await promise; return 'OK' } catch (error) { return (error as { code?: string }).code ?? String(error) } }
+    const errorCode = async (promise: Promise<unknown>) => { try { await promise
+
+ return 'OK' } catch (error) { return (error as { code?: string }).code ?? String(error) } }
 
     beforeEach(async () => {
       await cancelAll()
@@ -263,6 +284,7 @@ describe('Reservas de inventario — integración SQLite', () => {
     it('entrada de inventario (restockProduct): todos ven el nuevo disponible', async () => {
       await openWith(T1, 'combo', 7)
       const live = await listen()
+
       await sandbox.db.connect().transaction(tx => StockServicesTenantFactory(STORE, undefined as never).restock('combo', 3, tx))
       expect(await live.last('combo')).toMatchObject({ onHand: 15, reserved: 7, available: 8 })
       expect(await pending()).toBe(0)
@@ -273,6 +295,7 @@ describe('Reservas de inventario — integración SQLite', () => {
       const live = await listen()
       const { ExtraStockServicesTenantFactory } = await import('../../product_extra/infrastructure/inventory/extra-stock.factory')
       const before = Number((await sql<{ stock: number }>(`SELECT "stock" FROM ${table('products_extras')} WHERE "exPid"='cheese'`))[0].stock)
+
       await ExtraStockServicesTenantFactory(STORE, undefined as never).restock('cheese', 2)
       expect(await live.last('cheese')).toMatchObject({ onHand: before + 2 })
       live.stop()
@@ -280,6 +303,7 @@ describe('Reservas de inventario — integración SQLite', () => {
 
     it('desactivar manageStock con mesa abierta libera lo comprometido; activarlo lo vuelve a apartar', async () => {
       const view = await openWith(T1, 'combo', 7, [{ exPid: 'cheese', quantity: 1 }])
+
       expect(await reservedOf('combo')).toBe(7)
       const { SequelizeStockRepository } = await import('../infrastructure/repositories/sequelize.controller.repository')
       const repository = new SequelizeStockRepository(sandbox.db.tenant)
@@ -293,10 +317,12 @@ describe('Reservas de inventario — integración SQLite', () => {
       // Re-enabled: the 7 units of the open tab are committed again (same line, no duplicate).
       expect(await reservedOf('combo')).toBe(7)
       const [{ n }] = await sql<{ n: number }>(`SELECT COUNT(*) AS "n" FROM ${table('inventory_reservations')} WHERE "unitId"='combo' AND "sessionId"=:s`, { s: (view as { session: { sessionId: string } }).session.sessionId })
+
       expect(Number(n)).toBe(1)
       expect(await live.last('combo')).toMatchObject({ reserved: 7, available: Number(await stockOf('combo')) - 7 })
       // Idempotent.
       const sync = await ledger()
+
       await sync({ unitType: 'PRODUCT', unitId: 'combo' }, true)
       expect(await reservedOf('combo')).toBe(7)
       live.stop()
@@ -306,6 +332,7 @@ describe('Reservas de inventario — integración SQLite', () => {
       await openWith(T1, 'combo', 2, [{ exPid: 'cheese', quantity: 2 }])
       expect(await reservedOf('cheese')).toBe(2)
       const sync = await ledger()
+
       await sync({ unitType: 'EXTRA', unitId: 'cheese' }, false)
       expect(await reservedOf('cheese')).toBe(0)
       await sync({ unitType: 'EXTRA', unitId: 'cheese' }, true)
@@ -320,6 +347,7 @@ describe('Reservas de inventario — integración SQLite', () => {
 
       // 12 → 9: sigue cubriendo las 7 comprometidas, no requiere aprobación.
       const live = await listen()
+
       expect(await adjust({ targetStock: 9, reason: 'Merma' }, false)).toMatchObject({ previous: 12, stock: 9, reserved: 7, available: 2, shortage: 0 })
       expect(await live.last('combo')).toMatchObject({ onHand: 9, reserved: 7, available: 2 })
 
@@ -333,6 +361,7 @@ describe('Reservas de inventario — integración SQLite', () => {
       expect(await code(directSale('combo', 1))).toBe('INSUFFICIENT_STOCK')
       const [kardex] = await sql<{ delta: number; type: string; meta: string }>(
         `SELECT "delta","type","meta" FROM ${table('stock_history')} WHERE "pId"='combo' AND "type"='ADJUST' ORDER BY "createdAt" DESC LIMIT 1`)
+
       expect(kardex).toMatchObject({ delta: -4, type: 'ADJUST' })
       expect(JSON.parse(kardex.meta)).toMatchObject({ reason: 'Conteo físico', previous: 9, target: 5, reserved: 7, approved: true, shortage: 2, actorId: 'owner-1' })
       live.stop()

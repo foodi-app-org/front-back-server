@@ -1,4 +1,3 @@
-
 import { StoreRepository } from '../../domain/repositories/store.repository'
 
 export interface UpdateDeliveryTimeResult {

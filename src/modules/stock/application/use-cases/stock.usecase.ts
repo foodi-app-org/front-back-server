@@ -1,7 +1,6 @@
 import { StockMovement } from '../../domain/entities/stock.entity'
 import { IStockMovementRepository } from '../../domain/repositories/stock.repository'
 
-
 /**
  * Role use cases with business logic orchestration.
  */

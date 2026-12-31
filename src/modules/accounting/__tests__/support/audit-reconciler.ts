@@ -13,5 +13,6 @@ export const EMPTY_AUDIT: AuditReport = EMPTY_INTEGRITY
 
 export async function auditReconcile (q: Query, tenant: string, store: string): Promise<AuditReport> {
   const views = await (require('../../../status_order/infrastructure/persistence/sale-history.views') as typeof import('../../../status_order/infrastructure/persistence/sale-history.views')).saleViewsForTenant(tenant)
+
   return await accountingIntegrityChecks(q, (name: string) => `"${tenant}.${name}"`, views, store)
 }

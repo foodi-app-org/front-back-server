@@ -1,4 +1,6 @@
-import { computeLineTax, minor, moneyNumber, type TaxSummaryRow } from 'exact-cart-totals'
+import {
+ computeLineTax, minor, moneyNumber, type TaxSummaryRow
+} from 'exact-cart-totals'
 
 import type { ProductTaxInput, ResolvedLineTax } from './resolve-line-tax'
 import { getTaxCategory } from './tax-catalog'
@@ -28,9 +30,11 @@ export interface CartLineTax {
 const followCart = (byDefault: ResolvedLineTax, cartTaxes: ReadonlyArray<CartLineTax>): Pick<ResolvedLineTax, 'code' | 'kind' | 'rate'> | null => {
   if (getTaxCategory(byDefault.code).family !== 'IVA') return byDefault
   const taxed = cartTaxes.filter(tax => tax.kind === 'PERCENT' && Number(tax.rate) > 0)
+
   if (taxed.length === 0) return null
   const [first] = taxed
   const single = taxed.every(tax => tax.code === first.code && Number(tax.rate) === Number(first.rate))
+
   return single ? { code: first.code as ResolvedLineTax['code'], kind: 'PERCENT', rate: Number(first.rate) } : byDefault
 }
 
@@ -56,14 +60,19 @@ export function resolveDeliveryTax (input: {
   cartTaxes?: ReadonlyArray<CartLineTax> | null
 }): DeliveryTax | null {
   const { store, at } = input
+
   if (!store.taxEnabled || !store.deliveryTaxable) return null
   const net = minor(input.ownDelivery ?? 0, 'ownDelivery')
+
   if (net <= 0n) return null
   const byDefault = input.resolve({ product: { taxCode: null, priceIncludesTax: true }, store, at })
   const resolved = byDefault && input.cartTaxes ? followCart(byDefault, input.cartTaxes) : byDefault
+
   if (!resolved || resolved.kind !== 'PERCENT' || !(resolved.rate > 0)) return null
   const result = computeLineTax(net, { code: resolved.code, kind: 'PERCENT', rate: resolved.rate, included: true }, 1)
+
   if (result.amountMinor === 0n) return null
+
   return { code: resolved.code, rate: resolved.rate, base: result.exact.base, amount: result.exact.amount, amountMinor: result.amountMinor }
 }
 
@@ -79,8 +88,11 @@ export function mergeDeliveryTax (rows: readonly TaxSummaryRow[], delivery: Deli
   const out = rows.map(row => {
     if (row.code !== delivery.code || row.kind !== 'PERCENT' || Number(row.rate) !== delivery.rate) return row
     merged = true
+
     return { ...row, base: add(row.base, delivery.base), tax: add(row.tax, delivery.amount) }
   })
+
   if (!merged) out.push({ code: delivery.code, kind: 'PERCENT', rate: delivery.rate, base: moneyNumber(minor(delivery.base)), tax: moneyNumber(minor(delivery.amount)), lines: 0 })
+
   return out
 }

@@ -3,11 +3,17 @@
  */
 export class PaymentMethod {
   public readonly payId: string
+
   public name: string
+
   public icon: string
+
   public state: string
+
   public paymentPriority: number
+
   public readonly createdAt?: Date
+
   public updatedAt?: Date
 
   /**

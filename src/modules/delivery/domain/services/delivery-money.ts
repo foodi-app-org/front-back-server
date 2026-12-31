@@ -1,4 +1,5 @@
-import { minor, formatMinor } from 'exact-cart-totals'
+import { formatMinor,minor } from 'exact-cart-totals'
+
 import { invalid } from './delivery-error'
 // SQLite driver reads BIGINT as JS Number. Keep DB values within its exact range.
 export const MAX_MINOR = 9007199254740991n
@@ -6,9 +7,12 @@ export function readMinor(value: unknown): bigint {
   if (typeof value !== 'string' && typeof value !== 'number' && typeof value !== 'bigint') return invalid('Importe inválido')
   if (typeof value === 'number' && !Number.isSafeInteger(value)) return invalid('Importe fuera del rango exacto')
   const raw = String(value)
+
   if (!/^(0|[1-9]\d{0,15})$/.test(raw)) return invalid('Unidades mínimas inválidas')
   const result = BigInt(raw)
+
   if (result > MAX_MINOR) return invalid('Importe fuera del rango exacto')
+
   return result
 }
 export function decimalToMinor(value: unknown): string {

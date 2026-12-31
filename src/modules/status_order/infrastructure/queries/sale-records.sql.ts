@@ -23,6 +23,7 @@ function partitionPort (tx: TransactionPort): SqlPort {
     exec: (sql, params) => tx.exec(sql, params),
     table: name => {
       if (!TABLE.test(name)) throw new Error(`Nombre de tabla inválido: ${name}`)
+
       return anchor.replace(/sale_index"$/, `${name}"`)
     }
   }
@@ -59,6 +60,7 @@ export const sqlSaleRecords: SaleRecordsReader = {
   async taxBreakdown (tx, _store, saleId) {
     const sql = partitionPort(tx)
     const sale = await locate(sql, 'saleId', saleId)
+
     if (!sale) return []
 
     return sql.query<SaleTaxBreakdownRow>(`SELECT "taxCode","tax" FROM ${await partitionRouter.forKey(sql, 'sale_tax', sale.partitionKey)}
@@ -68,6 +70,7 @@ export const sqlSaleRecords: SaleRecordsReader = {
   async courtesyPerUnitTaxes (tx, _store, saleId) {
     const sql = partitionPort(tx)
     const sale = await locate(sql, 'saleId', saleId)
+
     if (!sale) return []
 
     return sql.query<SaleLineTaxRow>(`SELECT "taxCode","taxAmount" FROM ${await partitionRouter.forKey(sql, 'sale_line', sale.partitionKey)}
@@ -87,6 +90,7 @@ export const sqlSaleRecords: SaleRecordsReader = {
     const end = Date.parse(`${to}T00:00:00Z`)
     const max = Math.max(1, Math.trunc(limit))
     const rows: UnpaidSaleRow[] = []
+
     for (const sale of await partitionRouter.forRange(sql, 'sale', new Date(start), new Date(end))) {
       const page = await sql.query<Record<string, unknown>>(`SELECT s."saleId", s."pCodeRef" AS "reference", s."createdAtMs", s."netTotal", s."valueDelivery", s."tip",
           m."name" AS "paymentName", m."financialKind"
@@ -97,6 +101,7 @@ export const sqlSaleRecords: SaleRecordsReader = {
         WHERE s."channel" = 1 AND st."name" = 'CONCLUIDA' AND s."createdAtMs" >= :start AND s."createdAtMs" < :end
           AND NOT EXISTS (SELECT 1 FROM ${sql.table('sale_payments')} p WHERE p."idStore" = :store AND p."saleId" = s."saleId")
         ORDER BY s."createdAtMs", s."saleId" LIMIT ${max}`, { start, end, store })
+
       rows.push(...page.map(row => ({
         saleId: String(row.saleId), reference: String(row.reference), createdAt: toIso(row.createdAtMs), netTotal: row.netTotal,
         valueDelivery: row.valueDelivery, tip: row.tip, paymentName: (row.paymentName as string | null) ?? null, financialKind: (row.financialKind as string | null) ?? null
@@ -116,6 +121,7 @@ export const sqlSaleRecords: SaleRecordsReader = {
   async headerByReference (tx, _store, reference) {
     const sql = partitionPort(tx)
     const sale = await locate(sql, 'pCodeRef', reference)
+
     if (!sale) return null
     const row = await saleRow<Record<string, unknown>>(sql, sale, '"saleId","pCodeRef","netTotal","totalProductsPrice","shoppingCartRefCode"')
 
@@ -130,6 +136,7 @@ export const sqlSaleRecords: SaleRecordsReader = {
   async soldLines (tx, _store, header, limit) {
     const sql = partitionPort(tx)
     const sale = await locate(sql, 'pCodeRef', header.pCodeRef)
+
     if (!sale) return []
 
     return sql.query<SoldLineRow>(`SELECT "lineId" AS "shoppingCartId", "lineId" AS "soldProductId", "productId" AS "catalogProductId",
@@ -142,6 +149,7 @@ export const sqlSaleRecords: SaleRecordsReader = {
     if (soldProductIds.length === 0) return []
     const sql = partitionPort(tx)
     const sale = await locate(sql, 'pCodeRef', reference)
+
     if (!sale) return []
     const [line, extra] = await Promise.all([partitionRouter.forKey(sql, 'sale_line', sale.partitionKey), partitionRouter.forKey(sql, 'sale_line_extra', sale.partitionKey)])
 

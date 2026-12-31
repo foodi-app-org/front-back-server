@@ -1,6 +1,5 @@
-import type { PartitionGroup, PartitionTableNames } from '@shared/infrastructure/persistence/partitioning'
-
 import { saleCostLineTable } from '@modules/inventory_valuation/infrastructure/persistence/sale-cost-line.partition'
+import type { PartitionGroup, PartitionTableNames } from '@shared/infrastructure/persistence/partitioning'
 
 import { SALE_INDEX_AMOUNT_COLUMNS, saleIndexAmountSql } from './sale-index-amounts'
 
@@ -30,6 +29,7 @@ function amountsTrigger ({ self, index, key, dialect, global }: PartitionTableNa
   if (dialect !== 'sqlite') return []
   const amounts = saleIndexAmountSql('NEW')
   const name = index('amounts')
+
   return [
     `DROP TRIGGER IF EXISTS "${name}"`,
     `CREATE TRIGGER "${name}" AFTER UPDATE OF "totalProductsPrice", "discountAmount", "netTotal" ON ${self}

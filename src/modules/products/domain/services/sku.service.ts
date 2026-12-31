@@ -22,7 +22,9 @@ export const buildSkuPrefix = (categoryName?: string | null): string => {
     .replace(/[̀-ͯ]/g, '')
     .toUpperCase()
     .replace(/[^A-Z]/g, '')
+
   if (letters === '') return DEFAULT_SKU_PREFIX
+
   return letters.slice(0, 3).padEnd(3, 'X')
 }
 
@@ -36,6 +38,7 @@ export const normalizeSku = (value?: string | null): string =>
 /** Consecutivo de un SKU generado (`HAM-000123` → 123); null si no tiene ese formato. */
 export const parseSkuSequence = (value?: string | null): number | null => {
   const match = GENERATED_SKU_PATTERN.exec(String(value ?? ''))
+
   return match ? Number(match[1]) : null
 }
 
@@ -55,8 +58,10 @@ export const generateUniqueSku = async ({
   maxAttempts?: number
 }): Promise<string> => {
   let sequence = Math.max(0, Math.floor(lastSequence)) + 1
+
   for (let attempt = 0; attempt < maxAttempts; attempt++, sequence++) {
     const candidate = formatSku(prefix, sequence)
+
     if (!(await exists(candidate))) return candidate
   }
   throw new Error('No fue posible generar un SKU único. Inténtalo de nuevo.')

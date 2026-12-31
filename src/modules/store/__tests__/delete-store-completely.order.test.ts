@@ -3,8 +3,12 @@ const mockCalls: string[] = []
 const mockState = { failTx: false, failDrop: false }
 const mockModel = (name: string) => ({
   schema: () => ({
-    update: jest.fn(async () => { mockCalls.push(`${name}.update`); return [1] }),
-    destroy: jest.fn(async () => { mockCalls.push(`${name}.destroy`); return 1 }),
+    update: jest.fn(async () => { mockCalls.push(`${name}.update`)
+
+ return [1] }),
+    destroy: jest.fn(async () => { mockCalls.push(`${name}.destroy`)
+
+ return 1 }),
     findAll: jest.fn(async () => [])
   })
 })
@@ -19,11 +23,14 @@ const mockSequelize = {
   transaction: jest.fn(async (cb: (tx: unknown) => Promise<unknown>) => {
     mockCalls.push('tx:begin')
     const result = await cb({})
+
     if (mockState.failTx) { mockCalls.push('tx:rollback'); throw new Error('tx failed') }
     mockCalls.push('tx:commit')
+
     return result
   })
 }
+
 jest.mock('../../../shared/infrastructure/db/sequelize/sequelize.connect', () => ({ __esModule: true, default: () => mockSequelize }))
 jest.mock('../../../shared/infrastructure/db/sequelize/orm/models', () => ({ models: { Store: mockModel('Store') } }))
 jest.mock('../../user/infrastructure/db/sequelize/models/sequelize-user.model', () => ({ SequelizeUserModel: mockModel('User') }))

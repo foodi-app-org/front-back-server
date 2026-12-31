@@ -9,7 +9,6 @@ import {
 describe('Token Utilities', () => {
   const secret = 'test-secret'
   const userPayload = { id: '123', email: 'test@example.com' }
-
   let validToken: string
   let expiredToken: string
 
@@ -21,12 +20,14 @@ describe('Token Utilities', () => {
   describe('decodeToken', () => {
     it('should decode a valid token', () => {
       const decoded = decodeToken(validToken) as jwt.JwtPayload
+
       expect(decoded).toHaveProperty('id', userPayload.id)
       expect(decoded).toHaveProperty('email', userPayload.email)
     })
 
     it('should return null if token is invalid', () => {
       const decoded = decodeToken('invalid.token')
+
       expect(decoded).toBeNull()
     })
   })
@@ -34,11 +35,13 @@ describe('Token Utilities', () => {
   describe('getTokenState', () => {
     it('should return valid and not need refresh for valid token', () => {
       const state = getTokenState(validToken)
+
       expect(state).toEqual({ valid: true, needRefresh: false })
     })
 
     it('should return valid and need refresh for expired token', () => {
       const state = getTokenState(expiredToken)
+
       expect(state).toEqual({ valid: true, needRefresh: true })
     })
 
@@ -57,6 +60,7 @@ describe('Token Utilities', () => {
   describe('getUserFromToken', () => {
     it('should return session expired for expired token', async () => {
       const result = await getUserFromToken(expiredToken)
+
       expect(result).toEqual({
         session: false,
         error: true,
@@ -66,6 +70,7 @@ describe('Token Utilities', () => {
 
     it('should return session valid for valid token', async () => {
       const result = await getUserFromToken(validToken)
+
       expect(result).toEqual({
         session: true,
         error: false,
@@ -75,6 +80,7 @@ describe('Token Utilities', () => {
 
     it('should return error for empty token', async () => {
       const result = await getUserFromToken('')
+
       expect(result).toEqual({
         session: false,
         error: true,

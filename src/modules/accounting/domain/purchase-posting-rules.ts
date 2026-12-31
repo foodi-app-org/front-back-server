@@ -1,4 +1,6 @@
-import { credit, debit, type EntryDraft } from './journal'
+import {
+ credit, debit, type EntryDraft
+} from './journal'
 
 /**
  * Reglas de asiento de compras e inventario (roadmap 07 §47). Funciones puras: reciben hechos, devuelven un
@@ -21,6 +23,7 @@ export interface ReceiptFacts {
 export function purchaseReceiptEntry (facts: ReceiptFacts): EntryDraft | null {
   if (facts.costMinor <= 0n) return null
   const dims = { thirdPartyId: facts.thirdPartyId }
+
   return {
     sourceType: 'PURCHASE_RECEIPT',
     sourceId: facts.receiptId,
@@ -45,6 +48,7 @@ export interface OpeningFacts {
 /** Apertura valorada del inventario existente (D-P13): Dr Inventario / Cr Apertura de inventario (patrimonio). */
 export function inventoryOpeningEntry (facts: OpeningFacts): EntryDraft | null {
   if (facts.valueMinor <= 0n) return null
+
   return {
     sourceType: 'INVENTORY_VALUATION',
     sourceId: facts.openingId,
@@ -84,6 +88,7 @@ export interface SupplierInvoiceFacts {
  */
 export function supplierInvoiceEntry (facts: SupplierInvoiceFacts): EntryDraft {
   const dims = { thirdPartyId: facts.thirdPartyId }
+
   return {
     sourceType: 'SUPPLIER_INVOICE',
     sourceId: facts.invoiceId,
@@ -132,6 +137,7 @@ export function supplierPaymentEntry (facts: SupplierPaymentFacts): EntryDraft {
         debit('ACCOUNTS_PAYABLE', facts.appliedMinor, { ...dims, memo: 'Pago de facturas' }),
         credit('SUPPLIER_ADVANCES', facts.appliedMinor, { ...dims, memo: 'Anticipo aplicado' })
       ]
+
   return {
     sourceType: 'SUPPLIER_PAYMENT',
     sourceId: facts.paymentId,
@@ -145,6 +151,7 @@ export function supplierPaymentEntry (facts: SupplierPaymentFacts): EntryDraft {
 /** Aplicación de un anticipo a facturas: Dr 2205 / Cr 1330 con tercero. */
 export function advanceApplicationEntry (facts: { applicationId: string, accountingDate: string, createdBy: string, thirdPartyId: string, amountMinor: bigint }): EntryDraft {
   const dims = { thirdPartyId: facts.thirdPartyId }
+
   return {
     sourceType: 'ADVANCE_APPLICATION',
     sourceId: facts.applicationId,
@@ -159,6 +166,7 @@ export function advanceApplicationEntry (facts: { applicationId: string, account
 export function purchaseReturnEntry (facts: { returnId: string, accountingDate: string, createdBy: string, thirdPartyId: string, costMinor: bigint, soldMinor: bigint, reason: string }): EntryDraft | null {
   if (facts.costMinor <= 0n && facts.soldMinor === 0n) return null
   const dims = { thirdPartyId: facts.thirdPartyId }
+
   return {
     sourceType: 'PURCHASE_RETURN',
     sourceId: facts.returnId,
@@ -179,6 +187,7 @@ export function purchaseReturnEntry (facts: { returnId: string, accountingDate: 
  */
 export function supplierCreditNoteEntry (facts: { creditNoteId: string, docLabel: string, accountingDate: string, createdBy: string, thirdPartyId: string, totalMinor: bigint, inStockMinor: bigint, soldMinor: bigint, deductibleMinor: bigint }): EntryDraft {
   const dims = { thirdPartyId: facts.thirdPartyId }
+
   return {
     sourceType: 'SUPPLIER_CREDIT_NOTE',
     sourceId: facts.creditNoteId,
@@ -197,6 +206,7 @@ export function supplierCreditNoteEntry (facts: { creditNoteId: string, docLabel
 /** Costo de la venta (F11): Dr 6135 / Cr 1435 por el costo congelado de las unidades vendidas. */
 export function saleCostEntry (facts: { saleRef: string, accountingDate: string, createdBy: string, costMinor: bigint, saleId?: string | null }): EntryDraft | null {
   if (facts.costMinor <= 0n) return null
+
   return {
     sourceType: 'SALE_COST',
     sourceId: facts.saleRef,
@@ -216,6 +226,7 @@ export const refundCostSourceId = (docRef: string, unitId: string): string => `r
 /** Reintegro por devolución o cancelación (F11): Dr 1435 / Cr 6135 al costo congelado de la venta. */
 export function refundCostEntry (facts: { sourceId: string, accountingDate: string, createdBy: string, costMinor: bigint, saleId?: string | null }): EntryDraft | null {
   if (facts.costMinor <= 0n) return null
+
   return {
     sourceType: 'REFUND_COST',
     sourceId: facts.sourceId,
@@ -232,6 +243,7 @@ export function refundCostEntry (facts: { sourceId: string, accountingDate: stri
 /** Ajuste a la baja (conteo físico, merma, daño) al costo promedio (F7): Dr 519530 / Cr 1435. */
 export function inventoryWriteOffEntry (facts: { adjustmentId: string, accountingDate: string, createdBy: string, costMinor: bigint, reason: string }): EntryDraft | null {
   if (facts.costMinor <= 0n) return null
+
   return {
     sourceType: 'INVENTORY_VALUATION',
     sourceId: `writeoff:${facts.adjustmentId}`,
@@ -245,6 +257,7 @@ export function inventoryWriteOffEntry (facts: { adjustmentId: string, accountin
 /** Sobrante de conteo al costo promedio: Dr 1435 / Cr 429505 [VALIDAR CONTADOR]. */
 export function inventorySurplusEntry (facts: { entryId: string, accountingDate: string, createdBy: string, costMinor: bigint, reason: string }): EntryDraft | null {
   if (facts.costMinor <= 0n) return null
+
   return {
     sourceType: 'INVENTORY_VALUATION',
     sourceId: `surplus:${facts.entryId}`,
@@ -261,6 +274,7 @@ export function inventorySurplusEntry (facts: { entryId: string, accountingDate:
  */
 export function inventoryProductionEntry (facts: { entryId: string, accountingDate: string, createdBy: string, costMinor: bigint, units: number, productName: string }): EntryDraft | null {
   if (facts.costMinor <= 0n) return null
+
   return {
     sourceType: 'INVENTORY_VALUATION',
     sourceId: `production:${facts.entryId}`,

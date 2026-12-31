@@ -1,4 +1,5 @@
 import { Transaction } from 'sequelize'
+
 import { StatusOrder, StatusOrderPagination } from '../entities/status_order.entity'
 
 export interface GetAllByStatusTypeFilters {

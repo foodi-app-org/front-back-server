@@ -79,8 +79,10 @@ export function aggregateRequirements (lines: ReadonlyArray<{ pId: string; quant
     if (!(quantity > 0)) return
     const key = `${unitType}:${unitId}`
     const current = totals.get(key)
+
     totals.set(key, { unitType, unitId, quantity: (current?.quantity ?? 0) + quantity })
   }
+
   for (const line of lines) {
     add('PRODUCT', line.pId, line.quantity)
     // As in the sale, an extra's quantity is the total for its line.
@@ -102,9 +104,11 @@ export function firstShortfall (
   for (const requirement of requirements) {
     const key = unitKey(requirement)
     const row = stock.get(key)
+
     if (!row) return { ...requirement, requested: requirement.quantity, onHand: 0, reserved: 0, available: 0, name: requirement.unitId }
     if (!row.managed) continue
     const state = availability(row.onHand, reserved.get(key) ?? 0, true)
+
     if (requirement.quantity > state.available) {
       return { ...requirement, requested: requirement.quantity, onHand: state.onHand, reserved: state.reserved, available: state.available, name: row.name }
     }
@@ -121,7 +125,6 @@ export function shortfallMessage (shortfall: Pick<Shortfall, 'available' | 'rese
   const base = shortfall.available === 0
     ? `${shortfall.name} no tiene unidades disponibles.`
     : `Solo hay ${shortfall.available} ${shortfall.available === 1 ? 'unidad disponible' : 'unidades disponibles'} de ${shortfall.name}.`
-
   const blocked = Math.max(0, shortfall.blocked ?? 0)
   const accounts = shortfall.reserved - blocked
 

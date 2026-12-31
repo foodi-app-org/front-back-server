@@ -1,10 +1,9 @@
-
 /**
  * StatusOrderTypes Entity
  * Represents a status order type within a store, created by a user.
  */
 
-export enum StateOderTypes  {
+export enum StateOderTypes {
   ACTIVE = 1,
   INACTIVE = 0,
   ARCHIVED = -1
@@ -29,14 +28,23 @@ export interface IStatusOrderTypes {
  */
 export class StatusOrderTypes {
   public readonly idStatus?: string
+
   public readonly name: string
+
   public readonly description: string
+
   public readonly color: string
+
   public readonly backgroundColor: string
+
   public readonly state: number
+
   public readonly active: boolean
+
   public readonly priority: number
+
   public readonly createdAt: Date
+
   public readonly updatedAt: Date
 
   /**
@@ -66,12 +74,14 @@ export class StatusOrderTypes {
     this.createdAt = props.createdAt ?? new Date()
     this.updatedAt = props.updatedAt ?? new Date()
   }
-  
+
 }
 
 export class PaginationMeta {
   public totalRecords: number
+
   public totalPages: number
+
   public currentPage: number
 
   constructor(totalRecords: number, pageSize: number, currentPage: number) {
@@ -86,8 +96,11 @@ export class PaginationMeta {
  */
 export class StatusOrderTypesPagination {
   public success: boolean
+
   public message: string
+
   public data: StatusOrderTypes[]
+
   public pagination: PaginationMeta
 
   constructor(

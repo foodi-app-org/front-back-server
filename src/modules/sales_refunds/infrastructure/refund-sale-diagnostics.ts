@@ -1,8 +1,8 @@
-import { saleViewsForTenant } from '../../status_order/infrastructure/persistence/sale-history.views'
+import { withReadOnly } from '@modules/taxes/infrastructure/tax-diagnostics'
+import { assertSafeSchema } from '@shared/infrastructure/db/sequelize/migrations/unique-index'
 import type { Sequelize } from 'sequelize'
 
-import { assertSafeSchema } from '@shared/infrastructure/db/sequelize/migrations/unique-index'
-import { withReadOnly } from '@modules/taxes/infrastructure/tax-diagnostics'
+import { saleViewsForTenant } from '../../status_order/infrastructure/persistence/sale-history.views'
 
 /**
  * Diagnóstico de reembolso por venta, SOLO LECTURA. Compara lo que ve la pantalla (unión solo por `pId`)
@@ -47,20 +47,25 @@ export interface RefundSaleDiagnosis {
 const cents = (value: unknown): bigint => {
   const text = String(value ?? '0').trim()
   const match = /^(-)?(\d+)(?:\.(\d+))?$/.exec(text)
+
   if (!match) return 0n
   const total = BigInt(match[2]) * 100n + BigInt((match[3] ?? '').padEnd(2, '0').slice(0, 2))
+
   return match[1] ? -total : total
 }
 const truthy = (value: unknown): boolean => value === true || value === 1 || value === '1'
 
 export async function diagnoseRefundSale (db: Sequelize, input: { schema: string, idStore: string, reference: string }): Promise<RefundSaleDiagnosis> {
   const { schema, idStore, reference } = input
+
   assertSafeSchema(schema)
   const postgres = db.getDialect() === 'postgres'
   const table = (name: string): string => postgres ? `"${schema}"."${name}"` : `"${schema}.${name}"`
+
   return await withReadOnly(db, async select => {
     const [sale] = await select<{ shoppingCartRefCode: string, totalProductsPrice: unknown }>(
       `SELECT "shoppingCartRefCode","totalProductsPrice" FROM ${(await saleViewsForTenant(schema)).orders} WHERE "idStore"=:idStore AND "pCodeRef"=:reference LIMIT 1`, { idStore, reference })
+
     if (!sale) return { reference, headerGrossMinor: '0', linesGrossRefundMinor: '0', differenceMinor: '0', status: 'NOT_FOUND', causes: ['La venta no existe para este comercio.'], lines: [] }
     const carts = await select<{ shoppingCartId: string, pId: string, priceProduct: unknown, cantProducts: unknown, free: unknown, pCodeRef: string | null, idStore: string | null, optionalProductId: string | null }>(
       `SELECT c."shoppingCartId", c."pId", c."priceProduct", c."cantProducts", c."free", p."pCodeRef", p."idStore", p."optionalProductId"
@@ -81,6 +86,7 @@ export async function diagnoseRefundSale (db: Sequelize, input: { schema: string
       const free = truthy(cart.free)
       const productMatchesSale = cart.pCodeRef === reference && cart.idStore === idStore
       const gross = (free ? 0n : cents(cart.priceProduct) * BigInt(Number(cart.cantProducts ?? 0))) + sum(seenByRefund)
+
       return {
         shoppingCartId: cart.shoppingCartId, soldPid: cart.pId, free, priceProduct: String(cart.priceProduct), quantity: String(cart.cantProducts),
         productMatchesSale, soldPCodeRef: cart.pCodeRef, soldIdStore: cart.idStore, extrasScreenMinor: sum(mine).toString(), extrasRefundMinor: sum(seenByRefund).toString(),
@@ -92,12 +98,14 @@ export async function diagnoseRefundSale (db: Sequelize, input: { schema: string
     const header = cents(sale.totalProductsPrice)
     const linesGross = lines.reduce((total, l) => total + BigInt(l.grossRefundMinor), 0n)
     const causes: string[] = []
+
     for (const l of lines) {
       if (!l.productMatchesSale) causes.push(`Línea ${l.shoppingCartId}: el producto vendido no tiene pCodeRef/idStore de esta venta; el reembolso no la ve.`)
       if (!l.catalogMatchesStore) causes.push(`Línea ${l.shoppingCartId}: el producto de catálogo ${l.catalogProductId ?? '?'} ${l.catalogFound ? `pertenece a otro comercio (${l.catalogIdStore})` : 'no existe'}; el reintegro de stock no lo encuentra (REFUND_STOCK_MISSING).`)
       if (l.extrasScreenMinor !== l.extrasRefundMinor) causes.push(`Línea ${l.shoppingCartId}: complementos visibles en pantalla (${l.extraRowsScreen}) y en el reembolso (${l.extraRowsRefund}) no coinciden por pCodeRef/idStore.`)
     }
     const difference = header - linesGross
+
     return {
       reference, headerGrossMinor: header.toString(), linesGrossRefundMinor: linesGross.toString(), differenceMinor: difference.toString(),
       status: difference === 0n ? 'OK' : 'MISMATCH', causes, lines

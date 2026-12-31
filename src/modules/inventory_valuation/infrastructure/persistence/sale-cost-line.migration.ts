@@ -4,7 +4,9 @@ import type { SqlPort } from '@shared/infrastructure/persistence/partitioning'
 
 import type { CostKind } from '../../application/sale-cost-store'
 import { SALE_COST_LINE } from './sale-cost-line.partition'
-import { type CostLineRow, costTableFor, insertCostLines } from './sale-cost-line.writer'
+import {
+ type CostLineRow, costTableFor, insertCostLines
+} from './sale-cost-line.writer'
 
 /**
  * Moves the single table `sale_cost_lines` into the partitions of `sale_cost_line` (template v4), in
@@ -47,6 +49,7 @@ async function oldFacts (sql: SqlPort): Promise<string[]> {
 
 async function partitionFacts (sql: SqlPort): Promise<string[]> {
   const tables = await partitionRouter.forRange(sql, SALE_COST_LINE, null, null)
+
   if (!tables.length) return []
   const union = tables.map(table => `SELECT "kind", "qty", "costMinor" FROM ${table}`).join(' UNION ALL ')
 
@@ -56,9 +59,11 @@ async function partitionFacts (sql: SqlPort): Promise<string[]> {
 /** Sums two lists of per-kind facts ("KIND:rows:qty:cost:unknown"). */
 function addFacts (a: readonly string[], b: readonly string[]): string[] {
   const out = new Map<string, number[]>()
+
   for (const line of [...a, ...b]) {
     const [kind, ...numbers] = line.split(':')
     const acc = out.get(kind) ?? numbers.map(() => 0)
+
     out.set(kind, acc.map((value, index) => value + Number(numbers[index])))
   }
 
@@ -67,6 +72,7 @@ function addFacts (a: readonly string[], b: readonly string[]): string[] {
 
 export async function moveSaleCostLinesToPartitions (sql: SqlPort, now: Date = new Date()): Promise<SaleCostMove> {
   const result: SaleCostMove = { moved: 0, unlocated: 0, partitions: {} }
+
   if (sql.dialect === 'postgres') return result
   if (!await tableExists(sql, OLD)) return result
 
@@ -74,6 +80,7 @@ export async function moveSaleCostLinesToPartitions (sql: SqlPort, now: Date = n
   const index = sql.table('sale_index')
   const old = sql.table(OLD)
   let last = ''
+
   for (;;) {
     // Raw SQL: the old table has no sale date and the match against sale_index is one join, not a query per row.
     const rows = await sql.query<Record<string, unknown>>(`
@@ -84,13 +91,16 @@ export async function moveSaleCostLinesToPartitions (sql: SqlPort, now: Date = n
       LEFT JOIN ${index} a ON a."saleId" = c."saleId"
       LEFT JOIN ${index} b ON c."saleId" IS NULL AND b."pCodeRef" = c."saleRef"
       WHERE c."id" > :last ORDER BY c."id" LIMIT ${BATCH}`, { last })
+
     if (!rows.length) break
     last = String(rows[rows.length - 1].id)
     const byKey = new Map<string, CostLineRow[]>()
+
     for (const row of rows) {
       const kind = row.kind as CostKind
       const createdAtMs = Number(row.createdMs)
       const located = row.partitionKey != null
+
       if (!located) result.unlocated++
       const key = located ? String(row.partitionKey) : await partitionRouter.keyFor(sql, SALE_HISTORY_GROUP, new Date(createdAtMs))
       const line: CostLineRow = {
@@ -100,6 +110,7 @@ export async function moveSaleCostLinesToPartitions (sql: SqlPort, now: Date = n
         costMinor: row.cost == null ? null : BigInt(String(row.cost)), costSource: String(row.costSource), createdAtMs,
         recognizedAtMs: kind === 'SALE' && located ? Number(row.saleMs) : createdAtMs
       }
+
       byKey.set(key, [...byKey.get(key) ?? [], line])
     }
     for (const [key, lines] of byKey) {
@@ -110,8 +121,10 @@ export async function moveSaleCostLinesToPartitions (sql: SqlPort, now: Date = n
   }
 
   const after = await partitionFacts(sql)
+
   if (JSON.stringify(after) !== JSON.stringify(before)) throw new SaleCostMoveError(`sale_cost_line: antes ${JSON.stringify(before)}, después ${JSON.stringify(after)}`)
   const [left] = await sql.query<{ n: number }>(`SELECT COUNT(*) AS "n" FROM ${old}`)
+
   if (Number(left.n) !== result.moved) throw new SaleCostMoveError(`sale_cost_lines: ${left.n} filas, ${result.moved} movidas`)
   await sql.exec(`DROP TABLE ${old}`)
 

@@ -9,6 +9,8 @@ type catProducts {
   taxCode: String
   eaId: ID
   pState: Int
+  "Productos activos de la categoría. Solo lo informa catProductsPaginated; en las demás consultas es null."
+  productCount: Int
   createdAt: DateTime
   updatedAt: DateTime
 }
@@ -73,12 +75,29 @@ type CategoryPaginationMeta {
   mode: String!
 }
 
+"Categorías por estado en todo el comercio, sin aplicar la búsqueda ni el filtro. total no incluye las archivadas."
+type CategoryStateCounts {
+  total: Int!
+  active: Int!
+  inactive: Int!
+  archived: Int!
+}
+
 type CategoryProductsPaginatedResult {
   success: Boolean!
   message: String!
   data: [catProducts!]!
   pagination: CategoryPaginationMeta!
   nextCursor: String
+  stateCounts: CategoryStateCounts
+}
+
+enum CategorySortField { NAME STATE CREATED UPDATED }
+enum CategorySortDirection { ASC DESC }
+
+input CategorySortInput {
+  field: CategorySortField!
+  direction: CategorySortDirection!
 }
 
 type Query {
@@ -106,6 +125,8 @@ type Query {
     pState: Int
     mode: String = "offset"
     cursor: String
+    "Criterios en orden de prioridad sobre toda la lista, no solo la página. Sin valor: las más recientes primero. Solo en modo offset."
+    sort: [CategorySortInput!]
   ): CategoryProductsPaginatedResult!
 
   getCatProductsWithProduct(

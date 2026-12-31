@@ -1,9 +1,8 @@
-import type { QueryInterface } from 'sequelize'
-
 import { partitionRegistry, partitionRouter } from '@modules/partitioning/main/partition-catalog'
 import { sequelizeSqlPort } from '@shared/infrastructure/persistence/partitioning'
 import { LogInfo } from '@shared/utils/logger.utils'
 import { removeTenantPrefix } from '@shared/utils/tenant.utils'
+import type { QueryInterface } from 'sequelize'
 
 import { splitSaleHistoryByQuarter } from '../../../../persistence/sale-history.quarters'
 
@@ -18,9 +17,11 @@ import { splitSaleHistoryByQuarter } from '../../../../persistence/sale-history.
 export async function up (qi: QueryInterface, schemaName: string): Promise<void> {
   if (schemaName === 'public') return
   const db = qi.sequelize
+
   await db.transaction(async transaction => {
     const sql = sequelizeSqlPort(removeTenantPrefix(schemaName), transaction, db)
     const result = await splitSaleHistoryByQuarter(sql, partitionRegistry, partitionRouter)
+
     if (result.activated) LogInfo(`[sale-history-quarters] ${schemaName}: trimestral desde ${result.activeFrom}; movidas ${JSON.stringify(result.moved)}`)
   })
 }

@@ -1,10 +1,9 @@
-import type { PubSub } from 'graphql-subscriptions'
-
 import type { DomainEvent, DomainSubscriber } from '@shared/domain/EventBus'
 import { MigrationFolder } from '@shared/infrastructure/db/sequelize/migrations/umzug.config'
 import { models } from '@shared/infrastructure/db/sequelize/orm/models'
 import { eventBus } from '@shared/infrastructure/event-bus'
 import { LogDanger } from '@shared/utils/logger.utils'
+import type { PubSub } from 'graphql-subscriptions'
 
 import { type ProcessorOptions, SupplierImportProcessor } from '../../application/supplier-import.processor'
 import type { ImportJobRecord } from '../../application/supplier-import.service'

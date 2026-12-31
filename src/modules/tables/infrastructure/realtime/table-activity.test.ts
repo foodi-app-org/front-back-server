@@ -1,5 +1,7 @@
 /** @jest-environment node */
-import { createTabLookupMemo, redactTableEvent, visibleTableEvent } from './table-activity'
+import {
+ createTabLookupMemo, redactTableEvent, visibleTableEvent
+} from './table-activity'
 
 describe('redactTableEvent (política de visibilidad en tiempo real)', () => {
   const event = {
@@ -23,6 +25,7 @@ describe('redactTableEvent (política de visibilidad en tiempo real)', () => {
 
   it('READY nunca se redacta', () => {
     const ready = { ...event, eventType: 'READY' as const, sessionId: null, saleId: null, actorId: 'system' }
+
     expect(redactTableEvent(ready, { scope: 'OWN', userId: 'waiter-1', handles: false })).toEqual(ready)
   })
 })
@@ -37,6 +40,7 @@ describe('consulta de la cuenta por evento (memo) y fail-closed', () => {
     let clock = 0
     const load = jest.fn(async () => ({ assignedTo: 'waiter-1', openedBy: 'waiter-2' }))
     const find = createTabLookupMemo(load, { ttlMs: 10_000, now: () => clock })
+
     await Promise.all([find('s-1', 'e-9', 'ses-1'), find('s-1', 'e-9', 'ses-1')])
     expect(load).toHaveBeenCalledTimes(1)
     await find('s-1', 'e-10', 'ses-1')
@@ -49,6 +53,7 @@ describe('consulta de la cuenta por evento (memo) y fail-closed', () => {
   it('tamaño acotado: expulsa la entrada más antigua', async () => {
     const load = jest.fn(async () => null)
     const find = createTabLookupMemo(load, { max: 2, now: () => 0 })
+
     await find('s-1', 'a', 'x'); await find('s-1', 'b', 'x'); await find('s-1', 'c', 'x')
     await find('s-1', 'a', 'x')
     expect(load).toHaveBeenCalledTimes(4)
@@ -58,6 +63,7 @@ describe('consulta de la cuenta por evento (memo) y fail-closed', () => {
     const load = jest.fn().mockRejectedValueOnce(new Error('db down')).mockResolvedValue({ assignedTo: 'waiter-1', openedBy: 'waiter-2' })
     const find = createTabLookupMemo(load)
     const viewer = { scope: 'OWN' as const, userId: 'waiter-1' }
+
     await expect(visibleTableEvent(event, viewer, async id => await find('s-1', event.eventId, id)))
       .resolves.toEqual({ ...event, sessionId: null, saleId: null, actorId: null })
     expect(await visibleTableEvent(event, viewer, async id => await find('s-1', event.eventId, id))).toEqual(event)
@@ -66,6 +72,7 @@ describe('consulta de la cuenta por evento (memo) y fail-closed', () => {
 
   it('ALL o evento propio no consultan la cuenta', async () => {
     const findTab = jest.fn(async () => null)
+
     expect(await visibleTableEvent(event, { scope: 'ALL', userId: 'waiter-1' }, findTab)).toEqual(event)
     expect(await visibleTableEvent(event, { scope: 'OWN', userId: 'waiter-2' }, findTab)).toEqual(event)
     expect(findTab).not.toHaveBeenCalled()

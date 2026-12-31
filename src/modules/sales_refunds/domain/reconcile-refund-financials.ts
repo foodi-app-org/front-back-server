@@ -1,6 +1,8 @@
 import { projectNetSaleFinancials, type RefundFinancialRow } from './sale-net-financials'
 
-export type RefundLedgerRow = RefundFinancialRow & { paymentId: string | null }
+export type RefundLedgerRow = RefundFinancialRow & { paymentId: string | null
+  /** Tramos de una venta mixta: cada uno con su pago. */
+  legs?: ReadonlyArray<{ paymentId: string | null, amountMinor: string }> }
 export type RefundPaymentEvidence = {
   id: string
   saleId: string
@@ -25,6 +27,7 @@ export function reconcileRefundFinancials(
   const issues: string[] = []
   const evidence = payments.filter(p => p.direction === 'REFUND' && p.status === 'CONFIRMED')
   const byId = new Map<string, RefundPaymentEvidence>()
+
   for (const payment of evidence) {
     if (!payment.id || byId.has(payment.id) || payment.saleId !== saleId) {
       issues.push('REFUND_PAYMENT_DUPLICATE_OR_FOREIGN')
@@ -32,26 +35,36 @@ export function reconcileRefundFinancials(
     byId.set(payment.id, payment)
   }
   const matched = new Set<string>()
+
   for (const refund of refunds) {
     if (refund.status !== 'COMPLETED') {
       if (refund.paymentId) issues.push('REFUND_UNCONFIRMED_HAS_PAYMENT')
       continue
     }
     if (!refund.paymentId) { issues.push('REFUND_PAYMENT_MISSING'); continue }
-    if (matched.has(refund.paymentId)) issues.push('REFUND_PAYMENT_REUSED')
-    matched.add(refund.paymentId)
-    const payment = byId.get(refund.paymentId)
-    if (!payment) { issues.push('REFUND_PAYMENT_MISSING'); continue }
-    if (!/^(0|[1-9]\d*)$/.test(payment.amountAppliedMinor) ||
-      payment.amountAppliedMinor !== refund.amountMinor) issues.push('REFUND_PAYMENT_AMOUNT_MISMATCH')
+    const parts = refund.legs?.length ? refund.legs : [{ paymentId: refund.paymentId, amountMinor: refund.amountMinor }]
+
+    if (!parts.some(part => part.paymentId === refund.paymentId) ||
+      parts.reduce((sum, part) => sum + BigInt(part.amountMinor), 0n) !== BigInt(refund.amountMinor)) issues.push('REFUND_PAYMENT_AMOUNT_MISMATCH')
+    for (const part of parts) {
+      if (part.paymentId !== null && matched.has(part.paymentId)) issues.push('REFUND_PAYMENT_REUSED')
+      const payment = part.paymentId === null ? undefined : byId.get(part.paymentId)
+
+      if (part.paymentId !== null) matched.add(part.paymentId)
+      if (!payment) { issues.push('REFUND_PAYMENT_MISSING'); continue }
+      if (!/^(0|[1-9]\d*)$/.test(payment.amountAppliedMinor) ||
+        payment.amountAppliedMinor !== part.amountMinor) issues.push('REFUND_PAYMENT_AMOUNT_MISMATCH')
+    }
   }
   for (const payment of evidence) if (!matched.has(payment.id)) issues.push('REFUND_PAYMENT_ORPHAN')
   const uniqueIssues = [...new Set(issues)]
+
   return { ...projected, verified: uniqueIssues.length === 0, issues: uniqueIssues }
 }
 
 export function summarizeRefundFinancials(rows: readonly (RefundReconciliation | null)[]) {
   let original = 0n, confirmed = 0n, pending = 0n, effective = 0n, verified = 0, unverified = 0
+
   for (const row of rows) {
     if (!row) { unverified++; continue }
     if (!row.verified) { unverified++; continue } // Never aggregate unverified financial evidence.
@@ -61,6 +74,7 @@ export function summarizeRefundFinancials(rows: readonly (RefundReconciliation |
     effective += BigInt(row.effectiveMerchandiseMinor)
     verified++
   }
+
   return {
     originalMerchandiseMinor: original.toString(),
     confirmedRefundMinor: confirmed.toString(),

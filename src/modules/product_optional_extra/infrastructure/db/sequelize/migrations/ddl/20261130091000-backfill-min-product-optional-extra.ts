@@ -1,8 +1,7 @@
 import { QueryInterface } from 'sequelize'
 
-import { PRODUCT_OPTIONAL_EXTRA_SOLD_MODEL } from '../../models/sequelize-product-optional-extra-sold.model'
 import { PRODUCT_OPTIONAL_EXTRA_MODEL } from '../../models/sequelize-product-optional-extra.model'
-
+import { PRODUCT_OPTIONAL_EXTRA_SOLD_MODEL } from '../../models/sequelize-product-optional-extra-sold.model'
 
 /** Postgres: "schema"."table"; SQLite tenants are tables named "schema.table". */
 const tenantTable = (queryInterface: QueryInterface, schemaName: string, tableName: string): string =>
@@ -20,6 +19,7 @@ export const up = async (
   for (const tableName of [PRODUCT_OPTIONAL_EXTRA_MODEL, PRODUCT_OPTIONAL_EXTRA_SOLD_MODEL]) {
     try {
       const columns = await queryInterface.describeTable({ tableName, schema: schemaName })
+
       if (!Object.prototype.hasOwnProperty.call(columns, 'numbersOptionalMin')) continue
     } catch {
       continue

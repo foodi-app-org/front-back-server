@@ -5,6 +5,7 @@ import { createTenantSandbox } from '../../cash_management/__tests__/support/ten
 const STORE = 'store-sale-cash-it'
 const cashier = { id: 'cashier-1', storeId: STORE }
 const sandbox = createTenantSandbox(STORE, cashier)
+
 jest.setTimeout(120_000)
 
 const contextOf = (id: string) => ({ restaurant: STORE, User: { id, restaurant: { idStore: STORE } }, pubsub: { publish: jest.fn(async () => undefined) } })
@@ -32,6 +33,7 @@ describe('Cobro según el estado de la caja — integración SQLite', () => {
     const register = await services.operations.saveRegister({
       code: 'CAJA-1', name: 'Caja', defaultFloat: '100000.00', minimumFloat: '0.00', closingTolerance: '0.00', blindCountRequired: false, active: true
     })
+
     cashId = (await services.financialMethodReader.findAll(STORE)).find((m: { financialKind: string }) => m.financialKind === 'CASH').payId
     sessionId = (await services.operations.open({
       registerId: register.id, details: [{ denominationMinor: '5000000', quantity: 2 }], source: 'TREASURY',
@@ -46,12 +48,14 @@ describe('Cobro según el estado de la caja — integración SQLite', () => {
   it('caja de otro cajero, en cierre y cerrada: rechazo definitivo con su motivo y sin rastro', async () => {
     expect(await sell('OK-1')).toMatchObject({ success: true })
     const before = await state()
+
     expect(before).toMatchObject({ sales: 1, payments: 1, stock: 9, balance: '11000000' })
 
     expect(await sell('OTHER-1', 'cashier-2')).toMatchObject({ success: false, errors: [expect.objectContaining({ type: 'SESSION_OPERATOR_MISMATCH' })] })
     expect(await state()).toEqual(before)
 
     const operations = cashOf(cashier.id)
+
     await operations.begin(sessionId, (await operations.getSession(sessionId)).version)
     expect((await operations.getSession(sessionId)).status).toBe('CLOSING')
     expect(await sell('CLOSING-1')).toMatchObject({ success: false, errors: [expect.objectContaining({ type: 'SESSION_NOT_OPEN' })] })
@@ -62,6 +66,7 @@ describe('Cobro según el estado de la caja — integración SQLite', () => {
     await operations.finalize({ sessionId, version: (await operations.getSession(sessionId)).version, retained: '110000.00', confirmedTransfer: true, idempotencyKey: 'close-1' })
     expect((await operations.getSession(sessionId)).status).toBe('CLOSED')
     const { balance: _closedBalance, ...closed } = await state()
+
     expect(await sell('CLOSED-1')).toMatchObject({ success: false, errors: [expect.objectContaining({ type: 'SESSION_NOT_OPEN' })] })
     expect(await state()).toMatchObject(closed)
     expect(closed).toMatchObject({ sales: 1, payments: 1, stock: 9 })

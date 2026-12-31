@@ -1,4 +1,6 @@
-import { isGranularity, isPartitionKey, nextPartitionKey, partitionKeyOf, partitionRange, partitionSuffix } from './partition-key'
+import {
+ isGranularity, isPartitionKey, nextPartitionKey, partitionKeyOf, partitionRange, partitionSuffix
+} from './partition-key'
 
 const at = (iso: string): Date => new Date(iso)
 
@@ -24,6 +26,7 @@ describe('claves de partición por período comercial', () => {
 
   it('el rango de una clave es semiabierto y contiene exactamente sus instantes', () => {
     const { start, end } = partitionRange('2027Q1')
+
     expect(start?.toISOString()).toBe('2027-01-01T05:00:00.000Z')
     expect(end?.toISOString()).toBe('2027-04-01T05:00:00.000Z')
     expect(partitionKeyOf(start as Date, 'QUARTER')).toBe('2027Q1')
@@ -35,8 +38,10 @@ describe('claves de partición por período comercial', () => {
 
   it('los rangos consecutivos no dejan huecos ni se solapan', () => {
     let key = '2027Q1'
+
     for (let i = 0; i < 12; i++) {
       const next = nextPartitionKey(key)
+
       expect(partitionRange(next).start).toEqual(partitionRange(key).end)
       key = next
     }

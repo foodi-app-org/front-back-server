@@ -1,4 +1,3 @@
-
 import { TagState } from '../../domain/entities/tags.entity'
 import { TagProductRepository } from '../../domain/repositories/tags.repository'
 
@@ -20,12 +19,11 @@ export class DeleteTagUseCase {
    */
   async execute(args: Record<string, any>) {
     try {
-      const { 
-        tgId, 
+      const {
+        tgId,
         nameTag,
         idStore
        } = args
-
       // Search tag by ID or name
       const tag = await this.repository.findByIdOrName(idStore, tgId, nameTag)
 

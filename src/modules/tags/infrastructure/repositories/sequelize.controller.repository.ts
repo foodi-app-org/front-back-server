@@ -4,13 +4,14 @@ import { MigrationFolder } from '../../../../shared/infrastructure/db/sequelize/
 import { models } from '../../../../shared/infrastructure/db/sequelize/orm/models'
 import { GenericService } from '../../../../shared/infrastructure/persistence'
 import {
- ShoppingCartPagination, TagProductEntity, TagState 
+ ShoppingCartPagination, TagProductEntity, TagState
 } from '../../domain/entities/tags.entity'
 import { TagProductRepository } from '../../domain/repositories/tags.repository'
 import type { SequelizeTagProductModel } from '../db/sequelize/models/sequelize-tags.model'
 
 export class SequelizeTagsRepository implements TagProductRepository {
   private readonly tenant: string = MigrationFolder.Public
+
   private readonly genericService!: GenericService<SequelizeTagProductModel>
 
   constructor(tenant?: string) {
@@ -25,6 +26,7 @@ export class SequelizeTagsRepository implements TagProductRepository {
       const created = await models.TagProduct.schema(this.tenant).create({
         ...data
       }, transaction ? { transaction } : undefined)
+
       return created
     } catch (e) {
       if (e instanceof Error) {
@@ -33,16 +35,18 @@ export class SequelizeTagsRepository implements TagProductRepository {
       throw new Error(String(e))
     }
   }
+
   async getAll(idStore: string): Promise<ShoppingCartPagination | null> {
     try {
       const result = await this.genericService.getAll({
         searchFields: ['nameTag'],
         idStore,
-        where: { 
+        where: {
           state: TagState.ACTIVE
-          
+
         }
       })
+
       return result
     } catch (e) {
       if (e instanceof Error) {
@@ -51,9 +55,11 @@ export class SequelizeTagsRepository implements TagProductRepository {
       throw new Error(String(e))
     }
   }
+
   async findByIdOrName(idStore: string, tgId?: string, nameTag?: string): Promise<TagProductEntity | null> {
     try {
       const whereClause: Record<string, any> = { idStore }
+
       if (tgId) {
         whereClause.tgId = tgId
       }
@@ -61,6 +67,7 @@ export class SequelizeTagsRepository implements TagProductRepository {
         whereClause.nameTag = nameTag
       }
       const tag = await models.TagProduct.schema(this.tenant).findOne({ where: whereClause })
+
       return tag
     } catch (e) {
       if (e instanceof Error) {
@@ -81,6 +88,7 @@ export class SequelizeTagsRepository implements TagProductRepository {
   async findByName(nameTag: string): Promise<TagProductEntity | null> {
     try {
       const tag = await models.TagProduct.schema(this.tenant).findOne({ where: { nameTag } })
+
       return tag
     } catch (e) {
       if (e instanceof Error) {

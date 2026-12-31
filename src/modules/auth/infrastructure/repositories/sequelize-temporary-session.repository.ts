@@ -28,6 +28,7 @@ export class SequelizeTemporarySessionRepository implements TemporarySessionRepo
 
   async create (input: Omit<TemporarySessionRecord, 'id' | 'createdAt' | 'revokedAt'>): Promise<TemporarySessionRecord> {
     const row = await this.model().create(input as never)
+
     return toRecord(row.get({ plain: true }))!
   }
 
@@ -37,13 +38,17 @@ export class SequelizeTemporarySessionRepository implements TemporarySessionRepo
 
   async revoke (filter: { id?: string, sourceId?: string, userId?: string, idStore?: string }, reason: string): Promise<string[]> {
     const where: Record<string, unknown> = { revokedAt: null, expiresAt: { [Op.gt]: new Date() } }
+
     for (const [key, value] of Object.entries(filter)) if (value) where[key] = value
     if (Object.keys(where).length <= 2) return []
 
     const rows = await this.model().findAll({ attributes: ['id'], where, raw: true }) as Array<{ id: string }>
+
     if (rows.length === 0) return []
     const ids = rows.map(row => row.id)
+
     await this.model().update({ revokedAt: new Date(), revokedReason: reason }, { where: { id: ids, revokedAt: null } })
+
     return ids
   }
 }

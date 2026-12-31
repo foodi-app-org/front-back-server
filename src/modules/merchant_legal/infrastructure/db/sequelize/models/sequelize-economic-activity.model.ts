@@ -1,4 +1,6 @@
-import { DataTypes, INTEGER, Model, Optional, STRING, UUIDV4 } from 'sequelize'
+import {
+ DataTypes, INTEGER, Model, Optional, STRING, UUIDV4
+} from 'sequelize'
 
 import connect from '../../../../../../shared/infrastructure/db/sequelize/sequelize.connect'
 
@@ -29,12 +31,19 @@ export class SequelizeEconomicActivityModel
   extends Model<IEconomicActivityAttributes, IEconomicActivityCreationAttributes>
   implements IEconomicActivityAttributes {
   declare eaId: string
+
   declare eaCode: string
+
   declare eaName: string
+
   declare eaSection: string
+
   declare eaSectionName: string
+
   declare eaState: StateEconomicActivityEnum
+
   declare eaDatCre: Date
+
   declare eaDatMod: Date
 }
 

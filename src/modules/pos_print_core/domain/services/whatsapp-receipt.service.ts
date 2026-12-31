@@ -4,9 +4,12 @@
  */
 
 import type { ReceiptFiscalDocument } from '@modules/electronic_invoicing/application/receipt-document'
-import { NON_FISCAL_RECEIPT_LEGEND } from '../receipt-settings'
+import {
+ formatDecimalQuantity, formatMoneyAmount, type MoneyFormat,toFiniteNumber
+} from '@shared/utils/money-format'
+
+import { nonFiscalLegend } from '../receipt-settings'
 import type { ResolvedReceiptLine } from './receipt-lines'
-import { formatMoneyAmount, formatDecimalQuantity, toFiniteNumber, type MoneyFormat } from '@shared/utils/money-format'
 
 /** Línea del comprobante: la misma lectura que imprime el ticket (resolveReceiptLine). */
 export type WhatsappReceiptLine = ResolvedReceiptLine
@@ -130,17 +133,19 @@ export const formatReceiptMoney = (value: unknown, format: MoneyFormat = {}): st
 const formatDate = (value?: Date | string | null, timeZone = 'America/Bogota'): string | null => {
   if (!value) return null
   const date = value instanceof Date ? value : new Date(value)
+
   if (Number.isNaN(date.getTime())) return null
   const options: Intl.DateTimeFormatOptions = { dateStyle: 'medium', timeStyle: 'short' }
   let formatter: Intl.DateTimeFormat
+
   try {
     formatter = new Intl.DateTimeFormat('es-CO', { ...options, timeZone })
   } catch {
     formatter = new Intl.DateTimeFormat('es-CO', { ...options, timeZone: 'America/Bogota' })
   }
+
   return formatter.format(date).replace(/\u202f/g, ' ')
 }
-
 const clean = (value?: string | null): string => String(value ?? '').replace(/[*_~`]/g, '').replace(/[^\S\n]+/g, ' ').trim()
 
 /** Límite de texto por mensaje del servicio de WhatsApp (4096) con margen para "(1/2)". */
@@ -158,26 +163,33 @@ export const buildWhatsappReceiptText = (data: WhatsappReceiptData): string => {
   const money = (value: unknown): string => formatMoneyAmount(value, format)
   const quantity = (value: unknown): string => formatDecimalQuantity(value, format.numberLocale)
   const lines: string[] = []
-
   const storeName = clean(data.storeName) || 'Tu comercio'
+
   lines.push(`🧾 *${storeName}*`)
   const store = data.store ?? {}
+
   if (clean(store.nit)) lines.push(`NIT ${clean(store.nit)}`)
   const description = clean(store.description)
+
   if (description && description.toUpperCase() !== storeName.toUpperCase()) lines.push(description)
   if (clean(store.address)) lines.push(clean(store.address))
   if (clean(store.phone)) lines.push(`Tel. ${clean(store.phone)}`)
   if (clean(store.email)) lines.push(clean(store.email))
   if (clean(store.website)) lines.push(clean(store.website))
   const header = clean(data.header)
+
   if (header) lines.push(header)
   lines.push('')
   lines.push(`*Comprobante de venta #${clean(data.code)}*`)
-  if (!data.fiscal?.official) lines.push(`_${NON_FISCAL_RECEIPT_LEGEND}_`)
+  const legend = nonFiscalLegend(data.fiscal)
+
+  if (legend) lines.push(`_${legend}_`)
   const date = formatDate(data.date, data.timezone ?? undefined)
+
   if (date) lines.push(`Fecha: ${date}`)
   // El estado financiero va arriba: quien recibe el comprobante debe verlo antes que los importes.
   const notice = data.replacedBy ? { label: 'CORREGIDA', description: `Este comprobante ya no es el vigente. El vigente es el #${clean(data.replacedBy)}.` } : settlementNotice(data.settlement)
+
   if (notice) {
     lines.push(`*Estado: ${notice.label}*`)
     lines.push(`_${notice.description}_`)
@@ -192,6 +204,7 @@ export const buildWhatsappReceiptText = (data: WhatsappReceiptData): string => {
       clean(client.email),
       clean(client.address) && `Dir: ${clean(client.address)}`
     ].filter(Boolean) as string[]
+
     if (name || details.length) {
       lines.push(name ? `Cliente: ${name}` : 'Cliente')
       for (const detail of details) lines.push(`   ${detail}`)
@@ -206,27 +219,32 @@ export const buildWhatsappReceiptText = (data: WhatsappReceiptData): string => {
     if (item.free) lines.push(item.courtesyOriginal > 0 ? `   _Cortesía (antes ${money(item.courtesyOriginal)})_` : '   _Cortesía_')
     for (const option of item.options) {
       const choices = option.choices.map(clean).filter(Boolean)
+
       lines.push(`   ◦ ${clean(option.name) || 'Opción'}${choices.length ? `: ${choices.join(', ')}` : ''}`)
     }
     for (const extra of item.extras) {
       lines.push(`   + ${quantity(extra.quantity)} × ${clean(extra.name)} — ${extra.gross > 0 ? money(extra.gross) : 'Incluido'}`)
     }
     const note = clean(item.note)
+
     if (note) lines.push(`   _Nota: ${note}_`)
     if (item.discount > 0) lines.push(`   Descuento${item.discountPercent > 0 ? ` ${quantity(item.discountPercent)}%` : ''}: -${money(item.discount)}`)
     for (const tax of item.taxes) lines.push(`   + ${clean(tax.label)}: ${money(tax.amount)}`)
     if (item.netTotal !== null) lines.push(`   *Neto línea: ${money(item.netTotal)}*`)
   }
   const units = data.lines.reduce((sum, item) => sum + item.quantity, 0)
+
   lines.push(`Artículos: ${quantity(units)}`)
 
   const { totals } = data
+
   lines.push('')
   lines.push(`Subtotal: ${money(totals.subtotal)}`)
   if (positive(totals.totalExtras) && !data.lines.some(line => line.extras.length)) lines.push(`Extras: ${money(totals.totalExtras)}`)
   if (positive(totals.totalDiscounts)) lines.push(`Descuentos: -${money(totals.totalDiscounts)}`)
   if (positive(totals.globalDiscountValue)) {
     const percent = toFiniteNumber(totals.globalDiscountPercent)
+
     lines.push(`Descuento comercial${percent > 0 ? ` (${quantity(percent)}%)` : ''}: -${money(totals.globalDiscountValue)}`)
   }
   if (totals.merchandiseNet !== null && totals.merchandiseNet !== undefined && (positive(totals.globalDiscountValue) || positive(totals.totalDiscounts))) {
@@ -251,6 +269,7 @@ export const buildWhatsappReceiptText = (data: WhatsappReceiptData): string => {
     if (settlement.refunded > 0) {
       lines.push(`Mercancía vendida: ${money(settlement.original)}`)
       const refundDate = formatDate(settlement.lastRefundAt, data.timezone ?? undefined)
+
       lines.push(`Reembolsado: -${money(settlement.refunded)}${refundDate ? ` (${refundDate})` : ''}`)
       lines.push(`*Mercancía vigente: ${money(settlement.net)}*`)
     }
@@ -258,6 +277,7 @@ export const buildWhatsappReceiptText = (data: WhatsappReceiptData): string => {
   }
 
   const payments = totals.payments ?? []
+
   if (payments.length) {
     lines.push('')
     lines.push(payments.length > 1 ? '*Pagos*' : '*Pago*')
@@ -273,6 +293,7 @@ export const buildWhatsappReceiptText = (data: WhatsappReceiptData): string => {
 
   const courtesy = totals.courtesy ?? data.lines.reduce((sum, line) => sum + line.courtesyOriginal, 0)
   const savings = toFiniteNumber(totals.globalDiscountValue) + toFiniteNumber(totals.totalDiscounts) + courtesy
+
   if (savings > 0) lines.push(`_¡Ahorraste ${money(savings)}!_`)
 
   if (totals.taxLines && totals.taxLines.length > 0) {
@@ -285,6 +306,7 @@ export const buildWhatsappReceiptText = (data: WhatsappReceiptData): string => {
   }
 
   const fiscal = data.fiscal
+
   if (fiscal) {
     lines.push('')
     lines.push(`*${clean(fiscal.title)} ${clean(fiscal.number)}*`)
@@ -295,8 +317,10 @@ export const buildWhatsappReceiptText = (data: WhatsappReceiptData): string => {
   }
 
   const footer = clean(data.footer)
+
   lines.push('')
   lines.push(footer || '¡Gracias por tu compra!')
+
   return lines.join('\n')
 }
 
@@ -310,11 +334,14 @@ export const splitWhatsappReceipt = (text: string, max: number = WHATSAPP_RECEIP
   const budget = max - 12
   const parts: string[] = []
   let current = ''
+
   for (const line of text.split('\n')) {
     // Una línea más larga que el presupuesto (nota muy extensa) se corta en trozos.
     const pieces = line.length > budget ? line.match(new RegExp(`[\\s\\S]{1,${budget}}`, 'g')) ?? [line] : [line]
+
     for (const piece of pieces) {
       const next = current ? `${current}\n${piece}` : piece
+
       if (next.length > budget && current) {
         parts.push(current)
         current = piece
@@ -324,13 +351,16 @@ export const splitWhatsappReceipt = (text: string, max: number = WHATSAPP_RECEIP
     }
   }
   if (current) parts.push(current)
+
   return parts.map((part, index) => `${part}\n(${index + 1}/${parts.length})`)
 }
 
 /** Dígitos con indicativo; celulares colombianos de 10 dígitos reciben el 57. null si no es válido. */
 export const normalizeWhatsappPhone = (value: unknown): string | null => {
   let digits = String(value ?? '').replace(/\D/g, '')
+
   if (digits.length === 10 && digits.startsWith('3')) digits = `57${digits}`
   if (digits.length < 8 || digits.length > 15) return null
+
   return digits
 }

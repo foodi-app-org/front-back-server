@@ -1,4 +1,3 @@
-
 /**
  * Session Payment Policy
  *
@@ -92,7 +91,6 @@ const ELIGIBLE_FINANCIAL_KINDS:
     'DIGITAL_WALLET',
     'OTHER'
   ])
-
 const MAX_PAYMENT_METHODS = 50
 
 /* =========================================================

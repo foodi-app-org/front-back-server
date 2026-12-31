@@ -18,6 +18,7 @@ export async function up (qi: QueryInterface, schemaName: string): Promise<void>
   const sqlite = qi.sequelize.getDialect() === 'sqlite'
   const table = sqlite ? `"${schemaName}.${TABLE}"` : `"${schemaName}"."${TABLE}"`
   const index = (suffix: string): string => `six_${schemaName.replace(/[^a-zA-Z0-9]/g, '').slice(-24)}_${suffix}`
+
   await qi.sequelize.query(`CREATE TABLE IF NOT EXISTS ${table} (
     "saleId" VARCHAR(36) NOT NULL PRIMARY KEY,
     "pCodeRef" VARCHAR(100) NOT NULL UNIQUE,
@@ -46,6 +47,7 @@ export async function down (qi: QueryInterface, schemaName: string): Promise<voi
   const sqlite = qi.sequelize.getDialect() === 'sqlite'
   const table = sqlite ? `"${schemaName}.${TABLE}"` : `"${schemaName}"."${TABLE}"`
   const [rows] = await qi.sequelize.query(`SELECT count(*) AS "n" FROM ${table}`) as [Array<{ n: number | string }>, unknown]
+
   if (Number(rows[0]?.n ?? 0) > 0) throw new Error(`${schemaName}: sale_index tiene ventas; no se elimina`)
   await qi.sequelize.query(`DROP TABLE IF EXISTS ${table}`)
 }

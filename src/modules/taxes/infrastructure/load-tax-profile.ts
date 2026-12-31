@@ -1,11 +1,12 @@
 import { Op } from 'sequelize'
-
 import { ConfigurationScope } from '@modules/app_configurations/domain/entities/app-configuration.entity'
 import { AppConfigurationServices } from '@modules/app_configurations/main/factories/app-configuration-services.factory'
 import { MigrationFolder } from '@shared/infrastructure/db/sequelize/migrations/umzug.config'
 import { models } from '@shared/infrastructure/db/sequelize/orm/models'
 
-import { buildTaxProfile, PrimaryEconomicActivity, TaxProfile } from '../domain/tax-profile'
+import {
+ buildTaxProfile, PrimaryEconomicActivity, TaxProfile
+} from '../domain/tax-profile'
 import { readPrimaryActivity } from './read-primary-activity'
 
 /** Componente de configuración de la tienda (app_configurations/domain/configuration-schema.ts). */
@@ -38,14 +39,15 @@ export const readSettings = async (storeId: string): Promise<Record<string, unkn
     limit: 200,
     offset: 0
   }) as unknown as Array<{ key: string, value: unknown }>
+
   return Object.fromEntries((Array.isArray(rows) ? rows : []).map(row => [row?.key, row?.value]))
 }
 
 const parseSnapshot = (value: unknown): LegalFiscalData | null => {
   const parsed = typeof value === 'string' ? JSON.parse(value) as unknown : value
+
   return parsed && typeof parsed === 'object' ? parsed as LegalFiscalData : null
 }
-
 /**
  * R4.04: la versión con mayor `effectiveFrom <= at` (desempate: la creada después) gana. Antes de la
  * primera versión rige el perfil que esa versión reemplazó (`previousSnapshot`); sin versiones, el
@@ -62,6 +64,7 @@ const readLegal = async (storeId: string, at: Date): Promise<LegalFiscalData | n
     raw: true
   }) as { snapshot?: unknown } | null
   const snapshot = current ? parseSnapshot(current.snapshot) : null
+
   if (snapshot) return snapshot
   const first = await Version.findOne({
     where: { idStore: storeId, supersededAt: null },
@@ -70,14 +73,15 @@ const readLegal = async (storeId: string, at: Date): Promise<LegalFiscalData | n
     raw: true
   }) as { previousSnapshot?: unknown } | null
   const before = first ? parseSnapshot(first.previousSnapshot) : null
+
   if (before) return before
+
   return await models.StoreLegalProfile.schema(MigrationFolder.Public).findOne({
     where: { idStore: storeId },
     attributes: ['taxRegime', 'isFranchise', 'incResponsible', 'vatResponsible', 'exemptProducer'],
     raw: true
   }) as LegalFiscalData | null
 }
-
 const defaultSources: TaxProfileSources = { readSettings, readLegal, readPrimaryActivity }
 
 /**
@@ -93,5 +97,6 @@ export const loadTaxProfile = async (
   const [settings, legal, primaryActivity] = await Promise.all([
     sources.readSettings(storeId), sources.readLegal(storeId, now), sources.readPrimaryActivity(storeId)
   ])
+
   return buildTaxProfile(settings, legal?.taxRegime ?? null, primaryActivity, legal?.isFranchise === true, legal?.incResponsible ?? null, legal?.vatResponsible ?? null, legal?.exemptProducer ?? null)
 }

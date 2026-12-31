@@ -1,9 +1,13 @@
 import { formatMinor } from 'exact-cart-totals'
 
-import { csvCell, neutralize, REQUIRED_MARK, TEMPLATE_COLUMNS } from './import-template'
-import type { ImportJobRecord, ImportRowRecord } from './product-import.service'
 import type { JobStatus, RowState } from '../domain/product-import'
-import { type SummaryFacts, summarizeImport, type TaxBucket } from '../domain/profitability'
+import {
+ summarizeImport, type SummaryFacts, type TaxBucket
+} from '../domain/profitability'
+import {
+ csvCell, neutralize, REQUIRED_MARK, TEMPLATE_COLUMNS
+} from './import-template'
+import type { ImportJobRecord, ImportRowRecord } from './product-import.service'
 
 /** Lo que el trabajo hizo realmente (tipo `ProductImportReport` del contrato). */
 export interface ImportReport {
@@ -35,6 +39,7 @@ export function buildImportReport (job: Pick<ImportJobRecord, 'startedAt'>, rows
   const done = rows.filter(row => row.evaluation.state === 'DONE')
   const facts: SummaryFacts[] = done.map(row => {
     const unitsIn = row.result?.unitsIn ?? 0
+
     return {
       kind: row.evaluation.kind, state: 'READY', action: row.evaluation.action, stockMode: unitsIn > 0 ? 'OPENING' : 'NONE', errorCount: 0, warningCount: 0, unitsIn,
       documentKey: null, unresolvedCategory: null, unresolvedSupplier: null, category: null, supplier: null, createCategory: false, linkSupplier: false, profit: row.evaluation.profit
@@ -42,6 +47,7 @@ export function buildImportReport (job: Pick<ImportJobRecord, 'startedAt'>, rows
   })
   const totals = summarizeImport(facts, null)
   const sum = (pick: (row: ImportRowRecord) => number): number => done.reduce((total, row) => total + pick(row), 0)
+
   return {
     created: sum(row => (row.result?.created ? 1 : 0)),
     updated: sum(row => (row.evaluation.action === 'UPDATE' ? 1 : 0)),
@@ -71,7 +77,6 @@ const ROW_LABEL: Readonly<Record<RowState, string>> = {
   READY: 'Pendiente', BLOCKED: 'Con errores', NEEDS_DECISION: 'Sin decidir', SKIPPED: 'Omitida', PROCESSING: 'En proceso', DONE: 'Procesada', FAILED: 'Fallida'
 }
 const ACTION_LABEL = { CREATE: 'Crear', UPDATE: 'Actualizar', SKIP: 'Omitir' } as const
-
 /** Toda celda exportada sale neutralizada contra fórmulas y con el entrecomillado de CSV. */
 const line = (cells: ReadonlyArray<string | number | null>): string => cells.map(cell => csvCell(neutralize(cell === null ? '' : String(cell)))).join(';')
 const csv = (lines: readonly string[]): string => `﻿${lines.join('\r\n')}\r\n`
@@ -89,6 +94,7 @@ export function reportCsv (job: Pick<ImportJobRecord, 'fileName' | 'status' | 't
       ...report.taxDistribution.map(bucket => [`Impuesto: ${bucket.label}`, `${bucket.rows} filas; base ${bucket.saleBase}; impuesto ${bucket.taxAmount}`] as [string, string])
     ] as Array<[string, string | number | null]>)
   ]
+
   return csv([
     ...summary.map(line),
     '',

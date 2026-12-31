@@ -19,6 +19,7 @@ export class SequelizeSubModuleOrderRepository implements SubmoduleRepository {
         createdAt: new Date(),
         updatedAt: new Date()
       }, { transaction })
+
       return created
     } catch (e) {
       if (e instanceof Error) {
@@ -35,6 +36,7 @@ export class SequelizeSubModuleOrderRepository implements SubmoduleRepository {
           mId
         }
       })
+
       return submodules
     } catch (e) {
       if (e instanceof Error) {

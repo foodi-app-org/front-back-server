@@ -3,8 +3,12 @@ import { OrderBoardError } from '../repositories/order-board.repository'
 export const ORDER_STATE_CONCLUDED = 4
 export const ORDER_STATE_REJECTED = 5
 
-/** Derived column for fully refunded sales (not an order_status_types row). */
+/** Derived column for sales fully refunded to the customer (not an order_status_types row). */
 export const REFUNDED_BOARD_COLUMN = 'REFUNDED'
+/** Versions replaced by a content correction. Their full refund is internal: they are neither orders nor customer refunds. */
+export const CORRECTED_BOARD_COLUMN = 'CORRECTED'
+/** Columns filled from the settlement, never by an operational position. */
+export const DERIVED_BOARD_COLUMNS: readonly string[] = [REFUNDED_BOARD_COLUMN, CORRECTED_BOARD_COLUMN]
 
 /**
  * Only operational movement. Never use drag & drop to settle/refund money.
@@ -40,10 +44,11 @@ export function assertBoardTransitionAllowed(
 
 /**
  * Column where an order is shown. The backend decides it: fully refunded sales go to
- * the derived REFUNDED column; the rest use their operational position or status.
+ * the derived REFUNDED column (CORRECTED when a correction replaced them); the rest use their operational position or status.
  */
-export function boardColumnOf(order: { idStatus?: string | null; boardStatusId?: string | null }, fullyRefunded: boolean): string | null {
-  if (fullyRefunded) return REFUNDED_BOARD_COLUMN
+export function boardColumnOf(order: { idStatus?: string | null; boardStatusId?: string | null }, fullyRefunded: boolean, corrected = false): string | null {
+  if (fullyRefunded) return corrected ? CORRECTED_BOARD_COLUMN : REFUNDED_BOARD_COLUMN
+
   return order.boardStatusId ?? order.idStatus ?? null
 }
 
@@ -75,7 +80,7 @@ export type BoardWorkflow = { enabled: boolean; lockedStatusIds: readonly string
 
 /**
  * Board columns in display order. Status columns come from order_status_types;
- * the REFUNDED column is derived and placed right after CONCLUIDA. Rules are
+ * the REFUNDED and CORRECTED columns are derived and placed right after CONCLUIDA. Rules are
  * decided here so every client renders the same board.
  */
 export function buildBoardColumns (statuses: readonly BoardStatusRow[], workflow?: BoardWorkflow): BoardColumn[] {
@@ -86,6 +91,7 @@ export function buildBoardColumns (statuses: readonly BoardStatusRow[], workflow
   const columns: BoardColumn[] = ordered.map(s => {
     const financial = s.state === ORDER_STATE_CONCLUDED || s.state === ORDER_STATE_REJECTED
     const locked = !financial && workflow?.enabled === true && workflow.lockedStatusIds.includes(s.idStatus)
+
     return {
       id: s.idStatus, kind: 'STATUS', title: s.name, description: s.description ?? null,
       color: s.color ?? null, backgroundColor: s.backgroundColor ?? null, tone: null, state: s.state,
@@ -103,10 +109,16 @@ export function buildBoardColumns (statuses: readonly BoardStatusRow[], workflow
     }
   })
   const concluded = columns.findIndex(c => c.state === ORDER_STATE_CONCLUDED)
+
   columns.splice(concluded >= 0 ? concluded + 1 : columns.length, 0, {
     id: REFUNDED_BOARD_COLUMN, kind: 'DERIVED', title: 'DEVUELTAS',
     description: 'Reembolsadas por completo. Conservan su estado original y no cuentan como ventas.',
     color: null, backgroundColor: null, tone: 'danger', state: null, acceptsDrop: false, itemsDraggable: false,
+    category: 'FINANCIAL', locked: true, allowedTargets: [], sortMode: 'DATE'
+  }, {
+    id: CORRECTED_BOARD_COLUMN, kind: 'DERIVED', title: 'CORREGIDAS',
+    description: 'Versiones reemplazadas al corregir una venta. La venta real es la versión nueva: estas no cuentan como órdenes ni como devoluciones.',
+    color: null, backgroundColor: null, tone: 'neutral', state: null, acceptsDrop: false, itemsDraggable: false,
     category: 'FINANCIAL', locked: true, allowedTargets: [], sortMode: 'DATE'
   })
 

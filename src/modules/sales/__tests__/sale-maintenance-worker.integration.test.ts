@@ -28,9 +28,11 @@ describe('Mantenimiento en segundo plano de agregados de ventas (SQLite)', () =>
   beforeAll(async () => {
     await sandbox.setup()
     const states = await port().query<{ idStatus: string, state: number }>(`SELECT "idStatus", "state" FROM ${table('order_status_types')}`)
+
     done = states.find(s => Number(s.state) === 4)!.idStatus
     const other = states.find(s => Number(s.state) !== 4)!.idStatus
     const { seedSale } = lazy().seed
+
     await seedSale(STORE, { pCodeRef: 'MW-1', idStatus: done, createdAt: new Date(), totalProductsPrice: 30000.5, discountAmount: 3000.25, netTotal: 27000.25 })
     await seedSale(STORE, { pCodeRef: 'MW-2', idStatus: done, createdAt: new Date(), totalProductsPrice: 0, netTotal: 0 })
     await seedSale(STORE, { pCodeRef: 'MW-3', idStatus: done, createdAt: new Date(), totalProductsPrice: 1000, netTotal: null })
@@ -38,14 +40,13 @@ describe('Mantenimiento en segundo plano de agregados de ventas (SQLite)', () =>
   })
   afterAll(async () => { await sandbox.teardown() })
 
-  const repository = () => {
-    return new (lazy().stock.SequelizeStockRepository)(sandbox.db.tenant)
-  }
+  const repository = () => new (lazy().stock.SequelizeStockRepository)(sandbox.db.tenant)
 
   it('totalSales lee los contadores: exacto al centavo, sin escribir nada', async () => {
     const changesBefore = await port().query<{ n: number }>('SELECT total_changes() AS "n"')
     const result = await repository().findTotalSales()
     const changesAfter = await port().query<{ n: number }>('SELECT total_changes() AS "n"')
+
     expect(result).toEqual({ success: true, message: expect.any(String), totalSales: 31000.5, totalDiscount: 3000.25, totalRefunds: 0, netTotal: 28000.25 })
     expect(await repository().findTotalSalesSold()).toBe(3)
     expect(Number(changesAfter[0].n)).toBe(Number(changesBefore[0].n))
@@ -54,17 +55,21 @@ describe('Mantenimiento en segundo plano de agregados de ventas (SQLite)', () =>
 
   it('la cabecera modificada (sin cambio de estado) mueve el índice y los contadores (trigger de la plantilla v3)', async () => {
     const header = await lazy().seed.salePartitionOf(sandbox.db.tenant, 'MW-3')
+
     await db().query(`UPDATE "${header}" SET "discountAmount" = 100, "netTotal" = 900 WHERE "pCodeRef" = 'MW-3'`)
     const result = await repository().findTotalSales()
+
     expect(result).toMatchObject({ totalSales: 31000.5, totalDiscount: 3100.25, netTotal: 27900.25 })
     expect(await lazy().totals.compareSaleTotals(port())).toEqual([])
   })
 
   it('la conciliación repara un contador alterado y reporta un índice distinto de su cabecera', async () => {
     const maintenance = lazy().worker.startSaleMaintenance({ rollupMs: 0, reconcileMs: 0, db: db(), stores: async () => [STORE] })
+
     expect((await maintenance.reconcile())[STORE]).toMatchObject({ differences: [], repaired: false, indexMismatches: 0 })
     await db().query(`UPDATE ${table('sale_totals')} SET "grossMinor" = "grossMinor" + 7 WHERE "idStatus" = :done`, { replacements: { done } })
     const repaired = (await maintenance.reconcile())[STORE]
+
     expect(repaired).toMatchObject({ repaired: true, differences: [{ idStatus: done, column: 'grossMinor', counter: expect.any(String), expected: expect.any(String) }] })
     expect(await lazy().totals.compareSaleTotals(port())).toEqual([])
     await db().query(`UPDATE ${table('sale_index')} SET "netMinor" = "netMinor" + 1 WHERE "pCodeRef" = 'MW-1'`)

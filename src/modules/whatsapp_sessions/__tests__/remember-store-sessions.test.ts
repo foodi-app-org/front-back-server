@@ -33,6 +33,7 @@ describe('rememberStoreWhatsappSessions', () => {
 
     expect(findAll).toHaveBeenCalledWith({ attributes: ['id', 'idStore', 'scope', 'ownerUserId', 'remoteSessionId'], where: { idStore: 'store-a' } })
     const change = toSessionChange(received as never)
+
     expect(change).toMatchObject({ eventType: 'MESSAGE_RECEIVED', storeId: 'store-a', sessionId: 'row-1', scope: 'STORE' })
     expect(change?.message?.saleCode).toBe('T-12345678')
   })

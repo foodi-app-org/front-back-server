@@ -21,10 +21,8 @@ const T60981564: SaleCancellationSnapshot = {
     amountAppliedMinor: '4103556', settlementAmountMinor: '4100000', originalCashVerified: true
   }]
 }
-
 const sale = (patch: Partial<SaleCancellationSnapshot>, payment: Partial<SaleCancellationSnapshot['payments'][0]> = {}): SaleCancellationSnapshot =>
   ({ ...T60981564, ...patch, payments: [{ ...T60981564.payments[0], ...payment }] })
-
 const project = (snapshot: SaleCancellationSnapshot) =>
   projectCancellation({ snapshot, refunds: [], accounting: null, proofs: [], settlements: [] })
 
@@ -40,15 +38,19 @@ describe('describeSaleCharges: el desglose no depende de la elegibilidad', () =>
 
   it('domicilio externo (pago directo): no entra al cobro, solo se informa; recaudo para un proveedor se distingue del propio', () => {
     const direct = describeSaleCharges(sale({ delivery: { mode: 'THIRD_PARTY_DIRECT', externalChargeMinor: '500000', thirdPartyPayableMinor: '0', merchantCostMinor: null } }))
+
     expect(direct).toMatchObject({ deliveryMode: 'THIRD_PARTY_DIRECT', externalDeliveryMinor: '500000', thirdPartyDeliveryMinor: '0', deliveryMinor: '0', unexplainedMinor: '0' })
     const collected = describeSaleCharges(sale({ delivery: { mode: 'THIRD_PARTY_COLLECTED', externalChargeMinor: '0', thirdPartyPayableMinor: '500000', merchantCostMinor: null } }))
+
     expect(collected).toMatchObject({ deliveryMode: 'THIRD_PARTY_COLLECTED', externalDeliveryMinor: '0', thirdPartyDeliveryMinor: '500000' })
   })
 
-  it('con varios cobros no inventa medio ni importes del cobro', () => {
+  it('con varios cobros suma lo recibido y muestra lo que no se explica', () => {
     const mixed: SaleCancellationSnapshot = { ...T60981564, payments: [T60981564.payments[0], { ...T60981564.payments[0], id: 'p2', kind: 'CARD' }] }
     const charges = describeSaleCharges(mixed)
-    expect(charges).toMatchObject({ paymentKind: null, confirmedCollections: 2, appliedMinor: null, settledMinor: null, roundingMinor: null, unexplainedMinor: null })
+    const one = BigInt(T60981564.payments[0].amountAppliedMinor)
+
+    expect(charges).toMatchObject({ confirmedCollections: 2, appliedMinor: (one * 2n).toString(), unexplainedMinor: one.toString() })
     expect(charges.tipMinor).toBe('500000')
   })
 
@@ -65,17 +67,20 @@ describe('chargeBlockers: solo diferencias financieras, con importe', () => {
 
   it('un cargo sin explicar se reporta con su importe; el domicilio no', () => {
     const charges = describeSaleCharges(sale({ tipMinor: '0', deliveryMinor: '300000' }, { amountAppliedMinor: '3913556', settlementAmountMinor: '3913556' }))
+
     expect(chargeBlockers(charges)).toEqual([{ code: 'CANCELLATION_UNEXPLAINED_CHARGE', amountMinor: '10000' }])
   })
 
   it('un redondeo de efectivo hacia arriba (a favor del comercio) también queda explicado', () => {
     const charges = describeSaleCharges(sale({ tipMinor: '0' }, { amountAppliedMinor: '3603556', settlementAmountMinor: '3605000' }))
+
     expect(charges.roundingMinor).toBe('1444')
     expect(chargeBlockers(charges)).toEqual([])
   })
 
   it('recibido distinto de lo aplicado sin redondeo de efectivo es una diferencia financiera', () => {
     const charges = describeSaleCharges(sale({ tipMinor: '0' }, { kind: 'CARD', amountAppliedMinor: '3603556', settlementAmountMinor: '3600000' }))
+
     expect(chargeBlockers(charges)).toEqual([{ code: 'CANCELLATION_SETTLEMENT_MISMATCH', amountMinor: '-3556' }])
   })
 })
@@ -87,6 +92,7 @@ describe('validateCancelablePayment: propina y domicilio se conservan, las difer
 
   it('propina + domicilio suman los cargos conservados', () => {
     const snapshot = sale({ deliveryMinor: '300000' }, { amountAppliedMinor: '4403556', settlementAmountMinor: '4403556' })
+
     expect(validateCancelablePayment(snapshot).excludedChargesMinor).toBe('800000')
   })
 
@@ -122,6 +128,7 @@ describe('assertRetainedChargesAcknowledged', () => {
 describe('projectCancellation', () => {
   it('T-60981564 ya no queda en «Cargos por conciliar»: expone medio, cobro y cargos excluidos', () => {
     const view = project(T60981564)
+
     expect(view.cancellationStatus).not.toBe('CHARGES_REQUIRE_MANUAL_RECONCILIATION')
     expect(view.issues).not.toContain('CANCELLATION_CHARGES_REQUIRE_MANUAL_RECONCILIATION')
     expect(view).toMatchObject({ paymentKind: 'CASH', originalCollectedMinor: '4100000', excludedChargesMinor: '500000', blockers: [] })
@@ -131,6 +138,7 @@ describe('projectCancellation', () => {
 
   it('una diferencia financiera mantiene el estado y explica el motivo', () => {
     const view = project(sale({}, { amountAppliedMinor: '4113556', settlementAmountMinor: '4113556' }))
+
     expect(view.cancellationStatus).toBe('CHARGES_REQUIRE_MANUAL_RECONCILIATION')
     expect(view.paymentKind).toBeNull()
     expect(view.charges?.paymentKind).toBe('CASH')
@@ -145,11 +153,13 @@ describe('Escenarios de validación T-60981564 (no son autorizaciones de movimie
     const settled = 4100000n
     // physicalNet de manage-sale-refunds: mercancía menos el redondeo absorbido.
     const physical = net - (applied - settled)
+
     expect(roundedCashRefund({ netMinor: net, physicalNetMinor: physical, unitMinor: 5000n, refundedBeforeMinor: 0n, amountMinor: net })).toBe(3600000n)
   })
 
   it('la propina (5.000) no forma parte de lo devuelto: recibido 41.000 − efectivo devuelto 36.000 = propina', () => {
     const charges = describeSaleCharges(T60981564)
+
     expect(BigInt(charges.settledMinor ?? '0') - 3600000n).toBe(BigInt(charges.tipMinor ?? '0'))
   })
 })

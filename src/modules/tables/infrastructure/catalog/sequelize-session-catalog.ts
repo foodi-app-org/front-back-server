@@ -1,11 +1,10 @@
-import { Op, type Transaction } from 'sequelize'
-
 import { decimalMinor } from '@modules/cash_management/domain/services/cash-money'
 import { StateProductExtra } from '@modules/product_extra/infrastructure/db/sequelize/models/sequelize-product-extra.model/sequelize-product-extra.model'
 import { StateProduct } from '@modules/products/domain/entities/products.entity'
 import { money } from '@modules/status_order/application/sale-pricing-policy'
 import { models } from '@shared/infrastructure/db/sequelize/orm/models'
 import { getTenantName } from '@shared/utils/tenant.utils'
+import { Op, type Transaction } from 'sequelize'
 
 import type { SessionCatalog } from '../../application/table-sessions.ports'
 import { failSession, fiscalKey } from '../../domain/table-session'
@@ -27,6 +26,7 @@ export class SequelizeSessionCatalog implements SessionCatalog {
   async product (pId: string) {
     const row = await models.Product.schema(this.tenant).findOne({ where: { pId, pState: StateProduct.ACTIVE }, raw: true }) as
       { pId: string; pName: string; ProPrice: unknown; taxCode?: unknown; priceIncludesTax?: unknown } | null
+
     if (!row) return null
 
     return {
@@ -38,6 +38,7 @@ export class SequelizeSessionCatalog implements SessionCatalog {
   async extras (pId: string, selections: readonly { exPid: string; quantity: number }[]) {
     if (selections.length === 0) return []
     const requested = new Map<string, number>()
+
     for (const selection of selections) {
       if (requested.has(selection.exPid)) failSession('TABLE_SESSION_INVALID_INPUT', 'Extra repetido en el mismo producto')
       requested.set(selection.exPid, selection.quantity)
@@ -49,6 +50,7 @@ export class SequelizeSessionCatalog implements SessionCatalog {
 
     return [...requested].map(([exPid, quantity]) => {
       const row = found.get(exPid)
+
       if (!row) return failSession('TABLE_PRODUCT_UNAVAILABLE', 'Uno de los extras ya no está disponible')
 
       return { exPid, name: String(row.extraName), unitPriceMinor: toMinor(row.extraPrice, `extra ${exPid}.price`), quantity }

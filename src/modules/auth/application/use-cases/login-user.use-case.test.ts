@@ -8,14 +8,18 @@ describe('LoginUserUseCase', () => {
   // properties, so a spread loses them) plus get({ plain: true }).
   class FakeInstance {
     dataValues = row
+
     get id () { return row.id }
+
     get email () { return row.email }
+
     get name () { return row.name }
+
     get password () { return row.password }
+
     get (_options: { plain: true }) { return { ...row } }
   }
   const sequelizeInstance = new FakeInstance()
-
   const useCase = (user: unknown) => new LoginUserUseCase(
     { findByEmail: async () => user } as never,
     { generate: () => 'token' } as never,
@@ -24,6 +28,7 @@ describe('LoginUserUseCase', () => {
 
   it('devuelve el id del usuario aunque el repositorio entregue una instancia de Sequelize', async () => {
     const result = await useCase(sequelizeInstance).execute('ana@test.local', 'secret')
+
     expect(result.user).toMatchObject({ id: 'user-1', email: 'ana@test.local' })
     expect(result.user).not.toHaveProperty('password')
   })

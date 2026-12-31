@@ -1,7 +1,8 @@
 /** @jest-environment node */
 import type { SaleSettlement } from 'exact-cart-totals'
+
 import type { TransactionPort } from '../../../cash_management/domain/repositories/cash.repository'
-import { recordSplitPayments, type PreparedPayment } from './register-sale-payment'
+import { type PreparedPayment,recordSplitPayments } from './register-sale-payment'
 
 jest.mock('@shared/infrastructure/db/sequelize/sequelize.connect', () => ({ __esModule: true, default: jest.fn() }))
 

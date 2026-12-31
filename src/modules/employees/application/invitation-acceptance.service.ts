@@ -1,13 +1,12 @@
-import { v4 as uuidv4 } from 'uuid'
 import { Op } from 'sequelize'
+import { v4 as uuidv4 } from 'uuid'
 
+import { assertFeatureAvailable } from '../../../shared/infrastructure/authorization/feature-gates'
 import { models } from '../../../shared/infrastructure/db/sequelize/orm/models'
 import { getTenantName } from '../../../shared/utils/tenant.utils'
 import type { SecurityAuditPort } from '../../auth/domain/ports/security-audit.port'
 import type { UserSecurityRepository } from '../../auth/domain/repositories/user-security.repository'
-import { assertFeatureAvailable } from '../../../shared/infrastructure/authorization/feature-gates'
 import { EmployeeError } from '../domain/errors/employee.error'
-
 import { parseInvitationToken } from '../domain/invitation-token'
 import {
   EmployeeStatus,
@@ -16,8 +15,8 @@ import {
   SequelizeEmployeeInvitationModel,
   SequelizeEmployeeModel
 } from '../infrastructure/db/sequelize/models/sequelize-employee.model'
-import { SequelizeStoreMembershipModel } from '../infrastructure/db/sequelize/models/sequelize-store-membership.model'
 import { SequelizePendingInvitationModel } from '../infrastructure/db/sequelize/models/sequelize-pending-invitation.model'
+import { SequelizeStoreMembershipModel } from '../infrastructure/db/sequelize/models/sequelize-store-membership.model'
 import { unindexPendingInvitation } from './pending-invitation-index'
 
 const INVITEE_PAUSED_MESSAGE = 'El comercio no puede sumar personas a su equipo en este momento. Tu invitación sigue vigente: inténtalo más tarde o contacta al comercio.'
@@ -27,12 +26,17 @@ export interface PasswordHasher {
   compare (value: string, hash: string): Promise<boolean>
 }
 
+/** Password attempts of an account, shared with the login. */
+export interface PasswordAttempts {
+  /** Spends one attempt; false when none are left. */
+  reserve (email: string): Promise<boolean>
+  clear (email: string): Promise<void>
+}
+
 interface UserRow { id: string, name: string, email: string, password: string }
 
 const ACCEPTABLE = [InvitationStatus.PENDING, InvitationStatus.SENT, InvitationStatus.FAILED]
-
 const MIN_PASSWORD = 8
-
 const invalid = (): never => {
   throw new EmployeeError('INVITATION_INVALID', 'La invitación no es válida.')
 }
@@ -44,35 +48,50 @@ export class InvitationAcceptanceService {
     /** Global credential state (optional for legacy callers/tests). */
     private readonly security?: UserSecurityRepository,
     /** Audit trail (optional for legacy callers/tests). */
-    private readonly audit?: SecurityAuditPort
+    private readonly audit?: SecurityAuditPort,
+    /** Without it (tests) the password is compared without a limit. */
+    private readonly attempts?: PasswordAttempts
   ) {}
 
-  /** Only passwords the user chose prove ownership (not legacy Google hashes). */
+  /**
+   * Only passwords the user chose prove ownership (not legacy Google hashes).
+   * The inviter also holds the link, so each guess spends a login attempt of the account.
+   */
   private async passwordMatches (account: UserRow, password: string): Promise<boolean> {
     if (!password || !account.password) return false
     if (this.security && !(await this.security.get(account.id)).passwordSetAt) return false
-    return await this.hasher.compare(password, account.password)
+    if (this.attempts && !(await this.attempts.reserve(account.email))) {
+      throw new EmployeeError('RATE_LIMITED', 'Demasiados intentos con la contraseña de esta cuenta. Espera unos minutos o acepta la invitación desde tu sesión.')
+    }
+    const matches = await this.hasher.compare(password, account.password)
+
+    if (matches) await this.attempts?.clear(account.email).catch(() => undefined)
+
+    return matches
   }
 
   private async load (token: unknown) {
     const parsed = parseInvitationToken(token)
+
     if (!parsed) return invalid()
 
     const store = await models.Store.schema('public').findOne({
       attributes: ['idStore', 'storeName'], where: { idStore: parsed.idStore }, raw: true
     }) as { idStore: string, storeName: string } | null
+
     if (!store) return invalid()
 
     const tenant = getTenantName(store.idStore)
-
     const invitation = await SequelizeEmployeeInvitationModel.schema(tenant).findOne({
       where: { tokenHash: parsed.tokenHash, idStore: store.idStore }
     }).catch(() => null)
+
     if (!invitation) return invalid()
 
     const employee = await SequelizeEmployeeModel.schema(tenant).findOne({
       where: { eId: invitation.eId, idStore: store.idStore }
     })
+
     if (!employee) return invalid()
 
     const role = employee.idRole
@@ -89,9 +108,12 @@ export class InvitationAcceptanceService {
     expectedEmail: string
   }> {
     const { store, invitation, employee } = await this.load(token)
+
     this.assertUsable(invitation, employee)
     const expectedEmail = (employee.eEmail ?? '').trim().toLowerCase()
+
     if (!expectedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(expectedEmail)) return invalid()
+
     return { storeId: store.idStore, invitationRef: employee.eId, expectedEmail }
   }
 
@@ -114,8 +136,8 @@ export class InvitationAcceptanceService {
   async preview (token: unknown, sessionUserId?: string | null) {
     const { store, invitation, employee, role } = await this.load(token)
     const email = (employee.eEmail ?? '').toLowerCase()
-
     let status: string = invitation.status
+
     try {
       this.assertUsable(invitation, employee)
     } catch (error) {
@@ -152,14 +174,13 @@ export class InvitationAcceptanceService {
     sessionUserId?: string | null
   ) {
     const { store, tenant, invitation, employee } = await this.load(token)
-
     const email = (employee.eEmail ?? '').toLowerCase()
     const password = typeof input.password === 'string' ? input.password : ''
-
     // Idempotent retry: the same account that already accepted gets success
     // (e.g. the first response was lost) instead of "already used".
     // Also resumes an acceptance cut short after the employee was claimed (token still live): see `resume`.
     const retriable = invitation.status === InvitationStatus.ACCEPTED || ACCEPTABLE.includes(invitation.status)
+
     if (retriable && employee.status === EmployeeStatus.ACTIVE && employee.idUser) {
       const owner = await this.findUser(email)
       const sameAccount = Boolean(owner && owner.id === employee.idUser && (
@@ -217,12 +238,14 @@ export class InvitationAcceptanceService {
    */
   async listForAccount (userId?: string | null, page = 0, max = 20) {
     const account = await this.verifiedAccount(userId)
+
     if (!account) return { items: [], nextPage: null as number | null }
 
     const safePage = Number.isInteger(page) && page >= 0 ? Math.min(500, page) : 0
     const safeMax = Number.isInteger(max) ? Math.min(100, Math.max(1, max)) : 20
     const now = this.now()
     const pendingIndex = SequelizePendingInvitationModel.schema('public')
+
     await pendingIndex.destroy({
       where: { email: account.email.toLowerCase(), expiresAt: { [Op.lte]: now } }
     }).catch(() => undefined)
@@ -234,7 +257,6 @@ export class InvitationAcceptanceService {
       offset: safePage * safeMax
     }).catch(() => [])
     const hasMore = rows.length > safeMax
-
     const result: Array<{
       idStore: string
       eId: string
@@ -246,8 +268,10 @@ export class InvitationAcceptanceService {
 
     for (const row of rows.slice(0, safeMax)) {
       const loaded = await this.loadForAccount(account, row.idStore, row.eId).catch(() => null)
+
       if (!loaded) continue
       const { store, invitation, employee, role } = loaded
+
       result.push({
         idStore: store.idStore,
         eId: employee.eId,
@@ -267,15 +291,18 @@ export class InvitationAcceptanceService {
    */
   async acceptForAccount (userId: string | null | undefined, idStore: unknown, eId: unknown) {
     const account = await this.verifiedAccount(userId)
+
     if (!account) {
       throw new EmployeeError('EMAIL_NOT_VERIFIED', 'Verifica tu correo o abre el enlace de la invitación para aceptarla.')
     }
     if (typeof idStore !== 'string' || typeof eId !== 'string' || !idStore || !eId) return invalid()
 
     const loaded = await this.loadForAccount(account, idStore, eId, true)
+
     if (!loaded) return invalid()
 
     const { store, tenant, invitation, employee } = loaded
+
     // An acceptance of this same account cut short after the claim (token still live) is completed, not rejected.
     if (
       employee.status === EmployeeStatus.ACTIVE && employee.idUser === account.id && ACCEPTABLE.includes(invitation.status) &&
@@ -295,9 +322,11 @@ export class InvitationAcceptanceService {
   private async verifiedAccount (userId?: string | null): Promise<UserRow | null> {
     if (!userId) return null
     const account = await models.User.schema('public').findOne({ where: { id: userId }, raw: true }) as UserRow | null
+
     if (!account?.email) return null
     // Without the security repository the email cannot be proven: deny.
     if (!this.security || !(await this.security.get(account.id)).emailVerifiedAt) return null
+
     return account
   }
 
@@ -310,12 +339,14 @@ export class InvitationAcceptanceService {
     const store = await models.Store.schema('public').findOne({
       attributes: ['idStore', 'storeName', 'id'], where: { idStore }, raw: true
     }) as { idStore: string, storeName: string, id: string } | null
+
     if (!store) return null
     // Owners already have full access to their own store.
     if (store.id === account.id) return null
 
     const tenant = getTenantName(store.idStore)
     const employee = await SequelizeEmployeeModel.schema(tenant).findOne({ where: { eId, idStore: store.idStore } })
+
     if (!employee || (employee.eEmail ?? '').trim().toLowerCase() !== account.email.trim().toLowerCase()) return null
 
     const invitation = await SequelizeEmployeeInvitationModel.schema(tenant).findOne({
@@ -323,6 +354,7 @@ export class InvitationAcceptanceService {
       // Same tie-break as the sends (FV-07): on equal `createdAt` the greater `idInvitation` is the newest.
       order: [['createdAt', 'DESC'], ['idInvitation', 'DESC']]
     })
+
     if (!invitation) return null
 
     if (!strict) {
@@ -355,10 +387,10 @@ export class InvitationAcceptanceService {
     method: 'link' | 'session'
   }): Promise<void> {
     const { store, tenant, invitation, employee, user, now } = input
-
     // Tenant copy used by tenant-scoped user queries (getUser).
     const tenantUsers = models.User.schema(tenant)
     const tenantUser = await tenantUsers.findOne({ where: { id: user.id } }).catch(() => null)
+
     if (!tenantUser) {
       await tenantUsers.create({ id: user.id, name: user.name, email: user.email, password: user.password, createdAt: now, updatedAt: now })
         .catch(() => undefined)
@@ -374,6 +406,7 @@ export class InvitationAcceptanceService {
       { idUser: user.id, status: EmployeeStatus.ACTIVE, acceptedAt: now },
       { where: { eId: employee.eId, idStore: store.idStore, status: EmployeeStatus.INVITED, eState: 1 } }
     )
+
     if (activated !== 1) {
       throw new EmployeeError('INVITATION_ALREADY_USED', 'Esta invitación ya fue utilizada. Inicia sesión.')
     }
@@ -384,12 +417,12 @@ export class InvitationAcceptanceService {
         { where: { eId: employee.eId, idStore: store.idStore, status: EmployeeStatus.ACTIVE, idUser: user.id, acceptedAt: now } }
       )
     }
-
     // Then the token, once. If it was revoked or replaced after `assertUsable` (revocation followed by a new
     // invitation, or a resend), this link is dead: the employee goes back to INVITED for the link that is valid.
     // A write that throws (busy database, dropped connection) releases the claim too: an active employee always
     // has a consumed token.
     let consumed = 0
+
     try {
       [consumed] = await SequelizeEmployeeInvitationModel.schema(tenant).update(
         { status: InvitationStatus.ACCEPTED, acceptedAt: now },
@@ -407,8 +440,10 @@ export class InvitationAcceptanceService {
       const resumed = await SequelizeEmployeeInvitationModel.schema(tenant).count({
         where: { eId: employee.eId, idStore: store.idStore, status: InvitationStatus.ACCEPTED, acceptedAt: now }
       })
+
       if (resumed === 0) {
         await releaseClaim()
+
         return invalid()
       }
     }
@@ -451,8 +486,10 @@ export class InvitationAcceptanceService {
         { status: InvitationStatus.ACCEPTED, acceptedAt: employee.acceptedAt ?? this.now() },
         { where: { idInvitation: invitation.idInvitation, status: ACCEPTABLE } }
       )
+
       if (consumed !== 1) {
         const settled: InvitationStatus = (await invitation.reload()).status
+
         if (settled !== InvitationStatus.ACCEPTED) return false
       } else {
         await this.audit?.record({
@@ -467,6 +504,7 @@ export class InvitationAcceptanceService {
 
     await this.syncIndex(user.id, store.idStore, employee.eId)
     await unindexPendingInvitation(store.idStore, employee.eId)
+
     return true
   }
 
@@ -478,6 +516,7 @@ export class InvitationAcceptanceService {
     try {
       const index = SequelizeStoreMembershipModel.schema('public')
       const existing = await index.findOne({ where: { userId, idStore } })
+
       if (existing) {
         await existing.update({ status: EmployeeStatus.ACTIVE, eId })
       } else {

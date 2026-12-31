@@ -71,11 +71,11 @@ const csvFile = (fileName: string, content: string) => ({ fileName, mimeType: 't
 export const supplierImportsResolvers = {
   Query: {
     supplierImportTemplate: async (_: unknown, args: { format: 'XLSX' | 'CSV' }, context: GraphQLContext) => await guard(noFile, async () => {
-      session(context)
+      const { service } = session(context)
 
       return args.format === 'CSV'
         ? csvFile('plantilla-proveedores.csv', templateCsv())
-        : { fileName: 'plantilla-proveedores.xlsx', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', contentBase64: writeTemplateXlsx().toString('base64') }
+        : { fileName: 'plantilla-proveedores.xlsx', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', contentBase64: writeTemplateXlsx(await service.places()).toString('base64') }
     }),
     supplierImport: async (_: unknown, args: { id: string }, context: GraphQLContext) => await withJob(context, async ({ service }) => await service.get(args.id)),
     supplierImportRows: async (_: unknown, args: { jobId: string, filter?: RowFilter | null, limit?: number | null, offset?: number | null }, context: GraphQLContext) =>

@@ -1,5 +1,5 @@
-
 import { DateRange } from '@shared/utils/date-range.utils'
+
 import { StatusOrder } from '../../domain/entities/status_order.entity'
 import { StatusOrderRepository } from '../../domain/repositories/status_order.repository'
 
@@ -71,7 +71,6 @@ export class GetAllByStatusTypeUseCase {
       }
 
       const dateRange = new DateRange()
-
       const { start, end } = dateRange.getRange(
         fromDate && toDate
           ? {
@@ -80,7 +79,6 @@ export class GetAllByStatusTypeUseCase {
             }
           : undefined
       )
-
       const orders = await this.statusOrderRepository.getAllByStatusType({
         ...filters,
         // Never the whole range: a range of months holds hundreds of thousands of sales.

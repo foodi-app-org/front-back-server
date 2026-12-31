@@ -1,4 +1,3 @@
-
 import { Product } from '../../domain/entities/products.entity'
 import { ProductRepository } from '../../domain/repositories/products.repository'
 
@@ -18,6 +17,7 @@ export class GetProductsSaleByPCodeRefUseCase {
   async execute(pCodeRef: string): Promise<Product[] | null> {
 
     const created = await this.productRepository.getAllProductSoldByPCodeRef(pCodeRef)
+
     return created
   }
 }

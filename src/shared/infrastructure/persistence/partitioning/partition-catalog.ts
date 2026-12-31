@@ -65,6 +65,7 @@ export const partitionIndexName = (quotedTable: string, suffix: string): string 
 
 export class PartitionCatalog {
   private readonly groups = new Map<string, PartitionGroup>()
+
   private readonly owners = new Map<string, PartitionGroup>()
 
   constructor (groups: readonly PartitionGroup[] = []) {
@@ -93,6 +94,7 @@ export class PartitionCatalog {
 
   group (name: string): PartitionGroup {
     const group = this.groups.get(name)
+
     if (!group) throw new PartitionCatalogError(`Grupo de partición desconocido: ${String(name)}`)
 
     return group
@@ -100,6 +102,7 @@ export class PartitionCatalog {
 
   groupOf (logical: string): PartitionGroup {
     const group = this.owners.get(logical)
+
     if (!group) throw new PartitionCatalogError(`Tabla lógica desconocida: ${String(logical)}`)
 
     return group

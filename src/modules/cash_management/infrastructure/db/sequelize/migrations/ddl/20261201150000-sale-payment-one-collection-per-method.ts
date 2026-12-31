@@ -1,9 +1,10 @@
 import type { QueryInterface, Sequelize } from 'sequelize'
-import { ensureUniqueIndex, type UniqueIndexSpec } from '../../../../../../../shared/infrastructure/db/sequelize/migrations/unique-index'
+
 import { isExpectedDdlConflict } from '../../../../../../../shared/infrastructure/db/sequelize/migrations/lock-retry'
+import { ensureUniqueIndex, type UniqueIndexSpec } from '../../../../../../../shared/infrastructure/db/sequelize/migrations/unique-index'
 import { LogDanger } from '../../../../../../../shared/utils/logger.utils'
-import { cashDDL } from '../cash-schema'
 import { cashDialect } from '../cash-migration-port'
+import { cashDDL } from '../cash-schema'
 
 const INDEX = 'sale_payments_one_collection_per_method'
 
@@ -29,8 +30,10 @@ const INDEX = 'sale_payments_one_collection_per_method'
 export const collectionUniqueSpec = (db: Sequelize, schema: string): UniqueIndexSpec => {
   const d = cashDialect(db)
   const sql = cashDDL(d, schema).find(s => s.includes(INDEX))
+
   if (!sql) throw new Error(`CASH_SCHEMA_INDEX_MISSING: ${INDEX}`)
   const table = d === 'sqlite' ? `"${schema}.sale_payments"` : `"${schema}"."sale_payments"`
+
   return {
     schema,
     table: 'sale_payments',
@@ -59,5 +62,6 @@ export async function up (q: QueryInterface, schema: string): Promise<void> {
 export async function down (q: QueryInterface, schema: string): Promise<void> {
   if (schema === 'public') return
   const d = cashDialect(q.sequelize)
+
   await q.sequelize.query(`DROP INDEX IF EXISTS ${d === 'sqlite' ? `"${schema}.${INDEX}"` : `"${schema}"."${INDEX}"`}`)
 }

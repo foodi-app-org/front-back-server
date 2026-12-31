@@ -25,7 +25,6 @@ export class Clients {
   ) {}
 }
 
-
 /**
  * Estados persistidos en `clients.clState`.
  * INACTIVE conserva el registro e historial; DELETED solo se permite sin ventas asociadas.
@@ -84,7 +83,9 @@ export interface ClientProfilePatch {
 
 export class PaginationMeta {
   public totalRecords: number
+
   public totalPages: number
+
   public currentPage: number
 
   constructor(totalRecords: number, pageSize: number, currentPage: number) {
@@ -99,8 +100,11 @@ export class PaginationMeta {
  */
 export class ClientsPagination {
   public success: boolean
+
   public message: string
+
   public data: Clients[]
+
   public pagination: PaginationMeta
 
   constructor(

@@ -2,7 +2,9 @@ import { ConfigurationScope } from '@modules/app_configurations/domain/entities/
 import { ConfigurationEventSource } from '@modules/app_configurations/domain/entities/configuration-event.entity'
 import { AppConfigurationServices } from '@modules/app_configurations/main/factories/app-configuration-services.factory'
 
-import { STORE_SETUP_COMPONENT, STORE_SETUP_DISMISSED_KEY, STORE_SETUP_USES_RECIPES_KEY, StoreSetupWriter } from '../domain/store-setup'
+import {
+ STORE_SETUP_COMPONENT, STORE_SETUP_DISMISSED_KEY, STORE_SETUP_USES_RECIPES_KEY, StoreSetupWriter
+} from '../domain/store-setup'
 
 export class AppConfigurationStoreSetupWriter implements StoreSetupWriter {
   async dismiss(idStore: string, actorId: string): Promise<void> {

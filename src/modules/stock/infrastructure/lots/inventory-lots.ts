@@ -7,7 +7,7 @@ import connect from '@shared/infrastructure/db/sequelize/sequelize.connect'
 import { getTenantName } from '@shared/utils/tenant.utils'
 
 import {
-  choosableOf, InventoryLotError, type LotAllocation, type LotOrigin, lotOriginOf, type LotReservation, type LotState, type LotTake, lostChoices, matchesOrigin, type OriginDemand, originRank, planLotExit, planLotReturn, planSaleExit, settleAllocations
+  choosableOf, InventoryLotError, lostChoices, type LotAllocation, type LotOrigin, lotOriginOf, type LotReservation, type LotState, type LotTake, matchesOrigin, type OriginDemand, originRank, planLotExit, planLotReturn, planSaleExit, settleAllocations
 } from '../../domain/inventory-lots'
 import type { InventoryUnitRef } from '../../domain/inventory-reservation'
 import { STOCK_SWITCH_OFF, STOCK_SWITCH_ON } from '../../domain/stock-movement'
@@ -15,7 +15,9 @@ import {
  INVENTORY_LOT_ALLOCATIONS, INVENTORY_LOTS, SequelizeInventoryLotAllocationModel, SequelizeInventoryLotModel, SequelizeInventoryLotMoveModel
 } from '../db/sequelize/models/sequelize-inventory-lot.models'
 import { SequelizeStockHistory } from '../db/sequelize/models/sequelize-stock-history.model'
-import { consumedLotsOf, type LotAssignment, memoryOf, takeSaleDemand } from '../reservations/reservation-sql'
+import {
+ consumedLotsOf, type LotAssignment, memoryOf, takeSaleDemand
+} from '../reservations/reservation-sql'
 import { sequelizeStockHistoryProbe, tableHasColumns } from '../stock-history-source'
 import { storeToday } from './store-today'
 

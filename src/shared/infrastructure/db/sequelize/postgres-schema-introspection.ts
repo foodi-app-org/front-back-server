@@ -10,5 +10,6 @@ export const installPostgresSchemaIntrospection = (db: Sequelize): void => {
   if (db.getDialect() !== 'postgres') return
   const generator = db.getQueryInterface().queryGenerator as unknown as { describeTableQuery: (...args: unknown[]) => string }
   const describe = generator.describeTableQuery.bind(generator)
+
   generator.describeTableQuery = (...args) => scopePostgresDescription(describe(...args))
 }

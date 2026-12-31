@@ -1,6 +1,7 @@
 /** @jest-environment node */
 const remove = jest.fn()
 const deleted = jest.fn()
+
 jest.mock('../../../main/factories/product-extra-services.factory', () => ({
   ProductExtraServicesTenantFactory: () => ({ delete: { execute: remove }, getDeletedByProductId: { execute: deleted } })
 }))
@@ -14,6 +15,7 @@ const deleteExtraProduct = productExtraResolvers.Mutation.deleteExtraProduct as 
 
 describe('deleteExtraProduct: aviso REMOVED en tiempo real', () => {
   let publish: jest.SpyInstance
+
   beforeEach(() => {
     publish = jest.spyOn(relay, 'publishInventoryRemoval').mockImplementation(() => undefined)
     remove.mockReset().mockResolvedValue({ success: true, message: 'ok', data: null })
@@ -51,11 +53,13 @@ describe('ExtProductFoodsDeleted', () => {
     expect(deleted).toHaveBeenCalledWith('p1')
   })
 
-  it('sin datos o con un fallo devuelve una lista vacía', async () => {
+  it('sin datos devuelve una lista vacía; con un fallo, null', async () => {
     jest.spyOn(console, 'error').mockImplementation(() => undefined)
     deleted.mockReset().mockResolvedValue({ success: true, message: 'ok', data: null })
     expect(await query({}, { pId: 'p1' }, context)).toEqual([])
+    deleted.mockResolvedValue({ success: false, message: 'boom', data: [] })
+    expect(await query({}, { pId: 'p1' }, context)).toBeNull()
     deleted.mockRejectedValue(new Error('boom'))
-    expect(await query({}, { pId: 'p1' }, context)).toEqual([])
+    expect(await query({}, { pId: 'p1' }, context)).toBeNull()
   })
 })

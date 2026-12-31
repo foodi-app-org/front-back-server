@@ -1,11 +1,10 @@
 import { PubSub } from 'graphql-subscriptions'
 import { Transaction } from 'sequelize'
 
+import { getTenantName } from '../../../../shared/utils/tenant.utils'
 import { PubSubEventAdapter } from '../../../stock/adapters/PubSubEventAdapter'
 import { StockServiceOptions } from '../../../stock/domain/types'
 import { StockService } from '../../../stock/service'
-import { getTenantName } from '../../../../shared/utils/tenant.utils'
-
 import { ExtraStockRepository } from './extra-stock.repository'
 
 export type ExtraStockServices = {
@@ -42,16 +41,19 @@ export const ExtraStockServicesTenantFactory = (tenant: string, pubsub?: PubSub)
      */
     adjust: async (exPid: string, newStock: number, trx?: Transaction) => {
       const row = await repository.findByIdForUpdate(exPid, trx)
+
       if (!row) throw new Error(`Product extra not found exPid=${exPid}`)
       const current = Number(row.stock ?? 0)
       const target = Number(newStock)
       const delta = target - current
+
       if (delta === 0) return { exPid, adjusted: 0, remaining: current }
       await repository.updateStock(exPid, target, current, trx)
       await repository.createStockHistory(
         { pId: exPid, delta, type: 'ADJUST', meta: { reason: 'manual-adjustment', target, previous: current } },
         trx
       )
+
       return { exPid, adjusted: delta, remaining: target }
     },
     /**

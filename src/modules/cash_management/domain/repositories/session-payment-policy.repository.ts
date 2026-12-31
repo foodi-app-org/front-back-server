@@ -2,7 +2,6 @@ import type {
   FinancialMethod,
   SessionPaymentPolicy
 } from '../session-payment-policy.ts'
-
 import type {
   TransactionPort
 } from './cash.repository'

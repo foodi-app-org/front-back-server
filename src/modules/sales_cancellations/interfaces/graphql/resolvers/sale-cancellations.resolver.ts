@@ -1,17 +1,18 @@
 import { GraphQLError } from 'graphql'
-import type { GraphQLContext } from '@shared/types/context'
+import { loadStoreTimezone } from '@modules/app_configurations/infrastructure/store-timezone.reader'
 import { authorizedCash } from '@modules/cash_management/infrastructure/validators/cash-access'
+import { dateRange } from '@modules/sales_reconciliation/application/reconciliation'
+import type { GraphQLContext } from '@shared/types/context'
+
+import { getCancellationSettlementLedger } from '../../../application/read-models/get-cancellation-settlement-ledger'
+import type { CancellationManualReviewInput,CancelUnpaidOrderInput } from '../../../application/use-cases/manage-sale-cancellation.usecase'
+import type { RecoverCancellationInput } from '../../../application/use-cases/recover-sale-cancellation.usecase'
 import { CancellationError } from '../../../domain/cancellation.policy'
-import type { CancelUnpaidOrderInput, CancellationManualReviewInput } from '../../../application/use-cases/manage-sale-cancellation.usecase'
 import type {
-  CancelSaleInput, CompleteExternalCancellationInput, WithdrawSaleCancellationInput,
-  VerifyProviderSettlementInput, RegisterCreditNoteInput
+  CancelSaleInput, CompleteExternalCancellationInput, RegisterCreditNoteInput,
+  VerifyProviderSettlementInput, WithdrawSaleCancellationInput
 } from '../../../domain/cancellation.types'
 import { SaleCancellationRecoveryFactory, SaleCancellationsFactory } from '../../../main/factories/sale-cancellations.factory'
-import type { RecoverCancellationInput } from '../../../application/use-cases/recover-sale-cancellation.usecase'
-import { getCancellationSettlementLedger } from '../../../application/read-models/get-cancellation-settlement-ledger'
-import { dateRange } from '@modules/sales_reconciliation/application/reconciliation'
-import { loadStoreTimezone } from '@modules/app_configurations/infrastructure/store-timezone.reader'
 
 const wrap = async <T>(run: () => Promise<T>): Promise<T> => {
   try { return await run() }
@@ -31,9 +32,11 @@ export const saleCancellationResolvers = {
         context: GraphQLContext) => wrap(async () => {
           if (!parent?.pCodeRef) return null
           const actor = authorizedCash(context, 'audit')
+
           if (parent.idStore !== actor.storeId) {
             throw new GraphQLError('Venta de otro comercio', { extensions: { code: 'FORBIDDEN' } })
           }
+
           return SaleCancellationsFactory(actor).get(parent.pCodeRef)
         })
     }
@@ -52,6 +55,7 @@ export const saleCancellationResolvers = {
         const actor = authorizedCash(context, 'audit')
         const range = dateRange(args.from, args.to, await loadStoreTimezone(actor.storeId))
         const result = await getCancellationSettlementLedger(actor.storeId, range.start, range.endExclusive)
+
         return { ...result, from:args.from, to:args.to, timezone:range.timezone, currency:'COP' }
       }),
     getSaleCancellationFollowUps: (_: unknown, args: { limit?: number | null }, context: GraphQLContext) =>
@@ -61,7 +65,9 @@ export const saleCancellationResolvers = {
     cancelUnpaidSaleOrder: (_: unknown, args: {input:CancelUnpaidOrderInput}, context:GraphQLContext) =>
       wrap(() => {
         const actor=authorizedCash(context,'move')
+
         authorizedCash(context,'approve')
+
         return SaleCancellationsFactory(actor).cancelUnpaidOrder(args.input)
       }),
     requestCancellationManualReview: (_:unknown,args:{input:CancellationManualReviewInput},context:GraphQLContext) =>
@@ -69,9 +75,11 @@ export const saleCancellationResolvers = {
     requestFullSaleCancellation: (_: unknown, args: { input: CancelSaleInput }, context: GraphQLContext) =>
       wrap(() => {
         const actor = authorizedCash(context, 'move')
+
         // A full financial cancellation is more sensitive than an ordinary partial return.
         // Both move and approve must be granted when cash RBAC is enabled.
         authorizedCash(context, 'approve')
+
         return SaleCancellationsFactory(actor).request(args.input)
       }),
     confirmExternalSaleCancellation: (_: unknown, args: { input: CompleteExternalCancellationInput }, context: GraphQLContext) =>
@@ -88,6 +96,7 @@ export const saleCancellationResolvers = {
       wrap(async () => {
         const actor = authorizedCash(context, 'approve')
         const { outcome, operation } = await SaleCancellationRecoveryFactory(actor).resolve(args.input)
+
         return { outcome, cancellation: await SaleCancellationsFactory(actor).get(operation.saleReference) }
       })
   }

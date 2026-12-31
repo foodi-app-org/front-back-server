@@ -1,6 +1,5 @@
-import type { QueryInterface } from 'sequelize'
-
 import { createSupplierImportTables, dropSupplierImportTables } from '@modules/supplier_imports/infrastructure/db/sequelize/supplier-imports-schema'
+import type { QueryInterface } from 'sequelize'
 
 async function exists (qi: QueryInterface, schema: string, tableName: string): Promise<boolean> {
   try {

@@ -8,6 +8,7 @@ export const up = async (queryInterface: QueryInterface, schemaName = 'public'):
 
   try {
     await queryInterface.describeTable(table)
+
     return
   } catch {
     // Table does not exist yet.

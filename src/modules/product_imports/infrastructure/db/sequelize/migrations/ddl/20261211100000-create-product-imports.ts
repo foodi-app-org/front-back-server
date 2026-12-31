@@ -1,11 +1,11 @@
-import type { QueryInterface } from 'sequelize'
-
 import { createProductImportTables, dropProductImportTables, ensureProductImportColumns } from '@modules/product_imports/infrastructure/db/sequelize/product-imports-schema'
+import type { QueryInterface } from 'sequelize'
 
 /** Importación masiva de productos: trabajos y filas por comercio. Idempotente: si la tabla ya existe se omite. */
 async function exists (qi: QueryInterface, schema: string, tableName: string): Promise<boolean> {
   try {
     await qi.describeTable({ schema, tableName })
+
     return true
   } catch { return false }
 }

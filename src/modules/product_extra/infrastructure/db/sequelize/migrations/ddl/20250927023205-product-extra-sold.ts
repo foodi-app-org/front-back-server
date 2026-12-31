@@ -1,8 +1,7 @@
+import { PRODUCT_MODEL_SOLD } from '@modules/products/infrastructure/db/sequelize/models/sequelize-product-sold.model'
 import { DataTypes, QueryInterface } from 'sequelize'
 
 import { columnsProductExtraSold, EXTRA_PRODUCT_MODEL_SOLD } from '../../models/sequelize-product-extra.model/sequelize-product-extra-sold.model'
-import { PRODUCT_MODEL_SOLD } from '@modules/products/infrastructure/db/sequelize/models/sequelize-product-sold.model'
-
 
 /**
  * Creates the `products_extras_sold` table in the provided schema.

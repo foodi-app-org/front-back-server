@@ -1,6 +1,5 @@
-import type { Sequelize } from 'sequelize'
-
 import { sequelizeSqlPort, type SqlPort } from '@shared/infrastructure/persistence/partitioning'
+import type { Sequelize } from 'sequelize'
 
 import { SALE_INDEX_AMOUNT_COLUMNS, type SaleIndexAmount } from '../../../status_order/infrastructure/persistence/sale-index-amounts'
 
@@ -65,10 +64,13 @@ const installed = new Map<string, boolean>()
 /** Whether the tenant has the counters (cached once found). */
 export async function hasSaleTotals (port: ReadPort): Promise<boolean> {
   const name = unquote(port.table(SALE_TOTALS))
+
   if (installed.get(name)) return true
   try {
     const rows = await port.query('SELECT 1 AS "x" FROM sqlite_master WHERE "type" = \'table\' AND "name" = :name', { name })
+
     if (rows.length) installed.set(name, true)
+
     return rows.length > 0
   } catch {
     return false
@@ -89,6 +91,7 @@ export async function readSaleTotalsWhere (port: ReadPort, where: string, params
 /** Totals per status, read from the counters: one primary-key lookup per status. */
 export async function readSaleTotals (port: ReadPort, statusIds: readonly string[]): Promise<SaleStatusTotals[]> {
   if (!statusIds.length) return []
+
   return await readSaleTotalsWhere(port, '"idStatus" IN (:statusIds)', { statusIds: [...statusIds] })
 }
 
@@ -115,6 +118,7 @@ export async function installSaleTotalsSchema (sql: SqlPort): Promise<void> {
   const refunds = sql.table('sale_refunds')
   const totals = sql.table(SALE_TOTALS)
   const columns = new Set((await sql.query<{ name: string }>('SELECT "name" FROM pragma_table_info(:table)', { table: unquote(index) })).map(c => c.name))
+
   for (const amount of AMOUNTS) {
     if (!columns.has(amount)) await sql.exec(`ALTER TABLE ${index} ADD COLUMN "${amount}" INTEGER NOT NULL DEFAULT 0`)
   }
@@ -132,7 +136,6 @@ export async function installSaleTotals (sql: SqlPort): Promise<void> {
   const index = sql.table('sale_index')
   const refunds = sql.table('sale_refunds')
   const totals = sql.table(SALE_TOTALS)
-
   const prefix = triggerPrefix(index)
   const refundedOf = (row: 'NEW' | 'OLD'): string =>
     `(SELECT COALESCE(SUM(r."amountMinor"), 0) FROM ${refunds} r WHERE r."saleId" = ${row}."saleId" AND r."status" = 'COMPLETED')`
@@ -146,7 +149,6 @@ export async function installSaleTotals (sql: SqlPort): Promise<void> {
     `FROM ${index} x WHERE x."saleId" = ${row}."saleId" AND ${row}."status" = 'COMPLETED'`)
   const changed = ['idStatus', 'saleId', ...AMOUNTS].map(c => `OLD."${c}" IS NOT NEW."${c}"`).join(' OR ')
   const rprefix = triggerPrefix(refunds)
-
   const triggers: Array<[string, string]> = [
     [`${prefix}_tins`, `AFTER INSERT ON ${index} BEGIN ${saleDelta('NEW', 1)} END`],
     [`${prefix}_tupd`, `AFTER UPDATE OF "idStatus", "saleId", ${AMOUNTS.map(a => `"${a}"`).join(', ')} ON ${index}
@@ -157,6 +159,7 @@ export async function installSaleTotals (sql: SqlPort): Promise<void> {
       WHEN OLD."status" = 'COMPLETED' OR NEW."status" = 'COMPLETED' BEGIN ${refundDelta('OLD', -1)} ${refundDelta('NEW', 1)} END`],
     [`${rprefix}_tdel`, `AFTER DELETE ON ${refunds} WHEN OLD."status" = 'COMPLETED' BEGIN ${refundDelta('OLD', -1)} END`]
   ]
+
   // Recreated on every install so a changed body always replaces the previous one.
   for (const [name, body] of triggers) {
     await sql.exec(`DROP TRIGGER IF EXISTS "${name}"`)
@@ -170,6 +173,7 @@ export async function installSaleTotals (sql: SqlPort): Promise<void> {
  */
 export async function rebuildSaleTotals (sql: SqlPort): Promise<void> {
   const totals = sql.table(SALE_TOTALS)
+
   await sql.exec(`DELETE FROM ${totals}`)
   await sql.exec(`INSERT INTO ${totals} ("idStatus", ${COUNTERS.map(c => `"${c}"`).join(', ')})
     SELECT "idStatus", ${COUNTERS.map(c => `"${c}"`).join(', ')} FROM (${saleTotalsLiveSql(sql.table('sale_index'), sql.table('sale_refunds'))})`)
@@ -191,9 +195,11 @@ export async function compareSaleTotals (port: ReadPort): Promise<SaleTotalsDiff
       ${COUNTERS.map(col => `COALESCE(c."${col}", 0) AS "c_${col}", COALESCE(e."${col}", 0) AS "e_${col}"`).join(', ')}
     FROM k LEFT JOIN e ON e."idStatus" = k."idStatus" LEFT JOIN c ON c."idStatus" = k."idStatus"`)
   const differences: SaleTotalsDifference[] = []
+
   for (const row of rows) {
     for (const column of COUNTERS) {
       const counter = big(row[`c_${column}`]); const expected = big(row[`e_${column}`])
+
       if (counter !== expected) differences.push({ idStatus: String(row.idStatus), column, counter: String(counter), expected: String(expected) })
     }
   }
@@ -213,18 +219,23 @@ export interface SaleTotalsReconciliation { checkedAt: string, durationMs: numbe
  */
 export async function reconcileSaleTotals (db: Sequelize, idStore: string, reader: Sequelize = db): Promise<SaleTotalsReconciliation | null> {
   const port = sequelizeSqlPort(idStore, null, reader)
+
   if (!await hasSaleTotals(port)) return null
   const started = Date.now()
   const differences = await compareSaleTotals(port)
+
   if (differences.length) {
     const byStatus = new Map<string, Map<string, bigint>>()
+
     for (const d of differences) {
       const deltas = byStatus.get(d.idStatus) ?? new Map<string, bigint>()
+
       deltas.set(d.column, BigInt(d.expected) - BigInt(d.counter))
       byStatus.set(d.idStatus, deltas)
     }
     await db.transaction(async transaction => {
       const sql = sequelizeSqlPort(idStore, transaction, db)
+
       for (const [idStatus, deltas] of byStatus) {
         await sql.exec(`INSERT INTO ${sql.table(SALE_TOTALS)} ("idStatus", ${COUNTERS.map(c => `"${c}"`).join(', ')})
           VALUES (:idStatus, ${COUNTERS.map(c => `${deltas.get(c) ?? 0n}`).join(', ')})

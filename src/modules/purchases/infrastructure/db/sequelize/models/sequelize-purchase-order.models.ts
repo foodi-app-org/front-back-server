@@ -1,6 +1,5 @@
-import { DataTypes, Model } from 'sequelize'
-
 import connect from '@shared/infrastructure/db/sequelize/sequelize.connect'
+import { DataTypes, Model } from 'sequelize'
 
 const sequelize = connect()
 
@@ -10,16 +9,27 @@ type Minor = string | number
 /** Referencia de compra de una unidad de inventario a un proveedor. `lastCostMinor` nunca es costo contable. */
 export class SequelizeSupplierProductModel extends Model {
   declare id: string
+
   declare idStore: string
+
   declare thirdPartyId: string
+
   declare unitType: string
+
   declare unitId: string
+
   declare supplierSku: string | null
+
   declare purchaseUnit: string | null
+
   declare conversionFactor: number
+
   declare lastCostMinor: Minor | null
+
   declare preferred: boolean
+
   declare createdAt: Date
+
   declare updatedAt: Date
 }
 
@@ -48,26 +58,47 @@ SequelizeSupplierProductModel.init(supplierProductColumns, {
 
 export class SequelizePurchaseOrderModel extends Model {
   declare id: string
+
   declare idStore: string
+
   declare number: number
+
   declare thirdPartyId: string
+
   declare status: string
+
   declare issueDate: string
+
   declare expectedDate: string | null
+
   declare notes: string | null
+
   declare currency: string
+
   declare subtotalMinor: Minor
+
   declare taxMinor: Minor
+
   declare totalMinor: Minor
+
   declare idempotencyKey: string
+
   declare requestHash: string
+
   declare createdBy: string
+
   declare approvedBy: string | null
+
   declare approvedAt: Date | null
+
   declare closedBy: string | null
+
   declare closedAt: Date | null
+
   declare closeReason: string | null
+
   declare createdAt: Date
+
   declare updatedAt: Date
 }
 
@@ -106,18 +137,31 @@ SequelizePurchaseOrderModel.init(purchaseOrderColumns, {
 
 export class SequelizePurchaseOrderLineModel extends Model {
   declare id: string
+
   declare idStore: string
+
   declare orderId: string
+
   declare lineNo: number
+
   declare unitType: string
+
   declare unitId: string
+
   declare description: string | null
+
   declare qtyOrdered: number
+
   declare qtyReceived: number
+
   declare qtyInvoiced: number
+
   declare unitPriceMinor: Minor
+
   declare taxCode: string | null
+
   declare baseMinor: Minor
+
   declare taxMinor: Minor
 }
 
@@ -149,7 +193,9 @@ SequelizePurchaseOrderLineModel.init(purchaseOrderLineColumns, {
 /** Consecutivo por comercio y tipo de documento de compra (OC, recepción…), tomado con bloqueo de fila. */
 export class SequelizePurchaseCounterModel extends Model {
   declare idStore: string
+
   declare kind: string
+
   declare nextNumber: number
 }
 

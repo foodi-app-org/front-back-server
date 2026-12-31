@@ -6,12 +6,13 @@ import { CreateStatusTypeOrderInput } from '../inputs'
 
 export const shoppingResolvers = {
   Query: {
-   
+
   },
   Mutation: {
     registerShoppingCart: async (_: GraphQLResolveInfo, args: { input: CreateStatusTypeOrderInput }) => {
       // public
       const { error, value } = shoppingCartSchema.validate(args.input)
+
       if (error) {
         return {
           success: false,
@@ -25,6 +26,7 @@ export const shoppingResolvers = {
           }))
         }
       }
+
       return await ShoppingTypesServices.create.execute(value)
     }
   }

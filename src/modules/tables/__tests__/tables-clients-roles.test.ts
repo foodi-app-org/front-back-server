@@ -11,10 +11,12 @@ import { fullPermissions, type PermissionMap } from '@shared/infrastructure/auth
 
 const STORE = 'roles-store-a'
 const mockMembers = new Map<string, { isOwner: boolean, permissions: PermissionMap }>()
+
 jest.mock('@shared/infrastructure/authorization/access-resolver', () => ({
   ...jest.requireActual('@shared/infrastructure/authorization/access-resolver'),
   getMembership: jest.fn(async (_context: unknown, userId: string, idStore: string) => {
     const member = mockMembers.get(`${userId}@${idStore}`)
+
     return member ? { idStore, userId, eId: null, role: { idRole: null, name: userId }, ...member } : null
   })
 }))
@@ -28,6 +30,7 @@ const ROLES: Record<string, { isOwner: boolean, permissions: PermissionMap }> = 
   clientCreator: { isOwner: false, permissions: { clients: ['read', 'create'] } },
   none: { isOwner: false, permissions: {} }
 }
+
 for (const [name, member] of Object.entries(ROLES)) mockMembers.set(`${name}@${STORE}`, member)
 
 const CHANGE_TABLE = ['owner', 'waiter']
@@ -41,7 +44,9 @@ const ALLOWED: Record<string, string[]> = {
 describe('Permisos por rol: mesas y clientes', () => {
   const executed: string[] = []
   const guarded = applyAuthorization({
-    Mutation: Object.fromEntries(Object.keys(ALLOWED).map(name => [name, async () => { executed.push(name); return 'DONE' }]))
+    Mutation: Object.fromEntries(Object.keys(ALLOWED).map(name => [name, async () => { executed.push(name)
+
+ return 'DONE' }]))
   }) as unknown as { Mutation: Record<string, (parent: null, args: object, context: object, info: object) => Promise<string>> }
   const call = async (role: string, name: string, restaurant = STORE): Promise<string> =>
     await guarded.Mutation[name](null, {}, { User: { id: role }, restaurant }, {}).catch((error: { extensions?: { code?: string } }) => String(error.extensions?.code))
@@ -50,6 +55,7 @@ describe('Permisos por rol: mesas y clientes', () => {
     for (const role of Object.keys(ROLES)) {
       executed.length = 0
       const allowed = ALLOWED[name].includes(role)
+
       expect([role, await call(role, name), executed]).toEqual([role, allowed ? 'DONE' : 'FORBIDDEN', allowed ? [name] : []])
     }
     // El dueño de un comercio no actúa en otro.
@@ -63,6 +69,7 @@ describe('Permisos por rol: mesas y clientes', () => {
       readFileSync(join(__dirname, '../interfaces/graphql/table-sessions.gql'), 'utf8'),
       readFileSync(join(__dirname, '../../clients/interfaces/graphql/types/clients.gql'), 'utf8')
     ].join('\n')
+
     for (const name of Object.keys(ALLOWED)) expect(published).toMatch(new RegExp(`\\b${name}\\s*\\(`))
   })
 })

@@ -1,4 +1,9 @@
 import { GraphQLError, GraphQLResolveInfo } from 'graphql'
+import { DEFAULT_STORE_TIMEZONE, loadStoreTimezoneSetting } from '@modules/app_configurations/infrastructure/store-timezone.reader'
+import { zoneOffsetMs } from '@shared/domain/zoned-calendar'
+import { requirePermission } from '@shared/infrastructure/authorization/authorize'
+import { hasPermission } from '@shared/infrastructure/authorization/permission-catalog'
+import { ContextValidator } from '@shared/utils/context-validator'
 
 import { GraphQLContext } from '../../../../../shared/types/context'
 import { getTenantName } from '../../../../../shared/utils/tenant.utils'
@@ -7,16 +12,15 @@ import {
   normalizeDashboardFilter,
   RawDashboardFilterInput
 } from '../../../application/filters.validator'
-import { SequelizeDashboardCommercialRepository } from '../../../infrastructure/repositories/sequelize.dashboard.repository'
-import { MetricSelectionError, metricCatalog, resolveMetrics } from '../../../domain/metrics/metric-registry'
+import {
+ metricCatalog, MetricSelectionError, resolveMetrics
+} from '../../../domain/metrics/metric-registry'
 import type { MetricDefinition } from '../../../domain/metrics/metric-types'
-import type { ProfitabilityDimension, ProfitabilityOrder, SalesTrend } from '../../../domain/types'
-import { requirePermission } from '@shared/infrastructure/authorization/authorize'
-import { hasPermission } from '@shared/infrastructure/authorization/permission-catalog'
-import { ContextValidator } from '@shared/utils/context-validator'
-import { DEFAULT_STORE_TIMEZONE, loadStoreTimezoneSetting } from '@modules/app_configurations/infrastructure/store-timezone.reader'
-import { zoneOffsetMs } from '@shared/domain/zoned-calendar'
+import type {
+ ProfitabilityDimension, ProfitabilityOrder, SalesTrend
+} from '../../../domain/types'
 import { lastZonedMonths } from '../../../infrastructure/metrics/product-profitability-trend'
+import { SequelizeDashboardCommercialRepository } from '../../../infrastructure/repositories/sequelize.dashboard.repository'
 
 interface DashboardArgs {
   filter?: RawDashboardFilterInput | null
@@ -41,6 +45,7 @@ const MAX_PROFIT_LIMIT = 200
 /** Días del periodo por defecto del diagnóstico de un producto. */
 export const PRODUCT_PROFITABILITY_DAYS = 90
 const isoDay = (date: Date): string => date.toISOString().slice(0, 10)
+
 /** Últimos días en fecha civil del comercio (no UTC: en Colombia, después de las 19:00 el día UTC ya es mañana). */
 export const defaultProductProfitabilityFilter = (now: Date, timeZone: string | null, days: number = PRODUCT_PROFITABILITY_DAYS): RawDashboardFilterInput => {
   const local = now.getTime() + zoneOffsetMs(now.getTime(), timeZone ?? DEFAULT_STORE_TIMEZONE)
@@ -51,11 +56,11 @@ export const defaultProductProfitabilityFilter = (now: Date, timeZone: string | 
 /** Meses de la tendencia de rentabilidad de un producto (por defecto 6, máximo 12: una computación por mes). */
 export const PRODUCT_TREND_MONTHS = 6
 const MAX_PRODUCT_TREND_MONTHS = 12
+
 /** Días del periodo por defecto de la alerta de productos no rentables. */
 export const UNPROFITABLE_DAYS = 30
 const DEFAULT_UNPROFITABLE_LIMIT = 10
 const MAX_UNPROFITABLE_LIMIT = 100
-
 const badInput = (message: string): GraphQLError => new GraphQLError(message, { extensions: { code: 'BAD_USER_INPUT', http: { status: 400 } } })
 
 /**
@@ -67,6 +72,7 @@ export const authorizeMetrics = (ids: readonly string[] | null | undefined, cont
   if (!ids?.length) return []
   if (ids.length > MAX_METRICS || ids.some(id => typeof id !== 'string' || id.length > 64)) throw badInput('Lista de métricas inválida.')
   let definitions: MetricDefinition[]
+
   try {
     definitions = resolveMetrics(ids)
   } catch (error) {
@@ -75,6 +81,7 @@ export const authorizeMetrics = (ids: readonly string[] | null | undefined, cont
   }
   const needsFinance = definitions.some(definition => ['COSTS', 'PROFITABILITY', 'LOSSES'].includes(definition.group))
   const needsPurchases = definitions.some(definition => definition.group === 'PURCHASES')
+
   if (needsFinance) requirePermission(context, 'finance', 'read')
   else if (needsPurchases && !(context.access && (hasPermission(context.access.permissions, 'finance', 'read') || hasPermission(context.access.permissions, 'purchases', 'read')))) {
     requirePermission(context, 'purchases', 'read')
@@ -98,9 +105,7 @@ export const withMetricDefaults = (trend: SalesTrend): SalesTrend & { metrics: N
  * The tenant is derived from the authenticated `restaurant` header, never from
  * a client-supplied id, preserving cross-tenant isolation.
  */
-const repositoryFromContext = (idStore?: string): SequelizeDashboardCommercialRepository => {
-  return new SequelizeDashboardCommercialRepository(getTenantName(idStore ?? ''))
-}
+const repositoryFromContext = (idStore?: string): SequelizeDashboardCommercialRepository => new SequelizeDashboardCommercialRepository(getTenantName(idStore ?? ''))
 
 /**
  * Normalizes input and converts validation failures into GraphQL errors.
@@ -108,6 +113,7 @@ const repositoryFromContext = (idStore?: string): SequelizeDashboardCommercialRe
 /** D8: "hoy", la tendencia y los KPI cortan el día en la zona regional del comercio. */
 export const resolveFilter = async (args: DashboardArgs, idStore: string) => {
   const storeTimezone = await loadStoreTimezoneSetting(idStore)
+
   try {
     return normalizeDashboardFilter(args.filter, storeTimezone)
   } catch (error) {
@@ -134,12 +140,16 @@ export const dashboardCommercialResolvers = {
       const validator = new ContextValidator(context)
       const idStore = validator.validateUserSession()
       const productId = String(args.productId ?? '').trim()
+
       if (productId === '' || productId.length > 64) { throw new Error('Producto inválido.') }
       const timezone = args.timezone || 'America/Bogota'
+
       try { new Intl.DateTimeFormat('en-US', { timeZone: timezone }) } catch { throw new Error('Zona horaria inválida.') }
       const current = Number(new Intl.DateTimeFormat('en-US', { timeZone: timezone, year: 'numeric' }).format(new Date()))
       const year = args.year ?? current
+
       if (!Number.isInteger(year) || year < 2000 || year > current + 1) { throw new Error('Año inválido.') }
+
       return repositoryFromContext(String(idStore)).getProductSalesByMonth(productId, year, timezone)
     },
 
@@ -150,6 +160,7 @@ export const dashboardCommercialResolvers = {
     ) => {
       const validator = new ContextValidator(context)
       const idStore = validator.validateUserSession()
+
       return repositoryFromContext(String(idStore)).getSummary(await resolveFilter(args, String(idStore)))
     },
 
@@ -183,10 +194,13 @@ export const dashboardCommercialResolvers = {
     ) => {
       const validator = new ContextValidator(context)
       const idStore = validator.validateUserSession()
+
       requirePermission(context, 'finance', 'read')
       const dimension = String(args.dimension ?? '').toUpperCase()
+
       if (dimension !== 'PRODUCT' && dimension !== 'CATEGORY') throw badInput('Dimensión inválida: usa PRODUCT o CATEGORY.')
       const order = String(args.order ?? 'PROFIT_DESC').toUpperCase() as ProfitabilityOrder
+
       if (!PROFIT_ORDERS.includes(order)) throw badInput(`Orden inválido: usa ${PROFIT_ORDERS.join(', ')}.`)
       const limit = Math.min(Math.max(Math.trunc(args.limit ?? DEFAULT_PROFIT_LIMIT), 1), MAX_PROFIT_LIMIT)
       const offset = Math.max(Math.trunc(args.offset ?? 0), 0)
@@ -204,8 +218,10 @@ export const dashboardCommercialResolvers = {
     ) => {
       const validator = new ContextValidator(context)
       const idStore = validator.validateUserSession()
+
       requirePermission(context, 'finance', 'read')
       const productId = String(args.productId ?? '').trim()
+
       if (!productId || productId.length > 64) throw badInput('Producto inválido.')
       const filter = args.filter ?? defaultProductProfitabilityFilter(new Date(), await loadStoreTimezoneSetting(String(idStore)))
 
@@ -214,8 +230,10 @@ export const dashboardCommercialResolvers = {
 
     getProductOriginProfitability: async (_root: GraphQLResolveInfo, args: DashboardArgs & { productId: string }, context: GraphQLContext) => {
       const idStore = String(new ContextValidator(context).validateUserSession())
+
       requirePermission(context, 'finance', 'read')
       const productId = String(args.productId ?? '').trim()
+
       if (!productId || productId.length > 64) throw badInput('Producto inválido.')
       const filter = args.filter ?? defaultProductProfitabilityFilter(new Date(), await loadStoreTimezoneSetting(idStore))
 
@@ -229,8 +247,10 @@ export const dashboardCommercialResolvers = {
     ) => {
       const validator = new ContextValidator(context)
       const idStore = validator.validateUserSession()
+
       requirePermission(context, 'finance', 'read')
       const productId = String(args.productId ?? '').trim()
+
       if (!productId || productId.length > 64) throw badInput('Producto inválido.')
       const months = Math.min(Math.max(Math.trunc(args.months ?? PRODUCT_TREND_MONTHS), 1), MAX_PRODUCT_TREND_MONTHS)
       const timeZone = await loadStoreTimezoneSetting(String(idStore)) ?? DEFAULT_STORE_TIMEZONE
@@ -245,6 +265,7 @@ export const dashboardCommercialResolvers = {
     ) => {
       const validator = new ContextValidator(context)
       const idStore = validator.validateUserSession()
+
       requirePermission(context, 'finance', 'read')
       const limit = Math.min(Math.max(Math.trunc(args.limit ?? DEFAULT_UNPROFITABLE_LIMIT), 1), MAX_UNPROFITABLE_LIMIT)
       const filter = args.filter ?? defaultProductProfitabilityFilter(new Date(), await loadStoreTimezoneSetting(String(idStore)), UNPROFITABLE_DAYS)
@@ -259,6 +280,7 @@ export const dashboardCommercialResolvers = {
     ) => {
       const validator = new ContextValidator(context)
       const idStore = validator.validateUserSession()
+
       return repositoryFromContext(String(idStore)).getSalesByCategory(await resolveFilter(args, String(idStore)))
     },
 
@@ -269,6 +291,7 @@ export const dashboardCommercialResolvers = {
     ) => {
       const validator = new ContextValidator(context)
       const idStore = validator.validateUserSession()
+
       return repositoryFromContext(String(idStore)).getTopProducts(await resolveFilter(args, String(idStore)))
     },
 
@@ -279,6 +302,7 @@ export const dashboardCommercialResolvers = {
     ) => {
       const validator = new ContextValidator(context)
       const idStore = validator.validateUserSession()
+
       return repositoryFromContext(String(idStore)).getRecentOrders(await resolveFilter(args, String(idStore)))
     }
   }

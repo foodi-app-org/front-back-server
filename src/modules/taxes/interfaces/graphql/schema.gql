@@ -24,6 +24,14 @@ type TaxCategory {
 
 type StoreTaxProfile {
   taxEnabled: Boolean!
+  # false = nadie ha definido taxEnabled (no equivale a haber elegido «no»)
+  taxDefined: Boolean!
+  # El régimen declarado obliga a definirlo: responsable de IVA o de INC
+  taxDecisionRequired: Boolean!
+  # Obligado a definirlo y sin definir
+  taxDecisionPending: Boolean!
+  # registerSalesStore rechaza con TAX_DECISION_REQUIRED; false si el comercio ya registró ventas (solo se advierte)
+  taxDecisionBlocksSales: Boolean!
   # Actividad efectiva (RESTAURANT_INC | RETAIL_IVA): taxActivity configurado o derivada del CIIU principal
   activity: String
   # Origen de activity: CONFIG (StoreSettings) | MERCHANT (CIIU del perfil legal) | null

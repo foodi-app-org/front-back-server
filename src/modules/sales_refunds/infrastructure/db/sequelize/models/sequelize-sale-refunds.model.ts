@@ -1,8 +1,9 @@
-import { DataTypes, Model, type Optional } from 'sequelize'
 import connect from '@shared/infrastructure/db/sequelize/sequelize.connect'
+import { DataTypes, Model, type Optional } from 'sequelize'
 
 /** Schema is selected by .schema(getTenantName(storeId)) or migration; never sequelize.sync(). */
 const sequelize = connect()
+
 export const MODEL_SALE_REFUNDS = 'sale_refunds'
 export const MODEL_SALE_REFUND_ITEMS = 'sale_refund_items'
 
@@ -19,13 +20,55 @@ export type RefundCreation = Optional<SaleRefundAttributes,
   'cashSessionId'|'confirmedBy'|'confirmedAt'|'paymentId'|'externalReference'|'confirmationKey'|'confirmationHash'|
   'cancelReason'|'cancelledBy'|'cancelledAt'|'cancelKey'|'cancelHash'>
 export class SequelizeSaleRefundModel extends Model<SaleRefundAttributes, RefundCreation> implements SaleRefundAttributes {
-  declare id:string; declare idStore:string; declare saleId:string; declare originalPaymentId:string
-  declare saleReference:string; declare cashSessionId:string|null; declare status:string; declare scope:string
-  declare amountMinor:string; declare reason:string; declare requestedBy:string; declare requestedAt:string
-  declare idempotencyKey:string; declare requestHash:string; declare confirmedBy:string|null
-  declare confirmedAt:string|null; declare paymentId:string|null; declare externalReference:string|null
-  declare confirmationKey:string|null; declare confirmationHash:string|null; declare cancelReason:string|null
-  declare cancelledBy:string|null; declare cancelledAt:string|null; declare cancelKey:string|null; declare cancelHash:string|null
+  declare id:string
+
+ declare idStore:string
+
+ declare saleId:string
+
+ declare originalPaymentId:string
+
+  declare saleReference:string
+
+ declare cashSessionId:string|null
+
+ declare status:string
+
+ declare scope:string
+
+  declare amountMinor:string
+
+ declare reason:string
+
+ declare requestedBy:string
+
+ declare requestedAt:string
+
+  declare idempotencyKey:string
+
+ declare requestHash:string
+
+ declare confirmedBy:string|null
+
+  declare confirmedAt:string|null
+
+ declare paymentId:string|null
+
+ declare externalReference:string|null
+
+  declare confirmationKey:string|null
+
+ declare confirmationHash:string|null
+
+ declare cancelReason:string|null
+
+  declare cancelledBy:string|null
+
+ declare cancelledAt:string|null
+
+ declare cancelKey:string|null
+
+ declare cancelHash:string|null
 }
 export const SaleRefundColumns = {
   id: { type: DataTypes.STRING(36), allowNull: false, primaryKey: true, defaultValue: DataTypes.UUIDV4 },
@@ -62,8 +105,19 @@ export interface SaleRefundItemAttributes {
   quantity: number; amountMinor: string; disposition: string
 }
 export class SequelizeSaleRefundItemModel extends Model<SaleRefundItemAttributes> implements SaleRefundItemAttributes {
-  declare id:string; declare idStore:string; declare refundId:string; declare shoppingCartId:string
-  declare quantity:number; declare amountMinor:string; declare disposition:string
+  declare id:string
+
+ declare idStore:string
+
+ declare refundId:string
+
+ declare shoppingCartId:string
+
+  declare quantity:number
+
+ declare amountMinor:string
+
+ declare disposition:string
 }
 export const SaleRefundItemColumns = {
   id: { type: DataTypes.STRING(36), allowNull: false, primaryKey: true, defaultValue: DataTypes.UUIDV4 },
@@ -75,4 +129,25 @@ export const SaleRefundItemColumns = {
   disposition: { type: DataTypes.STRING(12), allowNull: false }
 }
 SequelizeSaleRefundItemModel.init(SaleRefundItemColumns, { sequelize, modelName: MODEL_SALE_REFUND_ITEMS,
+  freezeTableName: true, timestamps: false })
+
+/** Tramos de la devolución de una venta mixta: uno por pago original que devuelve dinero. */
+export const MODEL_SALE_REFUND_LEGS = 'sale_refund_legs'
+export interface SaleRefundLegAttributes {
+  id: string; idStore: string; refundId: string; originalPaymentId: string; paymentKind: string
+  position: number; amountMinor: string; settlementMinor: string; paymentId: string | null
+}
+export class SequelizeSaleRefundLegModel extends Model<SaleRefundLegAttributes> {}
+export const SaleRefundLegColumns = {
+  id: { type: DataTypes.STRING(36), allowNull: false, primaryKey: true },
+  idStore: { type: DataTypes.STRING(36), allowNull: false },
+  refundId: { type: DataTypes.STRING(36), allowNull: false },
+  originalPaymentId: { type: DataTypes.STRING(36), allowNull: false },
+  paymentKind: { type: DataTypes.STRING(24), allowNull: false },
+  position: { type: DataTypes.INTEGER, allowNull: false },
+  amountMinor: { type: DataTypes.BIGINT, allowNull: false },
+  settlementMinor: { type: DataTypes.BIGINT, allowNull: false },
+  paymentId: { type: DataTypes.STRING(36), allowNull: true }
+}
+SequelizeSaleRefundLegModel.init(SaleRefundLegColumns, { sequelize, modelName: MODEL_SALE_REFUND_LEGS,
   freezeTableName: true, timestamps: false })

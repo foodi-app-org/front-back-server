@@ -1,4 +1,6 @@
-import { DataTypes, QueryInterface, STRING } from 'sequelize'
+import {
+ DataTypes, QueryInterface, STRING
+} from 'sequelize'
 
 import { STORE_TAX_PROFILE_VERSION_MODEL } from '../../../models/sequelize-store-tax-profile-version.model'
 
@@ -10,6 +12,7 @@ import { STORE_TAX_PROFILE_VERSION_MODEL } from '../../../models/sequelize-store
 export const up = async (qi: QueryInterface, schemaName: string): Promise<void> => {
   const versions = { tableName: STORE_TAX_PROFILE_VERSION_MODEL, schema: schemaName }
   let columns: Record<string, unknown>
+
   try {
     columns = await qi.describeTable(versions) as Record<string, unknown>
   } catch {

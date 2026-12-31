@@ -70,4 +70,3 @@ export const UpdateproductSubOptionalExtraSchema = Joi.object({
   createdAt: Joi.date().optional(),
   updatedAt: Joi.date().optional()
 })
-

@@ -53,6 +53,7 @@ export class SequelizeUserRepository implements UserRepository {
    */
   async findByEmail(email: string): Promise<User | null> {
     const user = await SequelizeUserModel.schema(this.tenant).findOne({ where: { email } })
+
     if (!user) return null
 
     return user
@@ -65,6 +66,7 @@ export class SequelizeUserRepository implements UserRepository {
    */
   async findById(id: string): Promise<User | null> {
     const user = await SequelizeUserModel.schema(this.tenant).findByPk(id)
+
     if (!user) return null
 
     return user
@@ -75,6 +77,7 @@ export class SequelizeUserRepository implements UserRepository {
       const [updated] = await SequelizeUserModel.schema(this.tenant).update(updateData, {
         where: { id }
       })
+
       return updated ? (await this.findById(id)) : null
     } catch (e) {
       if (e instanceof Error) {

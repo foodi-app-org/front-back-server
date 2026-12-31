@@ -1,5 +1,7 @@
 /** @jest-environment node */
-import { createServer, type Server, type Socket } from 'node:net'
+import {
+ createServer, type Server, type Socket
+} from 'node:net'
 
 import { EmailNotSentError } from './email-sender.port'
 import { SmtpEmailSender } from './smtp-email.sender'
@@ -12,10 +14,13 @@ describe('SMTP failures', () => {
     server = createServer(socket => {
       sockets.add(socket)
       socket.on('error', () => undefined)
-      socket.on('data', data => { for (const line of data.toString().split('\r\n').filter(Boolean)) { const answer = reply(line, socket); if (answer) socket.write(`${answer}\r\n`) } })
+      socket.on('data', data => { for (const line of data.toString().split('\r\n').filter(Boolean)) { const answer = reply(line, socket)
+
+ if (answer) socket.write(`${answer}\r\n`) } })
       socket.write('220 test\r\n')
     })
     await new Promise<void>(resolve => { server!.listen(0, '127.0.0.1', resolve) })
+
     return (server.address() as { port: number }).port
   }
   const send = async (port: number, host = '127.0.0.1'): Promise<Error> =>
@@ -33,9 +38,11 @@ describe('SMTP failures', () => {
 
   it('connection refused: not sent', async () => {
     const port = await listen(() => null)
+
     await new Promise<void>(resolve => { server!.close(() => { resolve() }) })
     server = null
     const error = await send(port)
+
     expect(error).toBeInstanceOf(EmailNotSentError)
     expect(error.message).not.toContain('127.0.0.1')
   })
@@ -44,12 +51,18 @@ describe('SMTP failures', () => {
 
   it('login rejected: not sent, without leaking the server text or the password', async () => {
     const error = await send(await listen(line => /^AUTH/i.test(line) ? '535 rejected top-secret' : session(line)))
+
     expect(error).toBeInstanceOf(EmailNotSentError)
     expect(error.message).toBe('No fue posible enviar el correo (EAUTH).')
   })
 
   it('connection lost after DATA: unknown result, never reported as not sent', async () => {
-    const error = await send(await listen((line, socket) => { if (line === '.') { socket.destroy(); return null } return session(line) }))
+    const error = await send(await listen((line, socket) => { if (line === '.') { socket.destroy()
+
+ return null }
+
+ return session(line) }))
+
     expect(error.message).not.toBe('sent')
     expect(error).not.toBeInstanceOf(EmailNotSentError)
   })

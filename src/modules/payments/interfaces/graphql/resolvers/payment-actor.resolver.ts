@@ -1,16 +1,16 @@
+import { Op } from 'sequelize'
 import { SequelizeEmployeeModel } from '@modules/employees/infrastructure/db/sequelize/models/sequelize-employee.model'
 import { requirePermission } from '@shared/infrastructure/authorization/authorize'
 import { models } from '@shared/infrastructure/db/sequelize/orm/models'
 import type { GraphQLContext } from '@shared/types/context'
 import { getTenantName } from '@shared/utils/tenant.utils'
 import { SalePaymentActorRole } from 'generated/graphql'
-import { Op } from 'sequelize'
 
 import { UserServices } from '../../../../user/main/factories/user-services.factory'
-
 import type { SalePayment } from '../../../domain/entities/sale-payment.entity'
 
 const storeOwners = new WeakMap<GraphQLContext, Map<string, Promise<string | null>>>()
+
 type EmployeeProfile = Pick<SequelizeEmployeeModel, 'eId' | 'name'>
 
 const employeeProfiles = new WeakMap<GraphQLContext, Map<string, Promise<EmployeeProfile | null>>>()
@@ -22,15 +22,18 @@ function memoize<T> (
   read: () => Promise<T | null>
 ): Promise<T | null> {
   let entries = cache.get(context)
+
   if (!entries) {
     entries = new Map()
     cache.set(context, entries)
   }
   let result = entries.get(key)
+
   if (!result) {
     result = read().catch(() => null)
     entries.set(key, result)
   }
+
   return result
 }
 
@@ -39,6 +42,7 @@ function storeOwnerId (idStore: string, context: GraphQLContext): Promise<string
     const store = await models.Store.schema('public').findOne({
       attributes: ['id'], where: { idStore }, raw: true
     }) as { id?: string | null } | null
+
     return store?.id ?? null
   })
 }
@@ -59,6 +63,7 @@ const attendantIdentities = new WeakMap<GraphQLContext, Map<string, Promise<Atte
 export function findAttendantIdentity (idStore: string, actorId: string, context: GraphQLContext): Promise<AttendantIdentity | null> {
   return memoize(attendantIdentities, context, JSON.stringify([idStore, actorId]), async () => {
     const profile = await findEmployeeProfile(idStore, actorId, context)
+
     if (profile) return { name: profile.name, role: SalePaymentActorRole.Employee, profile }
     if (await storeOwnerId(idStore, context) === actorId) {
       return { name: (await UserServices.findById.execute(actorId))?.name ?? null, role: SalePaymentActorRole.Superadmin, profile: null }
@@ -101,6 +106,7 @@ export function findActorStanding (idStore: string, actorId: string, context: Gr
     const employment = row == null ? null
       : Number(row.eState) <= 0 ? 'REVOKED'
         : known.includes(row.status) ? row.status as ActorStanding['employment'] : null
+
     return { isOwner, employment, employeeId: row != null && Number(row.eState) > 0 ? row.eId : null }
   })
 }
@@ -113,6 +119,7 @@ export function findEmployeeProfile (idStore: string, actorId: string, context: 
       where: { idStore, idUser: actorId, eState: { [Op.gt]: 0 } },
       limit: 2
     })
+
     return rows.length === 1 ? rows[0] : null
   })
 }
@@ -121,6 +128,7 @@ async function readableEmployee (payment: SalePayment, context: GraphQLContext):
   if (!attributable(payment, context)) return null
   try {
     const access = requirePermission(context, 'employees', 'read')
+
     return access.idStore === payment.idStore ? await findEmployeeProfile(payment.idStore, payment.actorId, context) : null
   } catch {
     return null
@@ -131,7 +139,9 @@ export const paymentActorResolvers = {
   async actorRole (payment: SalePayment, _args: unknown, context: GraphQLContext) {
     if (!attributable(payment, context)) return null
     const ownerId = await storeOwnerId(payment.idStore, context)
+
     if (ownerId === payment.actorId) return SalePaymentActorRole.Superadmin
+
     return await findEmployeeProfile(payment.idStore, payment.actorId, context) ? SalePaymentActorRole.Employee : null
   },
   async actorEmployeeId (payment: SalePayment, _args: unknown, context: GraphQLContext) {

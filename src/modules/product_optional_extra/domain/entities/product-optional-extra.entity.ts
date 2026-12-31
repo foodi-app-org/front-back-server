@@ -1,4 +1,3 @@
-
 export enum StateProductOptionalExtra {
   ACTIVE = 1,
   INACTIVE = 0,
@@ -16,6 +15,7 @@ export interface SelectionRules {
 const toInt = (value: unknown): number | null => {
   if (value === null || value === undefined || value === '') return null
   const parsed = Number(value)
+
   return Number.isInteger(parsed) ? parsed : null
 }
 
@@ -62,6 +62,7 @@ export const validateSelectionCount = (
   if (selected > rules.max) {
     return `Puedes elegir máximo ${rules.max} ${rules.max === 1 ? 'opción' : 'opciones'} en «${listName}».`
   }
+
   return null
 }
 
@@ -70,16 +71,27 @@ export const validateSelectionCount = (
  */
 export class ProductOptionalExtra {
   public readonly opExPid?: string
+
   public readonly pId: string
+
   public readonly OptionalProName: string
+
   public readonly numbersOptionalOnly: number
+
   public readonly numbersOptionalMin: number
+
   public readonly code: string
+
   public readonly pCodeRef?: string
+
   public readonly required: number
+
   public readonly idStore: string
+
   public readonly state: StateProductOptionalExtra
+
   public readonly createdAt?: Date
+
   public readonly updatedAt?: Date
 
   constructor(props: {
@@ -109,11 +121,11 @@ export class ProductOptionalExtra {
   }
 }
 
-
-
 export class PaginationMeta {
   public totalRecords: number
+
   public totalPages: number
+
   public currentPage: number
 
   constructor(totalRecords: number, pageSize: number, currentPage: number) {
@@ -128,8 +140,11 @@ export class PaginationMeta {
  */
 export class ProductOptionalExtraPagination {
   public success: boolean
+
   public message: string
+
   public data: ProductOptionalExtra[]
+
   public pagination: PaginationMeta
 
   constructor(

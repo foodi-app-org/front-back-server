@@ -1,7 +1,8 @@
 import { QueryInterface } from 'sequelize'
+
 import {
-  FilterConfigColumns,
-  FILTER_CONFIG_MODEL
+  FILTER_CONFIG_MODEL,
+  FilterConfigColumns
 } from '../../../../repositories/sequelize-filter-config.model'
 
 /**

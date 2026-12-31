@@ -1,2 +1,2 @@
-import 'ts-node/register';
-import 'tsconfig-paths/register';
+import 'ts-node/register'
+import 'tsconfig-paths/register'

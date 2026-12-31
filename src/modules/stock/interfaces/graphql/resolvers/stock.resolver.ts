@@ -1,27 +1,29 @@
-import { scheduleInventoryFlush } from '@modules/stock/infrastructure/outbox/inventory-outbox.relay'
 import { GraphQLError, GraphQLResolveInfo } from 'graphql'
+import { loadStoreTimezoneSetting } from '@modules/app_configurations/infrastructure/store-timezone.reader'
+import { SequelizeCashRepository } from '@modules/cash_management/infrastructure/repositories/sequelize-cash.repository'
 import { resolveStockStatus } from '@modules/products/domain/services/stock-status.service'
 import { loadLowStockThreshold } from '@modules/products/infrastructure/low-stock-threshold.reader'
-import { loadStoreTimezoneSetting } from '@modules/app_configurations/infrastructure/store-timezone.reader'
+import { scheduleInventoryFlush } from '@modules/stock/infrastructure/outbox/inventory-outbox.relay'
+import { models } from '@shared/infrastructure/db/sequelize/orm/models'
+import { collectFieldNodes } from '@shared/infrastructure/graphql/selection-set'
+import { Transaction } from 'sequelize'
 
+import { GraphQLContext } from '../../../../../shared/types/context'
+import { getTenantName } from '../../../../../shared/utils/tenant.utils'
 import {
   DashboardFilterError,
   normalizeDashboardFilter,
   RawDashboardFilterInput
 } from '../../../../dashboard_commercial/application/filters.validator'
-import { GraphQLContext } from '../../../../../shared/types/context'
-import { getTenantName } from '../../../../../shared/utils/tenant.utils'
-import { SequelizeStockRepository } from '../../../infrastructure/repositories/sequelize.controller.repository'
-import { hydrateManagedUnits, type ManagedUnitsSelection } from '../../../infrastructure/repositories/managed-units-hydration'
-import { availabilityOf, blockedOf } from '../../../infrastructure/reservations/availability.loader'
-import { collectFieldNodes } from '@shared/infrastructure/graphql/selection-set'
-import { StockService } from '../../../service'
 import { PubSubEventAdapter } from '../../../adapters/PubSubEventAdapter'
+import { hydrateManagedUnits, type ManagedUnitsSelection } from '../../../infrastructure/repositories/managed-units-hydration'
+import { SequelizeStockRepository } from '../../../infrastructure/repositories/sequelize.controller.repository'
+import { availabilityOf, blockedOf } from '../../../infrastructure/reservations/availability.loader'
 import { InventoryLedger } from '../../../infrastructure/reservations/inventory-ledger'
-import { COST_REQUIRED_CODE, COST_REQUIRED_MESSAGE, wouldLoseCost } from '../../../infrastructure/uncosted-entry.guard'
-import { SequelizeCashRepository } from '@modules/cash_management/infrastructure/repositories/sequelize-cash.repository'
-import { models } from '@shared/infrastructure/db/sequelize/orm/models'
-import { Transaction } from 'sequelize'
+import {
+ COST_REQUIRED_CODE, COST_REQUIRED_MESSAGE, wouldLoseCost
+} from '../../../infrastructure/uncosted-entry.guard'
+import { StockService } from '../../../service'
 
 /**
  * GraphQL resolvers for the stock module.
@@ -29,10 +31,12 @@ import { Transaction } from 'sequelize'
 /** Partes de `getManagedUnitsInStock.data` que pidió el cliente (solo esas se hidratan). */
 const managedUnitsSelection = (info?: GraphQLResolveInfo): ManagedUnitsSelection => {
   const none = { product: false, tags: false, ownerName: false, metrics: { sold: false, extras: false, availability: false } }
+
   if (!info?.fieldNodes) return none
   const dataSets = info.fieldNodes.flatMap(node => collectFieldNodes(node.selectionSet, info, 'data'))
   const productSets = dataSets.flatMap(set => collectFieldNodes(set, info, 'product'))
   const inProduct = (field: string) => productSets.some(set => collectFieldNodes(set, info, field).length > 0)
+
   return {
     product: productSets.length > 0,
     tags: inProduct('getOneTags'),
@@ -68,6 +72,7 @@ export const stockResolvers = {
       context: GraphQLContext
     ) => {
       const repository = new SequelizeStockRepository(getTenantName(context?.restaurant ?? ''))
+
       return await repository.findTopProductsMovements()
     },
 
@@ -80,6 +85,7 @@ export const stockResolvers = {
       context: GraphQLContext
     ) => {
       const repository = new SequelizeStockRepository(getTenantName(context?.restaurant ?? ''))
+
       return await repository.findTotalSales()
     },
 
@@ -92,6 +98,7 @@ export const stockResolvers = {
       context: GraphQLContext
     ) => {
       const repository = new SequelizeStockRepository(getTenantName(context?.restaurant ?? ''))
+
       return await repository.findTotalSalesSold()
     },
 
@@ -104,6 +111,7 @@ export const stockResolvers = {
       context: GraphQLContext
     ) => {
       const repository = new SequelizeStockRepository(getTenantName(context?.restaurant ?? ''))
+
       return await repository.findTotalProductsSold()
     },
 
@@ -116,6 +124,7 @@ export const stockResolvers = {
       context: GraphQLContext
     ) => {
       const repository = new SequelizeStockRepository(getTenantName(context?.restaurant ?? ''))
+
       return await repository.findTotalProductsInStock()
     },
 
@@ -158,12 +167,13 @@ export const stockResolvers = {
       context: GraphQLContext
     ) => {
       const repository = new SequelizeStockRepository(getTenantName(context?.restaurant ?? ''))
-
       let range: { startAt: string; endAt: string } | undefined
+
       if (args?.filter) {
         try {
           // N6 (D8): el día del gráfico se corta en la zona del comercio, como el dashboard.
           const normalized = normalizeDashboardFilter(args.filter, await loadStoreTimezoneSetting(context?.restaurant ?? ''))
+
           range = { startAt: normalized.startAt, endAt: normalized.endAt }
         } catch (error) {
           if (error instanceof DashboardFilterError) {
@@ -187,6 +197,7 @@ export const stockResolvers = {
       context: GraphQLContext
     ) => {
       const repository = new SequelizeStockRepository(getTenantName(context?.restaurant ?? ''))
+
       return await repository.findStockMovementWeeklyComparison()
     }
   },
@@ -203,6 +214,7 @@ export const stockResolvers = {
     ) => {
       const pId = args?.input?.pId
       const manageStock = args?.input?.manageStock
+
       if (!pId) {
         return { success: false, message: 'pId is required', data: null }
       }
@@ -213,11 +225,13 @@ export const stockResolvers = {
       try {
         const repository = new SequelizeStockRepository(getTenantName(context?.restaurant ?? ''))
         const data = await repository.updateProductManageStock(pId, manageStock, context?.User?.id ?? null)
+
         if (!data) {
           return { success: false, message: 'Producto no encontrado', data: null }
         }
         // Committed: every device sees the new on hand / committed / available.
         scheduleInventoryFlush(context?.restaurant ?? '')
+
         return {
           success: true,
           message: manageStock ? 'Manejo de stock habilitado' : 'Manejo de stock deshabilitado',
@@ -250,6 +264,7 @@ export const stockResolvers = {
     ) => {
       const pId = args?.input?.pId
       const target = Number(args?.input?.stock)
+
       if (!pId) {
         return { success: false, message: 'pId is required', data: null }
       }
@@ -259,7 +274,6 @@ export const stockResolvers = {
       try {
         const tenant = getTenantName(context?.restaurant ?? '')
         const repository = new SequelizeStockRepository(tenant)
-
         const storeId = context?.restaurant ?? ''
         const publisher = context.pubsub ? PubSubEventAdapter(context.pubsub) : undefined
         // RT-05-02: leer, calcular el delta y escribir en UNA transacción con la fila bloqueada
@@ -268,6 +282,7 @@ export const stockResolvers = {
         const outcome = await models.Product.sequelize!.transaction(async (transaction: Transaction) => {
           await new InventoryLedger(new SequelizeCashRepository(storeId).bind(transaction), storeId).lock([{ unitType: 'PRODUCT', unitId: pId }])
           const row = await repository.findByIdForUpdate(pId, transaction)
+
           if (!row) {
             return { success: false, message: 'Producto no encontrado', data: null }
           }
@@ -278,6 +293,7 @@ export const stockResolvers = {
           const current = Number(row.stock ?? 0)
           // El objetivo es absoluto: si se vendió desde que se leyó, entrarían unidades de más.
           const expected = args?.input?.expectedStock
+
           if (expected !== null && expected !== undefined && Number(expected) !== current) {
             return {
               success: false,
@@ -287,6 +303,7 @@ export const stockResolvers = {
             }
           }
           const delta = target - current
+
           if (delta < 0) {
             // Lowering stock is not allowed from this flow: report it as an error
             // so the UI surfaces it (reductions go through sales or an inventory
@@ -319,10 +336,13 @@ export const stockResolvers = {
           const stockService = new StockService({ repository, publisher })
           // restock adds exactly `delta` and writes a single RESTOCK row.
           const result = await stockService.restock(pId, delta, transaction, { actorId: context?.User?.id ?? null })
+
           return { restocked: true as const, result, current, delta }
         })
+
         if (outcome.restocked !== true) return outcome
         const { result, current, delta } = outcome
+
         // More units on hand: tell every device what is available now.
         scheduleInventoryFlush(context?.restaurant ?? '')
 

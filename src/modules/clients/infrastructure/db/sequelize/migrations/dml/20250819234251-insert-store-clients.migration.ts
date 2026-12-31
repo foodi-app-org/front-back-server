@@ -1,7 +1,9 @@
 import { QueryInterface } from 'sequelize'
 
 import { removeTenantPrefix } from '../../../../../../../shared/utils/tenant.utils'
-import { CLIENTS_TABLE, defaultEnum, IClientAttributes } from '../../models/sequelize-table.model'
+import {
+ CLIENTS_TABLE, defaultEnum, IClientAttributes
+} from '../../models/sequelize-table.model'
 
 export enum clientEnum {
   legal_id = '1234567890',
@@ -10,7 +12,6 @@ export enum clientEnum {
 /**
  * Seed data for store tables.
  */
-
 
 /**
  * Inserts initial store tables into the `tables` table.
@@ -44,7 +45,6 @@ export const up = async (
         updatedAt: now
       }
     ]
-
     const tablesDataWithIds = clientsDefault.map((data) => ({
       ...data,
       idStore

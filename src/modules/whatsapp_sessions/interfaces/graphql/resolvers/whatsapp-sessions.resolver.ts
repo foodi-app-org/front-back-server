@@ -1,24 +1,24 @@
 import { requirePermission } from '../../../../../shared/infrastructure/authorization/authorize'
 import type { GraphQLContext } from '../../../../../shared/types/context'
 import { WhatsappContactImportService } from '../../../application/whatsapp-contact-import.service'
-import { WhatsappRecipientsService, type WhatsappRecipientSource } from '../../../application/whatsapp-recipients.service'
+import { type WhatsappRecipientSource,WhatsappRecipientsService } from '../../../application/whatsapp-recipients.service'
 import { WhatsappSessionsService } from '../../../application/whatsapp-sessions.service'
 import { sequelizeClientDirectory } from '../../../infrastructure/clients/sequelize-client-directory'
+import type { WhatsappSessionScope } from '../../../infrastructure/db/sequelize/models/sequelize-whatsapp-session.model'
 import { getWhatsappGateway } from '../../../infrastructure/gateway'
 import { readImageUpload } from '../../../infrastructure/upload/read-image-upload'
-import type { WhatsappSessionScope } from '../../../infrastructure/db/sequelize/models/sequelize-whatsapp-session.model'
 
 /** The policy layer already guaranteed membership (MEMBER policy). */
 const service = (context: GraphQLContext): WhatsappSessionsService => {
   if (!context.access) requirePermission(context, 'whatsapp', 'read')
+
   return new WhatsappSessionsService(context.access!, getWhatsappGateway())
 }
-
 const contactImport = (context: GraphQLContext): WhatsappContactImportService => {
   const sessions = service(context)
+
   return new WhatsappContactImportService(context.access!, getWhatsappGateway(), sequelizeClientDirectory, sessions)
 }
-
 const recipients = (context: GraphQLContext): WhatsappRecipientsService =>
   new WhatsappRecipientsService(context.access!, getWhatsappGateway(), sequelizeClientDirectory, service(context))
 

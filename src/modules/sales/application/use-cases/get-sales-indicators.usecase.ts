@@ -1,5 +1,7 @@
 import type { SaleFacts } from '../../domain/sale-settlement'
-import type { MoneyMovement, PeriodRefund, SalesIndicators, SalesIndicatorsInput } from '../../domain/sales-indicators'
+import type {
+ MoneyMovement, PeriodRefund, SalesIndicators, SalesIndicatorsInput
+} from '../../domain/sales-indicators'
 import { computeSalesIndicators } from '../../domain/sales-indicators'
 
 export type IndicatorsRange = { startAt: string; endAt: string }
@@ -10,7 +12,7 @@ export interface SalesFactsPort {
   periodRefunds(range: IndicatorsRange): Promise<PeriodRefund[]>
   movements(range: IndicatorsRange): Promise<MoneyMovement[]>
   /** All three in one consistent read, when the adapter supports it. */
-  snapshot?(range: IndicatorsRange): Promise<{ cohort: SaleFacts[]; periodRefunds: PeriodRefund[]; movements: MoneyMovement[]; withoutRefunds?: SalesIndicatorsInput['withoutRefunds'] }>
+  snapshot?(range: IndicatorsRange): Promise<Omit<SalesIndicatorsInput, 'cutoff'>>
 }
 
 /**
@@ -30,11 +32,11 @@ export class GetSalesIndicatorsUseCase {
     const cutoff = asOf === 'NOW'
       ? now
       : new Date(Math.min(Date.parse(range.endAt), Date.parse(now))).toISOString()
-    const { cohort, periodRefunds, movements, withoutRefunds } = this.facts.snapshot
+    const facts: Omit<SalesIndicatorsInput, 'cutoff'> = this.facts.snapshot
       ? await this.facts.snapshot(range)
       : { cohort: await this.facts.cohort(range), periodRefunds: await this.facts.periodRefunds(range), movements: await this.facts.movements(range) }
 
-    return { ...computeSalesIndicators({ cohort, periodRefunds, movements, cutoff, withoutRefunds }), cutoff }
+    return { ...computeSalesIndicators({ ...facts, cutoff }), cutoff }
   }
 
   /**
@@ -46,12 +48,13 @@ export class GetSalesIndicatorsUseCase {
     if (!(Date.parse(range.startAt) < Date.parse(range.endAt))) throw new Error('SALES_INDICATORS_RANGE_INVALID')
     const now = this.clock().toISOString()
     const close = new Date(Math.min(Date.parse(range.endAt), Date.parse(now))).toISOString()
-    const { cohort, periodRefunds, movements, withoutRefunds } = this.facts.snapshot
+    const facts: Omit<SalesIndicatorsInput, 'cutoff'> = this.facts.snapshot
       ? await this.facts.snapshot(range)
       : { cohort: await this.facts.cohort(range), periodRefunds: await this.facts.periodRefunds(range), movements: await this.facts.movements(range) }
+
     return {
-      atClose: { ...computeSalesIndicators({ cohort, periodRefunds, movements, cutoff: close, withoutRefunds }), cutoff: close },
-      now: { ...computeSalesIndicators({ cohort, periodRefunds, movements, cutoff: now, withoutRefunds }), cutoff: now }
+      atClose: { ...computeSalesIndicators({ ...facts, cutoff: close }), cutoff: close },
+      now: { ...computeSalesIndicators({ ...facts, cutoff: now }), cutoff: now }
     }
   }
 }

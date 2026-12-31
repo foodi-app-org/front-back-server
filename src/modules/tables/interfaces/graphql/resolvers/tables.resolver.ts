@@ -3,10 +3,12 @@ import { randomUUID } from 'node:crypto'
 import { sessionActor } from '@modules/cash_management/infrastructure/validators/cash-access'
 
 import { GraphQLContext } from '../../../../../shared/types/context'
-import { TableCatalogError, type TableChanges, type TableDraft } from '../../../application/use-cases/manage-tables.usecase'
+import {
+ TableCatalogError, type TableChanges, type TableDraft
+} from '../../../application/use-cases/manage-tables.usecase'
 import { Table, TableStateEnum } from '../../../domain/entities/tables.entity'
-import { TableServicesFactory } from '../../../infrastructure/services'
 import { busTableActivityPublisher } from '../../../infrastructure/realtime/table-activity'
+import { TableServicesFactory } from '../../../infrastructure/services'
 
 /**
  * Maps domain Table entity to GraphQL StoreTable.
@@ -22,7 +24,6 @@ const mapTableToGraphQL = (table: Table) => ({
   createdAt: table.createdAt,
   updatedAt: table.updatedAt
 })
-
 /**
  * Committed catalog change: every device reloads its floor (no session → full reload).
  * @param context - Request context.
@@ -30,6 +31,7 @@ const mapTableToGraphQL = (table: Table) => ({
  */
 const announce = (context: GraphQLContext, tableId: string): void => {
   let actorId = 'system'
+
   try { actorId = sessionActor(context).id } catch { /* anonymous: still announce */ }
   busTableActivityPublisher.publish({
     eventId: randomUUID(),
@@ -43,7 +45,6 @@ const announce = (context: GraphQLContext, tableId: string): void => {
     actorId
   })
 }
-
 /**
  * Rule violations → `{ success:false, code, errors }` (the UI shows them next to the field).
  * @param error - Thrown error.
@@ -69,6 +70,7 @@ export const tableResolvers = {
     storeTablesCreate: async (_: unknown, args: { tables: TableDraft[] }, context: GraphQLContext) => {
       try {
         const tables = await TableServicesFactory(context?.restaurant ?? '').manage.create(args.tables ?? [])
+
         announce(context, '*')
 
         return {
@@ -86,6 +88,7 @@ export const tableResolvers = {
     saveFloorLayout: async (_: unknown, args: { tables: Array<{ tableId: string; layout: unknown }> }, context: GraphQLContext) => {
       try {
         const saved = await TableServicesFactory(context?.restaurant ?? '').manage.saveLayout(args.tables ?? [])
+
         announce(context, '*')
 
         return { success: true, message: 'Distribución guardada', code: null, saved }
@@ -107,8 +110,10 @@ export const tableResolvers = {
         // `tableState` kept for older clients: 0 = inactive, anything else = active.
         active: args.active ?? (args.tableState === null || args.tableState === undefined ? null : args.tableState !== TableStateEnum.UNAVAILABLE)
       }
+
       try {
         const table = await TableServicesFactory(context?.restaurant ?? '').manage.update(args.tableId, changes)
+
         announce(context, args.tableId)
 
         return { success: true, message: 'Mesa actualizada', code: null, errors: null, data: mapTableToGraphQL(table) }

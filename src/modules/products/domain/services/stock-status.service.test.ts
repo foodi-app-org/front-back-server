@@ -1,4 +1,6 @@
-import { effectiveLowStockMin, parseLowStockThreshold, resolveStockStatus } from './stock-status.service'
+import {
+ effectiveLowStockMin, parseLowStockThreshold, resolveStockStatus
+} from './stock-status.service'
 
 describe('stock-status.service', () => {
   it('sin control de stock: UNMANAGED', () => {

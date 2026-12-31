@@ -35,21 +35,27 @@ export interface OrderNoteRepository {
 
 export const normalizeNoteBody = (raw: unknown): string => {
   const body = typeof raw === 'string' ? raw.replace(/\r\n/g, '\n').trim() : ''
+
   if (!body) throw new OrderNoteError('ORDER_NOTE_EMPTY', 'Escribe la nota antes de guardarla.')
   if ([...body].length > ORDER_NOTE_MAX_LENGTH) {
     throw new OrderNoteError('ORDER_NOTE_TOO_LONG', `La nota admite máximo ${ORDER_NOTE_MAX_LENGTH} caracteres.`)
   }
+
   return body
 }
 
 export const normalizeRequestId = (raw: unknown): string => {
   const value = typeof raw === 'string' ? raw.trim() : ''
+
   if (!/^[A-Za-z0-9_-]{8,64}$/.test(value)) throw new OrderNoteError('ORDER_NOTE_INVALID_REQUEST', 'La solicitud no es válida.')
+
   return value
 }
 
 export const normalizeOrderRef = (raw: unknown): string => {
   const value = typeof raw === 'string' ? raw.trim() : ''
+
   if (!value || value.length > 100) throw new OrderNoteError('ORDER_NOTE_ORDER_NOT_FOUND', 'No encontramos el pedido.')
+
   return value
 }

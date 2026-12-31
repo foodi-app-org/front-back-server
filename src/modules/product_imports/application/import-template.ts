@@ -42,6 +42,7 @@ export function buildTemplate (data: ImportTemplateData, taxes: ReadonlyArray<{ 
     supplier: suppliers[0] ?? '', supplierSku: '', taxCode: '', purchaseTaxCode: '', costIncludesTax: '', supplyType: 'Comprado'
   }
   const length = Math.max(categories.length, suppliers.length, taxLabels.length)
+
   return {
     // Sin fila de ejemplo: se importaría como un producto real. El ejemplo va en «Instrucciones».
     products: [TEMPLATE_COLUMNS.map(column => `${column.header}${column.required ? REQUIRED_MARK : ''}`)],

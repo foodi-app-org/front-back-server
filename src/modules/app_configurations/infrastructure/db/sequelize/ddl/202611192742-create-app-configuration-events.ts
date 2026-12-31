@@ -1,9 +1,8 @@
-
 import { QueryInterface } from 'sequelize'
 
 import {
-  CONFIGURATION_EVENT_MODEL,
-  columnsConfigurationEvent
+  columnsConfigurationEvent,
+  CONFIGURATION_EVENT_MODEL
 } from '../models/sequelize-configuration-event.model'
 
 /**
@@ -69,7 +68,6 @@ export const down = async (
   schemaName: string,
   queryInterface: QueryInterface
 ): Promise<void> => {
-
 
   await queryInterface.dropTable({
     tableName: CONFIGURATION_EVENT_MODEL,

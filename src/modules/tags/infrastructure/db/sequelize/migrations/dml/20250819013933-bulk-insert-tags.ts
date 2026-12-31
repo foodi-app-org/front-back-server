@@ -43,6 +43,7 @@ export const up = async (
         createdAt: new Date(),
         updatedAt: new Date()
     }))
+
     await queryInterface.bulkInsert(
         { tableName: TAGS_PRODUCT_MODEL_NAME, schema: schemaName },
         tags

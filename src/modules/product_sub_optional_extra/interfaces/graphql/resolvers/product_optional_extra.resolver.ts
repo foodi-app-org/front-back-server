@@ -1,9 +1,9 @@
+import { ContextValidator } from '@shared/utils/context-validator'
 import { GraphQLResolveInfo } from 'graphql'
 
 import { GraphQLContext } from '../../../../../shared/types/context'
 import { productSubOptionalExtraSchema, UpdateproductSubOptionalExtraSchema } from '../../../infrastructure/validators/product-sub-optional-extra.validator'
 import { ProductSubOptionalServicesTenantFactory } from '../../../main/factories/product-optional-extra-services.factory'
-import { ContextValidator } from '@shared/utils/context-validator'
 
 type UpdateProductSubOptionalInput = {
   opSubExPid: string
@@ -27,7 +27,6 @@ const executeUpdateProductSubOptional = async (
 ) => {
   const validator = new ContextValidator(context)
   const idStore = validator.validateUserSession()
-
   const { error, value } = UpdateproductSubOptionalExtraSchema.validate({
     ...input,
     idStore: idStore ?? ''
@@ -47,7 +46,6 @@ const executeUpdateProductSubOptional = async (
   return services.update.execute(value, idStore ?? '')
 }
 
-
 export const productSubOptionalExtraResolvers = {
   Query: {
     /** Opciones eliminadas de un producto con el grupo al que pertenecían (se restauran con DeleteExtFoodSubsOptional(state: 0)). */
@@ -66,6 +64,7 @@ export const productSubOptionalExtraResolvers = {
         ...values,
         idStore: context.restaurant ?? ''
       })
+
       if (error) {
         return {
           success: false,
@@ -80,6 +79,7 @@ export const productSubOptionalExtraResolvers = {
         }
       }
       const services = ProductSubOptionalServicesTenantFactory(context.restaurant ?? '')
+
       return await services.create.execute(value, context.restaurant ?? '')
     },
 
@@ -87,9 +87,7 @@ export const productSubOptionalExtraResolvers = {
       _: GraphQLResolveInfo,
       args: UpdateProductSubOptionalInput,
       context: GraphQLContext
-    ) => {
-      return executeUpdateProductSubOptional(args, context)
-    },
+    ) => executeUpdateProductSubOptional(args, context),
 
     DeleteExtFoodSubsOptional: async (
       _: GraphQLResolveInfo,
@@ -99,7 +97,6 @@ export const productSubOptionalExtraResolvers = {
       const services = ProductSubOptionalServicesTenantFactory(
         context.restaurant ?? ''
       )
-
       const { opSubExPid, state, isCustomSubOpExPid } = args
 
       return services.delete.execute({

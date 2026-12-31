@@ -50,6 +50,7 @@ describe('Recuperación de cancelaciones atascadas — integración SQLite', () 
       closingTolerance: '0.00', blindCountRequired: false, active: true
     })
     const methods = await cash.financialMethodReader.findAll(STORE)
+
     cashMethodId = methods.find((x: { financialKind: string }) => x.financialKind === 'CASH').payId
     sessionId = (await cash.operations.open({
       registerId: register.id, details: [{ denominationMinor: '5000000', quantity: 2 }],
@@ -58,6 +59,7 @@ describe('Recuperación de cancelaciones atascadas — integración SQLite', () 
     const product = await sandbox.db.models.Product.schema(sandbox.db.tenant).create({
       pName: 'Pizza', pCode: 'PIZ-1', ProPrice: PRICE, pState: 1, idStore: STORE, manageStock: true, stock: 20
     })
+
     productId = String(product.get('pId'))
   })
   afterAll(() => sandbox.teardown())
@@ -72,6 +74,7 @@ describe('Recuperación de cancelaciones atascadas — integración SQLite', () 
       change: 0, tip: 0, valueDelivery: 0, totalProductsPrice: PRICE * quantity,
       paymentInput: { methodId: cashMethodId, amountApplied: total, cashTendered: total, expectedChange: '0.00', idempotencyKey: `pay-${ref}`, confirmed: true }
     }, context)
+
     expect(result).toMatchObject({ success: true })
 
     return result.data.stPId as string
@@ -93,22 +96,27 @@ describe('Recuperación de cancelaciones atascadas — integración SQLite', () 
   it('mientras la venta está atascada no se puede volver a cancelar', async () => {
     await sell('SALE-A', 2)
     const { op } = await prepare('SALE-A', 'cancel-a')
+
     expect(op.phase).toBe('PREPARED')
     const view = await lazy().cancellations.get('SALE-A')
+
     expect(view.canRequest).toBe(false)
     expect(view.issues).toContain('CANCELLATION_OPERATION_PREPARED')
   })
 
   it('el barrido respeta el tiempo límite: una operación reciente no se toca', async () => {
     const result = await lazy().recovery({ id: 'system:cancellation-recovery', storeId: STORE }).sweep(new Date())
+
     expect(result).toEqual({ inspected: 0, linked: 0, flagged: 0, failed: 0 })
   })
 
   it('sin reembolso, el barrido la marca RECOVERY_REQUIRED y no mueve dinero ni stock', async () => {
     const before = { stock: await stock(), balance: await balance() }
     const result = await lazy().recovery({ id: 'system:cancellation-recovery', storeId: STORE }).sweep(later(20))
+
     expect(result).toMatchObject({ inspected: 1, flagged: 1, linked: 0, failed: 0 })
     const view = await lazy().cancellations.get('SALE-A')
+
     expect(view.operationPhase).toBe('RECOVERY_REQUIRED')
     expect(view.canRequest).toBe(false)
     expect({ stock: await stock(), balance: await balance() }).toEqual(before)
@@ -118,8 +126,8 @@ describe('Recuperación de cancelaciones atascadas — integración SQLite', () 
     const { operations } = lazy()
     const op = await operations.byKey('cancel-a')
     const before = { stock: await stock(), balance: await balance() }
-
     const resolved = await lazy().recovery(supervisor).resolve({ operationId: op.id, reason: 'El cajero cerró la app' })
+
     expect(resolved.outcome).toBe('DISCARDED')
     expect(resolved.operation.phase).toBe('WITHDRAWN')
     expect({ stock: await stock(), balance: await balance() }).toEqual(before)
@@ -135,6 +143,7 @@ describe('Recuperación de cancelaciones atascadas — integración SQLite', () 
     const view = await lazy().cancellations.request({
       saleReference: 'SALE-A', reason: 'Pedido equivocado', idempotencyKey: 'cancel-a-2', disposition: 'RESTOCK', cashSessionId: sessionId
     })
+
     expect(view.operationPhase).toBe('RECORDED_CASH')
     expect(await stock()).toBe(before.stock + 2)
     expect(BigInt(await balance())).toBe(BigInt(before.balance) - BigInt(PRICE * 2 * 100))
@@ -143,14 +152,16 @@ describe('Recuperación de cancelaciones atascadas — integración SQLite', () 
   it('con el reembolso ya pagado pero sin enlazar, el barrido lo enlaza sin pagar dos veces', async () => {
     await sell('SALE-B', 3)
     const { op } = await prepare('SALE-B', 'cancel-b')
+
     // Crash AFTER the refund engine committed but BEFORE attachRefund.
     await lazy().refunds.request({ saleReference: 'SALE-B', scope: 'FULL_REMAINING', defaultDisposition: 'RESTOCK',
       reason: 'Cancelación total: Pedido equivocado', idempotencyKey: op.refundKey, cashSessionId: sessionId })
     const afterRefund = { stock: await stock(), balance: await balance() }
-
     const result = await lazy().recovery({ id: 'system:cancellation-recovery', storeId: STORE }).sweep(later(20))
+
     expect(result).toMatchObject({ inspected: 1, linked: 1, flagged: 0, failed: 0 })
     const view = await lazy().cancellations.get('SALE-B')
+
     expect(view.operationPhase).toBe('RECORDED_CASH')
     expect(view.issues).not.toContain('CANCELLATION_REFUND_LINK_PENDING')
     expect({ stock: await stock(), balance: await balance() }).toEqual(afterRefund)
@@ -159,11 +170,12 @@ describe('Recuperación de cancelaciones atascadas — integración SQLite', () 
   it('un supervisor no puede descartar una operación con reembolso: la enlaza', async () => {
     await sell('SALE-C', 1)
     const { op } = await prepare('SALE-C', 'cancel-c')
+
     await lazy().refunds.request({ saleReference: 'SALE-C', scope: 'FULL_REMAINING', defaultDisposition: 'RESTOCK',
       reason: 'Cancelación total: Pedido equivocado', idempotencyKey: op.refundKey, cashSessionId: sessionId })
     const afterRefund = { stock: await stock(), balance: await balance() }
-
     const resolved = await lazy().recovery(supervisor).resolve({ operationId: op.id, reason: 'Revisión de cierre' })
+
     expect(resolved.outcome).toBe('LINKED')
     expect(resolved.operation.phase).toBe('RECORDED_CASH')
     expect({ stock: await stock(), balance: await balance() }).toEqual(afterRefund)
@@ -172,6 +184,7 @@ describe('Recuperación de cancelaciones atascadas — integración SQLite', () 
   it('rechaza resolver operaciones que no están atascadas', async () => {
     const { operations } = lazy()
     const done = await operations.byKey('cancel-c')
+
     await expect(lazy().recovery(supervisor).resolve({ operationId: done.id, reason: 'x' }))
       .rejects.toMatchObject({ code: 'CANCELLATION_NOT_RECOVERABLE' })
     await expect(lazy().recovery(supervisor).resolve({ operationId: 'no-existe', reason: 'x' }))
@@ -184,6 +197,7 @@ describe('Recuperación de cancelaciones atascadas — integración SQLite', () 
     const events = await sandbox.db.connect().query(
       `SELECT "phase","actorId" FROM "${sandbox.db.tenant}.sale_cancellation_events" WHERE "operationId"=:op ORDER BY "occurredAt"`,
       { replacements: { op: op.id }, type: 'SELECT' })
+
     expect(events).toEqual([
       { phase: 'PREPARED', actorId: cashier.id },
       { phase: 'RECOVERY_REQUIRED', actorId: 'system:cancellation-recovery' },

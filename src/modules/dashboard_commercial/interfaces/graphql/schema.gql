@@ -98,6 +98,9 @@ type DashboardTrendPoint {
   unitsSold: Int!
   "grossRevenue / orders del intervalo."
   averageTicket: Float!
+  "Efecto de las correcciones de contenido aplicadas en el intervalo (valor vigente − valor reemplazado). Ya incluido en grossRevenue; no es una devolución."
+  corrections: Float!
+  correctionCount: Int!
   "closed | open | future"
   status: String!
   "Solo las métricas pedidas (argumento `metrics`), en el orden pedido. Vacío si no se pidió ninguna; null = no determinable."
@@ -132,6 +135,10 @@ type DashboardSalesTrend {
   totalDelivery: Float!
   totalUnitsSold: Int!
   totalRefundCount: Int!
+  "Ventas cuyo contenido se corrigió en el periodo: cuentan una vez, con su valor final."
+  totalCorrectedSales: Int!
+  "Efecto de esas correcciones (valor final − valor anterior), ya incluido en las ventas brutas y netas."
+  totalCorrections: Float!
   "Devoluciones solicitadas sin confirmar: no reducen el neto."
   pendingRefunds: Float!
   cancelledOrders: Int!

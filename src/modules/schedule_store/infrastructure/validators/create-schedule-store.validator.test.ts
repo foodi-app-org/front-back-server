@@ -2,6 +2,7 @@ import { storeScheduleSchema } from './create-schedule-store.validator'
 
 describe('storeScheduleSchema', () => {
   const base = { idStore: 'store', schDay: 1, schState: 1 }
+
   it.each([
     ['08:00', '17:00'], ['13:45:30', '18:15:45'], ['00:00', '24:00'], ['00:00:00', '24:00:00'], ['22:00', '02:00']
   ])('acepta %s – %s', (schHoSta, schHoEnd) => {

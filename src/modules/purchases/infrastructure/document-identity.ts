@@ -1,4 +1,6 @@
-import { literal, where, type WhereOptions } from 'sequelize'
+import {
+ literal, where, type WhereOptions
+} from 'sequelize'
 
 /**
  * Identidad de un documento del proveedor: prefijo y número pegados, sin mayúsculas/minúsculas, espacios ni guiones.
@@ -7,6 +9,7 @@ import { literal, where, type WhereOptions } from 'sequelize'
  * los dos prefijos escritos y distintos, «SE» + «125» y «SE1» + «25» son documentos diferentes (`sameDocument`).
  */
 const clean = (value: string): string => value.toUpperCase().replace(/[\s-]/g, '')
+
 export const documentLabel = (prefix: string | null | undefined, number: string): string => clean(`${prefix ?? ''}${number}`)
 
 export interface DocumentRef { docPrefix?: string | null, docNumber: string }
@@ -15,6 +18,7 @@ export interface DocumentRef { docPrefix?: string | null, docNumber: string }
 const explicitPrefix = ({ docPrefix, docNumber }: DocumentRef): string => {
   const prefix = clean(docPrefix ?? '')
   const dash = docNumber.indexOf('-')
+
   return prefix || (dash > 0 ? clean(docNumber.slice(0, dash)) : '')
 }
 
@@ -25,6 +29,7 @@ const explicitPrefix = ({ docPrefix, docNumber }: DocumentRef): string => {
 export const sameDocument = (a: DocumentRef, b: DocumentRef): boolean => {
   if (documentLabel(a.docPrefix, a.docNumber) !== documentLabel(b.docPrefix, b.docNumber)) return false
   const [prefixA, prefixB] = [explicitPrefix(a), explicitPrefix(b)]
+
   return !(prefixA && prefixB && prefixA !== prefixB)
 }
 
@@ -35,6 +40,7 @@ export const sameDocument = (a: DocumentRef, b: DocumentRef): boolean => {
 export const documentKeys = (scope: string, document: DocumentRef): string[] => {
   const label = documentLabel(document.docPrefix, document.docNumber)
   const prefix = explicitPrefix(document)
+
   return [`${scope}||${label}`, `${scope}|${prefix}|${label.slice(prefix.length)}`]
 }
 

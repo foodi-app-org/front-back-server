@@ -10,10 +10,10 @@ import { moneyScalar } from './money.scalar'
 const toCents = (value: string): bigint => {
   const [int, frac = ''] = value.replace('-', '').split('.')
   const cents = BigInt(int) * BigInt(100) + BigInt((frac + '00').slice(0, 2))
+
   return value.startsWith('-') ? -cents : cents
 }
 const fromCents = (cents: bigint): string => `${cents < BigInt(0) ? '-' : ''}${(cents < BigInt(0) ? -cents : cents) / BigInt(100)}.${String((cents < BigInt(0) ? -cents : cents) % BigInt(100)).padStart(2, '0')}`
-
 const schema = makeExecutableSchema({
   typeDefs: 'scalar Money\ntype Query { sum(a: Money!, b: Money!): Money! }',
   resolvers: { Money: moneyScalar, Query: { sum: (_: unknown, { a, b }: { a: string, b: string }) => fromCents(toCents(a) + toCents(b)) } }
@@ -23,8 +23,10 @@ describe('R9.10 scalar Money (contrato)', () => {
   it('round trip "0.1" + "0.2" = "0.30" (variables y literales), sin float', async () => {
     expect(0.1 + 0.2).not.toBe(0.3)
     const byVars = await graphql({ schema, source: 'query($a: Money!, $b: Money!) { sum(a: $a, b: $b) }', variableValues: { a: '0.1', b: '0.2' } })
+
     expect(byVars).toEqual({ data: { sum: '0.30' } })
     const byLiteral = await graphql({ schema, source: '{ sum(a: "0.1", b: "0.2") }' })
+
     expect(byLiteral).toEqual({ data: { sum: '0.30' } })
   })
 
@@ -42,6 +44,7 @@ describe('R9.10 scalar Money (contrato)', () => {
   it('registrado en el schema central', () => {
     const central = makeExecutableSchema({ typeDefs, resolvers: resolvers as never })
     const money = central.getType('Money') as typeof moneyScalar
+
     expect(money.serialize('0.30')).toBe('0.30')
     expect(() => money.serialize(0.123)).toThrow(/Money inválido/)
   })
@@ -77,6 +80,7 @@ describe('R9.10 scalar Money (contrato)', () => {
       ['TaxReconciliationLine', ['reportNetTax', 'ledgerNetTax', 'difference', 'timingAdjustment', 'unexplainedDifference']],
       ['TaxActivityRow', ['salesBase', 'salesTax']]
     ]
+
     for (const [type, fields] of money) for (const field of fields) expect([type, field, typeOf(type, field).replace('!', '')]).toEqual([type, field, 'Money'])
     expect(typeOf('TaxReportRow', 'rate')).toBe('Float!')
     expect(typeOf('TaxReportRow', 'saleCount')).toBe('Int!')

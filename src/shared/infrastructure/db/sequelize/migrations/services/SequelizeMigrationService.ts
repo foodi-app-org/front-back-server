@@ -18,16 +18,15 @@ export class SequelizeMigrationService implements MigrationService {
     try {
       this.logger.info(`start migration on schema: ${schemaName}`)
       const umzug = await createUmzugMigrator(schemaName as MigrationFolder, type, customMigrationFiles)
+
       await umzug.up()
     } catch (error) {
-      console.log("🚀 ~ SequelizeMigrationService ~ execute ~ error:", error)
+      console.log('🚀 ~ SequelizeMigrationService ~ execute ~ error:', error)
       this.logger.error(`Error executing migrations for schema ${schemaName}:`)
       this.logger.error(error instanceof Error ? error.message : String(error))
       throw error
     }
   }
-
-
 
   async migrate(schemaName: string): Promise<void> {
     const sequelize = connect()
@@ -35,6 +34,5 @@ export class SequelizeMigrationService implements MigrationService {
     this.logger.info(`Running data migration for schema: ${schemaName}`)
     await run(schemaName, sequelize)
   }
-
 
 }

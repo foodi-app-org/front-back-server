@@ -1,4 +1,3 @@
-
 export enum StateProduct {
   ACTIVE = 1,
   INACTIVE = 0,
@@ -66,54 +65,101 @@ export interface IProduct {
  */
 export class Product {
   public pId?: string
+
   public idStore?: string
+
   public id?: string
+
   public carProId?: string
+
   public sizeId?: string
+
   public colorId?: string
+
   public cId?: string
+
   public dId?: string
+
   public ctId?: string
+
   public fId?: string
+
   public caId?: string
+
   public poPriority?: number
+
   public stock?: number
+
   public manageStock?: boolean
+
   public previousStock?: number
+
   public valueDelivery?: number
+
   public pName?: string
+
   public tgId?: string
+
   public pCode?: string
+
   public ProPrice?: number
+
   public vat?: number
+
   public taxCode?: string | null
+
   public priceIncludesTax?: boolean | null
+
   public itemType?: string | null
+
   public supplyType?: string | null
 
   public measureUnit?: string | null
+
   public minStock?: number
+
   public maxStock?: number | null
+
   public ProDescuento?: number
+
   public ProUniDisponibles?: number
+
   public ProDescription?: string
+
   public pState?: StateProduct
+
   public sTateLogistic?: number
+
   public ProProtegido?: number
+
   public ProAssurance?: string
+
   public ProStar?: number
+
   public ProImage?: string
+
   public ProWidth?: number
+
   public ProHeight?: number
+
   public free?: number
+
   public ProLength?: string
+
   public ProWeight?: string
+
   public ProQuantity?: number
+
   public ProOutstanding?: number
+
   public ProDelivery?: number
+
   public ProVoltaje?: string
+
   public ProBarCode?: string
+
   public createdAt?: Date
+
   public updatedAt?: Date
 
   /**
@@ -123,13 +169,15 @@ export class Product {
   constructor(props: IProduct) {
     Object.assign(this, props)
   }
+
   dataValues?: IProduct
 }
 
-
 export class PaginationMeta {
   public totalRecords: number
+
   public totalPages: number
+
   public currentPage: number
 
   constructor(totalRecords: number, pageSize: number, currentPage: number) {
@@ -144,8 +192,11 @@ export class PaginationMeta {
  */
 export class ProductPagination {
   public success: boolean
+
   public message: string
+
   public data: Product[]
+
   public pagination: PaginationMeta
 
   constructor(

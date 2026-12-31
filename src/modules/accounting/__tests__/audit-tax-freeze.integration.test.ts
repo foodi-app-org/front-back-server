@@ -11,10 +11,12 @@ const STORE = 'store-audit-tax-it'
 const actor = { id: 'owner-audit-tax', storeId: STORE }
 const sandbox = createTenantSandbox(STORE, actor)
 const profile: Record<string, unknown> = { taxEnabled: true, activity: null, activitySource: null, primaryActivity: null, regime: null, vatResponsible: true, defaultTaxCode: 'IVA_19', pricesIncludeTax: true, deliveryTaxable: false }
+
 jest.mock('@modules/taxes/infrastructure/load-tax-profile', () => ({ loadTaxProfile: jest.fn(async () => ({ ...profile })) }))
 
 jest.setTimeout(300_000)
 const at = (iso: string) => jest.setSystemTime(new Date(iso))
+
 jest.useFakeTimers({
   now: new Date('2026-03-30T09:00:00-05:00'),
   doNotFake: ['hrtime', 'nextTick', 'performance', 'queueMicrotask', 'requestAnimationFrame', 'cancelAnimationFrame',
@@ -39,9 +41,6 @@ const lazy = () => ({
   repo: new (require('../../cash_management/infrastructure/repositories/sequelize-cash.repository').SequelizeCashRepository)(STORE)
 })
 
-
-
-
 describe('Fase 5 — congelamiento histórico', () => {
   const t = () => sandbox.db.tenant
   const q = async (sql: string, replacements: Record<string, unknown> = {}) =>
@@ -51,8 +50,10 @@ describe('Fase 5 — congelamiento histórico', () => {
       JOIN "${t()}.journal_entries" e ON e."id"=l."entryId" JOIN "${t()}.accounting_accounts" a ON a."id"=l."accountId"
       WHERE (:from IS NULL OR e."accountingDate">=:from) AND (:to IS NULL OR e."accountingDate"<=:to)`, { from: from ?? null, to: to ?? null })
     const out: Record<string, number> = {}
+
     for (const r of rows) out[String(r.code)] = (out[String(r.code)] ?? 0) + (Number(r.d) - Number(r.c)) / 100
     for (const k of Object.keys(out)) if (out[k] === 0) delete out[k]
+
     return out
   }
   const taxReport = (from: string, to: string) => require('../../taxes/infrastructure/tax-report.query').loadTaxReport(STORE, new Date(`${from}T00:00:00-05:00`), new Date(`${to}T23:59:59-05:00`))
@@ -69,16 +70,18 @@ describe('Fase 5 — congelamiento histórico', () => {
   beforeAll(async () => {
     await sandbox.setup()
     const { cash, parties, imports, runner, purchases } = lazy()
-    supplierId = (await parties.Mutation.createThirdParty(null, {
-      input: { kind: 'JURIDICA', docType: 'NIT', docNumber: '800197268', name: 'Proveedor', isSupplier: true, isCustomer: false, paymentTermDays: 30 },
+
+    supplierId = (await parties.Mutation.createThirdParty(null, { input: { kind: 'JURIDICA', docType: 'NIT', docNumber: '800197268', name: 'Proveedor', isSupplier: true, isCustomer: false, paymentTermDays: 30 },
       profile: { vatResponsible: true, validFrom: '2026-01-01' } }, context)).thirdParty.id
     const register = await cash.operations.saveRegister({ code: 'CAJA-1', name: 'Caja', defaultFloat: '0.00', minimumFloat: '0.00', closingTolerance: '0.00', blindCountRequired: false, active: true })
     const methods = await cash.financialMethodReader.findAll(STORE)
     const cashId = methods.find((x: { financialKind: string }) => x.financialKind === 'CASH').payId
+
     transferId = methods.find((x: { financialKind: string }) => x.financialKind === 'BANK_TRANSFER').payId
     at('2026-03-30T08:00:00-05:00')
     sessionId = (await cash.operations.open({ registerId: register.id, details: [{ denominationMinor: '5000000', quantity: 0 }], source: 'TREASURY', reference: 'Cero', idempotencyKey: 'taxfrz-open-0001', selectedPaymentMethodIds: [cashId, transferId] })).id
     const { job } = await imports.Mutation.createProductImport(null, { idempotencyKey: 'taxfrz-import-0001', fileName: 'p.csv' }, context)
+
     await imports.Mutation.appendProductImportRows(null, { jobId: job.id, rows: [{ rowNumber: 2, name: 'Producto T', sku: '000777', salePrice: '23800', supplier: 'Proveedor' }] }, context)
     await imports.Mutation.validateProductImport(null, { jobId: job.id }, context)
     await imports.Mutation.confirmProductImport(null, { jobId: job.id }, context)
@@ -86,6 +89,7 @@ describe('Fase 5 — congelamiento histórico', () => {
     productId = String((await sandbox.db.models.Product.schema(t()).findOne({ attributes: ['pId'], where: { pName: 'Producto T' }, raw: true }) as Record<string, unknown>).pId)
     at('2026-03-31T09:00:00-05:00')
     const r = await purchases.Mutation.receiveGoods(null, { idempotencyKey: 'taxfrz-rec-0001', input: { thirdPartyId: supplierId, lines: [{ unitType: 'PRODUCT', unitId: productId, qty: 10, unitCost: '10000' }] } }, context)
+
     await purchases.Mutation.registerSupplierInvoice(null, { idempotencyKey: 'taxfrz-inv-0001', input: { thirdPartyId: supplierId, docKind: 'ELECTRONIC_INVOICE', docNumber: '1', issueDate: '2026-03-31',
       lines: [{ receiptLineId: r.receipt.lines[0].id, qty: 10, unitPrice: '10000', taxCode: 'IVA_19', destination: 'TAXED' }] } }, context)
   })
@@ -93,10 +97,10 @@ describe('Fase 5 — congelamiento histórico', () => {
 
   it('venta de marzo con el producto importado (taxCode null -> perfil IVA_19): 4 × 23.800 con 10 % de descuento', async () => {
     at('2026-03-31T20:00:00-05:00')
-    const sale = await lazy().orders.Mutation.registerSalesStore(null, {
-      input: [{ pId: productId, shoppingCartRefCode: 'CART-T-1', refCodePid: 'REF-T-1', cantProducts: 4, comments: '', dataExtra: [], dataOptional: [] }],
+    const sale = await lazy().orders.Mutation.registerSalesStore(null, { input: [{ pId: productId, shoppingCartRefCode: 'CART-T-1', refCodePid: 'REF-T-1', cantProducts: 4, comments: '', dataExtra: [], dataOptional: [] }],
       pCodeRef: 'T-1', shoppingCartRefCode: 'CART-T-1', payId: transferId, cashSessionId: sessionId, change: 0, tip: 0, valueDelivery: 0, totalProductsPrice: 85680, discount: { type: 'PERCENT', value: 10 },
       paymentInput: { methodId: transferId, amountApplied: '85680.00', idempotencyKey: 'taxfrz-pay-0001', confirmed: true, authorizationReference: 'T1' } }, context)
+
     expect(sale).toMatchObject({ success: true })
     frozen = await snapshot()
     expect(frozen.march).toMatchObject({ '4135': -72000, '2408': -13680, '6135': 40000 })
@@ -110,6 +114,7 @@ describe('Fase 5 — congelamiento histórico', () => {
     await sandbox.db.models.Product.schema(t()).update({ taxCode: 'IVA_5', priceIncludesTax: false, ProPrice: 50000, pName: 'Producto T renombrado' }, { where: { pId: productId } })
     const { purchases } = lazy()
     const r = await purchases.Mutation.receiveGoods(null, { idempotencyKey: 'taxfrz-rec-0002', input: { thirdPartyId: supplierId, lines: [{ unitType: 'PRODUCT', unitId: productId, qty: 6, unitCost: '30000' }] } }, context)
+
     expect(r).toMatchObject({ success: true })
     expect(await snapshot()).toEqual(frozen)
   })
@@ -118,10 +123,13 @@ describe('Fase 5 — congelamiento histórico', () => {
     at('2026-04-03T09:00:00-05:00')
     const preview = await lazy().refunds.preview('T-1')
     const req = await lazy().refunds.request({ saleReference: 'T-1', scope: 'SELECTED', cashSessionId: sessionId, items: [{ shoppingCartId: preview.lines[0].shoppingCartId, quantity: 1, disposition: 'RESTOCK' }], reason: 'x', idempotencyKey: 'taxfrz-ref-0001' })
+
     expect(req).toMatchObject({ amountMinor: '2142000', items: [{ taxCode: 'IVA_19', taxBaseMinor: '1800000', taxAmountMinor: '342000' }] })
     const sup = require('../../sales_refunds/main/factories/sale-refunds.factory').SaleRefundServicesTenantFactory({ id: 'supervisor-tax', storeId: STORE }).refunds
+
     await sup.confirmExternal({ refundId: req.id, externalReference: 'R', externallyVerified: true, idempotencyKey: 'taxfrz-ok-0001' })
     const april = await balances('2026-04-03', '2026-04-03')
+
     expect(april).toEqual({ '1435': 10000, '2408': 3420, '4175': 18000, '6135': -10000, '138095': -21420 })
     expect((await snapshot()).march).toEqual(frozen.march)
   })

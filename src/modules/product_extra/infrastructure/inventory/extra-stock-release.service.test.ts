@@ -29,6 +29,7 @@ type HistoryRow = { pId: string; delta: number; type: string; meta?: Record<stri
 /** In-memory repo over a single extra row, mirroring products_extras. */
 class InMemoryExtraRepo implements IProductRepository {
   public row: ProductStockRow
+
   public history: HistoryRow[] = []
 
   constructor(initial: ProductStockRow) {
@@ -36,30 +37,35 @@ class InMemoryExtraRepo implements IProductRepository {
   }
 
   startTransaction = async (): Promise<Transaction> => ({} as Transaction)
+
   findByIdForUpdate = async (pId: string): Promise<ProductStockRow | null> =>
     pId === this.row.pId ? { ...this.row } : null
+
   updateStock = async (pId: string, newStock: number, previousStock: number): Promise<void> => {
     if (pId !== this.row.pId) return
     this.row = { ...this.row, stock: newStock, previousStock }
   }
+
   createStockHistory = async (payload: HistoryRow): Promise<void> => {
     this.history.push(payload)
   }
+
   getStock = async (pId: string): Promise<number | null> =>
     pId === this.row.pId ? Number(this.row.stock ?? 0) : null
 }
 
 describe('Product extra stock RELEASE capability (reusable, not sale cancellation)', () => {
   const EX_PID = 'extra-release-0001'
-
   const makeService = (initialStock: number, manageStock = true) => {
     const repo = new InMemoryExtraRepo({ pId: EX_PID, stock: initialStock, manageStock, previousStock: initialStock })
     const service = new StockService({ repository: repo })
+
     return { repo, service }
   }
 
   it('releases a managed extra: adds units back and records a RELEASE movement', async () => {
     const { repo, service } = makeService(7)
+
     // Simulate a prior sale of 3 (stock 7 -> 4), then release those 3.
     await service.decrementStock(EX_PID, 3, 'store-1') // -> 4
     const res = await service.releaseReservation(EX_PID, 3) // -> 7
@@ -68,6 +74,7 @@ describe('Product extra stock RELEASE capability (reusable, not sale cancellatio
     expect(res.remaining).toBe(7)
     expect(repo.row.stock).toBe(7)
     const releases = repo.history.filter((h) => h.type === 'RELEASE')
+
     expect(releases).toHaveLength(1)
     expect(releases[0].delta).toBe(3)
     // Extra identity preserved on the kardex row.
@@ -82,6 +89,7 @@ describe('Product extra stock RELEASE capability (reusable, not sale cancellatio
     expect(repo.row.stock).toBe(0)
     // A bypassed RELEASE row (delta 0) is written; no real movement.
     const releases = repo.history.filter((h) => h.type === 'RELEASE')
+
     expect(releases).toHaveLength(1)
     expect(releases[0].delta).toBe(0)
     expect(releases[0].meta?.bypassed).toBe(true)
@@ -89,6 +97,7 @@ describe('Product extra stock RELEASE capability (reusable, not sale cancellatio
 
   it('ENGINE behaviour: a naive double release double-adds (no built-in dedup)', async () => {
     const { repo, service } = makeService(4)
+
     await service.releaseReservation(EX_PID, 3) // 4 -> 7
     await service.releaseReservation(EX_PID, 3) // 7 -> 10 (engine has no idempotency key)
 
@@ -100,14 +109,13 @@ describe('Product extra stock RELEASE capability (reusable, not sale cancellatio
     const { repo, service } = makeService(4)
     const released = new Set<string>()
     const idempotencyKey = `${EX_PID}:sale-REF-1`
-
     const releaseOnce = async (qty: number) => {
       if (released.has(idempotencyKey)) return { skipped: true }
       await service.releaseReservation(EX_PID, qty)
       released.add(idempotencyKey)
+
       return { skipped: false }
     }
-
     const first = await releaseOnce(3) // applied -> 7
     const second = await releaseOnce(3) // skipped (idempotent)
 

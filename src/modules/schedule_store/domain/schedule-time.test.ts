@@ -1,4 +1,6 @@
-import { findNeighborConflict, parseTimeOfDay, resolveRange, SECONDS_PER_DAY } from './schedule-time'
+import {
+ findNeighborConflict, parseTimeOfDay, resolveRange, SECONDS_PER_DAY
+} from './schedule-time'
 
 const day = (schDay: number, schHoSta: string, schHoEnd: string, schState = 1) => ({ schDay, schHoSta, schHoEnd, schState })
 
@@ -31,4 +33,3 @@ describe('schedule-time', () => {
     expect(findNeighborConflict(day(6, '23:00', '01:00'), null, day(0, '00:30', '09:00'))).toMatch(/domingo/)
   })
 })
-

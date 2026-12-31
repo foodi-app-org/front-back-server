@@ -1,11 +1,11 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-
-import { DataTypes, QueryTypes, Sequelize } from 'sequelize'
+import {
+ DataTypes, QueryTypes, Sequelize
+} from 'sequelize'
 
 import * as logger from '../../../shared/utils/logger.utils'
-
 import { up } from '../infrastructure/db/sequelize/migrations/ddl/20261207160000-repair-sub-optional-code-fk'
 
 const TENANT = 'tenant_test'
@@ -13,6 +13,7 @@ const BAD = (table: string): string => `CREATE TABLE \`${TENANT}.${table}\` (\`o
 
 describe('repair-sub-optional-code-fk', () => {
   let sequelize: Sequelize
+
   beforeEach(async () => {
     sequelize = new Sequelize('sqlite::memory:', { logging: false })
     // Igual que en la base real: el padre público existe pero `code` no es PK ni UNIQUE.
@@ -39,15 +40,18 @@ describe('repair-sub-optional-code-fk', () => {
     expect(await fks('products_sub_optional_extras')).toEqual([`${TENANT}.products_optional_extras`])
     expect(await fks('products_sub_optional_extras_sold')).toEqual([`${TENANT}.products_optional_extras`])
     const [rows] = await sequelize.query(`SELECT opSubExPid, exCodeOptionExtra FROM \`${TENANT}.products_sub_optional_extras\` ORDER BY opSubExPid`) as [Array<Record<string, string>>, unknown]
+
     expect(rows).toEqual([{ opSubExPid: 'a', exCodeOptionExtra: 'CODE-1' }, { opSubExPid: 'b', exCodeOptionExtra: 'CODE-2' }])
-    const [idx] = await sequelize.query("SELECT name FROM sqlite_master WHERE type = 'index' AND name LIKE 'idx_%' ORDER BY name") as [Array<{ name: string }>, unknown]
+    const [idx] = await sequelize.query('SELECT name FROM sqlite_master WHERE type = \'index\' AND name LIKE \'idx_%\' ORDER BY name') as [Array<{ name: string }>, unknown]
+
     expect(idx.map(i => i.name)).toEqual(['idx_products_sub_optional_extras_sold_state', 'idx_products_sub_optional_extras_state'])
   })
 
   it('es idempotente y no deja tablas temporales', async () => {
     await up(sequelize.getQueryInterface(), TENANT)
     await up(sequelize.getQueryInterface(), TENANT)
-    const [tables] = await sequelize.query("SELECT name FROM sqlite_master WHERE name LIKE '%__repair'") as [unknown[], unknown]
+    const [tables] = await sequelize.query('SELECT name FROM sqlite_master WHERE name LIKE \'%__repair\'') as [unknown[], unknown]
+
     expect(tables).toHaveLength(0)
     expect(await fks('products_sub_optional_extras')).toHaveLength(1)
   })
@@ -103,6 +107,7 @@ describe('repair-sub-optional-code-fk con SQLite de archivo y foreign_keys ON (c
     await sequelize.query(`INSERT INTO ${sub} VALUES ('a', 'op-1', 'CODE-1', 1), ('huerfana', 'no-existe', 'CODE-2', 1)`)
     await sequelize.query('PRAGMA foreign_keys = ON')
     const warn = jest.spyOn(logger, 'LogWarning').mockImplementation(() => undefined)
+
     try {
       await expect(up(sequelize.getQueryInterface(), TENANT)).resolves.toBeUndefined()
       expect(warn).not.toHaveBeenCalled()
@@ -118,6 +123,7 @@ describe('repair-sub-optional-code-fk con SQLite de archivo y foreign_keys ON (c
     // Un objeto que no es tabla con el nombre temporal hace fallar el DROP TABLE IF EXISTS dentro de la transacción.
     await sequelize.query(`CREATE VIEW \`${TENANT}.products_sub_optional_extras__repair\` AS SELECT 1 AS x`)
     const warn = jest.spyOn(logger, 'LogWarning').mockImplementation(() => undefined)
+
     try {
       await expect(up(sequelize.getQueryInterface(), TENANT)).resolves.toBeUndefined()
       expect(warn).toHaveBeenCalledWith(expect.stringContaining('products_sub_optional_extras'))
@@ -134,26 +140,31 @@ describe('repair-sub-optional-code-fk con SQLite de archivo y foreign_keys ON (c
     await sequelize.query(`CREATE VIEW \`v_sub\` AS SELECT * FROM ${sub}`)
     const [before] = await sequelize.query<{ sql: string }>('SELECT sql FROM sqlite_master WHERE name = :n', { replacements: { n: `${TENANT}.products_sub_optional_extras` }, type: QueryTypes.SELECT })
     const warn = jest.spyOn(logger, 'LogWarning').mockImplementation(() => undefined)
+
     try {
       await expect(up(sequelize.getQueryInterface(), TENANT)).resolves.toBeUndefined()
       expect(warn).toHaveBeenCalledWith(expect.stringContaining('products_sub_optional_extras'))
     } finally { warn.mockRestore() }
     expect(await count()).toBe(2)
     const [after] = await sequelize.query<{ sql: string }>('SELECT sql FROM sqlite_master WHERE name = :n', { replacements: { n: `${TENANT}.products_sub_optional_extras` }, type: QueryTypes.SELECT })
+
     expect(after.sql).toBe(before.sql)
     expect(await fkTargets('products_sub_optional_extras')).toContain('public.products_optional_extras')
-    const [orphans] = await sequelize.query("SELECT name FROM sqlite_master WHERE name LIKE '%__repair'") as [unknown[], unknown]
+    const [orphans] = await sequelize.query('SELECT name FROM sqlite_master WHERE name LIKE \'%__repair\'') as [unknown[], unknown]
+
     expect(orphans).toHaveLength(0)
   })
 
   it('con el DDL que genera Sequelize (createTable) y una asociación sin constraints:false reproduce y repara', async () => {
     const qi = sequelize.getQueryInterface()
+
     await qi.dropTable(`${TENANT}.products_sub_optional_extras`)
     await qi.createTable(`${TENANT}.products_sub_optional_extras`, {
       opSubExPid: { type: DataTypes.STRING(36), primaryKey: true, allowNull: false },
       exCodeOptionExtra: { type: DataTypes.STRING, allowNull: false, references: { model: 'public.products_optional_extras', key: 'code' }, onDelete: 'CASCADE', onUpdate: 'CASCADE' }
     })
-    const [row] = await sequelize.query<{ sql: string }>("SELECT sql FROM sqlite_master WHERE name = :n", { replacements: { n: `${TENANT}.products_sub_optional_extras` }, type: QueryTypes.SELECT })
+    const [row] = await sequelize.query<{ sql: string }>('SELECT sql FROM sqlite_master WHERE name = :n', { replacements: { n: `${TENANT}.products_sub_optional_extras` }, type: QueryTypes.SELECT })
+
     expect(row.sql).toMatch(/REFERENCES `public\.products_optional_extras` \(`code`\)/)
     await sequelize.query('PRAGMA foreign_keys = OFF')
     await sequelize.query(`INSERT INTO ${sub} VALUES ('a', 'CODE-1')`)

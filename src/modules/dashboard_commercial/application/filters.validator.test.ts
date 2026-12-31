@@ -3,6 +3,7 @@ import { DashboardFilterError, normalizeDashboardFilter } from './filters.valida
 describe('normalizeDashboardFilter', () => {
   it('defaults to today/day in America/Bogota when no input is provided', () => {
     const filter = normalizeDashboardFilter(null)
+
     expect(filter.timezone).toBe('America/Bogota')
     expect(filter.startAt < filter.endAt).toBe(true)
     expect(filter.page).toBe(1)
@@ -13,17 +14,20 @@ describe('normalizeDashboardFilter', () => {
 
   it('resolves a month range', () => {
     const filter = normalizeDashboardFilter({ preset: 'month', referenceDate: '2026-02-15' })
+
     expect(filter.startAt).toBe('2026-02-01T05:00:00.000Z')
     expect(filter.endAt).toBe('2026-03-01T05:00:00.000Z')
   })
 
   it('caps pageSize at 100', () => {
     const filter = normalizeDashboardFilter({ pageSize: 5000 })
+
     expect(filter.pageSize).toBe(100)
   })
 
   it('trims and drops empty category ids', () => {
     const filter = normalizeDashboardFilter({ categoryIds: [' a ', '', null, 'b'] })
+
     expect(filter.categoryIds).toEqual(['a', 'b'])
   })
 
@@ -58,10 +62,12 @@ describe('D8: zona del comercio en el dashboard', () => {
   it('la zona del comercio manda sobre la del cliente; sin ella, la del cliente; sin ninguna, Bogotá', () => {
     const custom = { preset: 'custom', from: '2026-12-31', to: '2026-12-31' } as const
     const madrid = normalizeDashboardFilter({ ...custom, timezone: 'America/Lima' }, 'Europe/Madrid')
+
     expect(madrid.timezone).toBe('Europe/Madrid')
     expect(madrid.startAt).toBe('2026-12-30T23:00:00.000Z')
     expect(normalizeDashboardFilter({ ...custom, timezone: 'America/Lima' }, null).timezone).toBe('America/Lima')
     const bogota = normalizeDashboardFilter(custom)
+
     expect(bogota.timezone).toBe('America/Bogota')
     expect(bogota.startAt).toBe('2026-12-31T05:00:00.000Z')
   })

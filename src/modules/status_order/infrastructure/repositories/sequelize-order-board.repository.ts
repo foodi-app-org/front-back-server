@@ -1,17 +1,21 @@
-import { ORDER_STATE_CONCLUDED, ORDER_STATE_REJECTED, assertBoardTransitionAllowed, boardSortOf } from '../../domain/services/order-board-policy'
 import { Transaction } from 'sequelize'
 
-import connect from '../../../../shared/infrastructure/db/sequelize/sequelize.connect'
-import { models } from '../../../../shared/infrastructure/db/sequelize/orm/models'
 import { dbErrorCode } from '../../../../shared/infrastructure/db/sequelize/migrations/lock-retry'
+import { models } from '../../../../shared/infrastructure/db/sequelize/orm/models'
+import connect from '../../../../shared/infrastructure/db/sequelize/sequelize.connect'
 import { sequelizeSqlPort } from '../../../../shared/infrastructure/persistence/partitioning'
 import { removeTenantPrefix } from '../../../../shared/utils/tenant.utils'
 import { partitionRouter } from '../../../partitioning/main/partition-catalog'
-import { BOARD_RANK_MAX_SHIFT, BOARD_RANK_SCALE, rankBetween, rankKeyOf, shiftBelow } from '../../domain/services/order-board-rank'
 import {
   type MoveOrderBoardCommand, type MoveOrderBoardResult,
-  type OrderBoardRepository, OrderBoardError, type OrderStageChanged
+OrderBoardError, type OrderBoardRepository, type OrderStageChanged
 } from '../../domain/repositories/order-board.repository'
+import {
+ assertBoardTransitionAllowed, boardSortOf,ORDER_STATE_CONCLUDED, ORDER_STATE_REJECTED
+} from '../../domain/services/order-board-policy'
+import {
+ BOARD_RANK_MAX_SHIFT, BOARD_RANK_SCALE, rankBetween, rankKeyOf, shiftBelow
+} from '../../domain/services/order-board-rank'
 
 type BoardStatus = { idStatus: string; name: string; state: number }
 type SqlPort = ReturnType<typeof sequelizeSqlPort>
@@ -28,6 +32,7 @@ const positionConflict = () => new OrderBoardError('POSITION_CONFLICT', 'El orde
  */
 export const toOrderBoardError = (error: unknown): unknown => {
   const code = dbErrorCode(error)
+
   return code === '40P01' || code === '40001'
     ? new OrderBoardError('POSITION_CONFLICT', 'Otro movimiento del tablero se cruzó con este. Inténtalo de nuevo.')
     : error
@@ -39,24 +44,29 @@ export const toOrderBoardError = (error: unknown): unknown => {
  */
 async function placeInColumn (sql: SqlPort, index: string, saleId: string, columnId: string, aboveRef: string | null, belowRef: string | null): Promise<number | null> {
   const refs = [aboveRef, belowRef].filter((ref): ref is string => !!ref)
+
   if (!refs.length) return null
   const rows = await sql.query<IndexRow>(
     `SELECT "saleId","pCodeRef","createdAtMs","boardRank",${COLUMN} AS "columnId" FROM ${index} WHERE "pCodeRef" IN (:refs)`, { refs })
   const neighbour = (ref: string | null) => {
     if (!ref) return null
     const row = rows.find(r => r.pCodeRef === ref)
+
     if (!row || String(row.columnId) !== columnId || String(row.saleId) === saleId) throw positionConflict()
+
     return ranked(row)
   }
   const above = neighbour(aboveRef)
   const below = neighbour(belowRef)
   const aboveKey = above ? rankKeyOf(above) : null
   const belowKey = below ? rankKeyOf(below) : null
+
   if (aboveKey !== null && belowKey !== null && aboveKey < belowKey) throw positionConflict()
   // Tied keys: the read shows the newer first, so `below` created after `above` means inverted neighbours.
   // (saleId, the last tiebreak, is compared only by SQL: its collation is the database's.)
   if (aboveKey !== null && aboveKey === belowKey && below!.createdAtMs > above!.createdAtMs) throw positionConflict()
   const key = rankBetween(aboveKey, belowKey)
+
   if (key !== undefined) return key
 
   // No integer left between them: push the sales under the card down, only as far as needed.
@@ -69,12 +79,14 @@ async function placeInColumn (sql: SqlPort, index: string, saleId: string, colum
       ORDER BY ${KEY} DESC, "createdAtMs" DESC, "saleId" DESC LIMIT :limit`,
     { columnId, saleId, aboveKey, aboveCreatedAtMs: above!.createdAtMs, aboveSaleId: above!.saleId, limit: BOARD_RANK_MAX_SHIFT })
   const placed = shiftBelow(aboveKey as number, chain.map(ranked))
+
   if (!placed) throw positionConflict()
   for (const shifted of placed.shifted) {
     // Only while it is still in this column: a sale moved away concurrently keeps the key of its new column.
     await sql.exec(`UPDATE ${index} SET "boardRank" = :rank WHERE "saleId" = :saleId AND ${COLUMN} = :columnId`,
       { rank: shifted.boardRank, saleId: shifted.saleId, columnId })
   }
+
   return placed.key
 }
 /** Runs inside the move's transaction. It must not throw: the move does not depend on it. */
@@ -98,17 +110,21 @@ export class SequelizeOrderBoardRepository implements OrderBoardRepository {
     const db = connect()
     const fullyRefunded = await this.isFullyRefunded(command.pCodeRef)
     const workflowCheck = await this.prepareWorkflowCheck()
+
     return db.transaction(async (transaction: Transaction) => {
       // A write first (SQLite takes the write lock; Postgres locks the row): concurrent moves of this order serialize.
       const sql = sequelizeSqlPort(removeTenantPrefix(this.tenantSchema), transaction)
       const index = sql.table('sale_index')
+
       await sql.exec(`UPDATE ${index} SET "pCodeRef" = "pCodeRef" WHERE "pCodeRef" = :ref`, { ref: command.pCodeRef })
       const [order] = await sql.query<{ saleId: string, idStatus: string, boardStatusId: string | null, partitionKey: string, saleNo: number }>(
         `SELECT "saleId","idStatus","boardStatusId","partitionKey","saleNo" FROM ${index} WHERE "pCodeRef" = :ref`, { ref: command.pCodeRef })
+
       if (!order) throw new OrderBoardError('NOT_FOUND', 'No se encontró la orden de este comercio.')
 
       const originalFinancialStatusId = String(order.idStatus)
       const fromStatusId = order.boardStatusId ?? originalFinancialStatusId
+
       if (fromStatusId !== command.expectedStatusId) {
         throw new OrderBoardError('STATUS_CONFLICT', 'La orden cambió de estado. Actualiza el tablero para continuar.')
       }
@@ -119,6 +135,7 @@ export class SequelizeOrderBoardRepository implements OrderBoardRepository {
         transaction,
         lock: transaction.LOCK.UPDATE
       })
+
       if (!statusType) {
         throw new OrderBoardError('STATUS_NOT_FOUND', 'El estado de destino no existe o está inactivo.')
       }
@@ -127,7 +144,6 @@ export class SequelizeOrderBoardRepository implements OrderBoardRepository {
       // A column ordered by date has no manual positions: a card dropped there enters by date.
       const manualColumn = boardSortOf(statusType.boardSort) === 'MANUAL'
       const positioned = manualColumn && !!(command.abovePCodeRef || command.belowPCodeRef)
-
       // Domain policy must evaluate the persisted financial status, not the UI's label.
       const financialStatus = await models.StatusOrderTypes.schema(this.tenantSchema).findOne({
         where: { idStatus: originalFinancialStatusId },
@@ -147,8 +163,10 @@ export class SequelizeOrderBoardRepository implements OrderBoardRepository {
         }
         if (positioned) {
           const rank = await placeInColumn(sql, index, order.saleId, command.toStatusId, command.abovePCodeRef ?? null, command.belowPCodeRef ?? null)
+
           await sql.exec(`UPDATE ${index} SET "boardRank" = :rank WHERE "saleId" = :saleId`, { rank, saleId: order.saleId })
         }
+
         return {
           pCodeRef: command.pCodeRef, fromStatusId,
           toStatusId: command.toStatusId, toStatusName: statusType.name,
@@ -168,6 +186,7 @@ export class SequelizeOrderBoardRepository implements OrderBoardRepository {
       const fromStatus = fromStatusId === originalFinancialStatusId
         ? financialStatus
         : await models.StatusOrderTypes.schema(this.tenantSchema).findOne({ where: { idStatus: fromStatusId }, transaction })
+
       if (fromStatus) {
         workflowCheck(
           { idStatus: String(fromStatus.idStatus), name: String(fromStatus.name), state: Number(fromStatus.state) },
@@ -179,12 +198,15 @@ export class SequelizeOrderBoardRepository implements OrderBoardRepository {
       const rank = positioned
         ? await placeInColumn(sql, index, order.saleId, command.toStatusId, command.abovePCodeRef ?? null, command.belowPCodeRef ?? null)
         : null
+
       await sql.exec(`UPDATE ${index} SET "boardStatusId" = :to, "boardRank" = :rank WHERE "saleId" = :saleId`, { to: command.toStatusId, rank, saleId: order.saleId })
       // Audit in the SAME transaction, in the sale's partition: rollback if this fails.
       const history = await partitionRouter.forKey(sql, 'sale_board_history', order.partitionKey)
+
       await sql.exec(`INSERT INTO ${history} ("saleNo","fromStatusId","toStatusId","movedBy","atMs") VALUES (:saleNo,:from,:to,:by,:at)`,
         { saleNo: order.saleNo, from: fromStatusId, to: command.toStatusId, by: command.actorId, at: Date.parse(changedAt) })
       let notification: unknown = null
+
       if (this.onStageChanged) {
         notification = await this.onStageChanged({
           pCodeRef: command.pCodeRef, saleNo: order.saleNo, partitionKey: order.partitionKey,
@@ -193,6 +215,7 @@ export class SequelizeOrderBoardRepository implements OrderBoardRepository {
           actorId: command.actorId, atMs: Date.parse(changedAt)
         }, sql, transaction)
       }
+
       return {
         pCodeRef: command.pCodeRef,
         fromStatusId,

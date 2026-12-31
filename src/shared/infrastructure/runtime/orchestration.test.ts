@@ -1,9 +1,10 @@
 import { mkdtempSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
+import { invitationBaseUrl } from '../../../modules/employees/domain/invitation-token'
 import {
   bindHost,
   createShutdown,
@@ -15,7 +16,6 @@ import {
   READY_PREFIX,
   runtimeAllowedOrigins
 } from './orchestration'
-import { invitationBaseUrl } from '../../../modules/employees/domain/invitation-token'
 
 describe('runtime orchestration contract', () => {
   it('reads the current LAN origin and ignores a snapshot from another instance', () => {
@@ -26,6 +26,7 @@ describe('runtime orchestration contract', () => {
     }
     const write = (instance: string, host: string, status = 'ready'): void =>
       writeFileSync(file, JSON.stringify({ instance, services: { lan: { host, status, port: 45678 } } }))
+
     write('other-instance', '192.168.1.5')
     expect(publicOrigin(env)).toBe('http://localhost:30011')
     write('our-instance', '192.168.1.5')
@@ -66,12 +67,14 @@ describe('runtime orchestration contract', () => {
       graphqlPath: '/graphql',
       printManagerPort: null
     })
+
     expect(line.endsWith('\n')).toBe(true)
     expect(JSON.parse(line.slice(READY_PREFIX.length))).toMatchObject({ port: 5555 })
   })
 
   it('prints a single parseable DB_LOCKED line with the owner pid', () => {
     const line = formatDbLockedLine({ pid: 87253, startedAt: '2026-12-12T08:20:32.471Z' })
+
     expect(line.startsWith(DB_LOCKED_PREFIX)).toBe(true)
     expect(line.endsWith('\n')).toBe(true)
     expect(JSON.parse(line.slice(DB_LOCKED_PREFIX.length))).toEqual({ pid: 87253, startedAt: '2026-12-12T08:20:32.471Z' })
@@ -79,12 +82,15 @@ describe('runtime orchestration contract', () => {
 
   it('PORT=0 binds a real OS-assigned port even when the preferred one is busy', async () => {
     const blocker = createServer()
+
     await new Promise<void>(resolve => blocker.listen(0, '127.0.0.1', resolve))
     const busy = (blocker.address() as AddressInfo).port
     const server = createServer()
     const port = listenPort(busy, { PORT: '0' })
+
     await new Promise<void>(resolve => server.listen(port, '127.0.0.1', resolve))
     const effective = (server.address() as AddressInfo).port
+
     expect(effective).not.toBe(busy)
     expect(effective).toBeGreaterThan(0)
     await new Promise(resolve => server.close(resolve))
@@ -94,6 +100,7 @@ describe('runtime orchestration contract', () => {
 
 describe('invitation base URL with dynamic origins', () => {
   const saved = { ...process.env }
+
   afterEach(() => { process.env = { ...saved } })
 
   it('uses the origin published by the desktop shell', () => {
@@ -117,14 +124,16 @@ describe('invitation base URL with dynamic origins', () => {
 
 describe('parent watchdog', () => {
   const { PassThrough } = require('node:stream') as typeof import('node:stream')
-  const { watchParent, runtimeHealth } = require('./orchestration') as typeof import('./orchestration')
+  const { watchParent, runtimeHealth, reportSchemaFailure } = require('./orchestration') as typeof import('./orchestration')
 
   it('fires once when the launcher pipe closes', () => {
     const stdin = new PassThrough()
     const gone = jest.fn()
+
     expect(watchParent(gone, { POS_ORCHESTRATED: '1' }, stdin)).toBe(true)
     stdin.end()
     stdin.emit('close')
+
     return new Promise<void>(resolve => setTimeout(() => {
       expect(gone).toHaveBeenCalledTimes(1)
       resolve()
@@ -136,7 +145,9 @@ describe('parent watchdog', () => {
   })
 
   it('exposes only the opaque instance id', () => {
-    expect(runtimeHealth({ POS_INSTANCE_ID: 'abc' })).toEqual({ service: 'backend', status: 'ok', instance: 'abc' })
+    expect(runtimeHealth({ POS_INSTANCE_ID: 'abc' })).toEqual({ service: 'backend', status: 'ok', schema: 'ok', instance: 'abc' })
+    reportSchemaFailure()
+    expect(runtimeHealth({ POS_INSTANCE_ID: 'abc' })).toMatchObject({ status: 'ok', schema: 'failed' })
   })
 
   it('shuts down once, in order: cleanup, drain/close, exit (even if draining fails)', async () => {
@@ -146,12 +157,14 @@ describe('parent watchdog', () => {
       cleanup: () => calls.push('cleanup'),
       stop: () => {
         calls.push('stop')
+
         return new Promise((_resolve, reject) => {
           finishStop = () => reject(new Error('drain failed'))
         })
       },
       exit: () => calls.push('exit')
     })
+
     shutdown()
     shutdown()
     expect(calls).toEqual(['cleanup', 'stop'])
@@ -170,6 +183,7 @@ describe('parent watchdog', () => {
       timeoutMs: 20,
       onTimeout: () => calls.push('timeout')
     })
+
     shutdown()
     expect(calls).toEqual(['cleanup'])
     await new Promise((resolve) => setTimeout(resolve, 40))

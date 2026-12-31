@@ -1,20 +1,25 @@
 import type { EntryDraft } from '@modules/accounting/domain/journal'
-import type { CashMovement, CashSession } from '@modules/cash_management/domain/entities/cash.entity'
 import type { Actor } from '@modules/cash_management/application/use-cases/cash-operations'
+import type { CashMovement, CashSession } from '@modules/cash_management/domain/entities/cash.entity'
 import type { PaymentKind, SalePayment } from '@modules/payments/domain/entities/sale-payment.entity'
 import type { RefundWork } from '@modules/sales_refunds/domain/repositories/sale-refunds.repository'
 import type { SoldLineTerms } from '@modules/status_order/application/register-sale/register-sale.ports'
 
-import type { AddedLineDraft, CorrectionStatus, SaleCorrection } from './sale-correction'
+import type {
+ AddedLineDraft, CorrectionStatus, SaleCorrection
+} from './sale-correction'
 import type { CostRow } from './sale-costs'
 
-export interface PaymentMethod { payId: string, name: string, kind: PaymentKind }
+export interface PaymentMethod { payId: string, name: string, kind: PaymentKind, icon: string | null }
 
 /** Línea de la venta guardada, con las condiciones con las que se cobró. */
 export interface SoldLine {
   lineId: string
   productId: string
   name: string
+  /** Código y código de barras con los que se vendió. */
+  reference: string | null
+  barcode: string | null
   quantity: number
   free: boolean
   comments: string | null
@@ -35,6 +40,9 @@ export interface SoldSale {
   lines: SoldLine[]
 }
 export interface CatalogLine { name: string, terms: SoldLineTerms, extras: Array<{ extraId: string, name: string, quantity: number, unitPrice: number }> }
+/** Cómo está hoy en el catálogo algo que se vendió. `state`: 1 activo, 0 desactivado o eliminado de forma recuperable, -1 archivado. */
+export interface CatalogStatus { state: number, image: string | null, productId: string }
+export const unitKey = ({ unitType, unitId }: UnitRef): string => `${unitType}:${unitId}`
 export interface UnitRef { unitType: 'PRODUCT' | 'EXTRA', unitId: string }
 /** `keptByOriginal`: la unidad ya no controla inventario, no volvió y su costo se quedó en la venta original. */
 export interface ReturnedCost { qty: number, costMinor: bigint, keptByOriginal?: boolean }
@@ -89,6 +97,8 @@ export interface CorrectionWork {
   registerName: (registerId: string) => Promise<string>
   /** Otras ventas que ya usaron esa referencia de pago. */
   proofUses: (externalReference: string, exceptSaleId: string) => Promise<number>
+  /** Cobro con QR verificado: si `payId` es su medio, si alguna de esas ventas se pagó con él y si la referencia ya acreditó un pago. */
+  walletFacts: (query: { payId: string, saleIds: string[], reference: string | null }) => Promise<{ verifiedMethod: boolean, collected: boolean, referenceUsed: boolean }>
   personName: (userId: string) => Promise<string>
   /** Motivo por el que ese turno no acepta el medio; null si lo acepta. */
   methodRejection: (sessionId: string, payId: string) => Promise<string | null>
@@ -107,6 +117,8 @@ export interface CorrectionWork {
   lockCatalog: (productIds: readonly string[], extraIds: readonly string[]) => Promise<void>
   /** Existencias de las unidades que controlan inventario. */
   stock: (units: readonly UnitRef[]) => Promise<Map<string, number>>
+  /** Estado actual en el catálogo, por `unitKey`; lo que ya no existe no aparece. */
+  catalogStatus: (units: readonly UnitRef[]) => Promise<Map<string, CatalogStatus>>
   /** Filas de costo de la venta; null si el comercio aún no las guarda. */
   costRows: (saleId: string) => Promise<CostRow[] | null>
   registerVersion: (version: NewVersion) => Promise<{ saleId: string }>
@@ -120,5 +132,8 @@ export interface CorrectionsRepository {
   rehearse: <T>(work: (unit: CorrectionWork) => Promise<T>) => Promise<T>
 }
 
-/** Comprueba la clave del propietario. Devuelve su identificador; lanza CorrectionError si no corresponde. */
-export type OwnerVerifier = (credentials: { login: string | null, password: string, storeId: string, sessionUserId: string }) => Promise<string>
+/**
+ * Comprueba que autoriza el propietario, con su clave o con una confirmación de Google hecha para esta corrección
+ * (`resource`). Devuelve su identificador; lanza CorrectionError si no corresponde.
+ */
+export type OwnerVerifier = (credentials: { login: string | null, password: string | null, identityProof: string | null, resource: string, storeId: string, sessionUserId: string }) => Promise<{ userId: string, method: 'PASSWORD' | 'GOOGLE' }>

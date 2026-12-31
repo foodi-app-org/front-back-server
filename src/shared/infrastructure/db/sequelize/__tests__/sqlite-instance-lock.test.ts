@@ -3,10 +3,13 @@ import fs from 'fs'
 import os from 'os'
 import path from 'path'
 
-import { acquireInstanceLock, instanceLockPath, releaseInstanceLock } from '../sqlite-instance-lock'
+import {
+ acquireInstanceLock, instanceLockPath, releaseInstanceLock
+} from '../sqlite-instance-lock'
 
 describe('un servidor por archivo SQLite', () => {
   let database: string
+
   beforeEach(() => { database = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'sqlite-lock-')), 'database.sqlite') })
 
   it('el segundo servidor se rechaza mientras el primero vive', () => {
@@ -17,6 +20,7 @@ describe('un servidor por archivo SQLite', () => {
   it('toma el bloqueo de un proceso que ya no existe', () => {
     acquireInstanceLock(database, 100, () => true)
     const result = acquireInstanceLock(database, 200, pid => pid !== 100)
+
     expect(result).toEqual({ acquired: true, replaced: { pid: 100, startedAt: expect.any(String) } })
     expect(JSON.parse(fs.readFileSync(instanceLockPath(database), 'utf8')).pid).toBe(200)
   })

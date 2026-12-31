@@ -1,7 +1,9 @@
-import { Op, Sequelize } from 'sequelize'
+import {
+  Op, Sequelize, type Transaction
+} from 'sequelize'
 
-import connect from '../../../../shared/infrastructure/db/sequelize/sequelize.connect'
 import { models } from '../../../../shared/infrastructure/db/sequelize/orm/models'
+import connect from '../../../../shared/infrastructure/db/sequelize/sequelize.connect'
 import type { PasswordResetRepository } from '../../domain/repositories/password-reset.repository'
 import {
   SequelizePasswordResetModel,
@@ -14,14 +16,16 @@ export class SequelizePasswordResetRepository implements PasswordResetRepository
     return SequelizePasswordResetModel.schema('public')
   }
 
-  async issue ({ userId, tokenHash, expiresAt, requestIp, provesEmail = true }: { userId: string, tokenHash: string, expiresAt: Date, requestIp: string | null, provesEmail?: boolean }): Promise<void> {
-    await connect().transaction(async transaction => {
+  async issue ({ userId, tokenHash, expiresAt, requestIp, provesEmail = true }: { userId: string, tokenHash: string, expiresAt: Date, requestIp: string | null, provesEmail?: boolean }, outer?: Transaction): Promise<void> {
+    const write = async (transaction: Transaction): Promise<void> => {
       await this.resets().update(
         { usedAt: new Date() },
         { where: { userId, usedAt: null }, transaction }
       )
       await this.resets().create({ userId, tokenHash, expiresAt, requestIp, provesEmail } as never, { transaction })
-    })
+    }
+
+    await (outer ? write(outer) : connect().transaction(write))
   }
 
   async isUsable (tokenHash: string, now: Date): Promise<boolean> {
@@ -29,6 +33,7 @@ export class SequelizePasswordResetRepository implements PasswordResetRepository
       attributes: ['id'],
       where: { tokenHash, usedAt: null, expiresAt: { [Op.gt]: now } }
     })
+
     return Boolean(row)
   }
 
@@ -38,6 +43,7 @@ export class SequelizePasswordResetRepository implements PasswordResetRepository
         where: { tokenHash, usedAt: null, expiresAt: { [Op.gt]: now } },
         transaction
       })
+
       if (!row) return null
 
       // Conditional update: a concurrent request consuming the same token
@@ -46,6 +52,7 @@ export class SequelizePasswordResetRepository implements PasswordResetRepository
         { usedAt: now },
         { where: { id: row.id, usedAt: null }, transaction }
       )
+
       if (consumed !== 1) return null
 
       const userId = row.userId
@@ -55,6 +62,7 @@ export class SequelizePasswordResetRepository implements PasswordResetRepository
       const security = SequelizeUserSecurityModel.schema('public')
       const [previous] = await security.findOrCreate({ where: { userId }, defaults: { userId, authVersion: 0 }, transaction })
       const hadPassword = Boolean(previous.get('passwordSetAt'))
+
       await security.update(
         {
           passwordSetAt: now,
@@ -74,6 +82,7 @@ export class SequelizePasswordResetRepository implements PasswordResetRepository
       )
 
       const updated = await security.findOne({ where: { userId }, transaction, raw: true }) as { authVersion: number } | null
+
       return { userId, authVersion: Number(updated?.authVersion ?? 0), hadPassword }
     })
   }

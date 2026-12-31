@@ -1,4 +1,6 @@
-import { type CommitmentRow, type CommitmentViewer, locateCommitments } from './commitment-locator'
+import {
+ type CommitmentRow, type CommitmentViewer, locateCommitments
+} from './commitment-locator'
 
 const row = (overrides: Partial<CommitmentRow> = {}): CommitmentRow => ({
   sessionId: 's-1',
@@ -20,7 +22,6 @@ const row = (overrides: Partial<CommitmentRow> = {}): CommitmentRow => ({
   pendingStatus: null,
   ...overrides
 })
-
 const waitlist = (overrides: Partial<CommitmentRow> = {}): CommitmentRow => row({
   sessionId: 'order_1',
   sourceType: 'PENDING_SALE_LINE',
@@ -37,13 +38,13 @@ const waitlist = (overrides: Partial<CommitmentRow> = {}): CommitmentRow => row(
   pendingStatus: 'PENDING',
   ...overrides
 })
-
 const own = (userId: string): CommitmentViewer => ({ userId, scopes: { tables: 'OWN', orders: 'OWN' } })
 const all = (userId: string): CommitmentViewer => ({ userId, scopes: { tables: 'ALL', orders: 'ALL' } })
 
 describe('locateCommitments', () => {
   it('mesa: el responsable asignado la ve; quien solo la abrió ya no', () => {
     const reassigned = row({ sessionAssignedTo: 'waiter-2' })
+
     expect(locateCommitments([reassigned], own('waiter-2'))[0]).toMatchObject({ access: 'ALLOWED', reason: 'HANDLER', anomaly: null })
     expect(locateCommitments([reassigned], own('waiter-1'))[0]).toMatchObject({ access: 'DENIED', reason: 'OTHER_HANDLER', detail: null })
     // Sin assignedTo (filas antiguas): responde quien la abrió.
@@ -52,11 +53,13 @@ describe('locateCommitments', () => {
 
   it('cargar una reserva en una cuenta ajena no da acceso', () => {
     const entry = locateCommitments([row(), row({ reservedBy: 'waiter-2', createdAt: '2026-11-30T10:05:00.000Z' })], own('waiter-2'))[0]
+
     expect(entry).toMatchObject({ access: 'DENIED', outstanding: 2, detail: null })
   })
 
   it('alcance por vista: ALL en mesas no abre los pendientes', () => {
     const entries = locateCommitments([row({ sessionAssignedTo: 'w9' }), waitlist({ pendingCreatedBy: 'c9' })], { userId: 'm1', scopes: { tables: 'ALL', orders: 'OWN' } })
+
     expect(entries.map(entry => [entry.source, entry.access, entry.reason])).toEqual([['TABLE', 'ALLOWED', 'FULL_ACCESS'], ['WAITLIST', 'DENIED', 'OTHER_HANDLER']])
   })
 
@@ -69,6 +72,7 @@ describe('locateCommitments', () => {
       [waitlist({ pendingStatus: 'CANCELLED' }), 'INVALID_RESERVATION_REFERENCE'],
       [row({ sessionAssignedTo: 'system', sessionOpenedBy: 'migration' }), 'UNKNOWN_OWNER']
     ]
+
     for (const [input, anomaly] of cases) {
       // El responsable nominal tampoco la ve como propia: requiere revisión con alcance completo
       // (ANOMALY_REVIEW, nunca OTHER_HANDLER).
@@ -79,6 +83,7 @@ describe('locateCommitments', () => {
 
   it('pendiente: el creador lo ve aunque otro lo tenga tomado; quien lo tomó también; un tercero no', () => {
     const sale = waitlist({ pendingClaimedBy: 'cashier-2', pendingStatus: 'IN_PROGRESS' })
+
     expect(locateCommitments([sale], own('cashier-1'))[0]).toMatchObject({ access: 'ALLOWED', reason: 'CREATOR' })
     expect(locateCommitments([sale], own('cashier-2'))[0]).toMatchObject({ access: 'ALLOWED', reason: 'HANDLER' })
     expect(locateCommitments([sale], own('cashier-3'))[0]).toMatchObject({ access: 'DENIED', detail: null })
@@ -92,6 +97,7 @@ describe('locateCommitments', () => {
       row({ outstanding: 3, createdAt: '2026-11-30T12:00:00.000Z' }),
       row({ sessionId: 's-2', outstanding: 0 })
     ], own('waiter-1'))
+
     expect(entries.map(entry => [entry.key, entry.outstanding])).toEqual([['TABLE:1', 5], ['WAITLIST:2', 1]])
     expect(entries.some(entry => entry.key.includes('order_1') || entry.key.includes('s-1'))).toBe(false)
   })

@@ -29,6 +29,7 @@ describe('Recepciones de mercancía y valoración — integración SQLite', () =
     `SELECT "pId","delta","type","sourceDocType","unitCostMinor","valueDeltaMinor" FROM ${t('stock_history')} WHERE "sourceDocId"=:docId ORDER BY "pId"`, { replacements: { docId }, type: 'SELECT' }) as Array<Record<string, unknown>>
   const order = async (key: string, lines: Array<{ unitId: string, qty: number, unitPrice: string }>) => {
     const created = await purchases().Mutation.createPurchaseOrder(null, { idempotencyKey: key, input: { thirdPartyId: supplierId, lines: lines.map(line => ({ unitType: 'PRODUCT', taxCode: 'IVA_19', ...line })) } }, context())
+
     return (await purchases().Mutation.approvePurchaseOrder(null, { id: created.order.id }, context())).order
   }
 
@@ -39,6 +40,7 @@ describe('Recepciones de mercancía y valoración — integración SQLite', () =
       input: { kind: 'JURIDICA', docType: 'NIT', docNumber: '800197268', name: 'Distribuidora Andina', isSupplier: true, isCustomer: false }
     }, context())).thirdParty.id
     const product = async (name: string, stock: number) => String((await sandbox.db.models.Product.schema(sandbox.db.tenant).create({ pName: name, pCode: name, ProPrice: 10000, pState: 1, idStore: STORE, manageStock: true, stock })).get('pId'))
+
     rice = await product('Arroz', 0)
     oil = await product('Aceite', 4)
   })
@@ -49,6 +51,7 @@ describe('Recepciones de mercancía y valoración — integración SQLite', () =
     const received = await purchases().Mutation.receiveGoods(null, { idempotencyKey: 'gr-key-0001', input: {
       thirdPartyId: supplierId, purchaseOrderId: po.id, lines: [{ purchaseOrderLineId: po.lines[0].id, unitType: 'PRODUCT', unitId: rice, qty: 6 }]
     } }, context())
+
     expect(received).toMatchObject({ success: true, receipt: { number: 1, status: 'POSTED', cost: '600.00', lines: [{ qty: 6, unitCost: '100.00', unitName: 'Arroz' }] } })
     expect(await stockOf(rice)).toBe(6)
     expect(await layer(rice)).toMatchObject({ qtyOnHand: 6, valueMinor: 60000, costSource: 'PROVISIONAL' })
@@ -58,12 +61,14 @@ describe('Recepciones de mercancía y valoración — integración SQLite', () =
       { account: '220510', debit: 0, credit: 60000, thirdPartyId: supplierId }
     ])
     const updated = (await purchases().Query.purchaseOrder(null, { id: po.id }, context())).order
+
     expect(updated).toMatchObject({ status: 'PARTIALLY_RECEIVED', lines: [{ qtyReceived: 6 }] })
 
     // Reintento idéntico: misma recepción, sin doble stock ni doble asiento. Otro contenido con la clave: conflicto.
     const retry = await purchases().Mutation.receiveGoods(null, { idempotencyKey: 'gr-key-0001', input: {
       thirdPartyId: supplierId, purchaseOrderId: po.id, lines: [{ purchaseOrderLineId: po.lines[0].id, unitType: 'PRODUCT', unitId: rice, qty: 6 }]
     } }, context())
+
     expect(retry.receipt.id).toBe(received.receipt.id)
     expect(await stockOf(rice)).toBe(6)
     expect(await purchases().Mutation.receiveGoods(null, { idempotencyKey: 'gr-key-0001', input: {
@@ -72,9 +77,11 @@ describe('Recepciones de mercancía y valoración — integración SQLite', () =
 
     // Tolerancia 0: no se recibe más de lo pendiente; completar deja la OC recibida.
     const line = { purchaseOrderLineId: po.lines[0].id, unitType: 'PRODUCT', unitId: rice }
+
     expect(await purchases().Mutation.receiveGoods(null, { idempotencyKey: 'gr-key-0002', input: { thirdPartyId: supplierId, purchaseOrderId: po.id, lines: [{ ...line, qty: 5 }] } }, context()))
       .toMatchObject({ success: false, code: 'PURCHASE_RECEIPT_EXCEEDS_ORDER' })
     const rest = await purchases().Mutation.receiveGoods(null, { idempotencyKey: 'gr-key-0003', input: { thirdPartyId: supplierId, purchaseOrderId: po.id, lines: [{ ...line, qty: 4, unitCost: '200' }] } }, context())
+
     expect(rest).toMatchObject({ success: true, receipt: { number: 2, cost: '800.00' } })
     expect(await layer(rice)).toMatchObject({ qtyOnHand: 10, valueMinor: 140000 })
     expect((await purchases().Query.purchaseOrder(null, { id: po.id }, context())).order.status).toBe('RECEIVED')
@@ -82,19 +89,24 @@ describe('Recepciones de mercancía y valoración — integración SQLite', () =
 
   it('existencias sin costo: la recepción exige apertura valorada (D-P13); la apertura postea Dr 1435 / Cr 360510', async () => {
     const direct = { thirdPartyId: supplierId, lines: [{ unitType: 'PRODUCT', unitId: oil, qty: 2, unitCost: '50' }] }
+
     expect(await purchases().Mutation.receiveGoods(null, { idempotencyKey: 'gr-key-0010', input: direct }, context()))
       .toMatchObject({ success: false, code: 'VALUATION_OPENING_REQUIRED' })
     expect(await stockOf(oil)).toBe(4)
     const valuations = await purchases().Query.inventoryValuations(null, { units: [{ unitType: 'PRODUCT', unitId: oil }] }, context())
+
     expect(valuations.items[0]).toMatchObject({ qtyOnHand: 4, value: null, opened: false })
     const opened = await purchases().Mutation.openInventoryValuation(null, { idempotencyKey: 'open-key-0001', lines: [{ unitType: 'PRODUCT', unitId: oil, unitCost: '40' }] }, context())
+
     expect(opened).toMatchObject({ success: true, value: '160.00', units: 4, replayed: false })
     expect((await purchases().Mutation.openInventoryValuation(null, { idempotencyKey: 'open-key-0001', lines: [{ unitType: 'PRODUCT', unitId: oil, unitCost: '40' }] }, context())).replayed).toBe(true)
     expect(await purchases().Mutation.openInventoryValuation(null, { idempotencyKey: 'open-key-0002', lines: [{ unitType: 'PRODUCT', unitId: oil, unitCost: '1' }] }, context()))
       .toMatchObject({ success: false, code: 'VALUATION_ALREADY_OPEN' })
     const received = await purchases().Mutation.receiveGoods(null, { idempotencyKey: 'gr-key-0011', input: direct }, context())
+
     expect(received).toMatchObject({ success: true, receipt: { purchaseOrderId: null, cost: '100.00' } })
     const after = (await purchases().Query.inventoryValuations(null, { units: [{ unitType: 'PRODUCT', unitId: oil }] }, context())).items[0]
+
     expect(after).toMatchObject({ qtyOnHand: 6, value: '260.00', averageCost: '43.33', costSource: 'PROVISIONAL', opened: true })
   })
 
@@ -111,14 +123,17 @@ describe('Recepciones de mercancía y valoración — integración SQLite', () =
       attributes: ['delta', 'type'], where: { pId: unitId }, raw: true
     })).toEqual([{ delta: 5, type: 'RESTOCK' }])
     const valuations = await purchases().Query.inventoryValuations(null, { units: [{ unitType: 'PRODUCT', unitId }] }, context())
+
     expect(valuations.items[0]).toMatchObject({ qtyOnHand: 5, value: null, opened: false })
   })
 
   it('reverso: devuelve stock, capa, OC y asiento espejo; bloqueado si hubo movimiento valorado posterior', async () => {
     const { items } = await purchases().Query.goodsReceipts(null, { thirdPartyId: supplierId }, context())
     const oilReceipt = items.find((receipt: { lines: Array<{ unitId: string }> }) => receipt.lines[0].unitId === oil)
+
     expect(await purchases().Mutation.reverseGoodsReceipt(null, { id: oilReceipt.id, reason: '' }, context())).toMatchObject({ success: false, code: 'PURCHASE_REASON_REQUIRED' })
     const reversed = await purchases().Mutation.reverseGoodsReceipt(null, { id: oilReceipt.id, reason: 'Registrada por error' }, context())
+
     expect(reversed).toMatchObject({ success: true, receipt: { status: 'REVERSED', reverseReason: 'Registrada por error' } })
     expect(await stockOf(oil)).toBe(4)
     expect(await layer(oil)).toMatchObject({ qtyOnHand: 4, valueMinor: 16000 })
@@ -130,9 +145,11 @@ describe('Recepciones de mercancía y valoración — integración SQLite', () =
 
     // La primera recepción de arroz ya tuvo una entrada valorada posterior (la #2): su reverso se bloquea.
     const first = items.find((receipt: { number: number }) => receipt.number === 1)
+
     expect(await purchases().Mutation.reverseGoodsReceipt(null, { id: first.id, reason: 'x' }, context())).toMatchObject({ success: false, code: 'PURCHASE_RECEIPT_REVERSAL_BLOCKED' })
     // La #2 es la última: se revierte y la OC vuelve a parcialmente recibida.
     const second = items.find((receipt: { number: number }) => receipt.number === 2)
+
     expect(await purchases().Mutation.reverseGoodsReceipt(null, { id: second.id, reason: 'Costo errado' }, context())).toMatchObject({ success: true })
     expect(await layer(rice)).toMatchObject({ qtyOnHand: 6, valueMinor: 60000 })
     expect((await purchases().Query.purchaseOrder(null, { id: second.purchaseOrderId }, context())).order.status).toBe('PARTIALLY_RECEIVED')
@@ -140,8 +157,10 @@ describe('Recepciones de mercancía y valoración — integración SQLite', () =
 
   it('conciliación: una salida no valorada (venta antes de F11) se retira al promedio; una entrada sin costo exige apertura', async () => {
     const product = sandbox.db.models.Product.schema(sandbox.db.tenant)
+
     await product.update({ stock: 3 }, { where: { pId: rice } })
     const received = await purchases().Mutation.receiveGoods(null, { idempotencyKey: 'gr-key-0030', input: { thirdPartyId: supplierId, lines: [{ unitType: 'PRODUCT', unitId: rice, qty: 1, unitCost: '130' }] } }, context())
+
     expect(received).toMatchObject({ success: true })
     // 6 u / 600 → salen 3 al promedio (300) → 3 u / 300 + 1 u a 130 = 4 u / 430.
     expect(await layer(rice)).toMatchObject({ qtyOnHand: 4, valueMinor: 43000 })
@@ -157,25 +176,31 @@ describe('Recepciones de mercancía y valoración — integración SQLite', () =
     const extras = sandbox.db.models.ProductExtra.schema(sandbox.db.tenant)
     const extra = async (extraName: string, manageStock: boolean) => {
       const unitId = String((await extras.create({ pId: rice, extraName, extraPrice: 500, manageStock, stock: 3, state: 1, idStore: STORE })).get('exPid'))
+
       await SequelizeCostLayerModel.schema(sandbox.db.tenant).create({ idStore: STORE, unitType: 'EXTRA', unitId, qtyOnHand: 0, valueMinor: '0', costSource: 'VALUED', version: 1, updatedAt: new Date() })
+
       return { unitType: 'EXTRA', unitId }
     }
     const cheese = await extra('Queso reactivado', true)
     const sauce = await extra('Salsa sin control', false)
     const valuationOf = async (unit: { unitType: string, unitId: string }) => (await purchases().Query.inventoryValuations(null, { units: [unit] }, context())).items[0]
+
     expect(await valuationOf(cheese)).toMatchObject({ qtyOnHand: 3, value: null, averageCost: null, opened: false })
     expect(await valuationOf(sauce)).toMatchObject({ qtyOnHand: 0, value: '0.00', opened: true })
 
     const direct = { thirdPartyId: supplierId, lines: [{ ...cheese, qty: 1, unitCost: '50' }] }
+
     expect(await purchases().Mutation.receiveGoods(null, { idempotencyKey: 'gr-key-0040', input: direct }, context())).toMatchObject({ success: false, code: 'VALUATION_OPENING_REQUIRED' })
 
     const openings = async () => await db().query(`SELECT "sourceId" FROM ${t('journal_entries')} WHERE "sourceType"='INVENTORY_VALUATION'`, { type: 'SELECT' }) as Array<{ sourceId: string }>
     const before = new Set((await openings()).map(row => row.sourceId))
     const open = async () => await purchases().Mutation.openInventoryValuation(null, { idempotencyKey: 'open-key-0040', lines: [{ ...cheese, unitCost: '40.25' }] }, context())
+
     expect(await open()).toMatchObject({ success: true, value: '120.75', units: 3, replayed: false })
     expect(await open()).toMatchObject({ success: true, replayed: true })
     expect(await layer(cheese.unitId)).toMatchObject({ qtyOnHand: 3, valueMinor: 12075, costSource: 'VALUED' })
     const created = (await openings()).filter(row => !before.has(row.sourceId))
+
     expect(created).toHaveLength(1)
     expect(await entryLines('INVENTORY_VALUATION', created[0].sourceId)).toEqual([
       { account: '1435', debit: 12075, credit: 0, thirdPartyId: null },
@@ -191,13 +216,16 @@ describe('Recepciones de mercancía y valoración — integración SQLite', () =
     const product = async (pName: string, stock: number) => String((await sandbox.db.models.Product.schema(sandbox.db.tenant).create({ pName, pCode: pName, ProPrice: 1000, pState: 1, idStore: STORE, manageStock: false, stock })).get('pId'))
     // Control apagado con su capa sin costo, y existencias sin capa.
     const paused = await product('Control apagado', 0)
+
     await SequelizeCostLayerModel.schema(sandbox.db.tenant).create({ idStore: STORE, unitType: 'PRODUCT', unitId: paused, qtyOnHand: 5, valueMinor: null, costSource: 'VALUED', version: 1, updatedAt: new Date() })
     const loose = await product('Nunca controlado', 7)
     const units = [paused, loose].map(unitId => ({ unitType: 'PRODUCT', unitId }))
     const empty = { qtyOnHand: 0, value: '0.00', averageCost: null, opened: true }
+
     expect((await purchases().Query.inventoryValuations(null, { units }, context())).items).toEqual([expect.objectContaining(empty), expect.objectContaining(empty)])
     const entries = async () => (await db().query(`SELECT "id" FROM ${t('journal_entries')}`, { type: 'SELECT' })).length
     const before = await entries()
+
     for (const [index, unit] of units.entries()) {
       expect(await purchases().Mutation.openInventoryValuation(null, { idempotencyKey: `open-key-005${index}`, lines: [{ ...unit, unitCost: '10' }] }, context())).toMatchObject({ success: false, code: 'INVENTORY_UNIT_NOT_MANAGED' })
     }
@@ -224,17 +252,20 @@ describe('Recepciones de mercancía y valoración — integración SQLite', () =
     const received = (await purchases().Mutation.receiveGoods(null, { idempotencyKey: 'gr-key-0900', input: {
       thirdPartyId: dairy, purchaseOrderId: po.id, lines: [{ purchaseOrderLineId: po.lines[0].id, unitType: 'PRODUCT', unitId: cheese, qty: 8 }]
     } }, context())).receipt
+
     expect(received).toMatchObject({ supplierName: 'Lácteos Ñuñoa', purchaseOrderNumber: po.number, units: 8, pendingUnits: 8, billingStatus: 'NOT_INVOICED', lines: [{ qtyOrdered: 10, qtyPending: 8 }] })
     expect(await purchases().Mutation.returnGoodsToSupplier(null, { idempotencyKey: 'gr-ret-0900', receiptLineId: received.lines[0].id, qty: 2, reason: 'Vencido' }, context())).toMatchObject({ success: true })
 
     const list = async (args: Record<string, unknown>) => await purchases().Query.goodsReceipts(null, { limit: 200, ...args }, context())
     const all = await list({})
+
     expect(all.success).toBe(true)
     expect(all.items.length).toBe(all.total)
 
     // Resumen = agregación de la misma lista (sin cargarla en el servidor).
     const summary = (await purchases().Query.goodsReceiptsSummary(null, {}, context())).summary
     const posted = all.items.filter((item: { status: string }) => item.status === 'POSTED')
+
     expect(summary).toMatchObject({ total: all.total, posted: posted.length, reversed: all.total - posted.length })
     expect(summary.pendingUnits).toBe(posted.reduce((sum: number, item: { pendingUnits: number }) => sum + item.pendingUnits, 0))
     expect(Number(summary.receivedValue)).toBeCloseTo(posted.reduce((sum: number, item: { cost: string }) => sum + Number(item.cost), 0), 2)
@@ -247,15 +278,18 @@ describe('Recepciones de mercancía y valoración — integración SQLite', () =
 
     // Pendientes por facturar: solo registradas con saldo; el resumen respeta el filtro.
     const pending = await list({ pendingInvoice: true })
+
     expect(pending.items.every((item: { status: string, pendingUnits: number }) => item.status === 'POSTED' && item.pendingUnits > 0)).toBe(true)
     expect((await list({ pendingInvoice: true, thirdPartyId: dairy })).items[0]).toMatchObject({ id: received.id, pendingUnits: 6, returnedUnits: 2 })
     expect((await purchases().Query.goodsReceiptsSummary(null, { thirdPartyId: dairy }, context())).summary).toMatchObject({ total: 1, posted: 1, pendingUnits: 6, pendingValue: '300.00', receivedValue: '400.00' })
     expect((await list({ thirdPartyId: dairy })).items[0]).toMatchObject({ pendingValue: '300.00', lines: [{ qtyPending: 6, pendingValue: '300.00' }] })
     // Misma regla que el resumen: la suma por recepción coincide con summary.pendingValue (lista completa) y una revertida vale 0.00.
     const reversedItems = all.items.filter((item: { status: string }) => item.status === 'REVERSED')
+
     expect(reversedItems.length).toBeGreaterThan(0)
     expect(reversedItems.every((item: { pendingValue: string, lines: Array<{ pendingValue: string }> }) => item.pendingValue === '0.00' && item.lines.every(row => row.pendingValue === '0.00'))).toBe(true)
     const pendingMinor = posted.reduce((sum: number, item: { pendingValue: string }) => sum + Math.round(Number(item.pendingValue) * 100), 0)
+
     expect(Math.round(Number(summary.pendingValue) * 100)).toBe(pendingMinor)
 
     // Fechas y validaciones.
@@ -273,13 +307,16 @@ describe('Recepciones de mercancía y valoración — integración SQLite', () =
 
     // Orden por costo ascendente con desempate estable, y paginación sin solapes.
     const byCost = (await list({ sort: 'COST', direction: 'ASC' })).items.map((item: { cost: string }) => Number(item.cost))
+
     expect(byCost).toEqual([...byCost].sort((a, b) => a - b))
     const first = await list({ limit: 2, offset: 0 })
     const second = await list({ limit: 2, offset: 2 })
+
     expect(first.items.map((item: { id: string }) => item.id).filter((id: string) => second.items.some((item: { id: string }) => item.id === id))).toEqual([])
 
     // Kardex: entrada y devolución al proveedor con su referencia.
     const movements = await purchases().Query.goodsReceiptMovements(null, { id: received.id }, context())
+
     expect(movements.items).toEqual([
       expect.objectContaining({ kind: 'RECEIPT', unitName: 'Queso', delta: 8, unitCost: '50.00', value: '400.00' }),
       expect.objectContaining({ kind: 'RETURN', unitName: 'Queso', delta: -2, value: '-100.00', note: 'Vencido' })
@@ -297,6 +334,7 @@ describe('Recepciones de mercancía y valoración — integración SQLite', () =
     // Mismo costo total (20.00): la #a queda sin saldo por facturar (devuelta completa), la #b con 1 unidad pendiente.
     const settled = await receive('gr-key-0950', 2, '10')
     const open = await receive('gr-key-0951', 1, '20')
+
     expect(await purchases().Mutation.returnGoodsToSupplier(null, { idempotencyKey: 'gr-ret-0950', receiptLineId: settled.lines[0].id, qty: 2, reason: 'Rechazado' }, context())).toMatchObject({ success: true })
     const list = async (args: Record<string, unknown>) => await purchases().Query.goodsReceipts(null, { limit: 200, thirdPartyId: supplier, ...args }, context())
     const ids = (result: { items: Array<{ id: string }> }) => result.items.map(item => item.id)
@@ -304,6 +342,7 @@ describe('Recepciones de mercancía y valoración — integración SQLite', () =
     // Pendiente exactamente 0: no cuenta como por facturar ni suma al resumen.
     expect(ids(await list({ pendingInvoice: true }))).toEqual([open.id])
     const byId = new Map((await list({})).items.map((item: { id: string }) => [item.id, item]))
+
     expect(byId.get(open.id)).toMatchObject({ pendingUnits: 1, pendingValue: '20.00', lines: [{ qtyPending: 1, pendingValue: '20.00' }] })
     expect(byId.get(settled.id)).toMatchObject({ pendingUnits: 0, pendingValue: '0.00', lines: [{ qtyPending: 0, pendingValue: '0.00' }] })
     expect((await purchases().Query.goodsReceiptsSummary(null, { thirdPartyId: supplier }, context())).summary)
@@ -317,6 +356,7 @@ describe('Recepciones de mercancía y valoración — integración SQLite', () =
     // Un tercero de otro comercio con nombre coincidente no hace aparecer recepciones por búsqueda.
     expect(ids(await list({ search: 'granos foraneos' }))).toEqual([open.id, settled.id])
     const { SequelizeThirdPartyModel } = require('@modules/third_parties/infrastructure/db/sequelize/models/sequelize-third-party.model')
+
     await SequelizeThirdPartyModel.schema(sandbox.db.tenant).update({ idStore: 'store-gr-other' }, { where: { id: supplier } })
     expect((await list({ search: 'granos foraneos' })).total).toBe(0)
   })
@@ -324,6 +364,7 @@ describe('Recepciones de mercancía y valoración — integración SQLite', () =
   it('aislamiento: otro comercio no ve las recepciones ni su resumen', async () => {
     const other = () => ({ ...context(), restaurant: 'store-gr-other', User: { id: actor.id, restaurant: { idStore: 'store-gr-other' } } })
     const result = await purchases().Query.goodsReceipts(null, {}, other()).catch((error: Error) => ({ error }))
+
     expect('items' in result ? result.items : []).toEqual([])
   })
 })

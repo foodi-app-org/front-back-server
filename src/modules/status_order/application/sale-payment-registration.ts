@@ -1,16 +1,17 @@
+import type { SaleSettlement } from 'exact-cart-totals'
+
 import type { Actor } from '../../cash_management/application/use-cases/cash-operations'
+import type { CashRepository, TransactionPort } from '../../cash_management/domain/repositories/cash.repository'
 import { CashError, requireRule } from '../../cash_management/domain/services/cash-money'
 import { PaymentPolicyError } from '../../cash_management/domain/session-payment-policy'
-import type { CashRepository, TransactionPort } from '../../cash_management/domain/repositories/cash.repository'
 import {
   assertSaleReplay,
+  type PreparedPayment,
   preparePayment,
   recordPayment,
-  recordSplitPayments,
-  type PreparedPayment
+  recordSplitPayments
 } from '../../payments/application/use-cases/register-sale-payment'
 import type { SalePaymentInput } from '../../payments/domain/entities/sale-payment.entity'
-import type { SaleSettlement } from 'exact-cart-totals'
 import { salesOf } from '../domain/ports/sale-records.port'
 
 export type FinancialSaleRequest = {
@@ -38,14 +39,11 @@ export interface SessionPaymentAuthorizer {
 }
 
 /**
- * PAY-3 gate (H6). Mixed payments (`paymentInputs` with 2+ methods) are implemented
- * (recordSplitPayments + one collection entry) but DISABLED: sales_refunds requires exactly one
- * original payment (REFUND_PAYMENT_UNSUPPORTED) and the collection entry's sourceId is the first
- * payment's id. Enable only after refunds/cancellations handle several payments. Frozen production
- * value (N22): nothing can enable it at runtime. Tests exercise the split path through the
- * constructor's internal `options.splitPayments`, never by mutating this value.
+ * PAY-3 gate (H6). Mixed payments (`paymentInputs` with 2+ methods): one collection entry with a debit per payment.
+ * Enabled since refunds and cancellations return each part through its own method (`sale_refund_legs`).
+ * Frozen (N22): nothing changes it at runtime; setting it to false stops new mixed sales without touching existing ones.
  */
-export const SPLIT_PAYMENTS: Readonly<{ enabled: boolean }> = Object.freeze({ enabled: false })
+export const SPLIT_PAYMENTS: Readonly<{ enabled: boolean }> = Object.freeze({ enabled: true })
 
 /** Application-level orchestration. No GraphQL, Sequelize or monetary math here. */
 export class SalePaymentRegistration {
@@ -63,9 +61,9 @@ export class SalePaymentRegistration {
     requireRule(paymentAuthorizer && typeof paymentAuthorizer.execute === 'function',
       'PAYMENT_AUTHORIZATION_REQUIRED', 'No está disponible la autorización del medio de pago')
     const split = request.paymentInputs
-    // H6: the split path stays behind this gate until refunds and cancellations support mixed sales.
+
     requireRule(split == null || split.length <= 1 || (options.splitPayments ?? SPLIT_PAYMENTS.enabled), 'PAYMENT_SPLIT_NOT_ENABLED',
-      'El pago mixto aún no está habilitado: las devoluciones y anulaciones de ventas mixtas no están soportadas')
+      'El pago mixto no está habilitado')
     requireRule(split == null || (Array.isArray(split) && split.length >= 2 && split.length <= 4 &&
       (request.paymentInput == null || request.paymentInput.idempotencyKey === split[0]?.idempotencyKey)),
     'PAYMENT_SPLIT_INVALID', 'Un pago mixto requiere entre dos y cuatro medios, empezando por el principal')
@@ -80,18 +78,23 @@ export class SalePaymentRegistration {
   async findVerifiedReplay(): Promise<ExistingSaleIdentity | null> {
     const read = async (tx: TransactionPort) => {
       const header = await salesOf(tx).headerByReference(tx, this.actor.storeId, this.request.pCodeRef)
+
       if (!header) return null
       const sale = { stPId: header.stPId, idStore: this.actor.storeId, pCodeRef: header.pCodeRef } as ExistingSaleIdentity
+
       requireRule(sale.stPId && sale.idStore === this.actor.storeId && sale.pCodeRef === this.request.pCodeRef,
         'IDEMPOTENCY_CONFLICT', 'La referencia de venta no coincide')
       for (const [index, input] of this.inputs().entries()) {
         const payment = await assertSaleReplay(tx, this.actor, sale.stPId, this.request, input)
+
         requireRule(payment.direction === 'COLLECTION' && payment.sessionId === this.request.cashSessionId &&
           payment.payId === (index === 0 ? this.request.payId : input.methodId) && payment.actorId === this.actor.id,
         'IDEMPOTENCY_CONFLICT', 'La evidencia de pago no coincide con el intento original')
       }
+
       return sale
     }
+
     return this.repository.read ? this.repository.read(read) : this.repository.transaction(read)
   }
 
@@ -104,11 +107,13 @@ export class SalePaymentRegistration {
   async prepare(transaction: unknown): Promise<{ tx: TransactionPort; payment: PreparedPayment; payments: PreparedPayment[] }> {
     const tx = this.repository.bind(transaction)
     const payments: PreparedPayment[] = []
+
     for (const [index, input] of this.inputs().entries()) {
       // The first input must match the sale's main method (payId); the rest carry their own.
       payments.push(await this.authorize(tx, await preparePayment(tx, this.actor, this.request.cashSessionId,
         index === 0 ? this.request.payId : input?.methodId, input, this.request)))
     }
+
     return { tx, payment: payments[0], payments }
   }
 

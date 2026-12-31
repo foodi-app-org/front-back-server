@@ -1,5 +1,5 @@
-import { IStockLocationRepository } from '@modules/stock/domain/repositories/stock_location.repository'
 import { StockLocation } from '@modules/stock/domain/entities/stock-location.entity'
+import { IStockLocationRepository } from '@modules/stock/domain/repositories/stock_location.repository'
 
 /**
  * Role use cases with business logic orchestration.

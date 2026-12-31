@@ -1,9 +1,12 @@
 import { formatMinor, minor } from 'exact-cart-totals'
-
 import { getTaxCategory, isTaxCode, type TaxCode } from '@modules/taxes/domain/tax-catalog'
 
-import { estimatedTaxMinor, MAX_LINES, MAX_QTY, purchaseFail } from '../domain/purchase-order'
-import { type BuyerTaxFacts, type DeductReason, type Destination, destinationMatters, DESTINATIONS, resolvePurchaseLineTax, SUPPLIER_DOC_KINDS, type SupplierDocKind, TAX_TOLERANCE_MINOR } from '../domain/supplier-invoice'
+import {
+ estimatedTaxMinor, MAX_LINES, MAX_QTY, purchaseFail
+} from '../domain/purchase-order'
+import {
+ type BuyerTaxFacts, type DeductReason, type Destination, destinationMatters, DESTINATIONS, resolvePurchaseLineTax, SUPPLIER_DOC_KINDS, type SupplierDocKind, TAX_TOLERANCE_MINOR
+} from '../domain/supplier-invoice'
 
 export interface TaxPreviewLineInput {
   /** Identificador del cliente para casar la respuesta (línea de recepción o unidad). */
@@ -74,23 +77,29 @@ export function previewInvoiceTax (
   const lines = input.lines.map((line): TaxPreviewLine => {
     const empty = (issue: string): TaxPreviewLine => {
       provisional = true
+
       return {
         key: line.key, base: '0.00', computed: '0.00', declared: null, tax: '0.00', difference: '0.00', withinTolerance: true,
         deductible: '0.00', nonRecoverable: '0.00', deductReason: 'NO_TAX', destinationRequired: false, issue
       }
     }
+
     if (!Number.isInteger(line.qty) || line.qty < 1 || line.qty > MAX_QTY) return empty('PURCHASE_LINE_QTY_INVALID')
     let unitPriceMinor: bigint
+
     try { unitPriceMinor = minor(String(line.unitPrice ?? '').trim(), 'unitPrice') } catch { return empty('PURCHASE_LINE_PRICE_INVALID') }
     if (unitPriceMinor < 0n) return empty('PURCHASE_LINE_PRICE_INVALID')
     const taxCode = (line.taxCode ?? '').trim() || null
+
     if (taxCode !== null && !isTaxCode(taxCode)) return empty('PURCHASE_LINE_TAX_INVALID')
     const chosen = line.destination ?? null
+
     if (chosen !== null && !DESTINATIONS.includes(chosen)) return empty('PURCHASE_LINE_DESTINATION_INVALID')
     const baseMinor = unitPriceMinor * BigInt(line.qty)
     const computed = estimatedTaxMinor(taxCode as TaxCode | null, baseMinor, line.qty, issueAt)
     const raw = (line.taxAmount ?? '').trim()
     let declared: bigint | null = null
+
     if (raw) {
       try { declared = minor(raw, 'taxAmount') } catch { return empty('PURCHASE_LINE_TAX_AMOUNT_INVALID') }
       if (declared < 0n) return empty('PURCHASE_LINE_TAX_AMOUNT_INVALID')
@@ -108,6 +117,7 @@ export function previewInvoiceTax (
     const resolved = pendingDestination
       ? { deductibleMinor: 0n, nonRecoverableMinor: 0n, reason: 'PENDING_DESTINATION' as const }
       : resolvePurchaseLineTax({ buyer: facts.buyer, docKind: input.docKind, family, destination: chosen ?? 'TAXED', taxMinor })
+
     totals.base += baseMinor
     if (issue !== null) {
       // Un impuesto que el registro rechazaría no es válido: no suma, no se descuenta ni va al costo.
@@ -119,6 +129,7 @@ export function previewInvoiceTax (
       totals.nonRecoverable += resolved.nonRecoverableMinor
       if (pendingDestination) { totals.pending += taxMinor; provisional = true }
     }
+
     return {
       key: line.key,
       base: formatMinor(baseMinor),
@@ -134,6 +145,7 @@ export function previewInvoiceTax (
       issue
     }
   })
+
   return {
     tolerance: formatMinor(TAX_TOLERANCE_MINOR),
     subtotal: formatMinor(totals.base),

@@ -21,6 +21,7 @@ export function getTokenState(token: string): { valid: boolean; needRefresh: boo
     }
 
     const decoded = decode(token) as JwtPayload
+
     if (!decoded) return { valid: false, needRefresh: true }
 
     // Evaluate expiration against the current time on every call. Previously a
@@ -28,6 +29,7 @@ export function getTokenState(token: string): { valid: boolean; needRefresh: boo
     // check drift and eventually report every token as expired.
     const now = Date.now() / 1000
     const exp = decoded.exp
+
     if (exp && exp < now) return { valid: true, needRefresh: true }
 
     return { valid: true, needRefresh: false }
@@ -59,8 +61,7 @@ export const getUserFromToken = async (token: string | null) => {
     }
 
     return { session: false, error: true, message: 'Token is not valid' }
-  } catch (error) {
-    console.error('Error processing token:', error)
+  } catch {
     return { session: false, error: true, message: 'Internal error' }
   }
 }

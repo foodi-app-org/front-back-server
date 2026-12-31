@@ -386,11 +386,20 @@ describe('Importación masiva de proveedores — integración', () => {
     const buffer = Buffer.from(file.contentBase64, 'base64')
     const book = XLSX.read(buffer, { type: 'buffer' })
 
-    expect(book.SheetNames).toEqual(['Proveedores', 'Instrucciones'])
+    expect(book.SheetNames).toEqual(['Proveedores', 'Opciones', 'Instrucciones'])
     expect(XLSX.utils.sheet_to_json<string[]>(book.Sheets.Proveedores, { header: 1 })[0].slice(0, 3)).toEqual(['Tipo de documento *', 'Número de documento *', 'Nombre o razón social *'])
     const sheet = XLSX.CFB.find(XLSX.CFB.read(buffer, { type: 'buffer' }), '/xl/worksheets/sheet1.xml')
+    const xml = Buffer.from(sheet!.content as Uint8Array).toString('utf8')
+    const options = XLSX.utils.sheet_to_json<string[]>(book.Sheets.Opciones, { header: 1 })
 
-    expect(Buffer.from(sheet!.content as Uint8Array).toString('utf8')).toContain('<dataValidations count="8">')
+    expect(xml).toContain('<dataValidations count="9">')
+    expect(xml).toContain(`<formula1>Opciones!$A$2:$A$${options.length}</formula1>`)
+    expect(book.Sheets.Proveedores.K2.f).toContain('MATCH(J2,Opciones!$A$2')
+    // Lo que se elige en la lista se reconoce sin preguntar.
+    const chosen = ['Barranquilla, ', 'Bogotá, D.C.', 'Medellin, '].map(start => options.find(([name]) => name.startsWith(start))!)
+    const jobId = await draft(chosen.map(([municipality, department], index) => fresh(index + 2, 9900 + index, { municipality, department })))
+
+    expect(Object.values(await rowsOf(jobId)).map(row => [row.state, row.municipalityPending])).toEqual(chosen.map(() => ['READY', null]))
     expect(Buffer.from((await query('supplierImportTemplate', { format: 'CSV' })).contentBase64, 'base64').toString('utf8')).toMatch(/^\ufeffTipo de documento \*;Número/)
     const { items } = await query('supplierImports', { limit: 100 })
     const report = await query('supplierImportReportFile', { jobId: items.at(-1).id })

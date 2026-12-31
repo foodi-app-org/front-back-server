@@ -1,4 +1,6 @@
-import { cashPayment, DEFAULT_POLICY, physicalTotal } from './cash-money'
+import {
+ cashPayment, DEFAULT_POLICY, physicalTotal
+} from './cash-money'
 
 const down = { ...DEFAULT_POLICY, rule: 'DOWN' as const }
 const up = { ...DEFAULT_POLICY, rule: 'UP' as const }

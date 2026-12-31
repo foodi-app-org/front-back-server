@@ -1,4 +1,6 @@
-import { NextFunction, Request, Response } from 'express'
+import {
+ NextFunction, Request, Response
+} from 'express'
 
 /**
  * Local-only guard so the push demo can be exercised without wiring the real
@@ -14,6 +16,7 @@ export function requirePushApiAuth(_req: Request, res: Response, next: NextFunct
 
   if (process.env.NODE_ENV !== 'production' && allowDemo) {
     next()
+
     return
   }
 

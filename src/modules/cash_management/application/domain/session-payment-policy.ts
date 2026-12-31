@@ -28,16 +28,20 @@ export function createSessionPaymentPolicy(input: {
   availableMethods: FinancialMethod[]
 }): SessionPaymentPolicy {
   const methodIds = [...new Set(input.methodIds.map(id => id.trim()))]
+
   if (!input.sessionId || !methodIds.length || methodIds.some(id => !id)) {
     throw new PaymentPolicyError('Selecciona al menos un medio de pago para abrir la caja.')
   }
   const byId = new Map(input.availableMethods.map(method => [method.payId, method]))
+
   for (const id of methodIds) {
     const method = byId.get(id)
+
     if (!method || !isEligibleMethod(method)) {
       throw new PaymentPolicyError(`El medio de pago ${id} no existe, está inactivo o no está clasificado.`)
     }
   }
+
   return { sessionId: input.sessionId, configured: true, methodIds }
 }
 
@@ -49,6 +53,7 @@ export function assertPaymentAllowed(input: {
   method: FinancialMethod | null
 }): void {
   const { policy, sessionId, payId, method } = input
+
   if (!sessionId || !payId || !method || method.payId !== payId || !isEligibleMethod(method)) {
     throw new PaymentPolicyError('El medio de pago no está habilitado o clasificado.')
   }

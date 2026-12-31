@@ -107,13 +107,16 @@ export function documentKey (raw: Pick<RawRow, 'docType' | 'docNumber' | 'dv'>):
   return docType === null || docNumber === null ? null : `${docType}:${docNumber}`
 }
 
-export interface IndexedPlace extends MunicipalityOption { nameKey: string, departmentKey: string, nameWords: string, words: string }
+export interface IndexedPlace extends MunicipalityOption { nameKey: string, fullKey: string, departmentKey: string, nameWords: string, words: string }
+/** El catálogo agrega aclaraciones y saltos de línea: «Barranquilla (distrito Especial…)» es «Barranquilla». */
+export const shortPlaceName = (name: string): string => name.replace(/\([^)]*\)?/g, ' ').replace(/\s+/g, ' ').trim()
 export const indexPlaces = (places: readonly MunicipalityOption[]): IndexedPlace[] =>
   places.map(place => {
-    const nameKey = normalizePlace(place.name)
+    const nameKey = normalizePlace(shortPlaceName(place.name))
+    const fullKey = normalizePlace(place.name)
     const departmentKey = normalizePlace(place.department)
 
-    return { code: place.code, name: place.name, department: place.department, nameKey, departmentKey, nameWords: ` ${nameKey} `, words: ` ${nameKey} ${departmentKey} ` }
+    return { code: place.code, name: place.name, department: place.department, nameKey, fullKey, departmentKey, nameWords: ` ${fullKey} `, words: ` ${fullKey} ${departmentKey} ` }
   })
 
 const MAX_OPTIONS = 12
@@ -145,7 +148,7 @@ export function findMunicipalities (places: readonly IndexedPlace[], text: strin
   // Un departamento que no existe no descarta el municipio, pero tampoco deja guardarlo sin preguntar.
   const near = inDepartment.length === 0 ? places : inDepartment
   const trusted = wanted === '' || inDepartment.length > 0
-  const exact = near.filter(place => place.nameKey === query || `${place.nameKey} ${place.departmentKey}` === query)
+  const exact = near.filter(place => place.nameKey === query || place.fullKey === query || `${place.nameKey} ${place.departmentKey}` === query)
 
   if (exact.length > 0) return result(exact, trusted)
   const partial = near.filter(place => place.nameWords.includes(` ${query} `))

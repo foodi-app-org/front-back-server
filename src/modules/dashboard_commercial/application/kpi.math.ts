@@ -28,6 +28,7 @@ export const buildKpiMetric = (
     if (current === 0) {
       return { value: current, previousValue: 0, percentageChange: 0, trend: 'flat' }
     }
+
     return { value: current, previousValue: 0, percentageChange: null, trend: 'up' }
   }
 
@@ -35,8 +36,8 @@ export const buildKpiMetric = (
   const percentageChange = Number.isFinite(rawChange)
     ? Math.round(rawChange * 100) / 100
     : null
-
   let trend: KpiMetric['trend'] = 'flat'
+
   if (percentageChange === null) trend = 'unknown'
   else if (percentageChange > 0) trend = 'up'
   else if (percentageChange < 0) trend = 'down'
@@ -52,6 +53,7 @@ export const buildKpiMetric = (
  */
 export const roundMoney = (value: number): number => {
   if (!Number.isFinite(value)) return 0
+
   return Math.round(value * 100) / 100
 }
 

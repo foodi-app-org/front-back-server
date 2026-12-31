@@ -1,8 +1,7 @@
-import { LogDanger, LogInfo } from '@shared/utils/logger.utils'
-import { getTenantName } from '@shared/utils/tenant.utils'
-
 import { connect } from '@shared/infrastructure/db/sequelize/sequelize.connect'
 import { listStoreIds } from '@shared/infrastructure/db/sequelize/store-ids'
+import { LogDanger, LogInfo } from '@shared/utils/logger.utils'
+import { getTenantName } from '@shared/utils/tenant.utils'
 
 import { checkProductSearchIndex, rebuildProductSearchIndex } from '../db/sequelize/product-search-index'
 
@@ -15,21 +14,27 @@ import { checkProductSearchIndex, rebuildProductSearchIndex } from '../db/sequel
  */
 export async function runProductSearchIndexCli (args: readonly string[]): Promise<number> {
   const [command, ...ids] = args
+
   if (command !== 'check' && command !== 'rebuild') {
     LogDanger('Uso: product-search:index -- <check|rebuild> [idStore…]')
+
     return 1
   }
   const db = connect()
   const stores = ids.length > 0 ? ids : await listStoreIds()
   let failed = 0
+
   for (const idStore of stores) {
     const schema = getTenantName(idStore)
+
     try {
       if (command === 'rebuild') {
         const ready = await rebuildProductSearchIndex(db, schema)
+
         LogInfo(`[product-search] ${idStore}: ${ready ? 'reconstruido' : 'sin índice (motor sin soporte); búsqueda por LIKE'}`)
       } else {
         const { ok, detail } = await checkProductSearchIndex(db, schema)
+
         if (!ok) failed += 1
         ;(ok ? LogInfo : LogDanger)(`[product-search] ${idStore}: ${ok ? 'íntegro' : `DESFASADO (${detail ?? 'sin índice'}); ejecutar rebuild`}`)
       }
@@ -39,6 +44,7 @@ export async function runProductSearchIndexCli (args: readonly string[]): Promis
     }
   }
   await db.close()
+
   return failed > 0 ? 1 : 0
 }
 

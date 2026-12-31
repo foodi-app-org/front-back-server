@@ -52,6 +52,7 @@ export class SequelizeCategoryStoreRepository implements CategoryStoreRepository
    */
   async findByID(id: string): Promise<CategoryStore | null> {
     const result = await SequelizeCategoryStoreModel.schema(this.tenant).findOne({ where: { catStore: id } })
+
     if (!result) return null
 
     return new CategoryStore(

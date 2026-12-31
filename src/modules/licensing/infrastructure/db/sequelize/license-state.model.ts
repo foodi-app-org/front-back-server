@@ -12,18 +12,29 @@ export const LICENSE_STATE_TABLE = 'license_states'
  */
 export class SequelizeLicenseStateModel extends Model {
   declare idStore: string
+
   declare installationId: string | null
+
   /** Store id in billing. */
   declare billingStoreId: string | null
+
   declare ownerEmail: string | null
+
   declare permit: string | null
+
   declare permitSeq: number | null
+
   declare permitIat: number | null
+
   /** Greatest trusted instant (ms) seen: a rewound local clock cannot extend the license. */
   declare maxTrustedTimeMs: number | string
+
   declare lastRefreshAt: Date | null
+
   declare lastError: string | null
+
   declare createdAt: Date
+
   declare updatedAt: Date
 }
 

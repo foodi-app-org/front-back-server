@@ -1,4 +1,9 @@
 import { GraphQLError } from 'graphql'
+import { isPermissionSubset } from '@modules/employees/application/employees.service'
+import { notifyRoleMembers } from '@modules/employees/infrastructure/realtime/notify-role-members'
+import { hasPermission, normalizePermissionMap } from '@shared/infrastructure/authorization/permission-catalog'
+import type { GraphQLContext } from '@shared/types/context'
+import { getTenantName } from '@shared/utils/tenant.utils'
 import { UniqueConstraintError } from 'sequelize'
 
 import type {
@@ -9,13 +14,9 @@ import type {
   UpdateRoleArgs,
   UpdateRolesPriorityArgs
 } from '../../../application/dto/roles.dto'
-
 import type { RoleUseCase } from '../../../application/use-cases/roles.usecase'
 import { RoleError } from '../../../domain/errors/roles.error'
 import { RoleServicesTenantFactory } from '../../../infrastructure/services'
-import type { GraphQLContext } from '@shared/types/context'
-import { notifyRoleMembers } from '@modules/employees/infrastructure/realtime/notify-role-members'
-import { getTenantName } from '@shared/utils/tenant.utils'
 
 /**
  * Executes an operation within the authenticated tenant.
@@ -28,7 +29,6 @@ import { getTenantName } from '@shared/utils/tenant.utils'
  * - Prevent internal errors from leaking to clients.
  */
 const MAX_ROLES_PAGE_SIZE = 100
-
 const parsePositiveInt = (
   value: unknown,
   field: string
@@ -48,7 +48,6 @@ const parsePositiveInt = (
 
   return value
 }
-
 const parseDate = (
   value: unknown,
   field: string
@@ -68,7 +67,20 @@ const parseDate = (
 
   return date
 }
+/**
+ * Whoever manages roles without being the owner cannot grant what they do not have (directly, or by editing their own
+ * role). Permissions the role already had are kept.
+ */
+const assertGrantable = (context: GraphQLContext, requested: unknown, current: unknown = {}): void => {
+  if (requested === undefined || context.access?.isOwner) return
+  const held = normalizePermissionMap(current)
+  const added = Object.fromEntries(Object.entries(normalizePermissionMap(requested))
+    .map(([view, actions]) => [view, actions.filter(action => !hasPermission(held, view, action))]))
 
+  if (!isPermissionSubset(added, context.access?.permissions ?? {})) {
+    throw new RoleError('FORBIDDEN', 'No puedes conceder permisos que tú no tienes. Pídelo al propietario.')
+  }
+}
 const withRoleService = async <T>(
   context: GraphQLContext,
   operation: (service: RoleUseCase) => Promise<T>
@@ -153,8 +165,7 @@ export const rolesResolvers = {
       _parent: unknown,
       args: GetRoleArgs & { idRole?: string; name?: string },
       context: GraphQLContext
-    ) => {
-      return await withRoleService(
+    ) => await withRoleService(
         context,
         async service => {
           const idRole = args.idRole?.trim()
@@ -185,8 +196,7 @@ export const rolesResolvers = {
 
           return role
         }
-      )
-    },
+      ),
 
     /**
      * Retrieves roles belonging to the authenticated store.
@@ -211,8 +221,7 @@ export const rolesResolvers = {
         toDate?: unknown
       },
       context: GraphQLContext
-    ) => {
-      return await withRoleService(
+    ) => await withRoleService(
         context,
         async service => {
           const {
@@ -255,7 +264,6 @@ export const rolesResolvers = {
             ctId,
             min
           }
-
           const invalidFilters = Object.entries(
             unsupportedFilters
           )
@@ -292,13 +300,10 @@ export const rolesResolvers = {
           const roles = await service.findAll(
             includeInactive ?? false
           )
-
           const searchTerm = search?.trim().toLowerCase()
-
           const filtered = roles.filter(role => {
             if (searchTerm) {
               const name = role.name.toLowerCase()
-
               const description = (
                 role.description ?? ''
               ).toLowerCase()
@@ -323,15 +328,11 @@ export const rolesResolvers = {
 
             return true
           })
-
           const totalRecords = filtered.length
-
           const totalPages = pageSize
             ? Math.max(1, Math.ceil(totalRecords / pageSize))
             : 1
-
           const currentPage = Math.min(requestedPage, totalPages)
-
           const data = pageSize
             ? filtered.slice(
                 (currentPage - 1) * pageSize,
@@ -352,7 +353,6 @@ export const rolesResolvers = {
           }
         }
       )
-    }
   },
 
   Mutation: {
@@ -363,10 +363,10 @@ export const rolesResolvers = {
       _parent: unknown,
       args: NewRoleArgs,
       context: GraphQLContext
-    ) => {
-      return await withRoleService(
+    ) => await withRoleService(
         context,
         async service => {
+          assertGrantable(context, args.input.permissions)
           const role = await service.create(args.input)
 
           return {
@@ -376,8 +376,7 @@ export const rolesResolvers = {
             data: role
           }
         }
-      )
-    },
+      ),
 
     /**
      * Updates the name, description and permissions
@@ -387,10 +386,10 @@ export const rolesResolvers = {
       _parent: unknown,
       args: UpdateRoleArgs,
       context: GraphQLContext
-    ) => {
-      return await withRoleService(
+    ) => await withRoleService(
         context,
         async service => {
+          assertGrantable(context, args.input.permissions, (await service.findById(args.idRole))?.permissions)
           const role = await service.update(
             args.idRole,
             args.input
@@ -407,8 +406,7 @@ export const rolesResolvers = {
             affectedCount: 1
           }
         }
-      )
-    },
+      ),
 
     /**
      * Updates the priorities of multiple roles atomically.
@@ -419,8 +417,7 @@ export const rolesResolvers = {
       _parent: unknown,
       args: UpdateRolesPriorityArgs,
       context: GraphQLContext
-    ) => {
-      return await withRoleService(
+    ) => await withRoleService(
         context,
         async service => {
           const affectedCount =
@@ -436,8 +433,7 @@ export const rolesResolvers = {
             affectedCount
           }
         }
-      )
-    },
+      ),
 
     /**
      * Logically removes multiple roles.
@@ -448,8 +444,7 @@ export const rolesResolvers = {
       _parent: unknown,
       args: RemoveRolesArgs,
       context: GraphQLContext
-    ) => {
-      return await withRoleService(
+    ) => await withRoleService(
         context,
         async service => {
           const affectedCount =
@@ -471,6 +466,5 @@ export const rolesResolvers = {
           }
         }
       )
-    }
   }
 }

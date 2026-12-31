@@ -1,15 +1,14 @@
-
 import type { FileUpload } from 'graphql-upload-ts'
 
+import { getMembership, isValidStoreId } from '../../../../../shared/infrastructure/authorization/access-resolver'
 import type { GraphQLContext } from '../../../../../shared/types/context'
-import type { CreateStoreDTO } from '../../../application/use-cases/create-store.usecase'
-
 import { CategoryStoreServicesPublic } from '../../../../category_store/main/factories/category_store.factory'
-import { StoreServicesPublic } from '../../../infrastructure/services'
-import { MerchantLegalServices } from '../../../../merchant_legal/infrastructure/services'
-import type { StoreLegalInput } from '../../../../merchant_legal/domain/entities/store-legal-profile.entity'
 import { LocationLookup } from '../../../../geolocations/infrastructure/services/location-lookup'
+import type { StoreLegalInput } from '../../../../merchant_legal/domain/entities/store-legal-profile.entity'
+import { MerchantLegalServices } from '../../../../merchant_legal/infrastructure/services'
+import type { CreateStoreDTO } from '../../../application/use-cases/create-store.usecase'
 import type { UpdateStoreInfoInput } from '../../../application/use-cases/update-store-info.usecase'
+import { StoreServicesPublic } from '../../../infrastructure/services'
 import { StoreServicesTenantFactory } from '../../../main/factories/store-services.factory'
 
 /* -------------------------------------------------------------------------- */
@@ -83,19 +82,22 @@ interface DeleteStoreArgs {
 /**
  * Returns the tenant-specific store services.
  */
-const getTenantServices = (context: GraphQLContext) => {
-  return StoreServicesTenantFactory(context.restaurant ?? '')
-}
-
+const getTenantServices = (context: GraphQLContext) => StoreServicesTenantFactory(context.restaurant ?? '')
 /**
- * Resolves the store ID from the arguments or authenticated context.
+ * The ACTIVE store: the one whose permissions were checked for this request. The id sent by the
+ * client is only accepted when it is the same one; '' = nothing may be changed.
  */
-const resolveStoreId = (
+const activeStoreId = (
   context: GraphQLContext,
   idStore?: string | null
 ): string => {
-  return idStore ?? context.restaurant ?? ''
+  const active = typeof context.restaurant === 'string' ? context.restaurant.trim() : ''
+
+  if (!isValidStoreId(active)) return ''
+
+  return idStore && idStore !== active ? '' : active
 }
+const OTHER_STORE = { success: false, message: 'Solo puedes modificar el comercio activo.' }
 
 /* -------------------------------------------------------------------------- */
 /*                                  Resolvers                                 */
@@ -131,12 +133,16 @@ export const storeResolvers = {
     /**
      * Retrieves store information by ID.
      */
-    getStore: (
+    getStore: async (
       _: unknown,
       { id }: GetStoreArgs,
       context: GraphQLContext
     ) => {
-      const storeId = resolveStoreId(context, id)
+      const storeId = id ?? context.restaurant ?? ''
+      const userId = context.User?.id
+
+      // The policy only asks for a session: the row (tax id, phone, address) is for its members.
+      if (!userId || !(await getMembership(context, userId, storeId))) return null
 
       return StoreServicesPublic.findById.execute(storeId)
     }
@@ -157,6 +163,7 @@ export const storeResolvers = {
       // Validate the legal onboarding data BEFORE creating the store/tenant so
       // an invalid payload never leaves a half-registered merchant behind.
       const legalCheck = await MerchantLegalServices.saveStoreLegalProfile.validate(legal)
+
       if (!legalCheck.valid) {
         return {
           success: false,
@@ -171,6 +178,7 @@ export const storeResolvers = {
       // The owner is the session account, never the email sent by the client.
       const ownerId = context.User?.id ?? null
       const result = await StoreServicesPublic.create.execute(storeInput, ownerId)
+
       if (result?.success && result.idStore && legal) {
         // R2.10 (ONB-14): el alta crea el schema del tenant (DDL + migraciones) y el perfil legal vive
         // en otra transacción, así que no caben en una sola tx: se COMPENSA. Si el perfil falla, se
@@ -181,11 +189,14 @@ export const storeResolvers = {
           const rollback = await StoreServicesPublic.delete.execute(result.idStore, ownerId)
             .catch((cause: unknown) => {
               console.error('newRegisterStore: compensación lanzó excepción', { idStore: result.idStore, error: cause instanceof Error ? cause.message : String(cause) })
+
               return { success: false, message: 'No fue posible eliminar el comercio.' }
             })
+
           console.error('newRegisterStore: perfil legal no guardado; compensación', {
             idStore: result.idStore, rolledBack: rollback.success, error: error instanceof Error ? error.message : String(error)
           })
+
           // D6: la respuesta dice si la compensación se completó. ROLLED_BACK = la tienda ya no existe
           // (aunque la limpieza del schema quede pendiente): no se devuelve su id. FAILED = la tienda
           // sigue creada sin perfil legal: se devuelve su id para completarlo o eliminarlo. El mensaje
@@ -204,6 +215,7 @@ export const storeResolvers = {
           }
         }
       }
+
       return result
     },
 
@@ -240,6 +252,7 @@ export const storeResolvers = {
       context: GraphQLContext
     ) => {
       const storeId = context.restaurant ?? ''
+
       return getTenantServices(context).updateStoreInfo.execute(storeId, input ?? {})
     },
 
@@ -276,12 +289,11 @@ export const storeResolvers = {
       { input }: UpsertGoalArgs,
       context: GraphQLContext
     ) => {
-      const storeId = resolveStoreId(context, input?.idStore)
+      const storeId = activeStoreId(context, input?.idStore)
 
       if (!storeId) {
         return {
-          success: false,
-          message: 'No se pudo actualizar la meta del día',
+          ...OTHER_STORE,
           data: null
         }
       }
@@ -302,9 +314,11 @@ export const storeResolvers = {
       { input }: RegisterBannerArgs,
       context: GraphQLContext
     ) => {
-      const services = getTenantServices(context)
+      const idStore = activeStoreId(context, input?.idStore)
 
-      return services.registerBanner.execute(input)
+      if (!idStore) return OTHER_STORE
+
+      return getTenantServices(context).registerBanner.execute({ bnImage: input.bnImage, idStore })
     },
 
     /**
@@ -315,9 +329,11 @@ export const storeResolvers = {
       { idStore }: DeleteBannerArgs,
       context: GraphQLContext
     ) => {
-      const services = getTenantServices(context)
+      const storeId = activeStoreId(context, idStore)
 
-      return services.deleteOneBanner.execute(idStore)
+      if (!storeId) return OTHER_STORE
+
+      return getTenantServices(context).deleteOneBanner.execute(storeId)
     },
 
     /**
@@ -328,12 +344,11 @@ export const storeResolvers = {
       { logo, idStore }: RegisterLogoArgs,
       context: GraphQLContext
     ) => {
-      const services = getTenantServices(context)
+      const storeId = activeStoreId(context, idStore)
 
-      return services.registerLogo.execute({
-        logo,
-        idStore: resolveStoreId(context, idStore)
-      })
+      if (!storeId) return OTHER_STORE
+
+      return getTenantServices(context).registerLogo.execute({ logo, idStore: storeId })
     },
 
     /**
@@ -344,11 +359,11 @@ export const storeResolvers = {
       { idStore }: DeleteLogoArgs,
       context: GraphQLContext
     ) => {
-      const services = getTenantServices(context)
+      const storeId = activeStoreId(context, idStore)
 
-      return services.deleteALogoStore.execute({
-        idStore: resolveStoreId(context, idStore)
-      })
+      if (!storeId) return OTHER_STORE
+
+      return getTenantServices(context).deleteALogoStore.execute({ idStore: storeId })
     },
 
     /**

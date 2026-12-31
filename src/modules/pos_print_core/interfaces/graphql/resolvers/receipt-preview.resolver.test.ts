@@ -13,6 +13,7 @@ jest.mock('../../../infrastructure/receipt-settings.reader', () => ({
   loadLogoBase64: jest.fn().mockResolvedValue(null)
 }))
 const printSample = jest.fn()
+
 jest.mock('../../../infrastructure/adapters/escpos-usb-printer.adapter', () => ({
   EscposNetworkPrinterAdapter: jest.fn().mockImplementation(() => ({ print: printSample })),
   columnsFor: jest.fn().mockImplementation((printer: string, width: number) => Promise.resolve(printer === 'Caja' ? 42 : width))
@@ -35,19 +36,22 @@ describe('vista previa de la plantilla', () => {
     expect(preview.settings).toMatchObject({ receiptPaperSize: '58', receiptShowQr: true })
     expect(preview.lines.some(line => line.kind === 'qr')).toBe(false)
     const lines = preview.lines.flatMap(line => line.text === undefined ? [] : [line.text])
+
     expect(lines.every(line => line.length <= 42)).toBe(true)
     const text = lines.join('\n')
+
     expect(text).toMatch(/Fecha:\s+2026-12-01 14:35/)
     expect(text).toMatch(/Hamburguesa.*\$39,300\.00$/m)
     expect(text).toMatch(/TOTAL\s+\$51,000/)
     expect(text).toContain('.'.repeat(42))
     expect(text).toContain('Hasta pronto')
     expect(text).not.toMatch(/Cliente de ejemplo|c\/u/)
-    expect(text).toContain('Documento no fiscal')
+    expect(text).toContain('Comprobante interno')
   })
 
   it('carga el papel y el contenido guardados sin hardware y rechaza un borrador inválido', async () => {
     const preview = await previewReceiptTicket(null, {}, context)
+
     expect(preview.width).toBe(32)
     expect(preview.lines).toContainEqual(expect.objectContaining({ kind: 'qr', image: expect.any(String) }))
     await expect(previewReceiptTicket(null, { draft: { receiptCopies: 10 } }, context)).rejects.toThrow('receiptCopies')

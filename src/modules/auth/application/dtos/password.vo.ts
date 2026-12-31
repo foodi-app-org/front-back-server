@@ -20,6 +20,7 @@ export class Password {
       throw new Error('Password must be at least 8 characters with letters and numbers')
     }
     const hash = await bcrypt.hash(rawPassword, 10)
+
     return new Password(hash)
   }
 

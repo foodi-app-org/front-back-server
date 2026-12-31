@@ -1,4 +1,6 @@
-import type { CancellationCashProof, CancellationSettlementVerification, SaleCancellationSnapshot } from '../cancellation.types'
+import type {
+ CancellationCashProof, CancellationSettlementVerification, SaleCancellationSnapshot
+} from '../cancellation.types'
 
 export interface CancellationReadRepository {
   readonly storeId: string

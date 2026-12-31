@@ -18,6 +18,7 @@ export class SaveSubscriptionUseCase {
     keys?: { p256dh?: unknown; auth?: unknown }
   }): Promise<SaveSubscriptionResult> {
     const subscription = PushSubscription.create(input)
+
     return this.repository.save(subscription)
   }
 }

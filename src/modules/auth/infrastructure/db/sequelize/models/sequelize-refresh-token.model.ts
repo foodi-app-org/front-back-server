@@ -51,17 +51,29 @@ export class SequelizeRefreshTokenModel
   extends Model<IRefreshTokenAttributes, IRefreshTokenCreationAttributes>
   implements IRefreshTokenAttributes {
   declare id: string
+
   declare userId: string
+
   declare familyId: string
+
   declare tokenHash: string
+
   declare replacedByHash?: string | null
+
   declare expiresAt: Date
+
   declare absoluteExpiresAt: Date
+
   declare revokedAt?: Date | null
+
   declare revokedReason?: string | null
+
   declare lastUsedAt?: Date | null
+
   declare userAgent?: string | null
+
   declare readonly createdAt: Date
+
   declare readonly updatedAt: Date
 }
 

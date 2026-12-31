@@ -6,9 +6,9 @@ import { revealRefundCashBalance } from '@modules/sales_refunds/domain/refund-ca
 import { ManageSaleCorrectionsUseCase } from '../../application/use-cases/manage-sale-corrections.usecase'
 import type { OwnerVerifier } from '../../domain/correction-work'
 import { SequelizeCorrectionsRepository } from '../../infrastructure/repositories/sequelize-corrections.repository'
-import { verifyOwnerPassword } from '../../infrastructure/services/owner-verifier'
+import { verifyOwner as defaultVerifier } from '../../infrastructure/services/owner-verifier'
 
-export function SaleCorrectionsFactory (actor: Actor, verifyOwner: OwnerVerifier = verifyOwnerPassword): ManageSaleCorrectionsUseCase {
+export function SaleCorrectionsFactory (actor: Actor, verifyOwner: OwnerVerifier = defaultVerifier): ManageSaleCorrectionsUseCase {
   return new ManageSaleCorrectionsUseCase(new SequelizeCorrectionsRepository(actor.storeId), actor, verifyOwner, {
     revealBalance: session => revealRefundCashBalance(session.openedBy === actor.id, policyOf(session).blindCountRequired, CASH_ACCESS_CONFIG.enforceBlindCount)
   })

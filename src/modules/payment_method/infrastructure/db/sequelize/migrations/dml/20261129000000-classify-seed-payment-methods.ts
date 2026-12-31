@@ -1,6 +1,7 @@
 import type { QueryInterface } from 'sequelize'
-import { repairCashSchema } from '../../../../../../cash_management/infrastructure/db/sequelize/migrations/cash-schema-health'
+
 import { cashDialect, schemaPort } from '../../../../../../cash_management/infrastructure/db/sequelize/migrations/cash-migration-port'
+import { repairCashSchema } from '../../../../../../cash_management/infrastructure/db/sequelize/migrations/cash-schema-health'
 
 /**
  * Classifies the seeded payment methods (Efectivo, Transferencia, Visa,
@@ -19,6 +20,7 @@ export async function up (q: QueryInterface, schema: string): Promise<void> {
   if (schema === 'public') return
   const db = q.sequelize
   const dialect = cashDialect(db)
+
   await db.transaction(async tx => { await repairCashSchema(schemaPort(db, tx), dialect, schema) })
 }
 

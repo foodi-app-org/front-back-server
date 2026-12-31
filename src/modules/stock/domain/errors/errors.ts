@@ -1,12 +1,13 @@
 // File: domain/errors.ts
 
-import { StockErrorCodes } from "./helpers";
+import { StockErrorCodes } from './helpers'
 
 /**
  * Domain error classes for Stock module
  */
 export class InsufficientStockError extends Error {
   public code = StockErrorCodes.INSUFFICIENT_STOCK
+
   public payload: {
     requested: number
     available: number
@@ -36,6 +37,7 @@ export class InsufficientStockError extends Error {
 
 export class StockValidationError extends Error {
   public code = StockErrorCodes.STOCK_VALIDATION_ERROR
+
   public payload?: unknown
 
   constructor(message: string, payload?: unknown) {

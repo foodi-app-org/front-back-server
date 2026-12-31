@@ -1,4 +1,3 @@
-
 import { Transaction } from 'sequelize'
 
 import { IStatusOrder, StatusOrder } from '../../domain/entities/status_order.entity'
@@ -7,7 +6,7 @@ import { StatusOrderRepository } from '../../domain/repositories/status_order.re
 /**
  * Input DTO to create a new Store
  */
-export type CreateStatusOrderDTO = IStatusOrder  
+export type CreateStatusOrderDTO = IStatusOrder
 
 interface ResponseOrderStatusType {
   success: boolean
@@ -49,6 +48,7 @@ export class CreateStatusOrderTypeUseCase {
         data: null
       }
     }
+
     return {
       success: true,
       message: 'Order status type created successfully',

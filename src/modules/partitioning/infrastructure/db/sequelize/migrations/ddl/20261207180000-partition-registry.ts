@@ -15,6 +15,7 @@ export async function up (qi: QueryInterface, schemaName: string): Promise<void>
   const sqlite = qi.sequelize.getDialect() === 'sqlite'
   const table = (name: string): string => (sqlite ? `"${schemaName}.${name}"` : `"${schemaName}"."${name}"`)
   const options = sqlite ? ' WITHOUT ROWID' : ''
+
   await qi.sequelize.query(`CREATE TABLE IF NOT EXISTS ${table(REGISTRY)} (
     "logicalTable" VARCHAR(64) NOT NULL,
     "partitionKey" VARCHAR(8) NOT NULL,
@@ -45,6 +46,7 @@ export async function down (qi: QueryInterface, schemaName: string): Promise<voi
   const sqlite = qi.sequelize.getDialect() === 'sqlite'
   const table = (name: string): string => (sqlite ? `"${schemaName}.${name}"` : `"${schemaName}"."${name}"`)
   const [rows] = await qi.sequelize.query(`SELECT count(*) AS "n" FROM ${table(REGISTRY)}`) as [Array<{ n: number | string }>, unknown]
+
   // Dropping the registry while partitions exist would orphan their data.
   if (Number(rows[0]?.n ?? 0) > 0) throw new Error(`${schemaName}: hay particiones registradas; no se elimina el registro`)
   await qi.sequelize.query(`DROP TABLE IF EXISTS ${table(POLICY)}`)

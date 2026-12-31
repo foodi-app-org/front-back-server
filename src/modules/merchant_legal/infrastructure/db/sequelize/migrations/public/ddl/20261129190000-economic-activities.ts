@@ -1,4 +1,5 @@
 import { QueryInterface } from 'sequelize'
+
 import { columnsEconomicActivity, ECONOMIC_ACTIVITY_MODEL } from '../../../models/sequelize-economic-activity.model'
 
 /**

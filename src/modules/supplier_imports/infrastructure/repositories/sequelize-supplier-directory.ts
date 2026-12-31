@@ -1,5 +1,3 @@
-import { Op } from 'sequelize'
-
 import { GeolocationServices } from '@modules/geolocations/infrastructure/services'
 import { ThirdPartiesService } from '@modules/third_parties/application/third-parties.usecases'
 import { bogotaDate, profileAt, type TaxProfileFlags } from '@modules/third_parties/domain/third-party'
@@ -8,6 +6,7 @@ import { SequelizeThirdPartyRepository } from '@modules/third_parties/infrastruc
 import { MigrationFolder } from '@shared/infrastructure/db/sequelize/migrations/umzug.config'
 import { models } from '@shared/infrastructure/db/sequelize/orm/models'
 import { getTenantName } from '@shared/utils/tenant.utils'
+import { Op } from 'sequelize'
 
 import type { SupplierWriter } from '../../application/supplier-import.processor'
 import type { ImportRowRecord, SupplierDirectory } from '../../application/supplier-import.service'

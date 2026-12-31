@@ -2,19 +2,14 @@ import { GraphQLError } from 'graphql'
 
 import type { GraphQLContext } from '../../../../../shared/types/context'
 import { ContextValidator } from '../../../../../shared/utils/context-validator'
-
-import { DeliveryServicesTenantFactory } from '../../../main/factories/delivery-services.factory'
-
-import { DeliveryError } from '../../../domain/services/delivery-error'
-import { displayMinor } from '../../../domain/services/delivery-money'
-import { policyFor } from '../../../domain/services/delivery-policy'
-
 import type { DeliveryMethod } from '../../../domain/entities/delivery-method.entity'
 import type {
   DeliveryQuoteInput,
   DeliveryTerms
 } from '../../../domain/entities/sale-delivery.entity'
-
+import { DeliveryError } from '../../../domain/services/delivery-error'
+import { displayMinor } from '../../../domain/services/delivery-money'
+import { policyFor } from '../../../domain/services/delivery-policy'
 import {
   validateCreate,
   validateId,
@@ -24,6 +19,7 @@ import {
   validateStatus,
   validateUpdate
 } from '../../../infrastructure/validators/delivery.validator'
+import { DeliveryServicesTenantFactory } from '../../../main/factories/delivery-services.factory'
 
 /**
  * Resolves the current tenant without validating
@@ -92,7 +88,6 @@ const viewMethod = (method: DeliveryMethod) => ({
       ? null
       : displayMinor(method.defaultFeeMinor)
 })
-
 /**
  * Maps exact monetary amounts to decimal strings.
  */
@@ -147,7 +142,6 @@ export function createDeliveryResolvers() {
       ) =>
         handle(async () => {
           const { services } = session(context)
-
           const methods = await services.listMethods.execute(
             args.includeInactive === true
           )
@@ -167,7 +161,6 @@ export function createDeliveryResolvers() {
       ) =>
         handle(async () => {
           const { services } = session(context)
-
           const quote = await services.quote.execute(
             validateQuote(args.input)
           )
@@ -187,7 +180,6 @@ export function createDeliveryResolvers() {
       ) =>
         handle(async () => {
           const { services } = session(context)
-
           const snapshot = await services.getSaleDelivery.execute(
             validateReference(args.saleReference)
           )
@@ -211,7 +203,6 @@ export function createDeliveryResolvers() {
       ) =>
         handle(async () => {
           const { actor, services } = session(context)
-
           const method = await services.createMethod.execute(
             validateCreate(args.input),
             actor
@@ -234,7 +225,6 @@ export function createDeliveryResolvers() {
       ) =>
         handle(async () => {
           const { actor, services } = session(context)
-
           const method = await services.updateMethod.execute(
             validateId(args.id),
             validateRevision(args.expectedRevision),
@@ -259,7 +249,6 @@ export function createDeliveryResolvers() {
       ) =>
         handle(async () => {
           const { actor, services } = session(context)
-
           const delivery = await services.updateStatus.execute(
             validateReference(args.saleReference),
             validateStatus(args.expected),

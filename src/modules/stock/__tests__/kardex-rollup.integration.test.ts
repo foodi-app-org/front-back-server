@@ -1,8 +1,12 @@
 /** @jest-environment node */
 import { QueryTypes, Sequelize } from 'sequelize'
 
-import { aggregateMovementsByMonth, describeStockMovement, type StockMovementView } from '../domain/stock-movement'
-import { compareKardexRollup, installKardexRollup, kardexBalanceSql, kardexMonths, type KardexSqlPort } from '../infrastructure/persistence/kardex-rollup'
+import {
+ aggregateMovementsByMonth, describeStockMovement, type StockMovementView
+} from '../domain/stock-movement'
+import {
+ compareKardexRollup, installKardexRollup, kardexBalanceSql, kardexMonths, type KardexSqlPort
+} from '../infrastructure/persistence/kardex-rollup'
 
 /**
  * Kardex rollup on real SQLite: monthly totals read from the rollup equal, exactly, the previous
@@ -16,9 +20,10 @@ const port = (db: Sequelize): KardexSqlPort => ({
     await db.query(sql, { type: QueryTypes.SELECT, replacements: params }) as R[],
   exec: async (sql: string, params: Record<string, unknown> = {}) => { await db.query(sql, { replacements: params }) }
 })
-
 let seed = 20261209
-const rnd = (): number => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648 }
+const rnd = (): number => { seed = (seed * 1103515245 + 12345) % 2147483648
+
+ return seed / 2147483648 }
 const pick = <V>(xs: readonly V[]): V => xs[Math.floor(rnd() * xs.length)]
 
 describe('acumulado del kardex por franja (SQLite)', () => {
@@ -42,10 +47,12 @@ describe('acumulado del kardex por franja (SQLite)', () => {
           meta: pick([null, '{"reason":"SALE_REFUND"}', '{"initial":true}', '{"bypassed":true}', 'no-json', '{"reason":"opening-balance"}']),
           createdAt: rnd() < 0.02 ? null : rnd() < 0.5 ? iso : `${iso.slice(0, 10)} ${iso.slice(11, 23)} +00:00`
         }
+
         rows.push(row)
         await db.query(`INSERT INTO "${T}.stock_history" ("id","pId","delta","type","meta","createdAt") VALUES (:id,:pId,:delta,:type,:meta,:createdAt)`, { replacements: row })
       }
     }
+
     await insert(600)
     await db.transaction(async transaction => {
       await installKardexRollup({ ...port(db), exec: async (sql, params = {}) => { await db.query(sql, { replacements: params, transaction }) }, query: async (sql, params = {}) => await db.query(sql, { type: QueryTypes.SELECT, replacements: params, transaction }) as never[] })
@@ -60,6 +67,7 @@ describe('acumulado del kardex por franja (SQLite)', () => {
   const live = async (pId: string, year: number, zone: string) => {
     const all = await db.query(`SELECT "id", "pId", "type", "delta", "meta", "createdAt" FROM "${T}.stock_history" WHERE "pId" = :pId`, { type: QueryTypes.SELECT, replacements: { pId } }) as never[]
     const movements = all.map(row => describeStockMovement(row)).filter((m): m is StockMovementView => m !== null && m.createdAt !== 'null' && m.createdAt !== '')
+
     return aggregateMovementsByMonth(movements, year, zone)
   }
 
@@ -78,6 +86,7 @@ describe('acumulado del kardex por franja (SQLite)', () => {
     expect(rows.some(r => r.createdAt === null)).toBe(true)
     const live = await db.query(`SELECT "pId", SUM("delta") AS "kardex" FROM "${T}.stock_history" GROUP BY "pId" ORDER BY "pId"`, { type: QueryTypes.SELECT })
     const fromRollup = await db.query(`SELECT b."pId", b."kardex" FROM (${kardexBalanceSql(port(db).table)}) b ORDER BY "pId"`, { type: QueryTypes.SELECT })
+
     expect(fromRollup).toEqual(live)
   })
 })

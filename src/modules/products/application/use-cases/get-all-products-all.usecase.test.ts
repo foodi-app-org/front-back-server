@@ -1,10 +1,11 @@
 import { ProductPagination } from '../../domain/entities/products.entity'
-import { ALL_PRODUCT_LIST_METRICS, ProductListMetrics, ProductRepository } from '../../domain/repositories/products.repository'
+import {
+ ALL_PRODUCT_LIST_METRICS, ProductListMetrics, ProductRepository
+} from '../../domain/repositories/products.repository'
 import { GetAllProductsAllUseCase } from './get-all-products-all.usecase'
 
 const page = (rows: Array<Record<string, unknown>>) =>
   ({ success: true, message: 'ok', data: rows, pagination: {} }) as unknown as ProductPagination
-
 const buildRepo = (overrides: Partial<ProductRepository>) =>
   ({ getAll: jest.fn(), ...overrides }) as unknown as ProductRepository
 
@@ -18,12 +19,12 @@ describe('GetAllProductsAllUseCase', () => {
     const instanceRow = { dataValues: { pId: 'p1' } } as Record<string, unknown>
     const plainRow = { pId: 'p2' } as Record<string, unknown>
     const repo = buildRepo({ getAll: jest.fn().mockResolvedValue(page([instanceRow, plainRow])), getListMetrics })
-
     const result = await new GetAllProductsAllUseCase(repo).execute('store', { page: 1, max: 20 })
 
     expect(getListMetrics).toHaveBeenCalledTimes(1)
     expect(getListMetrics).toHaveBeenCalledWith(['p1', 'p2'], ALL_PRODUCT_LIST_METRICS, 'store')
     const [first, second] = (result?.data ?? []) as unknown as Array<Record<string, unknown>>
+
     expect(first.totalSold).toBe(7)
     expect(first.extrasCount).toBe(2)
     expect(first.getAllAvailableProduct).toEqual(availability)
@@ -36,6 +37,7 @@ describe('GetAllProductsAllUseCase', () => {
       getAll: jest.fn().mockResolvedValue(page(rows)),
       getListMetrics: jest.fn().mockRejectedValue(new Error('db down'))
     })
+
     jest.spyOn(console, 'error').mockImplementation(() => undefined)
 
     const result = await new GetAllProductsAllUseCase(repo).execute('store', { page: 1, max: 20 })
@@ -55,7 +57,6 @@ describe('GetAllProductsAllUseCase', () => {
   it('no consulta métricas si el cliente no pidió ninguna', async () => {
     const getListMetrics = jest.fn()
     const repo = buildRepo({ getAll: jest.fn().mockResolvedValue(page([{ pId: 'p1' }])), getListMetrics })
-
     const result = await new GetAllProductsAllUseCase(repo).execute(
       'store', { page: 1, max: 20 }, undefined, undefined,
       { sold: false, extras: false, availability: false }
@@ -72,13 +73,13 @@ describe('GetAllProductsAllUseCase', () => {
     const getListMetrics = jest.fn().mockResolvedValue(metrics)
     const repo = buildRepo({ getAll: jest.fn().mockResolvedValue(page([{ pId: 'p1' }])), getListMetrics })
     const selection = { sold: true, extras: false, availability: false }
-
     const result = await new GetAllProductsAllUseCase(repo).execute(
       'store-9', { page: 1, max: 20 }, undefined, undefined, selection
     )
 
     expect(getListMetrics).toHaveBeenCalledWith(['p1'], selection, 'store-9')
     const row = result?.data?.[0] as unknown as Record<string, unknown>
+
     expect(row.totalSold).toBe(4)
     expect(row).not.toHaveProperty('extrasCount')
     expect(row).not.toHaveProperty('getAllAvailableProduct')

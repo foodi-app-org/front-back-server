@@ -6,8 +6,8 @@ import { isValidStoreId } from '../../../../shared/infrastructure/authorization/
 import { clientIp, rateLimit } from '../../../../shared/infrastructure/security/rate-limiter'
 import { REFRESH_COOKIE_NAME } from '../../../auth/interfaces/res/cookies/refresh-token.cookie'
 import { DevicePairingError } from '../../domain/device-pairing'
-import { devicePairing, familyOfRefreshToken } from '../../main/device-pairing.factory'
 import { announceDevicePaired } from '../../infrastructure/realtime/device-paired'
+import { devicePairing, familyOfRefreshToken } from '../../main/device-pairing.factory'
 import { deviceOriginOf, setDeviceCookie } from './device-origin'
 
 const MINUTE = 60_000

@@ -1,4 +1,6 @@
-import { DECIMAL, INTEGER, QueryInterface, STRING } from 'sequelize'
+import {
+ DECIMAL, INTEGER, QueryInterface, STRING
+} from 'sequelize'
 
 import { STATUS_ORDER_MODEL } from '../../models/sequelize-status_orders.model'
 
@@ -52,8 +54,8 @@ export const up = async (
   schemaName: string
 ): Promise<void> => {
   const table = { tableName: STATUS_ORDER_MODEL, schema: schemaName }
-
   let existing: Record<string, unknown>
+
   try {
     existing = await queryInterface.describeTable(table)
   } catch {
@@ -77,6 +79,7 @@ export const down = async (
   schemaName: string
 ): Promise<void> => {
   const table = { tableName: STATUS_ORDER_MODEL, schema: schemaName }
+
   for (const column of COLUMNS) {
     try {
       await queryInterface.removeColumn(table, column.name)

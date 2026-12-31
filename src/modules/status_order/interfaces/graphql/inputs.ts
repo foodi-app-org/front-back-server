@@ -120,4 +120,3 @@ export interface RegisterSalesStoreInput {
   valueDelivery: number
   idSubArray: IdSubArray
 }
-

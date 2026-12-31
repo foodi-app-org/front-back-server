@@ -1,12 +1,13 @@
 import { GraphQLError } from 'graphql'
-
 import { assertValidConfigurationValue } from '@modules/app_configurations/domain/configuration-schema'
 import { ConfigurationScope } from '@modules/app_configurations/domain/entities/app-configuration.entity'
 import { activePrintManager } from '@modules/pos_print_manager/main/runtime'
 import { StoreServicesTenantFactory } from '@modules/store/main/factories/store-services.factory'
 import type { GraphQLContext } from '@shared/types/context'
 
-import { normalizeReceiptSettings, RECEIPT_SETTINGS_COMPONENT, type ReceiptSettings } from '../../../domain/receipt-settings'
+import {
+ normalizeReceiptSettings, RECEIPT_SETTINGS_COMPONENT, type ReceiptSettings
+} from '../../../domain/receipt-settings'
 import { columnsFor, EscposNetworkPrinterAdapter } from '../../../infrastructure/adapters/escpos-usb-printer.adapter'
 import { receiptPreview } from '../../../infrastructure/adapters/helpers/receipt-preview'
 import { storeReceiptLayout } from '../../../infrastructure/adapters/helpers/store-receipt-layout'
@@ -24,13 +25,13 @@ const fields = {
   receiptHeader: 'header',
   receiptFooter: 'footer'
 } as const satisfies Record<string, keyof ReceiptSettings>
-
 const storeOf = (context: GraphQLContext): string => {
   const idStore = context.access?.idStore ?? context.restaurant
+
   if (!idStore) throw new GraphQLError('Selecciona un comercio para usar la plantilla de la tirilla.')
+
   return idStore
 }
-
 const loadStore = (idStore: string) => StoreServicesTenantFactory(idStore).findById.execute(idStore)
 
 function sampleSale(store: Awaited<ReturnType<typeof loadStore>>) {
@@ -64,8 +65,8 @@ export const previewReceiptTicket = async (
   context: GraphQLContext
 ) => {
   const idStore = storeOf(context)
-
   const changes = Object.entries(draft ?? {})
+
   for (const [key, value] of changes) {
     assertValidConfigurationValue({ scope: ConfigurationScope.STORE, componentName: RECEIPT_SETTINGS_COMPONENT, key, value })
   }
@@ -84,7 +85,6 @@ export const previewReceiptTicket = async (
     storeReceiptLayout(idStore, effective),
     loadStore(idStore)
   ])
-
   const active = activePrintManager()
   const target = printer ?? active?.store?.get().roles.receipt ?? (await active?.manager.list().catch(() => []))?.[0]
   const width = target ? await columnsFor(target, layout.width) : layout.width
@@ -102,6 +102,7 @@ export const printReceiptSample = async (
   context: GraphQLContext
 ) => {
   const idStore = storeOf(context)
+
   if (!printer.trim()) throw new GraphQLError('Selecciona la impresora para enviar la muestra.')
 
   const [settings, store] = await Promise.all([loadReceiptSettings(idStore), loadStore(idStore)])
@@ -109,6 +110,7 @@ export const printReceiptSample = async (
   const success = await new EscposNetworkPrinterAdapter().print(sampleSale(store), {
     ...layout, printer, copies: 1
   })
+
   return {
     success,
     message: success ? 'Muestra enviada a la impresora.'

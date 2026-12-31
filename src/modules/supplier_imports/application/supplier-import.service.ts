@@ -174,6 +174,9 @@ export class SupplierImportService {
     return await this.store.getJob(String(jobId)) ?? importFail('SUPPLIER_IMPORT_NOT_FOUND', 'La importación no existe')
   }
 
+  /** Catálogo de municipios, para las listas de la plantilla. */
+  async places (): Promise<readonly IndexedPlace[]> { return await this.directory.places() }
+
   async history (limit?: number | null, offset?: number | null): Promise<{ items: ImportJobRecord[], total: number }> {
     return await this.store.listJobs(Math.min(Math.max(Math.trunc(limit ?? 20), 1), 100), Math.max(Math.trunc(offset ?? 0), 0))
   }

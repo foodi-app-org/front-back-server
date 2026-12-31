@@ -257,6 +257,8 @@ type StoreOrders {
   taxDeliveryTotal: Float
   """Desglose persistido por tarifa. Solo se resuelve en la consulta de una venta (getOneSalesStore); null en listados."""
   taxSummary: [SaleTaxLine!]
+  """Rótulo del comprobante; null si la venta ya tiene documento electrónico expedido y aceptado. Se resuelve por venta: no pedirlo en listados."""
+  nonFiscalLegend: String
   unidProducts: Int
   createdAt: DateTime
   updatedAt: DateTime
@@ -324,7 +326,7 @@ type Query {
 enum SalesBoardSort { MANUAL NEWEST OLDEST AMOUNT_DESC AMOUNT_ASC }
 
 input SalesBoardPageInput {
-  "Board column ids (status ids, REFUNDED, __unclassified__); empty = every column in board order."
+  "Board column ids (status ids, REFUNDED, CORRECTED, __unclassified__); empty = every column in board order."
   columnIds: [ID!]
   page: Int
 }

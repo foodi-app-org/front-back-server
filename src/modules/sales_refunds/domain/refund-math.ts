@@ -15,6 +15,7 @@ export function ensure(condition: unknown, code: string, message: string, detail
 export function qty(value: unknown, label = 'Cantidad'): number {
   ensure(typeof value === 'number' && Number.isSafeInteger(value) && value > 0 && value <= 1000000,
     'REFUND_INVALID_QUANTITY', `${label} debe ser un entero positivo`)
+
   return value
 }
 
@@ -28,13 +29,16 @@ export function allocateMerchandise(lines: readonly RefundableLine[], merchandis
     ensure(Boolean(line.lineId) && !used.has(line.lineId) && line.grossMinor >= 0n,
       'REFUND_LINES', 'Detalle vendido inválido o duplicado')
     used.add(line.lineId)
+
     return total + line.grossMinor
   }, 0n)
+
   ensure(merchandiseNet <= gross, 'REFUND_FINANCIAL_MISMATCH', 'El neto de mercancía supera el bruto')
   ensure(gross > 0n || merchandiseNet === 0n, 'REFUND_FINANCIAL_MISMATCH', 'Venta sin bruto reconciliable')
   if (gross === 0n) return lines.map(line => ({ ...line, netMinor: 0n }))
   const base = lines.map(line => {
     const numerator = line.grossMinor * merchandiseNet
+
     return { ...line, netMinor: numerator / gross, remainder: numerator % gross }
   })
   const allocated = base.reduce((sum, line) => sum + line.netMinor, 0n)
@@ -42,12 +46,14 @@ export function allocateMerchandise(lines: readonly RefundableLine[], merchandis
   const ranked = [...base].sort((a, b) => a.remainder === b.remainder
     ? a.lineId.localeCompare(b.lineId)
     : a.remainder > b.remainder ? -1 : 1)
+
   for (const line of ranked) {
     if (pennies === 0n) break
     line.netMinor += 1n
     pennies -= 1n
   }
   ensure(pennies === 0n, 'REFUND_ALLOCATION', 'No se pudo distribuir el neto')
+
   return base.map(({ remainder: _remainder, ...line }) => line)
 }
 
@@ -59,6 +65,7 @@ export function refundDelta(lineNet: bigint, soldQuantity: number, previouslyRef
     previouslyRefunded + newQuantity <= soldQuantity,
   'REFUND_QUANTITY_EXCEEDED', 'La devolución excede las unidades vendidas o ya reservadas')
   const n = BigInt(soldQuantity)
+
   return lineNet * BigInt(previouslyRefunded + newQuantity) / n -
     lineNet * BigInt(previouslyRefunded) / n
 }
@@ -78,7 +85,9 @@ export function refundTaxDelta(lineNet: bigint, lineTax: bigint, soldQuantity: n
   const n = BigInt(soldQuantity)
   const cumulative = (units: number): bigint => perUnit ? lineTax * BigInt(units) / n : lineTax * (lineNet * BigInt(units) / n) / lineNet
   const tax = cumulative(previouslyRefunded + newQuantity) - cumulative(previouslyRefunded)
+
   ensure(tax <= refundDelta(lineNet, soldQuantity, previouslyRefunded, newQuantity), 'REFUND_TAX_SPLIT', 'El impuesto devuelto supera el importe devuelto')
+
   return tax
 }
 
@@ -87,13 +96,16 @@ export function extraDelta(soldExtraQuantity: number, soldQuantity: number, prev
   ensure(Number.isSafeInteger(soldExtraQuantity) && soldExtraQuantity >= 0,
     'REFUND_INVALID_EXTRAS', 'Cantidad de complemento inválida')
   refundDelta(0n, soldQuantity, previouslyRefunded, newQuantity)
+
   return Number(BigInt(soldExtraQuantity) * BigInt(previouslyRefunded + newQuantity) / BigInt(soldQuantity) -
     BigInt(soldExtraQuantity) * BigInt(previouslyRefunded) / BigInt(soldQuantity))
 }
 
 export function asSafeInt(raw: unknown, label: string): number {
   const n = Number(raw)
+
   ensure(Number.isSafeInteger(n) && n >= 0, 'REFUND_INVALID_QUANTITY', `${label} inválida`)
+
   return n
 }
 
@@ -116,6 +128,7 @@ export function roundedCashRefund (input: {
   amountMinor: bigint
 }): bigint {
   const { netMinor: net, physicalNetMinor: physical, unitMinor: unit, refundedBeforeMinor: before, amountMinor: amount } = input
+
   ensure(unit > 0n && physical >= 0n && before >= 0n && amount >= 0n && before + amount <= net,
     'REFUND_AMOUNT', 'Importe de devolución inválido')
   // Tope físico entregable: el efectivo cobrado por la mercancía, en denominaciones del turno
@@ -124,7 +137,9 @@ export function roundedCashRefund (input: {
   const target = (returned: bigint): bigint => {
     if (returned >= net) return cap
     const floor = returned - (returned % unit)
+
     return floor < cap ? floor : cap
   }
+
   return target(before + amount) - target(before)
 }

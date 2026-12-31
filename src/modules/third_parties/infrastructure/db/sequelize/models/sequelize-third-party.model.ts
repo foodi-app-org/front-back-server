@@ -1,7 +1,6 @@
-import { col, DataTypes, fn, Model } from 'sequelize'
-
 import { foldedNameColumn } from '@shared/infrastructure/db/sequelize/name-search'
 import connect from '@shared/infrastructure/db/sequelize/sequelize.connect'
+import { col, DataTypes, fn, Model } from 'sequelize'
 
 const sequelize = connect()
 
@@ -13,26 +12,47 @@ export const displayNameOrder = () => foldedNameColumn(fn('coalesce', col('trade
 /** Tercero del comercio (proveedor y/o cliente). Esquema por tenant: usar siempre `.schema(tenant)`. */
 export class SequelizeThirdPartyModel extends Model {
   declare id: string
+
   declare idStore: string
+
   declare kind: string
+
   declare docType: string
+
   declare docNumber: string
+
   declare dv: string | null
+
   declare name: string
+
   declare tradeName: string | null
+
   declare email: string | null
+
   declare phone: string | null
+
   declare address: string | null
+
   declare municipalityCode: string | null
+
   declare contactName: string | null
+
   declare paymentTermDays: number
+
   declare isSupplier: boolean
+
   declare isCustomer: boolean
+
   declare notes: string | null
+
   declare status: string
+
   declare createdBy: string
+
   declare updatedBy: string
+
   declare createdAt: Date
+
   declare updatedAt: Date
 }
 
@@ -68,18 +88,31 @@ SequelizeThirdPartyModel.init(thirdPartyColumns, {
 /** Responsabilidades tributarias con vigencia [validFrom, validTo). Append-only salvo el cierre de `validTo`. */
 export class SequelizeThirdPartyTaxProfileModel extends Model {
   declare id: string
+
   declare idStore: string
+
   declare thirdPartyId: string
+
   declare vatResponsible: boolean
+
   declare incResponsible: boolean
+
   declare largeTaxpayer: boolean
+
   declare selfWithholder: boolean
+
   declare simpleRegime: boolean
+
   declare invoicingObligation: boolean
+
   declare validFrom: string
+
   declare validTo: string | null
+
   declare actorId: string
+
   declare reason: string
+
   declare createdAt: Date
 }
 

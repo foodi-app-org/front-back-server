@@ -1,20 +1,26 @@
-import { DataTypes, Model } from 'sequelize'
-
 import connect from '@shared/infrastructure/db/sequelize/sequelize.connect'
+import { DataTypes, Model } from 'sequelize'
 
 const sequelize = connect()
 
 /** Una fila por unidad de inventario: cantidad y valor total (promedio ponderado). Esquema por tenant. */
 export class SequelizeCostLayerModel extends Model {
   declare idStore: string
+
   declare unitType: string
+
   declare unitId: string
+
   declare qtyOnHand: number
+
   /** null = unidades sin costo conocido (requiere apertura valorada). */
   declare valueMinor: string | number | null
+
   /** VALUED | PROVISIONAL: el valor incluye recepciones sin factura (costo provisional). */
   declare costSource: string
+
   declare version: number
+
   declare updatedAt: Date
 }
 

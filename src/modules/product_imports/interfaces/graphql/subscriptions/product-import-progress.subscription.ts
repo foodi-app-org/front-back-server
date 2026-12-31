@@ -1,11 +1,12 @@
 import { GraphQLError, GraphQLID, GraphQLInt, GraphQLNonNull, GraphQLObjectType, GraphQLString } from 'graphql'
-import type { PubSub } from 'graphql-subscriptions'
-
 import { authorizeCashSubscriber } from '@modules/cash_management/infrastructure/validators/cash-access'
 import { QUERY_POLICIES } from '@shared/infrastructure/authorization/operation-policies'
 import { storeEventStream } from '@shared/infrastructure/realtime/store-event-stream'
+import type { PubSub } from 'graphql-subscriptions'
 
-import { type ProductImportProgressPayload, productImportTopic, progressOf } from '../../../infrastructure/processing/product-import-runner'
+import {
+ type ProductImportProgressPayload, productImportTopic, progressOf
+} from '../../../infrastructure/processing/product-import-runner'
 import { SequelizeProductImportRepository } from '../../../infrastructure/repositories/sequelize-product-import.repository'
 
 interface Context { pubsub: PubSub; connectionParams?: Record<string, unknown> }
@@ -21,7 +22,6 @@ const progressType = new GraphQLObjectType({
     failedRows: { type: new GraphQLNonNull(GraphQLInt) }
   }
 })
-
 const view = ({ jobId, status, totalRows, processedRows, failedRows }: ProductImportProgressPayload): Progress => ({ jobId, status, totalRows, processedRows, failedRows })
 
 /**
@@ -35,30 +35,36 @@ export const productImportProgress = {
   subscribe: async (_root: unknown, args: { jobId: string }, ctx: Context): Promise<AsyncIterableIterator<{ productImportProgress: Progress }>> => {
     const storeId = typeof ctx.connectionParams?.restaurant === 'string' ? ctx.connectionParams.restaurant : ''
     const policy = QUERY_POLICIES.productImportProgress
+
     await authorizeCashSubscriber(ctx.connectionParams, storeId, policy)
     const jobs = new SequelizeProductImportRepository(storeId)
     const job = await jobs.getJob(String(args.jobId))
+
     if (!job) throw new GraphQLError('La importación no existe', { extensions: { code: 'NOT_FOUND' } })
     const source = await storeEventStream<ProductImportProgressPayload>(ctx.pubsub, productImportTopic(storeId),
       event => event?.storeId === storeId && event?.jobId === job.id,
       () => progressOf(storeId, job))
-
     const iterator: AsyncIterableIterator<{ productImportProgress: Progress }> = {
       [Symbol.asyncIterator] () { return iterator },
       async next () {
         try {
           const result = await source.next()
+
           if (result.done) return { done: true, value: undefined }
           await authorizeCashSubscriber(ctx.connectionParams, storeId, policy)
+
           return { done: false, value: { productImportProgress: view(result.value) } }
         } catch (error) {
           await source.return?.()
           throw error
         }
       },
-      async return () { await source.return?.(); return { done: true, value: undefined } },
+      async return () { await source.return?.()
+
+ return { done: true, value: undefined } },
       async throw (error?: unknown) { await source.return?.(); throw error }
     }
+
     return iterator
   }
 }

@@ -48,10 +48,19 @@ input ApproveSaleCorrectionInput {
   quoteHash: String!
   "Correo del propietario; se omite si la sesión abierta es la suya"
   login: String
-  password: String!
+  "Clave del propietario; se omite si confirmó con Google"
+  password: String
+  "Confirmación con Google de un solo uso, hecha para esta corrección desde la sesión del propietario"
+  identityProof: String
 }
 
-type SaleCorrectionNotice { code: String! message: String! }
+type SaleCorrectionNotice {
+  code: String!
+  message: String!
+  "Producto o complemento del que habla el aviso, para poder abrirlo"
+  productId: ID
+  extraId: ID
+}
 type SaleCorrectionSideLine { name: String! quantity: Int! free: Boolean! extras: [String!]! amountMinor: String! }
 type SaleCorrectionSide {
   methodName: String!
@@ -118,14 +127,36 @@ type SaleCorrection {
   "Sin resolver después de 24 horas: ya no se puede autorizar"
   expired: Boolean!
 }
-type SaleCorrectionSoldExtra { extraId: ID! name: String! quantity: Int! unitPrice: Float! }
-type SaleCorrectionSoldLine { lineId: ID! productId: ID! name: String! quantity: Int! free: Boolean! unitPrice: Float! extras: [SaleCorrectionSoldExtra!]! }
+type SaleCorrectionSoldExtra {
+  extraId: ID!
+  name: String!
+  quantity: Int!
+  unitPrice: Float!
+  "Estado actual: 1 activo, 0 eliminado; null si ya no existe"
+  catalogState: Int
+  image: String
+}
+type SaleCorrectionSoldLine {
+  lineId: ID!
+  productId: ID!
+  name: String!
+  quantity: Int!
+  free: Boolean!
+  unitPrice: Float!
+  extras: [SaleCorrectionSoldExtra!]!
+  reference: String
+  barcode: String
+  "Estado actual: 1 activo, 0 desactivado, -1 archivado; null si ya no existe"
+  catalogState: Int
+  image: String
+}
 type SaleCorrectionMethod {
   payId: ID!
   name: String!
   kind: String!
   "Por qué ese turno no lo aceptaba; null si se puede usar"
   rejection: String
+  icon: String
 }
 type SaleCorrectionDrawer { id: ID! registerName: String! }
 type SaleCorrectionSale {

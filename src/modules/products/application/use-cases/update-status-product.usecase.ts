@@ -1,7 +1,7 @@
-import { Product } from '../../domain/entities/products.entity'
 import { DisableProductError } from '../../../stock/application/use-cases/disable-product-inventory.usecase'
-import { ProductStateChangedError } from '../../domain/services/product-edit-conflict'
+import { Product } from '../../domain/entities/products.entity'
 import { ProductRepository } from '../../domain/repositories/products.repository'
+import { ProductStateChangedError } from '../../domain/services/product-edit-conflict'
 
 export interface UpdateStatusProductDTO {
   pId: string

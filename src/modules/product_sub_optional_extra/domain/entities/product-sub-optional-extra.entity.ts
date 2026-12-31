@@ -9,14 +9,23 @@ export enum StateProductSubOptionalExtra {
  */
 export class ProductSubOptionalExtra {
   public exCode: string
+
   public exCodeOptionExtra: string
+
   public isCustomSubOpExPid?: boolean
+
   public opSubExPid?: string
+
   public OptionalSubProName: string
+
   public readonly pId: string
+
   public readonly idStore: string
+
   public readonly state: StateProductSubOptionalExtra
+
   public readonly createdAt?: Date
+
   public readonly updatedAt?: Date
 
   constructor(props: {
@@ -42,7 +51,6 @@ export class ProductSubOptionalExtra {
   }
 }
 
-
 /**
  * Nombre comparable de una opción: sin espacios sobrantes y sin distinguir
  * mayúsculas ("  BBQ " y "bbq" son la misma opción).
@@ -65,6 +73,7 @@ export const findDuplicateOption = <T extends { OptionalSubProName?: string | nu
   excludeId?: string | null
 ): T | undefined => {
   const target = normalizeOptionName(name)
+
   return existing.find(option =>
     normalizeOptionName(option.OptionalSubProName) === target &&
     (excludeId == null || (option.opSubExPid !== excludeId && option.exCode !== excludeId)))

@@ -1,65 +1,35 @@
-import fs from 'fs'
-import { GraphQLError } from 'graphql'
-import os from 'os'
-import path from 'path'
-
-import { LogDanger } from '../../../../shared/utils/logger.utils'
+import { removeStoredImage } from '../../../../shared/infrastructure/storage/uploaded-image'
 import { Store } from '../../domain/entities/store.entity'
 import { StoreRepository } from '../../domain/repositories/store.repository'
-
-const PATH_EXTERNAL_OS = process.env.PATH_EXTERNAL_OS
-
-const userDataPath = path.join(os.homedir(), String(PATH_EXTERNAL_OS))
+import { bannerPrefix } from './register-banner-store.usecase'
 
 interface DeleteBannerResponse {
-    success: boolean
-    message: string
+  success: boolean
+  message: string
 }
 
-/**
- * Use case responsible for registering/updating a store's banner.
- */
+/** Clears the banner of the active store and deletes its file, only if this app wrote it. */
 export class DeleteBannerUseCase {
-    constructor(
-        private readonly storeRepository: StoreRepository
-    ) { }
+  constructor(
+    private readonly storeRepository: StoreRepository
+  ) {}
 
-    /**
-     * Executes the use case for registering/updating a banner
-     * @param input - DTO with image data
-     * @param context - GraphQL request context
-     */
-    async execute(
-        idStore: string
-    ): Promise<DeleteBannerResponse> {
-        try {
+  async execute(idStore: string): Promise<DeleteBannerResponse> {
+    try {
+      const store = await this.storeRepository.findById(idStore)
 
+      if (!store) return { success: false, message: 'El comercio no existe.' }
 
-            // Get previous banner (if exists)
-            const storeData = await this.storeRepository.findById(String(idStore))
+      const updated = await this.storeRepository.update(idStore, { banner: '' } as Partial<Store>)
 
-            const previousBanner = storeData?.banner
-            const previousBannerPath = previousBanner
-                ? path.join(userDataPath, previousBanner)
-                : null
+      if (!updated) throw new Error('BANNER_NOT_SAVED')
+      await removeStoredImage(store.banner, bannerPrefix(idStore))
 
-            // remove banner from DB
-            await this.storeRepository.update(String(storeData?.idStore), { banner: '' } as Partial<Store>
-            )
+      return { success: true, message: 'El banner ha cambiado' }
+    } catch (error) {
+      console.error('DeleteBannerUseCase:', error)
 
-            // Delete old banner if exists
-            if (previousBannerPath && fs.existsSync(previousBannerPath)) {
-                fs.unlink(previousBannerPath, (err) => {
-                    if (err) LogDanger(`Error deleting previous banner: ${err instanceof Error ? err.message : JSON.stringify(err)}`)
-                })
-            }
-
-            return { success: true, message: 'El banner ha cambiado' }
-        } catch (e: any) {
-            if (e instanceof GraphQLError && e.extensions?.code === 'FORBIDDEN') {
-                return { success: false, message: 'Token expired' }
-            }
-            return { success: false, message: 'El banner no pudo cambiar' }
-        }
+      return { success: false, message: 'El banner no pudo cambiar' }
     }
+  }
 }

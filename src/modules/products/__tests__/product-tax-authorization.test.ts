@@ -1,13 +1,15 @@
 /** @jest-environment node */
 const create = jest.fn(async () => ({ success: true, message: 'ok', data: { pId: 'p-new' } }))
 const edit = jest.fn()
+
 jest.mock('../main/factories/products-services.factory', () => ({
   ProductServicesTenantFactory: () => ({ create: { execute: create }, edit: { execute: edit } }),
   ProductServicesPublicFactory: {}
 }))
 
-import { productResolvers as productsResolver } from '../interfaces/graphql/resolvers/products.resolver'
 import { canManageStoreSettings } from '@shared/infrastructure/authorization/authorize'
+
+import { productResolvers as productsResolver } from '../interfaces/graphql/resolvers/products.resolver'
 
 /**
  * R2.08 (SEC-4/UX-13/PRF-10): taxCode/priceIncludesTax exigen el criterio de StoreSettings
@@ -51,10 +53,12 @@ describe('R2.08: permiso fiscal del producto', () => {
 
   it('crear: heredar (null u omitido, como envía buildProductTaxInput) no exige permiso fiscal', async () => {
     const valid = { pName: 'Arepa', ProPrice: 1000, carProId: 'cat-1' }
+
     for (const tax of [{ taxCode: null, priceIncludesTax: null }, { taxCode: '', priceIncludesTax: null }, {}]) {
       create.mockClear()
       const outcome = await Mutation.updateProductFoods({}, { input: { ...valid, ...tax } }, employee)
         .catch((error: { extensions?: { code?: string } }) => error)
+
       expect((outcome as { extensions?: { code?: string } })?.extensions?.code).not.toBe('FORBIDDEN')
       expect(create).toHaveBeenCalledTimes(1)
     }

@@ -1,5 +1,6 @@
 /** @jest-environment node */
 import { bogotaDate } from '@modules/third_parties/domain/third-party'
+
 import { createTenantSandbox } from '../../cash_management/__tests__/support/tenant-sandbox'
 
 const STORE = '11000000-0000-4000-8000-000000000031'
@@ -29,7 +30,6 @@ describe('Correcciones de compras — integración SQLite', () => {
   const balances = async (): Promise<Record<string, number>> => Object.fromEntries((await sql<{ code: string, net: number }>(
     `SELECT a."code" AS "code", SUM(l."debitMinor" - l."creditMinor") AS "net" FROM ${t('journal_entry_lines')} l JOIN ${t('accounting_accounts')} a ON a."id" = l."accountId" GROUP BY a."code"`)).map(row => [row.code, Number(row.net)]))
   const stockOf = async (id: string): Promise<number> => Number((await sandbox.db.models.Product.schema(sandbox.db.tenant).findOne({ attributes: ['stock'], where: { pId: id }, raw: true }) as unknown as { stock: number }).stock)
-
   const newSupplier = async (docNumber: string, extra: Record<string, unknown> = {}): Promise<{ id: string, updatedAt: string }> => (await party('createThirdParty', {
     input: { ...supplierInput(docNumber), ...extra }, profile: { ...flags, validFrom: '2026-01-01' }
   })).thirdParty
@@ -37,7 +37,9 @@ describe('Correcciones de compras — integración SQLite', () => {
   const newProduct = async (name: string): Promise<string> => String((await sandbox.db.models.Product.schema(sandbox.db.tenant).create({ pName: name, pCode: name, ProPrice: 10000, pState: 1, idStore: STORE, manageStock: true, stock: 0 })).get('pId'))
   const receive = async (thirdPartyId: string, unitId: string, qty: number, unitCost = '1000') => {
     const result = await call('receiveGoods', { idempotencyKey: key(), input: { thirdPartyId, lines: [{ unitType: 'PRODUCT', unitId, qty, unitCost }] } })
+
     expect(result.success).toBe(true)
+
     return result.receipt.lines[0].id as string
   }
   const invoiceArgs = (thirdPartyId: string, receiptLineId: string, docPrefix: string, docNumber: string, extra: Record<string, unknown> = {}) => ({ idempotencyKey: key(), input: {
@@ -46,12 +48,15 @@ describe('Correcciones de compras — integración SQLite', () => {
   const invoiceOf = async (thirdPartyId: string, number: string, qty: number) => {
     const receiptLineId = await receive(thirdPartyId, await newProduct(`P-${number}`), qty)
     const result = await call('registerSupplierInvoice', invoiceArgs(thirdPartyId, receiptLineId, '', number, { lines: [{ receiptLineId, qty, unitPrice: '1000' }] }))
+
     expect(result.success).toBe(true)
+
     return result.invoice as { id: string, number: number, lines: Array<{ id: string }> }
   }
   const invoiceBalance = async (id: string): Promise<string> => (await purchases().Query.supplierInvoice(null, { id }, context())).invoice.balance
   const openBox = async (code: string, who = actor): Promise<string> => {
     const register = await cash().operations.saveRegister({ code, name: code, defaultFloat: '50000.00', minimumFloat: '0.00', closingTolerance: '0.00', blindCountRequired: false, active: true })
+
     return (await cash(who).operations.open({ registerId: register.id, details: [{ denominationMinor: '5000000', quantity: 1 }], source: 'TREASURY', reference: 'Fondo', idempotencyKey: key(), selectedPaymentMethodIds: [method.payId] })).id
   }
   const box = async (id: string) => await cash().operations.getSession(id)
@@ -77,8 +82,10 @@ describe('Correcciones de compras — integración SQLite', () => {
       const { payment } = await call('paySupplier', { idempotencyKey: key(), input: { thirdPartyId: supplier.id, method: 'CASH', amount: '5000', sessionId, applications: [{ invoiceId: invoice.id, amount: '5000' }] } })
       const [movement] = await cash().operations.movements(sessionId)
       const { cashManagementResolvers } = require('@modules/cash_management/interfaces/graphql/resolvers/cash.resolver')
+
       expect(cashManagementResolvers.CashMovementView.sourceDocument(movement)).toBe('SUPPLIER_PAYMENT')
       const count = await entries()
+
       await expect(cash().operations.reverse({ sessionId, movementId: movement.id, reason: 'error', idempotencyKey: key() }))
         .rejects.toMatchObject({ code: 'CASH_MOVEMENT_HAS_DOCUMENT', message: expect.stringContaining('Cuentas por pagar') })
       expect((await box(sessionId)).expectedBalanceMinor).toBe('4500000')
@@ -92,8 +99,10 @@ describe('Correcciones de compras — integración SQLite', () => {
 
     it('un pago o gasto escrito a mano en la caja, sin documento, se sigue revirtiendo', async () => {
       const sessionId = await openBox('C1M')
+
       for (const input of [{ type: 'SUPPLIER_PAYMENT', accountingConcept: 'SUPPLIER_ADVANCES' }, { type: 'EXPENSE' }]) {
         const movement = await cash().operations.move({ sessionId, amount: '2000', reason: 'Manual', reference: 'Recibo 1', idempotencyKey: key(), ...input })
+
         expect((await box(sessionId)).expectedBalanceMinor).toBe('4800000')
         await cash().operations.reverse({ sessionId, movementId: movement.id, reason: 'error', idempotencyKey: key() })
         expect((await box(sessionId)).expectedBalanceMinor).toBe('5000000')
@@ -106,9 +115,11 @@ describe('Correcciones de compras — integración SQLite', () => {
       const closed = await openBox('C2A')
       const before = await balances()
       const { payment } = await call('paySupplier', { idempotencyKey: key(), input: { thirdPartyId: supplier.id, method: 'CASH', amount: '5000', sessionId: closed, applications: [{ invoiceId: invoice.id, amount: '5000' }] } })
+
       expect(payment.sessionId).toBe(closed)
       await closeBox(closed)
       const frozen = { session: await box(closed), movements: await cash().operations.movements(closed) }
+
       expect(frozen.session).toMatchObject({ status: 'CLOSED', expectedBalanceMinor: '4500000', countAtCloseMinor: '4500000', varianceMinor: '0' })
       const foreign = await openBox('C2B', other)
       const mine = await openBox('C2C')
@@ -133,6 +144,7 @@ describe('Correcciones de compras — integración SQLite', () => {
       // Dos asientos inversos: el del movimiento de caja (1330/1105) y el del pago (2205/1330). Las cuentas vuelven a como estaban.
       expect(await entries()).toBe(count + 2)
       const after = await balances()
+
       expect(after['2205']).toBe(before['2205'])
       expect(after['1330'] ?? 0).toBe(before['1330'] ?? 0)
       expect(after['1105'] - opened['1105']).toBe(500000)
@@ -147,6 +159,7 @@ describe('Correcciones de compras — integración SQLite', () => {
       const own = await openBox('C3A')
       const second = await openBox('C3B')
       const { payment } = await call('paySupplier', { idempotencyKey: key(), input: { thirdPartyId: supplier.id, method: 'CASH', amount: '5000', sessionId: own, applications: [{ invoiceId: invoice.id, amount: '5000' }] } })
+
       expect(await call('voidSupplierPayment', { id: payment.id, reason: 'x', returnSessionId: second })).toMatchObject({ success: false, code: 'CASH_RETURN_SESSION_OPEN' })
       expect(await call('voidSupplierPayment', { id: payment.id, reason: 'x' }, other)).toMatchObject({ success: false, code: 'SESSION_OPERATOR_MISMATCH' })
       expect([(await box(own)).expectedBalanceMinor, (await box(second)).expectedBalanceMinor]).toEqual(['4500000', '5000000'])
@@ -162,14 +175,17 @@ describe('Correcciones de compras — integración SQLite', () => {
     const wrong = await call('applySupplierAdvance', { paymentId: payment.id, applications: [{ invoiceId: b.id, amount: '3000' }, { invoiceId: c.id, amount: '500' }] })
     const right = await call('applySupplierAdvance', { paymentId: payment.id, applications: [{ invoiceId: b.id, amount: '200' }] })
     const batch = wrong.payment.applications.find((item: { amount: string }) => item.amount === '3000.00').advanceBatch as string
+
     expect(right.payment.applications.filter((item: { advanceBatch: string | null }) => item.advanceBatch === batch)).toHaveLength(2)
     expect(right.payment.applications.find((item: { amount: string }) => item.amount === '1000.00').advanceBatch).toBeNull()
     const count = await entries()
+
     expect(await call('voidSupplierPayment', { id: payment.id, reason: ' ', advanceBatch: batch })).toMatchObject({ success: false, code: 'PURCHASE_REASON_REQUIRED' })
     expect(await call('voidSupplierPayment', { id: payment.id, reason: 'Factura equivocada', advanceBatch: batch })).toMatchObject({ success: true, payment: { status: 'POSTED', applied: '1200.00', unapplied: '7800.00' } })
     expect([await invoiceBalance(a.id), await invoiceBalance(b.id), await invoiceBalance(c.id)]).toEqual(['9000.00', '9800.00', '10000.00'])
     expect(await entries()).toBe(count + 1)
     const after = await balances()
+
     expect([after['2205'] - before['2205'], after['1330'] - before['1330']]).toEqual([20000, -20000])
     expect(await call('voidSupplierPayment', { id: payment.id, reason: 'otra vez', advanceBatch: batch })).toMatchObject({ success: false, code: 'PURCHASE_ADVANCE_APPLICATION_NOT_FOUND' })
     // Anular después el pago completo solo reversa lo que seguía vigente.
@@ -180,27 +196,33 @@ describe('Correcciones de compras — integración SQLite', () => {
 
   describe('documento repetido', () => {
     const CUFE = 'abcdef0123456789abcdef0123456789'
+
     it('reconoce la misma factura con el prefijo pegado, guiones o minúsculas, nombra con cuál choca y no toca existencias', async () => {
       const supplier = await newSupplier('2001')
       const product = await newProduct('Doc')
       const receiptLineId = await receive(supplier.id, product, 10)
       const first = await call('registerSupplierInvoice', invoiceArgs(supplier.id, receiptLineId, 'FE', '1001', { cufe: CUFE }))
+
       expect(first.success).toBe(true)
       const count = await entries()
+
       for (const [prefix, number] of [['', 'FE1001'], ['', 'fe-1001'], ['fe', '1001']]) {
         const repeated = await call('registerSupplierInvoice', invoiceArgs(supplier.id, receiptLineId, prefix, number))
+
         expect(repeated).toMatchObject({ success: false, code: 'PURCHASE_INVOICE_DUPLICATE' })
         expect(repeated.message).toContain(`#${first.invoice.number}, documento FE 1001 del 2026-12-01`)
       }
       expect(await call('registerSupplierInvoice', invoiceArgs(supplier.id, receiptLineId, 'FE', '1002', { cufe: CUFE.toUpperCase() })))
         .toMatchObject({ success: false, code: 'PURCHASE_INVOICE_DUPLICATE', message: expect.stringContaining('CUFE') })
       const direct = { thirdPartyId: supplier.id, docKind: 'ELECTRONIC_INVOICE', docPrefix: '', docNumber: 'FE-1001', issueDate: '2026-12-01', lines: [{ unitType: 'PRODUCT', unitId: product, qty: 3, unitPrice: '1000' }] }
+
       expect(await call('registerDirectPurchase', { idempotencyKey: key(), input: direct })).toMatchObject({ success: false, code: 'PURCHASE_INVOICE_DUPLICATE' })
       expect(await stockOf(product)).toBe(10)
       expect(await entries()).toBe(count)
       // Otro número, el mismo número de otro proveedor y uno anulado sí se registran.
       expect((await call('registerSupplierInvoice', invoiceArgs(supplier.id, receiptLineId, 'FE', '10010'))).success).toBe(true)
       const second = await newSupplier('2002')
+
       expect((await call('registerSupplierInvoice', invoiceArgs(second.id, await receive(second.id, await newProduct('Doc2'), 1), '', 'FE1001'))).success).toBe(true)
     })
 
@@ -208,6 +230,7 @@ describe('Correcciones de compras — integración SQLite', () => {
       const supplier = await newSupplier('2003')
       const receiptLineId = await receive(supplier.id, await newProduct('Vieja'), 5)
       const old = await call('registerSupplierInvoice', invoiceArgs(supplier.id, receiptLineId, 'AB', '7'))
+
       await sandbox.db.models.SupplierInvoice.schema(sandbox.db.tenant).update({ docKey: `${supplier.id}|AB|7` }, { where: { id: old.invoice.id } })
       expect(await call('registerSupplierInvoice', invoiceArgs(supplier.id, receiptLineId, '', 'AB7'))).toMatchObject({ success: false, code: 'PURCHASE_INVOICE_DUPLICATE' })
       expect((await call('voidSupplierInvoice', { id: old.invoice.id, reason: 'Error' })).success).toBe(true)
@@ -218,6 +241,7 @@ describe('Correcciones de compras — integración SQLite', () => {
       const supplier = await newSupplier('2004')
       const invoice = await invoiceOf(supplier.id, 'N1', 10)
       const note = (docNumber: string, base: string) => call('registerSupplierCreditNote', { idempotencyKey: key(), input: { invoiceId: invoice.id, docNumber, issueDate: '2026-12-02', reason: 'Rebaja', lines: [{ invoiceLineId: invoice.lines[0].id, qty: 0, base }] } })
+
       expect((await note('NC-1', '1000')).success).toBe(true)
       expect(await note('nc1', '1000')).toMatchObject({ success: false, code: 'PURCHASE_CREDIT_NOTE_DUPLICATE', message: expect.stringContaining('NC-1') })
       expect(await invoiceBalance(invoice.id)).toBe('9000.00')
@@ -230,8 +254,10 @@ describe('Correcciones de compras — integración SQLite', () => {
       const product = await newProduct('Movido')
       const receiptLineId = await receive(supplier.id, product, 5)
       const { invoice } = await call('registerSupplierInvoice', invoiceArgs(supplier.id, receiptLineId, '', 'V1', { lines: [{ receiptLineId, qty: 5, unitPrice: '1200' }] }))
+
       await receive(supplier.id, product, 2)
       const count = await entries()
+
       expect(await call('voidSupplierInvoice', { id: invoice.id, reason: 'Error' })).toMatchObject({ success: false, code: 'PURCHASE_INVOICE_VOID_BLOCKED' })
       expect(await invoiceBalance(invoice.id)).toBe('6000.00')
       expect(await stockOf(product)).toBe(7)
@@ -242,6 +268,7 @@ describe('Correcciones de compras — integración SQLite', () => {
       const supplier = await newSupplier('3003')
       const invoice = await invoiceOf(supplier.id, 'PAG', 1)
       const { payment } = await call('paySupplier', { idempotencyKey: key(), input: { thirdPartyId: supplier.id, method: 'BANK', amount: '1000', applications: [{ invoiceId: invoice.id, amount: '1000' }] } })
+
       expect(await call('voidSupplierInvoice', { id: invoice.id, reason: 'Error' })).toMatchObject({ success: false, code: 'PURCHASE_INVOICE_HAS_PAYMENTS', message: expect.stringContaining('anula primero el pago') })
       await call('voidSupplierPayment', { id: payment.id, reason: 'Error' })
       expect(await call('voidSupplierInvoice', { id: invoice.id, reason: 'Error' })).toMatchObject({ success: true, invoice: { status: 'VOIDED' } })
@@ -250,8 +277,10 @@ describe('Correcciones de compras — integración SQLite', () => {
     it('una nota crédito no supera lo que se debe', async () => {
       const supplier = await newSupplier('3002')
       const invoice = await invoiceOf(supplier.id, 'V2', 10)
+
       expect((await call('paySupplier', { idempotencyKey: key(), input: { thirdPartyId: supplier.id, method: 'BANK', amount: '8000', applications: [{ invoiceId: invoice.id, amount: '8000' }] } })).success).toBe(true)
       const count = await entries()
+
       expect(await call('registerSupplierCreditNote', { idempotencyKey: key(), input: { invoiceId: invoice.id, docNumber: 'NC9', issueDate: '2026-12-02', reason: 'Rebaja', lines: [{ invoiceLineId: invoice.lines[0].id, qty: 0, base: '2000.01' }] } }))
         .toMatchObject({ success: false, code: 'PURCHASE_CREDIT_EXCEEDS_BALANCE' })
       expect(await invoiceBalance(invoice.id)).toBe('2000.00')
@@ -261,12 +290,15 @@ describe('Correcciones de compras — integración SQLite', () => {
 
   describe('orden de compra', () => {
     const lines = (unitId: string, qty: number, unitPrice: string) => [{ unitType: 'PRODUCT', unitId, qty, unitPrice }]
+
     it('se edita con éxito; quien parte de una versión vieja no pisa ni aprueba, y un cliente sin versión sigue igual', async () => {
       const supplier = await newSupplier('4001')
       const product = await newProduct('Orden')
       const { order } = await call('createPurchaseOrder', { idempotencyKey: key(), input: { thirdPartyId: supplier.id, lines: lines(product, 2, '1000') } })
+
       await new Promise(resolve => setTimeout(resolve, 5))
       const edited = await call('updatePurchaseOrder', { id: order.id, expectedUpdatedAt: order.updatedAt, input: { thirdPartyId: supplier.id, notes: 'Mía', lines: lines(product, 3, '1500.50') } })
+
       expect(edited).toMatchObject({ success: true, order: { status: 'DRAFT', notes: 'Mía', subtotal: '4501.50', total: '4501.50', lines: [{ unitId: product, qtyOrdered: 3, unitPrice: '1500.50' }] } })
       expect(edited.order.lines).toHaveLength(1)
 
@@ -276,6 +308,7 @@ describe('Correcciones de compras — integración SQLite', () => {
 
       expect((await call('updatePurchaseOrder', { id: order.id, input: { thirdPartyId: supplier.id, lines: lines(product, 4, '1000') } })).order.total).toBe('4000.00')
       const current = (await purchases().Query.purchaseOrder(null, { id: order.id }, context())).order
+
       expect(await call('approvePurchaseOrder', { id: order.id, expectedUpdatedAt: current.updatedAt })).toMatchObject({ success: true, order: { status: 'APPROVED' } })
       expect(await call('approvePurchaseOrder', { id: order.id })).toMatchObject({ success: false })
     })
@@ -286,9 +319,11 @@ describe('Correcciones de compras — integración SQLite', () => {
       const foreign = await newProduct('Ajeno')
       const { order } = await call('createPurchaseOrder', { idempotencyKey: key(), input: { thirdPartyId: supplier.id, lines: lines(product, 5, '1000') } })
       const receipt = (unitId: string, qty: number, purchaseOrderLineId = order.lines[0].id) => call('receiveGoods', { idempotencyKey: key(), input: { thirdPartyId: supplier.id, purchaseOrderId: order.id, lines: [{ unitType: 'PRODUCT', unitId, qty, unitCost: '1000', purchaseOrderLineId }] } })
+
       expect(await receipt(product, 1)).toMatchObject({ success: false, code: 'PURCHASE_ORDER_NOT_RECEIVABLE' })
       await call('approvePurchaseOrder', { id: order.id })
       const count = await entries()
+
       expect(await receipt(foreign, 1)).toMatchObject({ success: false, code: 'PURCHASE_RECEIPT_LINE_NOT_IN_ORDER' })
       for (const qty of [0, -1, 1.5]) expect(await receipt(product, qty)).toMatchObject({ success: false, code: 'PURCHASE_LINE_QTY_INVALID' })
       expect([await stockOf(product), await stockOf(foreign), await entries()]).toEqual([0, 0, count])
@@ -304,15 +339,19 @@ describe('Correcciones de compras — integración SQLite', () => {
       const supplier = await newSupplier('4004')
       const product = await newProduct('Recibida al cerrar')
       const { order } = await call('createPurchaseOrder', { idempotencyKey: key(), input: { thirdPartyId: supplier.id, lines: lines(product, 5, '1000') } })
+
       await call('approvePurchaseOrder', { id: order.id })
       const receipt = (qty: number) => call('receiveGoods', { idempotencyKey: key(), input: { thirdPartyId: supplier.id, purchaseOrderId: order.id, lines: [{ unitType: 'PRODUCT', unitId: product, qty, unitCost: '1000', purchaseOrderLineId: order.lines[0].id }] } })
       const read = async () => (await purchases().Query.purchaseOrder(null, { id: order.id }, context())).order
+
       await receipt(2)
       const seen = await read()
+
       await new Promise(resolve => setTimeout(resolve, 5))
       expect((await receipt(1)).success).toBe(true)
       expect(await call('closePurchaseOrder', { id: order.id, reason: 'No llega más', expectedUpdatedAt: seen.updatedAt })).toMatchObject({ success: false, code: 'PURCHASE_ORDER_CHANGED' })
       const current = await read()
+
       expect(current).toMatchObject({ status: 'PARTIALLY_RECEIVED', lines: [{ qtyReceived: 3 }] })
       expect(await call('closePurchaseOrder', { id: order.id, reason: 'No llega más', expectedUpdatedAt: current.updatedAt })).toMatchObject({ success: true, order: { status: 'CLOSED' } })
       expect(await stockOf(product)).toBe(3)
@@ -322,11 +361,14 @@ describe('Correcciones de compras — integración SQLite', () => {
       const supplier = await newSupplier('4005')
       const input = { thirdPartyId: supplier.id, unitType: 'PRODUCT', unitId: await newProduct('Condiciones'), conversionFactor: 6 }
       const { supplierProduct: seen } = await call('upsertSupplierProduct', { input })
+
       await new Promise(resolve => setTimeout(resolve, 5))
       const { supplierProduct: edited } = await call('upsertSupplierProduct', { input: { ...input, conversionFactor: 12, expectedUpdatedAt: seen.updatedAt } })
+
       expect(edited.conversionFactor).toBe(12)
       expect(await call('upsertSupplierProduct', { input: { ...input, conversionFactor: 24, expectedUpdatedAt: seen.updatedAt } })).toMatchObject({ success: false, code: 'SUPPLIER_PRODUCT_CHANGED' })
       const list = async () => (await purchases().Query.supplierProducts(null, { thirdPartyId: supplier.id }, context())).items
+
       expect(await list()).toMatchObject([{ conversionFactor: 12 }])
       await call('removeSupplierProduct', { id: edited.id })
       expect(await call('upsertSupplierProduct', { input: { ...input, expectedUpdatedAt: edited.updatedAt } })).toMatchObject({ success: false, code: 'SUPPLIER_PRODUCT_CHANGED' })
@@ -336,6 +378,7 @@ describe('Correcciones de compras — integración SQLite', () => {
     it('cancelar dos veces conserva el primer motivo', async () => {
       const supplier = await newSupplier('4003')
       const { order } = await call('createPurchaseOrder', { idempotencyKey: key(), input: { thirdPartyId: supplier.id, lines: lines(await newProduct('Cancelada'), 1, '1000') } })
+
       expect((await call('cancelPurchaseOrder', { id: order.id, reason: 'Primero' })).success).toBe(true)
       expect((await call('cancelPurchaseOrder', { id: order.id, reason: 'Segundo' })).success).toBe(false)
       expect((await purchases().Query.purchaseOrder(null, { id: order.id }, context())).order).toMatchObject({ status: 'CANCELLED', closeReason: 'Primero' })
@@ -347,8 +390,10 @@ describe('Correcciones de compras — integración SQLite', () => {
 
     it('edita con éxito; quien parte de una versión vieja no pisa los datos', async () => {
       const supplier = await newSupplier('5001')
+
       await new Promise(resolve => setTimeout(resolve, 5))
       const input = supplierInput('5001')
+
       expect(await party('updateThirdParty', { id: supplier.id, expectedUpdatedAt: supplier.updatedAt, input: { ...input, name: 'Nuevo nombre', paymentTermDays: 45 } })).toMatchObject({ success: true, thirdParty: { name: 'Nuevo nombre', paymentTermDays: 45 } })
       expect(await party('updateThirdParty', { id: supplier.id, expectedUpdatedAt: supplier.updatedAt, input: { ...input, name: 'Pisado' } })).toMatchObject({ success: false, code: 'THIRD_PARTY_CHANGED' })
       expect(await load(supplier.id)).toMatchObject({ name: 'Nuevo nombre', paymentTermDays: 45 })
@@ -358,9 +403,11 @@ describe('Correcciones de compras — integración SQLite', () => {
     it('con deuda no pierde el rol y archivar pide confirmar; archivado se le paga lo que se debe, sin anticipos nuevos', async () => {
       const supplier = await newSupplier('5002')
       const invoice = await invoiceOf(supplier.id, 'A1', 10)
+
       expect(await party('updateThirdParty', { id: supplier.id, input: { ...supplierInput('5002'), isSupplier: false, isCustomer: true } })).toMatchObject({ success: false, code: 'THIRD_PARTY_SUPPLIER_IN_USE' })
       expect((await load(supplier.id)).isSupplier).toBe(true)
       const refused = await party('archiveThirdParty', { id: supplier.id })
+
       expect(refused).toMatchObject({ success: false, code: 'THIRD_PARTY_HAS_PENDING', message: expect.stringContaining('10000.00') })
       expect((await load(supplier.id)).status).toBe('ACTIVE')
       expect(await party('archiveThirdParty', { id: supplier.id, confirmPending: true })).toMatchObject({ success: true, thirdParty: { status: 'ARCHIVED' } })
@@ -368,6 +415,7 @@ describe('Correcciones de compras — integración SQLite', () => {
 
       const pay = (amount: string, advance?: { amount: string, reason: string }) => call('paySupplier', { idempotencyKey: key(), input: { thirdPartyId: supplier.id, method: 'BANK', amount, applications: [{ invoiceId: invoice.id, amount: '10000' }], advance } })
       const count = await entries()
+
       expect(await pay('10000.01', { amount: '0.01', reason: 'Anticipo' })).toMatchObject({ success: false, code: 'PURCHASE_SUPPLIER_INACTIVE' })
       expect(await entries()).toBe(count)
       expect(await pay('10000')).toMatchObject({ success: true, payment: { applied: '10000.00', unapplied: '0.00' } })
@@ -380,6 +428,7 @@ describe('Correcciones de compras — integración SQLite', () => {
       ['recepción sin factura', async (id: string) => await receive(id, await newProduct(`R-${id}`), 1), '1 recepción(es)']
     ])('archivar avisa de un pendiente: %s', async (name, prepare, message) => {
       const supplier = await newSupplier(`51${name.length}`)
+
       await prepare(supplier.id)
       expect(await party('archiveThirdParty', { id: supplier.id })).toMatchObject({ success: false, code: 'THIRD_PARTY_HAS_PENDING', message: expect.stringContaining(message) })
     })
@@ -387,12 +436,14 @@ describe('Correcciones de compras — integración SQLite', () => {
     it('archivar: una compra nacida después de abrir el proveedor lo detiene y sigue activo', async () => {
       const supplier = await newSupplier('5009')
       const seen = (await parties().Query.thirdParty(null, { id: supplier.id }, context())).thirdParty
+
       expect(seen.status).toBe('ACTIVE')
       await receive(supplier.id, await newProduct('Entre leer y archivar'), 1)
       const [archived, ordered] = await Promise.all([
         party('archiveThirdParty', { id: supplier.id }),
         call('createPurchaseOrder', { idempotencyKey: key(), input: { thirdPartyId: supplier.id, lines: [{ unitType: 'PRODUCT', unitId: await newProduct('A la vez'), qty: 1, unitPrice: '1000' }] } })
       ])
+
       expect(archived).toMatchObject({ success: false, code: 'THIRD_PARTY_HAS_PENDING' })
       expect(ordered.success).toBe(true)
       expect((await parties().Query.thirdParty(null, { id: supplier.id }, context())).thirdParty.status).toBe('ACTIVE')
@@ -400,6 +451,7 @@ describe('Correcciones de compras — integración SQLite', () => {
 
     it('sin pendientes se archiva y pierde el rol sin preguntas', async () => {
       const supplier = await newSupplier('5003')
+
       expect(await party('updateThirdParty', { id: supplier.id, input: { ...supplierInput('5003'), isSupplier: false, isCustomer: true } })).toMatchObject({ success: true, thirdParty: { isSupplier: false } })
       expect(await party('archiveThirdParty', { id: supplier.id })).toMatchObject({ success: true, thirdParty: { status: 'ARCHIVED' } })
     })
@@ -412,6 +464,7 @@ describe('Correcciones de compras — integración SQLite', () => {
 
     it('rechaza un año absurdo al programar y al crear; admite hasta el fin del año siguiente', async () => {
       const supplier = await newSupplier('6001')
+
       expect(await schedule(supplier.id, { validFrom: '2062-01-01' })).toMatchObject({ success: false, code: 'THIRD_PARTY_PROFILE_DATE_TOO_FAR' })
       expect(await schedule(supplier.id, { validFrom: `${year + 2}-01-01` })).toMatchObject({ success: false, code: 'THIRD_PARTY_PROFILE_DATE_TOO_FAR' })
       expect(await profiles(supplier.id)).toHaveLength(1)
@@ -423,6 +476,7 @@ describe('Correcciones de compras — integración SQLite', () => {
       const supplier = await newSupplier('6003')
       const [first, last] = (await schedule(supplier.id, { validFrom: `${year + 1}-06-01`, simpleRegime: true })).profiles
       const fixed = await schedule(supplier.id, { validFrom: `${year + 1}-02-01`, simpleRegime: false, reason: 'Fecha mal digitada' }, last.id)
+
       expect(fixed.profiles).toHaveLength(2)
       expect(fixed.profiles).toMatchObject([
         { id: first.id, validFrom: '2026-01-01', validTo: `${year + 1}-02-01` },
@@ -436,14 +490,18 @@ describe('Correcciones de compras — integración SQLite', () => {
     it('IVA mal marcado al crear se corrige antes de facturar; con una factura vigente ya no', async () => {
       const supplier = await newSupplier('6004')
       const [initial] = await profiles(supplier.id)
+
       expect((await schedule(supplier.id, { validFrom: '2026-01-01', vatResponsible: false }, initial.id)).success).toBe(true)
       const receiptLineId = await receive(supplier.id, await newProduct('Iva'), 1)
       const taxed = () => invoiceArgs(supplier.id, receiptLineId, '', 'I1', { lines: [{ receiptLineId, qty: 1, unitPrice: '1000', taxCode: 'IVA_19', destination: 'TAXED' }] })
+
       expect((await call('registerSupplierInvoice', taxed())).success).toBe(false)
       expect((await schedule(supplier.id, { validFrom: '2026-01-01', vatResponsible: true }, initial.id)).success).toBe(true)
       const { invoice } = await call('registerSupplierInvoice', taxed())
+
       expect(invoice.tax).toBe('190.00')
       const before = await profiles(supplier.id)
+
       expect(await schedule(supplier.id, { validFrom: '2026-01-01', vatResponsible: false }, initial.id)).toMatchObject({ success: false, code: 'THIRD_PARTY_PROFILE_USED', message: expect.stringContaining(`#${invoice.number}`) })
       expect(await profiles(supplier.id)).toEqual(before)
     })
@@ -454,6 +512,7 @@ describe('Correcciones de compras — integración SQLite', () => {
       const supplier = await newSupplier('7001')
       const count = await entries()
       const pay = (input: Record<string, unknown>) => call('paySupplier', { idempotencyKey: key(), input: { thirdPartyId: supplier.id, method: 'BANK', amount: '10', ...input } })
+
       for (const amount of ['0', '-5', '1.234', '']) expect(await pay({ amount })).toMatchObject({ success: false, code: 'PURCHASE_PAYMENT_AMOUNT_INVALID' })
       expect(await pay({ method: 'CASH' })).toMatchObject({ success: false, code: 'PURCHASE_PAYMENT_SESSION_REQUIRED' })
       expect(await pay({ thirdPartyId: 'no-existe', advance: { amount: '10', reason: 'Anticipo acordado' } })).toMatchObject({ success: false, code: 'PURCHASE_SUPPLIER_NOT_FOUND' })
@@ -466,6 +525,7 @@ describe('Correcciones de compras — integración SQLite', () => {
       const product = await newProduct('Devuelto')
       const receiptLineId = await receive(supplier.id, product, 5)
       const count = await entries()
+
       for (const qty of [0, -1, 1.5]) expect((await call('returnGoodsToSupplier', { idempotencyKey: key(), receiptLineId, qty, reason: 'Dañado' })).success).toBe(false)
       expect(await call('returnGoodsToSupplier', { idempotencyKey: key(), receiptLineId, qty: 1, reason: ' ' })).toMatchObject({ success: false, code: 'PURCHASE_REASON_REQUIRED' })
       expect([await stockOf(product), await entries()]).toEqual([5, count])
@@ -476,11 +536,13 @@ describe('Correcciones de compras — integración SQLite', () => {
       const invoice = await invoiceOf(supplier.id, 'Z1', 10)
       const input = (qty: number, base?: string) => ({ invoiceId: invoice.id, docNumber: 'NCZ', issueDate: '2026-12-02', reason: 'Rebaja', lines: [{ invoiceLineId: invoice.lines[0].id, qty, base }] })
       const count = await entries()
+
       for (const qty of [-1, 1.5]) expect((await call('registerSupplierCreditNote', { idempotencyKey: key(), input: input(qty) })).success).toBe(false)
       expect(await entries()).toBe(count)
       const idempotencyKey = key()
       const first = await call('registerSupplierCreditNote', { idempotencyKey, input: input(0, '1000') })
       const again = await call('registerSupplierCreditNote', { idempotencyKey, input: input(0, '1000') })
+
       expect(again.creditNote.id).toBe(first.creditNote.id)
       expect(await call('registerSupplierCreditNote', { idempotencyKey, input: input(0, '2000') })).toMatchObject({ success: false, code: 'PURCHASE_IDEMPOTENCY_CONFLICT' })
       expect(await invoiceBalance(invoice.id)).toBe('9000.00')
@@ -491,6 +553,7 @@ describe('Correcciones de compras — integración SQLite', () => {
       const supplier = await newSupplier('7004')
       const input = { thirdPartyId: supplier.id, unitType: 'PRODUCT', unitId: await newProduct('Vinculado'), conversionFactor: 6 }
       const { supplierProduct } = await call('upsertSupplierProduct', { input })
+
       expect((await call('removeSupplierProduct', { id: supplierProduct.id })).success).toBe(true)
       expect(await call('removeSupplierProduct', { id: supplierProduct.id })).toMatchObject({ success: false, code: 'PURCHASE_SUPPLIER_PRODUCT_NOT_FOUND' })
       expect(await call('upsertSupplierProduct', { input })).toMatchObject({ success: true, supplierProduct: { conversionFactor: 6 } })
@@ -498,10 +561,12 @@ describe('Correcciones de compras — integración SQLite', () => {
 
     it('restaurar: inexistente se rechaza y repetir deja lo mismo; perfil: misma fecha y motivo vacío se rechazan', async () => {
       const supplier = await newSupplier('7005')
+
       expect(await party('restoreThirdParty', { id: 'no-existe' })).toMatchObject({ success: false, code: 'THIRD_PARTY_NOT_FOUND' })
       await party('archiveThirdParty', { id: supplier.id })
       for (let time = 0; time < 2; time++) expect(await party('restoreThirdParty', { id: supplier.id })).toMatchObject({ success: true, thirdParty: { status: 'ACTIVE' } })
       const schedule = (reason: string) => party('scheduleThirdPartyTaxProfile', { thirdPartyId: supplier.id, input: { ...flags, validFrom: '2026-01-01', reason } })
+
       expect(await schedule('x')).toMatchObject({ success: false, code: 'THIRD_PARTY_PROFILE_NOT_AFTER' })
       expect(await schedule(' ')).toMatchObject({ success: false, code: 'THIRD_PARTY_PROFILE_REASON_REQUIRED' })
       expect((await parties().Query.thirdPartyTaxProfiles(null, { thirdPartyId: supplier.id }, context())).profiles).toHaveLength(1)
@@ -512,6 +577,7 @@ describe('Correcciones de compras — integración SQLite', () => {
       const product = await newProduct('Directa')
       const before = [await entries(), Number((await sql<{ n: number }>(`SELECT COUNT("id") AS "n" FROM ${t('goods_receipts')}`))[0].n)]
       const direct = (line: Record<string, unknown>) => call('registerDirectPurchase', { idempotencyKey: key(), input: { thirdPartyId: supplier.id, docKind: 'ELECTRONIC_INVOICE', docNumber: 'D1', issueDate: '2026-12-01', lines: [{ unitType: 'PRODUCT', unitId: product, qty: 1, unitPrice: '1000', ...line }] } })
+
       for (const qty of [0, -1, 1.5]) expect(await direct({ qty })).toMatchObject({ success: false, code: 'PURCHASE_LINE_QTY_INVALID' })
       for (const unitPrice of ['-1', '1.005']) expect(await direct({ unitPrice })).toMatchObject({ success: false, code: 'PURCHASE_LINE_PRICE_INVALID' })
       expect(await direct({ unitPrice: '' })).toMatchObject({ success: false, code: 'PURCHASE_LINE_COST_REQUIRED' })
@@ -523,10 +589,12 @@ describe('Correcciones de compras — integración SQLite', () => {
 
     it('costo de apertura: vacío, repetidos y negativo no escriben nada', async () => {
       const product = await newProduct('Apertura')
+
       await sandbox.db.models.Product.schema(sandbox.db.tenant).update({ stock: 4 }, { where: { pId: product } })
       const count = await entries()
       const line = (unitCost: string) => ({ unitType: 'PRODUCT', unitId: product, unitCost })
       const open = (lines: unknown[]) => call('openInventoryValuation', { idempotencyKey: key(), lines })
+
       expect(await open([])).toMatchObject({ success: false, code: 'VALUATION_OPENING_EMPTY' })
       expect(await open([line('100'), line('200')])).toMatchObject({ success: false, code: 'PURCHASE_LINE_DUPLICATE' })
       expect(await open([line('-1')])).toMatchObject({ success: false, code: 'PURCHASE_LINE_PRICE_INVALID' })
@@ -540,13 +608,16 @@ describe('Correcciones de compras — integración SQLite', () => {
       const product = await newProduct('Repetida')
       const input = { thirdPartyId: supplier.id, lines: [{ unitType: 'PRODUCT', unitId: product, qty: 2, unitPrice: '1000' }] }
       const { order } = await call('createPurchaseOrder', { idempotencyKey: key(), input })
+
       for (let time = 0; time < 2; time++) {
         const { order: edited } = await call('updatePurchaseOrder', { id: order.id, input: { ...input, notes: 'Igual' } })
+
         expect([edited.lines.length, edited.total, edited.notes, edited.number]).toEqual([1, '2000.00', 'Igual', order.number])
         expect(await party('updateThirdParty', { id: supplier.id, input: { ...supplierInput('7007'), name: 'Renombrado' } })).toMatchObject({ success: true, thirdParty: { id: supplier.id, name: 'Renombrado' } })
       }
       const { payment } = await call('paySupplier', { idempotencyKey: key(), input: { thirdPartyId: supplier.id, method: 'BANK', amount: '10', advance: { amount: '10', reason: 'Anticipo acordado' } } })
       const count = await entries()
+
       expect(await call('voidSupplierPayment', { id: payment.id, reason: '  ' })).toMatchObject({ success: false, code: 'PURCHASE_REASON_REQUIRED' })
       expect(await entries()).toBe(count)
       for (let time = 0; time < 2; time++) expect(await party('archiveThirdParty', { id: supplier.id, confirmPending: true })).toMatchObject({ success: true, thirdParty: { status: 'ARCHIVED' } })

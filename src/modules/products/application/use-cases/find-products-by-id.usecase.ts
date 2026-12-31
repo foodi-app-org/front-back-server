@@ -1,11 +1,10 @@
-
 import { IProduct, Product } from '../../domain/entities/products.entity'
 import { ProductRepository } from '../../domain/repositories/products.repository'
 
 /**
  * Input DTO to create a new Store
  */
-export type CreateProductDTO = IProduct  
+export type CreateProductDTO = IProduct
 
 interface ResponseOrderStatusType {
   success: boolean
@@ -36,6 +35,7 @@ export class FindProductByIdUseCase {
         data: null
       }
     }
+
     return {
       success: true,
       message: 'Product found successfully',

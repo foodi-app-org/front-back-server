@@ -3,13 +3,21 @@
  */
 export class Module {
   public readonly mId: string
+
   public mName: string
+
   public view: string
+
   public mPath: string
+
   public mPriority: number
+
   public mIcon: number
+
   public mState: number
+
   public readonly createdAt?: Date
+
   public updatedAt?: Date
 
   /**

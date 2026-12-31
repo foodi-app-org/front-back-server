@@ -1,6 +1,8 @@
 /** @jest-environment node */
 import { createHash } from 'node:crypto'
+
 import { QueryTypes, Sequelize } from 'sequelize'
+
 import { up as migrateChallenges } from './20261204130000-rewards-challenges'
 import { up as migrateProgress } from './20261204140000-rewards-progress'
 import { up as migrateWallet } from './20261204160000-rewards-wallet'
@@ -11,6 +13,7 @@ it('repairs an older Rewards schema and preserves historical drafts, versions an
   const qi = db.getQueryInterface()
   const schema = 'tenant_rewards_upgrade'
   const hash = createHash('sha256').update(schema).digest('hex').slice(0, 12)
+
   try {
     await migrateChallenges(qi, schema)
     await migrateProgress(qi, schema)
@@ -41,6 +44,7 @@ it('repairs an older Rewards schema and preserves historical drafts, versions an
     const [draft] = await db.query<Record<string, unknown>>(`SELECT * FROM "${schema}.rewards_challenges"`, { type: QueryTypes.SELECT })
     const [version] = await db.query<Record<string, unknown>>(`SELECT * FROM "${schema}.rewards_challenge_versions"`, { type: QueryTypes.SELECT })
     const [item] = await db.query<Record<string, unknown>>(`SELECT * FROM "${schema}.rewards_redemption_catalog"`, { type: QueryTypes.SELECT })
+
     expect(draft).toMatchObject({ name: 'Reto', revision: 4, draftXp: 100, createKey: 'legacy:draft-1', updateToken: 'draft-1' })
     expect(draft.createFingerprint).toMatch(/^[0-9a-f]{64}$/)
     expect(version).toMatchObject({ version: 1, xp: 100, idempotencyKey: 'legacy:version-1', expectedRevision: 0 })

@@ -1,6 +1,5 @@
-import type { QueryInterface } from 'sequelize'
-
 import { type Dialect, MAX, table } from '@modules/cash_management/infrastructure/db/sequelize/migrations/cash-schema'
+import type { QueryInterface } from 'sequelize'
 
 /**
  * Correcciones de ventas cobradas y su bitácora. La venta original nunca se modifica: aquí queda quién la pidió, quién la
@@ -50,7 +49,7 @@ export function saleCorrectionsDDL (d: Dialect, schema: string): string[] {
 
     return [...statements,
       guard('sale_corrections_no_delete', corrections, 'DELETE'),
-      guard('sale_corrections_final', corrections, 'UPDATE', `WHEN OLD."status" IN ('APPLIED','REJECTED')`),
+      guard('sale_corrections_final', corrections, 'UPDATE', 'WHEN OLD."status" IN (\'APPLIED\',\'REJECTED\')'),
       guard('sale_correction_events_no_update', events, 'UPDATE'),
       guard('sale_correction_events_no_delete', events, 'DELETE')
     ]

@@ -2,7 +2,6 @@ import { QueryInterface } from 'sequelize'
 
 import { CLIENTS_TABLE, columnsClient } from '../../models/sequelize-table.model'
 
-
 /**
  * Creates the `clients` table in the provided schema.
  *

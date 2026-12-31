@@ -1,5 +1,3 @@
-
-
 import { IDashboardComponents } from '../../domain/entities/dashboard-components.entity'
 import {
   DashboardComponentCreateInput,

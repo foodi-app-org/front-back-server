@@ -5,7 +5,7 @@ import path from 'node:path'
 /**
  * Base directory where generated report files are stored. Mirrors the rest of
  * the app (`PATH_EXTERNAL_OS`, default `app_data` under the user home) and is
- * served to the client by the frontend `/api/files/[filename]` proxy.
+ * served to the client by the frontend `/api/reports/download/[filename]` route.
  */
 const BASE_DIR = path.join(os.homedir(), process.env.PATH_EXTERNAL_OS || 'app_data')
 
@@ -32,9 +32,11 @@ export class ReportStorageService {
    */
   resolveSafe(fileName: string): string {
     const resolved = path.resolve(BASE_DIR, fileName)
+
     if (path.dirname(resolved) !== path.resolve(BASE_DIR)) {
       throw new Error('Invalid file name')
     }
+
     return resolved
   }
 
@@ -48,7 +50,9 @@ export class ReportStorageService {
   async write(fileName: string, content: Buffer): Promise<{ fileName: string; size: number }> {
     this.ensureDir()
     const target = this.resolveSafe(fileName)
+
     await fs.promises.writeFile(target, content)
+
     return { fileName, size: content.length }
   }
 
@@ -74,6 +78,7 @@ export class ReportStorageService {
   async remove(fileName: string): Promise<void> {
     try {
       const target = this.resolveSafe(fileName)
+
       if (fs.existsSync(target)) {
         await fs.promises.unlink(target)
       }

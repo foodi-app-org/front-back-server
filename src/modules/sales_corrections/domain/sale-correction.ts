@@ -54,7 +54,8 @@ export function ensure (condition: unknown, code: string, message: string): asse
   if (!condition) throw new CorrectionError(code, message)
 }
 
-export interface Notice { code: string, message: string }
+/** `productId` y `extraId`: el producto o complemento del que habla el aviso, para poder abrirlo. */
+export interface Notice { code: string, message: string, productId?: string, extraId?: string }
 
 /** Lo que verá quien autoriza y lo que quedará guardado como evidencia. Importes en centavos, como texto. */
 export interface CorrectionQuote {
@@ -77,7 +78,8 @@ export interface CorrectionQuote {
   cashDeltaMinor: string
   /** Lo que hay que devolverle (negativo) o cobrarle (positivo) al cliente, por el medio de la venta. */
   customerDeltaMinor: string
-  inventory: Array<{ name: string, delta: number }>
+  /** `unit`: identidad de lo que se mueve, para comparar al aplicar aunque lo renombren. Falta en solicitudes guardadas antes. */
+  inventory: Array<{ name: string, delta: number, unit?: string }>
   /** Efecto en la ganancia del día de la corrección; null si no se puede saber. */
   profitDeltaMinor: string | null
   fiscal: Notice | null

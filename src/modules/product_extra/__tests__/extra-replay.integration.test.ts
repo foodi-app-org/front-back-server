@@ -22,6 +22,7 @@ describe('Alta de complementos: repetir con otros datos', () => {
   beforeAll(async () => {
     await sandbox.setup()
     const module = await import('../interfaces/graphql/resolvers/product-extra.resolver') as unknown as Record<string, { Mutation?: typeof resolvers }>
+
     resolvers = Object.values(module).find(item => item?.Mutation?.updateMultipleExtProduct)?.Mutation as typeof resolvers
     await sandbox.db.models.Product.schema(sandbox.db.tenant).create({ pId: 'pizza', idStore: STORE, pName: 'Pizza', pCode: 'PIZZA', pState: 1, ProPrice: 1000, stock: 0, manageStock: false } as never)
     expect(await create(row)).toMatchObject({ success: true })
@@ -32,6 +33,7 @@ describe('Alta de complementos: repetir con otros datos', () => {
     'con otro %s lo dice y no guarda nada del envío, tampoco la línea nueva', async (_field, change) => {
       const before = await saved()
       const answer = await create({ ...row, createKey: '22222222-2222-4222-8222-222222222222', extraName: 'Queso' }, { ...row, ...change })
+
       expect(answer).toMatchObject({ success: false, message: '«Tocineta» ya se había guardado en el intento anterior. Recarga la página y edítalo desde la lista.' })
       expect(await saved()).toEqual(before)
       expect(before).toEqual({ extras: [{ extraName: 'Tocineta', extraPrice: 3000, stock: 7 }], kardex: [{ pId: row.createKey, delta: 7 }] })

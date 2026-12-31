@@ -3,9 +3,12 @@
  * (withPersistedLineTax → computePersistedSaleTotals → mapSaleFinancials). Sin modo legacy.
  */
 import { computePersistedSaleTotals, type DeliveryFinancialTerms } from 'exact-cart-totals'
-import { withPersistedLineTax } from '@modules/taxes/domain/sale-tax-snapshot'
 import { mapSaleFinancials } from '@modules/status_order/interfaces/graphql/mappers/sale-financials.mapper'
-import { buildReceiptTotals, type ReceiptTaxRow, type ReceiptTotals } from '../domain/services/receipt-totals'
+import { withPersistedLineTax } from '@modules/taxes/domain/sale-tax-snapshot'
+
+import {
+ buildReceiptTotals, type ReceiptTaxRow, type ReceiptTotals
+} from '../domain/services/receipt-totals'
 import type { ReceiptLineDetail } from '../infrastructure/adapters/helpers/receipt-printer'
 
 export interface ReceiptSaleHeader {
@@ -48,5 +51,6 @@ export function computeSaleReceiptTotals (
     ...base, change: header.change,
     taxEngineVersion: header.taxEngineVersion ?? null, taxIncludedTotal: header.taxIncludedTotal, taxAddedTotal: header.taxAddedTotal
   })
+
   return { ...buildReceiptTotals(view, taxSummary), valid: view.valid, issues: view.issues, lines: [...(financials.calculated?.lines ?? [])] }
 }

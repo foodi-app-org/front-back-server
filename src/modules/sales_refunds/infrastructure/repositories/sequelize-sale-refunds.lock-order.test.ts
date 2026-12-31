@@ -15,7 +15,9 @@ async function lockOrder(lines: SoldRefundLine[]): Promise<string[]> {
     exec: async (sql: string, params?: Record<string, unknown>) => { locked.push(`${sql.includes('products_extras') ? 'E' : 'P'}:${String(params?.id)}`) }
   } as unknown as TransactionPort
   const cash = { idStore: 'store', transaction: async <T>(fn: (port: TransactionPort) => Promise<T>) => fn(tx), bind: () => tx } as unknown as CashRepository
+
   await new SequelizeSaleRefundsRepository('store', cash).transaction(work => work.lockInventory(lines))
+
   return locked
 }
 

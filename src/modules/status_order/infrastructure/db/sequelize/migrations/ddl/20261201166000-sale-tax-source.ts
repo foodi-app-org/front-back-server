@@ -1,4 +1,6 @@
-import { DataTypes, type QueryInterface, type Transaction } from 'sequelize'
+import {
+ DataTypes, type QueryInterface, type Transaction
+} from 'sequelize'
 
 import { PG_LOCK_TIMEOUT, withLockRetry } from '../../../../../../../shared/infrastructure/db/sequelize/migrations/lock-retry'
 
@@ -12,7 +14,6 @@ import { PG_LOCK_TIMEOUT, withLockRetry } from '../../../../../../../shared/infr
 const COLUMNS = {
   product_models_sold: { taxSource: { type: DataTypes.STRING(12), allowNull: true } }
 } as const
-
 const missingTable = (error: unknown): boolean =>
   /no description found|no such table|does not exist|unknown table|no table/i.test(error instanceof Error ? error.message : String(error))
 
@@ -25,6 +26,7 @@ export async function up (qi: QueryInterface, schemaName: string): Promise<void>
         await apply(qi, schemaName, [{ transaction }])
       })
     })
+
     return
   }
   await apply(qi, schemaName, [])
@@ -34,6 +36,7 @@ async function apply (qi: QueryInterface, schemaName: string, tx: [] | [{ transa
   for (const [tableName, definitions] of Object.entries(COLUMNS)) {
     const table = { tableName, schema: schemaName }
     let columns: Record<string, unknown>
+
     try { columns = await qi.describeTable(table) } catch (error) { if (missingTable(error)) continue; throw error }
     for (const [column, definition] of Object.entries(definitions)) {
       if (!(column in columns)) await qi.addColumn(table, column, { ...definition }, ...tx)
@@ -46,6 +49,7 @@ export async function down (qi: QueryInterface, schemaName: string): Promise<voi
   for (const [tableName, definitions] of Object.entries(COLUMNS)) {
     const table = { tableName, schema: schemaName }
     const columns = await qi.describeTable(table).catch(() => null)
+
     if (!columns) continue
     for (const column of Object.keys(definitions)) if (column in columns) await qi.removeColumn(table, column)
   }

@@ -15,6 +15,7 @@ export class SequelizeUserRepository implements UserRegisterRepository {
       createdAt: new Date(),
       updatedAt: new Date()
     })
+
     return new User(created.id, created.name, created.email, created.password, created.createdAt, created.updatedAt)
   }
 }

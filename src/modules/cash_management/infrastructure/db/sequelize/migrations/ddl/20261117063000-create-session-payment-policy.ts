@@ -1,8 +1,6 @@
-
 import type { QueryInterface } from 'sequelize'
+
 import { MODEL_SESSION_PAYMENT_POLICY_NAME, SessionPaymentPolicyColumns } from '../../models/cash_session_payment_policy'
-
-
 
 /**
  * Creates the session payment policy table

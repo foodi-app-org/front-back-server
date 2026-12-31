@@ -2,8 +2,9 @@ import {
  csvCell, neutralize, REQUIRED_MARK
 } from '@modules/product_imports/application/import-template'
 
+import { shortPlaceName } from '../domain/evaluate-row'
 import {
- type ImportAction, type JobStatus, type RawField, type RowState
+ type ImportAction, type JobStatus, type MunicipalityOption, type RawField, type RowState
 } from '../domain/supplier-import'
 import type { ImportJobRecord, ImportRowRecord } from './supplier-import.service'
 
@@ -38,8 +39,8 @@ export const TEMPLATE_COLUMNS: readonly TemplateColumn[] = [
   { key: 'phone', header: 'Teléfono', width: 18, help: 'Un solo número.', example: '3001234567' },
   { key: 'email', header: 'Correo', width: 30, help: 'Un solo correo.', example: 'ventas@andina.com' },
   { key: 'address', header: 'Dirección', width: 32, help: '', example: 'Calle 10 # 20-30' },
-  { key: 'municipality', header: 'Municipio', width: 22, help: 'Nombre o código DIVIPOLA. Si hay varios con ese nombre, eliges al revisar.', example: 'Barranquilla' },
-  { key: 'department', header: 'Departamento', width: 20, help: 'Ayuda a reconocer el municipio.', example: 'Atlántico' },
+  { key: 'municipality', header: 'Municipio', width: 34, help: 'Elígelo de la lista o escribe su nombre o código DIVIPOLA. Si hay varios con ese nombre, eliges al revisar.', example: 'Medellin, Antioquia' },
+  { key: 'department', header: 'Departamento', width: 20, help: 'En el Excel se llena solo al elegir el municipio. También puedes escribirlo.', example: 'Antioquia' },
   { key: 'paymentTermDays', header: 'Plazo de pago (días)', width: 20, help: 'De 0 a 365. Contado: 0 o vacío.', example: '30' },
   { key: 'vatResponsible', header: 'Responsable de IVA', width: 20, help: `${FLAG_HELP} Con No, no podrás registrar IVA en sus facturas.`, example: 'Sí' },
   { key: 'incResponsible', header: 'Responsable de INC', width: 20, help: FLAG_HELP, example: 'No' },
@@ -50,16 +51,25 @@ export const TEMPLATE_COLUMNS: readonly TemplateColumn[] = [
   { key: 'notes', header: 'Notas', width: 32, help: '', example: '' }
 ]
 const titles = (): string[] => TEMPLATE_COLUMNS.map(column => `${column.header}${column.required ? REQUIRED_MARK : ''}`)
+const BOGOTA_CODE = '11001'
 
-export const templateSheets = (): { suppliers: string[][], instructions: string[][] } => ({
+/** Municipios de la lista desplegable, «Medellin, Antioquia», con su departamento. Bogotá va una vez, sin sus localidades. */
+export const placeOptions = (places: readonly MunicipalityOption[]): string[][] => places
+  .filter(({ code }) => code === BOGOTA_CODE || !code.startsWith('11'))
+  .map(({ code, name, department }) => [code === BOGOTA_CODE ? 'Bogotá, D.C.' : `${shortPlaceName(name)}, ${department}`, department])
+  .sort(([a], [b]) => a.localeCompare(b, 'es'))
+
+export const templateSheets = (places: readonly MunicipalityOption[]): { suppliers: string[][], options: string[][], instructions: string[][] } => ({
   // Sin fila de ejemplo: se importaría como un proveedor real. El ejemplo va en «Instrucciones».
   suppliers: [titles()],
+  options: [['Municipio', 'Departamento'], ...placeOptions(places)],
   instructions: [
     ['Cómo llenar la plantilla'],
     [`1. Escribe un proveedor por fila en la hoja «Proveedores», desde la fila 2. Las columnas con${REQUIRED_MARK} son obligatorias.`],
     ['2. Si un proveedor ya existe, al revisar eliges si lo actualizas. Una celda vacía no borra lo que ya tienes guardado.'],
     ['3. Las responsabilidades tributarias solo se usan en los proveedores nuevos.'],
-    ['4. Nada se guarda hasta que confirmes.'],
+    ['4. En «Municipio» elige de la lista; el departamento se llena solo. Según tu versión de Excel, también puedes escribir las primeras letras para buscar.'],
+    ['5. Nada se guarda hasta que confirmes.'],
     [''],
     ['Columna', 'Qué escribir', 'Ejemplo'],
     ...TEMPLATE_COLUMNS.map((column, index) => [titles()[index], column.help, column.example])

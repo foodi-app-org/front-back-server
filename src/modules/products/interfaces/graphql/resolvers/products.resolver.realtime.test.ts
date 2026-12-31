@@ -1,22 +1,25 @@
 const updateStatus = jest.fn()
 const editProduct = jest.fn()
+
 jest.mock('../../../main/factories/products-services.factory', () => ({
   ProductServicesTenantFactory: () => ({ updateStatusProduct: { execute: updateStatus }, edit: { execute: editProduct } })
 }))
 
-import * as relay from '@modules/stock/infrastructure/outbox/inventory-outbox.relay'
-
 import { SequelizeCashRepository } from '@modules/cash_management/infrastructure/repositories/sequelize-cash.repository'
+import * as relay from '@modules/stock/infrastructure/outbox/inventory-outbox.relay'
 import { InventoryLedger } from '@modules/stock/infrastructure/reservations/inventory-ledger'
 import { models } from '@shared/infrastructure/db/sequelize/orm/models'
 
-import { productResolvers, notifyProductDisabled, notifyProductRestored } from './products.resolver'
+import {
+ notifyProductDisabled, notifyProductRestored,productResolvers
+} from './products.resolver'
 
 describe('notifyProductDisabled', () => {
   let publish: jest.SpyInstance
   let findAll: jest.Mock
   /** La rama de extras es fire-and-forget: se espera a que termine su promesa. */
   const flush = () => new Promise<void>(resolve => setTimeout(resolve, 0))
+
   beforeEach(() => {
     publish = jest.spyOn(relay, 'publishInventoryRemoval').mockImplementation(() => undefined)
     findAll = jest.fn().mockResolvedValue([{ exPid: 'ex-1' }, { exPid: 'ex-2' }])
@@ -37,6 +40,7 @@ describe('notifyProductDisabled', () => {
     notifyProductDisabled('store-1', { pId: 'p1', pState: 0 })
     await flush()
     const extras = publish.mock.calls.flatMap(call => call[1] as Array<{ unitType: string }>).filter(unit => unit.unitType === 'EXTRA')
+
     expect(extras).toEqual([])
   })
 
@@ -56,6 +60,7 @@ describe('notifyProductRestored', () => {
   let enqueue: jest.SpyInstance
   let flush: jest.SpyInstance
   let findAll: jest.Mock
+
   beforeEach(() => {
     enqueue = jest.spyOn(InventoryLedger.prototype, 'enqueue').mockResolvedValue(undefined)
     flush = jest.spyOn(relay, 'scheduleInventoryFlush').mockImplementation(() => undefined)
@@ -92,6 +97,7 @@ describe('updateStatusProduct: restaurar publica disponibilidad', () => {
   const call = (pState: number) => (productResolvers.Mutation.updateStatusProduct as unknown as (...a: unknown[]) => Promise<unknown>)({}, { pId: 'p1', pState }, context)
   let enqueue: jest.SpyInstance
   let removal: jest.SpyInstance
+
   beforeEach(() => {
     enqueue = jest.spyOn(InventoryLedger.prototype, 'enqueue').mockResolvedValue(undefined)
     removal = jest.spyOn(relay, 'publishInventoryRemoval').mockImplementation(() => undefined)
@@ -117,6 +123,7 @@ describe('editProductFoods: avisa del cambio de catálogo', () => {
   const context = { restaurant: 'store-1', User: { id: 'u-1' } } as never
   const call = (input: Record<string, unknown>) => (productResolvers.Mutation.editProductFoods as unknown as (...a: unknown[]) => Promise<{ success: boolean }>)({}, { input }, context)
   let updated: jest.SpyInstance
+
   beforeEach(() => {
     updated = jest.spyOn(relay, 'publishCatalogUpdated').mockImplementation(() => undefined)
     jest.spyOn(relay, 'publishInventoryRemoval').mockImplementation(() => undefined)
@@ -127,6 +134,7 @@ describe('editProductFoods: avisa del cambio de catálogo', () => {
   it('edición confirmada: publica UPDATED con el producto editado (el POS reprecia sus líneas)', async () => {
     editProduct.mockResolvedValue({ success: true, message: 'ok' })
     const result = await call({ pId: 'p1', ProPrice: 1500.67 })
+
     expect(result.success).toBe(true)
     expect(updated).toHaveBeenCalledWith('store-1', [{ unitType: 'PRODUCT', unitId: 'p1' }])
   })

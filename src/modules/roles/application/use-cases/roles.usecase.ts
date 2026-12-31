@@ -1,8 +1,4 @@
-import {
-  CreateRoleDTO,
-  UpdateRoleDTO
-} from '../dto/roles.dto'
-
+import { isActionAllowedForView, isKnownView } from '../../../../shared/infrastructure/authorization/permission-catalog'
 import {
   isSuperAdminRole,
   PermissionAction,
@@ -12,13 +8,14 @@ import {
   RolePriority,
   StateRole
 } from '../../domain/entities/roles.entity'
-
 import { RoleError } from '../../domain/errors/roles.error'
-import { isActionAllowedForView, isKnownView } from '../../../../shared/infrastructure/authorization/permission-catalog'
 import { IRoleRepository } from '../../domain/repositories/roles.repository'
+import {
+  CreateRoleDTO,
+  UpdateRoleDTO
+} from '../dto/roles.dto'
 
 const MAX_INT = 2147483647
-
 const ALLOWED_PERMISSIONS = new Set<string>(
   Object.values(PermissionAction)
 )
@@ -223,7 +220,6 @@ export class RoleUseCase {
    */
   async create(input: CreateRoleDTO): Promise<Role> {
     const name = this.validateName(input.name)
-
     const existingRole = await this.repository.findByName(name)
 
     if (existingRole) {
@@ -299,7 +295,6 @@ export class RoleUseCase {
 
     if (input.name !== undefined) {
       const name = this.validateName(input.name)
-
       const existing = await this.repository.findByName(name)
 
       if (existing && existing.idRole !== idRole) {

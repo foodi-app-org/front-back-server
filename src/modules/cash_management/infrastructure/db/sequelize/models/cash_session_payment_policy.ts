@@ -1,11 +1,9 @@
-
+import connect from '@shared/infrastructure/db/sequelize/sequelize.connect'
 import {
   DataTypes,
   Model,
   Optional
 } from 'sequelize'
-
-import connect from '@shared/infrastructure/db/sequelize/sequelize.connect'
 
 export const MODEL_SESSION_PAYMENT_POLICY_NAME =
   'cash_session_payment_policy'
@@ -26,7 +24,9 @@ export class SequelizeSessionPaymentPolicyModel
   >
   implements ISessionPaymentPolicyAttributes {
   declare sessionId: string
+
   declare idStore: string
+
   declare methodIdsJson: string
 }
 

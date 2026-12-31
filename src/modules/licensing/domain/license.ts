@@ -45,8 +45,10 @@ export const OPEN_GATE: SaleGate = { newSale: null, openOrder: () => null, settl
 export const saleVerdict = (mode: LicensingMode, decision: LicenseDecision): { allowed: boolean, wouldBlock: boolean, message: string | null } => {
   const blocked = !decision.commercialAllowed
   const message = blocked ? BLOCK_MESSAGES[decision.state] ?? BLOCK_MESSAGES.BLOCKED_UNPAID : null
+
   if (mode === 'OFF') return { allowed: true, wouldBlock: false, message: null }
   if (!blocked) return { allowed: true, wouldBlock: false, message: null }
   if (mode === 'OBSERVE' || !decision.enforced) return { allowed: true, wouldBlock: true, message }
+
   return { allowed: false, wouldBlock: true, message }
 }

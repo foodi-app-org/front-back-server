@@ -18,13 +18,18 @@ export const PASSWORD_RESET_TABLE = 'password_reset_tokens'
 /** Per-user credential state. Missing row ⇒ defaults (legacy users). */
 export class SequelizeUserSecurityModel extends Model {
   declare userId: string
+
   /** Bumped to invalidate every access/refresh token of the user. */
   declare authVersion: number
+
   /** A password chosen by the user exists (legacy hashes do not count). */
   declare passwordSetAt: Date | null
+
   /** Email ownership proven (Google verified email or reset link). */
   declare emailVerifiedAt: Date | null
+
   declare createdAt: Date
+
   declare updatedAt: Date
 }
 
@@ -48,11 +53,17 @@ SequelizeUserSecurityModel.init(userSecurityColumns, {
 /** External identity linked to a user (provider + stable subject). */
 export class SequelizeUserIdentityModel extends Model {
   declare id: string
+
   declare userId: string
+
   declare provider: string
+
   declare subject: string
+
   declare email: string | null
+
   declare createdAt: Date
+
   declare updatedAt: Date
 }
 
@@ -78,14 +89,22 @@ SequelizeUserIdentityModel.init(userIdentityColumns, {
 /** Single-use password reset tokens (hash only). */
 export class SequelizePasswordResetModel extends Model {
   declare id: string
+
   declare userId: string
+
   declare tokenHash: string
+
   declare expiresAt: Date
+
   declare usedAt: Date | null
+
   declare requestIp: string | null
+
   /** False when the token was issued without proving the e-mail (WhatsApp OTP). */
   declare provesEmail: boolean
+
   declare createdAt: Date
+
   declare updatedAt: Date
 }
 

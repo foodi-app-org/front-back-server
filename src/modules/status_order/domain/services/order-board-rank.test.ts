@@ -1,4 +1,6 @@
-import { BOARD_RANK_MAX_SHIFT, BOARD_RANK_SCALE, rankBetween, rankKeyOf, shiftBelow } from './order-board-rank'
+import {
+ BOARD_RANK_MAX_SHIFT, BOARD_RANK_SCALE, rankBetween, rankKeyOf, shiftBelow
+} from './order-board-rank'
 
 describe('order-board-rank', () => {
   it('sin posición manual la clave es la fecha: los pedidos nuevos quedan arriba', () => {
@@ -8,6 +10,7 @@ describe('order-board-rank', () => {
 
   it('entre dos vecinos toma un entero estrictamente entre ellos', () => {
     const key = rankBetween(10_000, 4_000) as number
+
     expect(key).toBeLessThan(10_000)
     expect(key).toBeGreaterThan(4_000)
     expect(Number.isInteger(key)).toBe(true)
@@ -15,6 +18,7 @@ describe('order-board-rank', () => {
 
   it('el punto medio es exacto con claves cuya suma pasa 2^53 (fechas posteriores a ~2112)', () => {
     const below = 9_000_000_000_000_000
+
     expect(below + below + 3).toBeGreaterThan(Number.MAX_SAFE_INTEGER)
     expect(rankBetween(below + 3, below)).toBe(below + 1)
   })
@@ -37,17 +41,20 @@ describe('order-board-rank', () => {
       { saleId: 'd', createdAtMs: 0, boardRank: 1_000 }
     ]
     const result = shiftBelow(10_000, chain)!
+
     expect(result.key).toBe(10_000 - BOARD_RANK_SCALE)
     expect(result.shifted).toEqual([
       { saleId: 'b', boardRank: 8_000 },
       { saleId: 'c', boardRank: 7_000 }
     ])
     const keys = [result.key, ...result.shifted.map(s => s.boardRank), 1_000]
+
     expect([...keys].sort((x, y) => y - x)).toEqual(keys)
   })
 
   it('una cadena completa sin espacio no se asienta (el llamador pide actualizar)', () => {
     const chain = Array.from({ length: BOARD_RANK_MAX_SHIFT }, (_, i) => ({ saleId: String(i), createdAtMs: 0, boardRank: 10_000 - i }))
+
     expect(shiftBelow(10_000, chain)).toBeNull()
   })
 })

@@ -17,6 +17,7 @@ const STORE = 'store-d01-it'
 const actor = { id: 'owner-d01', storeId: STORE }
 const sandbox = createTenantSandbox(STORE, actor)
 const mockProfile = { taxEnabled: true, activity: null, activitySource: null, primaryActivity: null, regime: null, vatResponsible: true, defaultTaxCode: 'IVA_19', pricesIncludeTax: true, deliveryTaxable: false }
+
 jest.mock('@modules/taxes/infrastructure/load-tax-profile', () => ({ loadTaxProfile: jest.fn(async () => ({ ...mockProfile })) }))
 jest.setTimeout(300_000)
 
@@ -25,7 +26,6 @@ const context = { restaurant: STORE, User: { id: actor.id, restaurant: { idStore
 const imports = () => require('../interfaces/graphql/resolvers/product-imports.resolver').productImportsResolvers
 const purchases = () => require('@modules/purchases/interfaces/graphql/resolvers/purchases.resolver').purchasesResolvers
 const runner = () => require('../infrastructure/processing/product-import-runner') as typeof import('../infrastructure/processing/product-import-runner')
-
 /** Encabezados de la plantilla → campo del servidor (mismos nombres que la plantilla y los sinónimos del front). */
 const HEADERS: Record<string, string> = {
   Nombre: 'name', 'Código interno (SKU)': 'sku', 'Precio de venta': 'salePrice', Costo: 'unitCost', Cantidad: 'quantity',
@@ -37,18 +37,23 @@ const xlsxRows = (rows: Array<Record<string, string | number | null>>): Array<Re
   const headers = Object.keys(HEADERS)
   const sheet = XLSX.utils.aoa_to_sheet([headers, ...rows.map(row => headers.map(header => row[header] ?? null))])
   const book = XLSX.utils.book_new()
+
   XLSX.utils.book_append_sheet(book, sheet, 'Productos')
   XLSX.writeFile(book, file)
   const read = XLSX.readFile(file, { raw: false })
   const table = XLSX.utils.sheet_to_json<string[]>(read.Sheets[read.SheetNames[0]], { header: 1, raw: false, defval: '' })
   const [head, ...body] = table
+
   return body.map((cells, index) => {
     const out: Record<string, unknown> = { rowNumber: index + 2 }
+
     head.forEach((header, column) => {
       const field = HEADERS[header]
       const value = String(cells[column] ?? '').trim()
+
       out[field] = field === 'quantity' ? (value === '' ? null : Number(value)) : (value === '' ? null : value)
     })
+
     return out
   })
 }
@@ -60,36 +65,49 @@ describe('D-01 — compra importada por Excel con su impuesto de compra', () => 
   const balances = async () => {
     const rows = await q(`SELECT a."code" AS code, l."debitMinor" AS d, l."creditMinor" AS c FROM "${t()}.journal_entry_lines" l JOIN "${t()}.accounting_accounts" a ON a."id"=l."accountId"`)
     const out: Record<string, number> = {}
+
     for (const r of rows) out[String(r.code)] = (out[String(r.code)] ?? 0) + (Number(r.d) - Number(r.c)) / 100
+
     return out
   }
   const delta = (a: Record<string, number>, b: Record<string, number>) => {
     const out: Record<string, number> = {}
-    for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) { const d = Math.round(((b[k] ?? 0) - (a[k] ?? 0)) * 100) / 100; if (d !== 0) out[k] = d }
+
+    for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) { const d = Math.round(((b[k] ?? 0) - (a[k] ?? 0)) * 100) / 100
+
+ if (d !== 0) out[k] = d }
+
     return out
   }
   const footprint = async () => ({ ledger: await balances(), invoices: await model('SupplierInvoice').count(), receipts: await model('GoodsReceipt').count(), kardex: await model('StockHistory').count() })
   let responsible: string
   let notResponsible: string
   let seq = 0
+
   type Row = { id: string, rowNumber: number, state: string, issues: Array<{ level: string, code: string }>, purchaseTaxCode?: string | null }
   const rowsOf = async (jobId: string): Promise<Row[]> => (await imports().Query.productImportRows(null, { jobId, limit: 200 }, context)).items
   const document = (supplierId: string, docNumber: string) => ({ key: `F-${docNumber}`, supplierId, docKind: 'ELECTRONIC_INVOICE', docPrefix: 'FE', docNumber, issueDate: '2026-03-31', dueDate: '2026-04-30' })
   /** Borrador validado con todas sus filas como compra de una factura y destinación indicada (o no). */
   const draft = async (cells: Array<Record<string, string | number | null>>, docNumber: string, opts: { supplierId?: string, destination?: string | null } = {}) => {
     const { job } = await imports().Mutation.createProductImport(null, { idempotencyKey: `d01-import-${String(++seq).padStart(4, '0')}`, fileName: `compra-${seq}.xlsx` }, context)
+
     expect(await imports().Mutation.appendProductImportRows(null, { jobId: job.id, rows: xlsxRows(cells) }, context)).toMatchObject({ success: true })
     const doc = document(opts.supplierId ?? responsible, docNumber)
+
     expect(await imports().Mutation.setProductImportDocuments(null, { jobId: job.id, documents: [doc] }, context)).toMatchObject({ success: true })
     expect(await imports().Mutation.validateProductImport(null, { jobId: job.id }, context)).toMatchObject({ success: true })
     const destination = opts.destination === undefined ? 'TAXED' : opts.destination
     const patches = (await rowsOf(job.id)).map(row => ({ id: row.id, stockMode: 'PURCHASE', documentKey: doc.key, ...(destination ? { purchaseDestination: destination } : {}) }))
+
     expect(await imports().Mutation.updateProductImportRows(null, { jobId: job.id, patches }, context)).toMatchObject({ success: true })
+
     return job.id as string
   }
   const process = async (jobId: string) => {
     const confirmed = await imports().Mutation.confirmProductImport(null, { jobId }, context)
+
     if (!confirmed.success) return { confirmed, done: null }
+
     return { confirmed, done: await runner().createProductImportProcessor(STORE, {}).run(jobId) }
   }
   const invoiceOf = async (docNumber: string) => (await purchases().Query.supplierInvoices(null, { search: docNumber }, context)).items.find((i: { docNumber: string }) => i.docNumber === docNumber)
@@ -101,6 +119,7 @@ describe('D-01 — compra importada por Excel con su impuesto de compra', () => 
     const party = async (docNumber: string, name: string, vatResponsible: boolean) => (await parties.Mutation.createThirdParty(null, {
       input: { kind: 'JURIDICA', docType: 'NIT', docNumber, name, isSupplier: true, isCustomer: false, paymentTermDays: 30 }, profile: { vatResponsible, validFrom: '2026-01-01' }
     }, context)).thirdParty.id
+
     responsible = await party('800197268', 'Proveedor IVA', true)
     notResponsible = await party('900123456', 'Proveedor No Responsable', false)
   })
@@ -118,16 +137,19 @@ describe('D-01 — compra importada por Excel con su impuesto de compra', () => 
     ['tratamiento explícito sin IVA (excluido)', [line('A5', { Costo: '10000', 'IVA de compra': 'Excluido de IVA' })],
       { subtotal: '100000.00', tax: '0.00', total: '100000.00' }, { 1435: 100000, 2205: -100000 }]
   ]
+
   it.each(cases)('%s: documento, kardex y asiento como la compra directa', async (_label, cells, totals, ledger) => {
     const docNumber = `X-${++seq}`
     const before = await footprint()
     const jobId = await draft(cells, docNumber)
     const { confirmed, done } = await process(jobId)
+
     if (!confirmed.success) throw new Error(`${confirmed.code}: ${confirmed.message}`)
     expect(done).toMatchObject({ status: 'COMPLETED', failedRows: 0 })
     expect(await invoiceOf(docNumber)).toMatchObject({ ...totals, paid: '0.00', balance: totals.total })
     expect(delta(before.ledger, await balances())).toEqual(Object.fromEntries(Object.entries(ledger).map(([k, v]) => [k, v])))
     const after = await footprint()
+
     expect({ invoices: after.invoices - before.invoices, receipts: after.receipts - before.receipts, kardex: after.kardex - before.kardex }).toEqual({ invoices: 1, receipts: 1, kardex: cells.length })
   })
 
@@ -140,6 +162,7 @@ describe('D-01 — compra importada por Excel con su impuesto de compra', () => 
     const before = await footprint()
     const jobId = await draft([line(`M11-${++seq}`, { ...cost, 'IVA de compra': 'IVA 19%' })], `M-${++seq}`, { destination })
     const draftJob = (await imports().Query.productImport(null, { id: jobId }, context)).job
+
     expect(draftJob.summary.investment).toBe(total)
     expect((await rowsOf(jobId))[0]).toMatchObject({ state: 'READY', profit: { unitCost, investment: total } })
     expect((await process(jobId)).done).toMatchObject({ status: 'COMPLETED', failedRows: 0 })
@@ -151,6 +174,7 @@ describe('D-01 — compra importada por Excel con su impuesto de compra', () => 
     const before = await footprint()
     const jobId = await draft([line('B1', { Costo: '10000' })], `B-${++seq}`)
     const [row] = await rowsOf(jobId)
+
     expect(row.state).toBe('NEEDS_DECISION')
     expect(row.issues.map(issue => issue.code)).toContain('PURCHASE_TAX_REQUIRED')
     expect((await process(jobId)).confirmed).toMatchObject({ success: false, code: 'PRODUCT_IMPORT_HAS_PENDING' })
@@ -163,6 +187,7 @@ describe('D-01 — compra importada por Excel con su impuesto de compra', () => 
   it('una factura con una fila sin resolver no se registra parcial ni con «solo válidas»', async () => {
     const before = await footprint()
     const jobId = await draft([line('C1', { Costo: '10000', 'IVA de compra': 'IVA 19%' }), line('C2', { Costo: '10000' })], `C-${++seq}`)
+
     expect(await imports().Mutation.confirmProductImport(null, { jobId, onlyValid: true }, context)).toMatchObject({ success: false, code: 'PRODUCT_IMPORT_DOCUMENT_INCOMPLETE' })
     expect(await footprint()).toEqual(before)
   })
@@ -170,6 +195,7 @@ describe('D-01 — compra importada por Excel con su impuesto de compra', () => 
   it('destinación requerida sin indicar: se bloquea antes de procesar', async () => {
     const before = await footprint()
     const jobId = await draft([line('D1', { Costo: '10000', 'IVA de compra': 'IVA 19%' })], `D-${++seq}`, { destination: null })
+
     expect((await rowsOf(jobId))[0].issues.map(issue => issue.code)).toEqual(['PURCHASE_DESTINATION_REQUIRED'])
     expect((await process(jobId)).confirmed).toMatchObject({ success: false, code: 'PRODUCT_IMPORT_HAS_PENDING' })
     expect(await footprint()).toEqual(before)
@@ -179,6 +205,7 @@ describe('D-01 — compra importada por Excel con su impuesto de compra', () => 
     const before = await footprint()
     const jobId = await draft([{ ...line('E1', { Costo: '10000', 'IVA de compra': 'IVA 19%' }), Proveedor: 'Proveedor No Responsable' }], `E-${++seq}`, { supplierId: notResponsible })
     const [row] = await rowsOf(jobId)
+
     expect(row).toMatchObject({ state: 'NEEDS_DECISION', issues: [expect.objectContaining({ code: 'PURCHASE_TAX_INVALID', message: expect.stringContaining('no es responsable de IVA') })] })
     expect((await process(jobId)).confirmed).toMatchObject({ success: false, code: 'PRODUCT_IMPORT_HAS_PENDING' })
     // «Solo válidas» tampoco registra la factura a medias.
@@ -190,17 +217,21 @@ describe('D-01 — compra importada por Excel con su impuesto de compra', () => 
     const docNumber = `F-${++seq}`
     const before = await footprint()
     const { done } = await process(await draft([line('F1', { Costo: '10000', 'IVA de compra': 'IVA 19%' })], docNumber))
+
     expect(done).toMatchObject({ status: 'COMPLETED' })
     const invoice = await invoiceOf(docNumber)
     const afterRegister = delta(before.ledger, await balances())
+
     expect(afterRegister['111005'] ?? 0).toBe(0)
     expect(afterRegister['1105'] ?? 0).toBe(0)
     const full = (await purchases().Query.supplierInvoice(null, { id: invoice.id }, context))
     const detail = full.invoice ?? full
+
     expect(await purchases().Mutation.paySupplier(null, { idempotencyKey: `d01-pay-${seq}`, input: { thirdPartyId: responsible, method: 'BANK', amount: '50000', reference: 'P', applications: [{ invoiceId: invoice.id, amount: '50000' }] } }, context)).toMatchObject({ success: true })
     expect(await purchases().Mutation.registerSupplierCreditNote(null, { idempotencyKey: `d01-nc-${seq}`, input: { invoiceId: invoice.id, docNumber: `NC-${seq}`, issueDate: '2026-04-03', reason: 'x', lines: [{ invoiceLineId: detail.lines[0].id, qty: 2 }] } }, context)).toMatchObject({ success: true, creditNote: { total: '23800.00' } })
     expect(await invoiceOf(docNumber)).toMatchObject({ balance: '45200.00' })
     const net = delta(before.ledger, await balances())
+
     expect(net['240810']).toBe(15200)
     expect(net['2205']).toBe(-45200)
     expect(net['1435']).toBe(80000)
@@ -209,8 +240,10 @@ describe('D-01 — compra importada por Excel con su impuesto de compra', () => 
   it('reintento: reconfirmar y reprocesar un trabajo terminado no duplica la factura ni la deuda', async () => {
     const docNumber = `G-${++seq}`
     const jobId = await draft([line('G1', { Costo: '10000', 'IVA de compra': 'IVA 19%' })], docNumber)
+
     await process(jobId)
     const before = await footprint()
+
     expect(await imports().Mutation.confirmProductImport(null, { jobId }, context)).toMatchObject({ success: true })
     expect(await runner().createProductImportProcessor(STORE, { leaseMs: 0 }).run(jobId)).toBeNull()
     expect(await footprint()).toEqual(before)
@@ -226,12 +259,14 @@ describe('D-01 — compra importada por Excel con su impuesto de compra', () => 
       expect(await append(await newJob(), plainRows(2, 499, 'L499'))).toMatchObject({ success: true })
       expect(await append(await newJob(), plainRows(2, 500, 'L500'))).toMatchObject({ success: true })
       const job = await newJob()
+
       expect(await append(job, plainRows(2, 501, 'L501'))).toMatchObject({ success: false, code: 'PRODUCT_IMPORT_TOO_MANY_ROWS' })
       expect((await imports().Query.productImportRows(null, { jobId: job, limit: 1 }, context)).total).toBe(0)
     })
 
     it('por trabajo: 20.000 filas se aceptan en 40 envíos; la 20.001 se rechaza', async () => {
       const job = await newJob()
+
       for (let k = 0; k < 40; k++) expect(await append(job, plainRows(2 + k * 500, 500, 'T'))).toMatchObject({ success: true })
       expect(await append(job, plainRows(20_002, 1, 'T'))).toMatchObject({ success: false, code: 'PRODUCT_IMPORT_TOO_MANY_ROWS' })
       expect((await imports().Query.productImportRows(null, { jobId: job, limit: 1 }, context)).total).toBe(20_000)
@@ -239,11 +274,14 @@ describe('D-01 — compra importada por Excel con su impuesto de compra', () => 
 
     const purchaseJob = async (rows: unknown[][], docNumber: string) => {
       const jobId = await newJob()
+
       for (const chunk of rows) expect(await append(jobId, chunk)).toMatchObject({ success: true })
       const doc = document(responsible, docNumber)
+
       await imports().Mutation.setProductImportDocuments(null, { jobId, documents: [doc] }, context)
       await imports().Mutation.validateProductImport(null, { jobId }, context)
       expect(await imports().Mutation.bulkUpdateProductImportRows(null, { jobId, patch: { filter: {}, stockMode: 'PURCHASE', documentKey: doc.key, purchaseDestination: 'TAXED' } }, context)).toMatchObject({ success: true })
+
       return jobId
     }
 
@@ -252,9 +290,11 @@ describe('D-01 — compra importada por Excel con su impuesto de compra', () => 
       const before = await footprint()
       const jobId = await purchaseJob([plainRows(2, 100, `S${seq}`), plainRows(102, 100, `S${seq}`)], docNumber)
       const { done } = await process(jobId)
+
       expect(done).toMatchObject({ status: 'COMPLETED', failedRows: 0 })
       expect(await invoiceOf(docNumber)).toMatchObject({ subtotal: '2000000.00', tax: '380000.00', total: '2380000.00' })
       const after = await footprint()
+
       expect(after.invoices - before.invoices).toBe(1)
       expect(delta(before.ledger, after.ledger)).toEqual({ 1435: 2000000, 240810: 380000, 2205: -2380000 })
     })
@@ -262,6 +302,7 @@ describe('D-01 — compra importada por Excel con su impuesto de compra', () => 
     it('201 líneas en la misma factura: se rechaza al confirmar (una factura no se parte)', async () => {
       const before = await footprint()
       const jobId = await purchaseJob([plainRows(2, 101, `U${seq}`), plainRows(103, 100, `U${seq}`)], `U-${++seq}`)
+
       expect((await process(jobId)).confirmed).toMatchObject({ success: false, code: 'PRODUCT_IMPORT_DOCUMENT_TOO_LARGE' })
       expect(await footprint()).toEqual(before)
     })
@@ -271,12 +312,14 @@ describe('D-01 — compra importada por Excel con su impuesto de compra', () => 
       const before = await footprint()
       const jobId = await purchaseJob([plainRows(2, 3, `V${seq}`)], docNumber)
       const results = await Promise.all([1, 2].map(async () => await imports().Mutation.confirmProductImport(null, { jobId }, context)))
+
       // Una confirmación gana; la simultánea devuelve el mismo trabajo o se rechaza por validación en curso, sin encolar dos veces.
       expect(results.some(result => result.success)).toBe(true)
       for (const result of results) if (!result.success) expect(result.code).toMatch(/PRODUCT_IMPORT_(VALIDATION_IN_PROGRESS|NOT_EDITABLE|BUSY)/)
       await Promise.all([1, 2].map(async () => await runner().createProductImportProcessor(STORE, {}).run(jobId).catch(() => null)))
       await runner().createProductImportProcessor(STORE, { leaseMs: 0 }).run(jobId)
       const after = await footprint()
+
       expect(after.invoices - before.invoices).toBe(1)
       expect(await invoiceOf(docNumber)).toMatchObject({ subtotal: '30000.00', tax: '5700.00', total: '35700.00', balance: '35700.00' })
     })
@@ -285,13 +328,16 @@ describe('D-01 — compra importada por Excel con su impuesto de compra', () => 
       const docNumber = `W-${++seq}`
       const before = await footprint()
       const jobId = await purchaseJob([[...plainRows(2, 2, `W${seq}`), { ...plainRows(4, 1, `W${seq}`)[0], barcode: '7700000000099' }]], docNumber)
+
       expect(await imports().Mutation.confirmProductImport(null, { jobId }, context)).toMatchObject({ success: true })
       // Otro producto toma el código de barras después de confirmar: la fila 4 falla en el catálogo al procesar.
       await model('Product').create({ pName: 'Intruso', pCode: 'INT-1', ProBarCode: '7700000000099', ProPrice: 1000, pState: 1, idStore: STORE, manageStock: true, stock: 0 })
       const done = await runner().createProductImportProcessor(STORE, {}).run(jobId)
+
       expect(done).toMatchObject({ status: 'COMPLETED_WITH_ERRORS' })
       expect(await invoiceOf(docNumber)).toBeUndefined()
       const after = await footprint()
+
       expect({ invoices: after.invoices - before.invoices, receipts: after.receipts - before.receipts, ledger: delta(before.ledger, after.ledger) }).toEqual({ invoices: 0, receipts: 0, ledger: {} })
     })
   })
@@ -300,11 +346,12 @@ describe('D-01 — compra importada por Excel con su impuesto de compra', () => 
     const sqlText = fs.readFileSync(path.resolve(__dirname, '../../../../scripts/audit/d01-imported-purchases.sql'), 'utf8').split('\n').filter(line => !line.trim().startsWith('--')).join('\n').split('{{T}}').join(`${t()}.`)
     const product = String((await model('Product').create({ pName: 'Legado', pCode: 'LEG-1', ProPrice: 23800, pState: 1, idStore: STORE, manageStock: true, stock: 0 })).get('pId'))
     // Lo que hacía el importador antes de la corrección: compra directa con la nota del trabajo y SIN código de impuesto.
-    const legacy = await purchases().Mutation.registerDirectPurchase(null, { idempotencyKey: 'd01-legacy-0001', input: {
-      thirdPartyId: responsible, docKind: 'ELECTRONIC_INVOICE', docNumber: 'LEG-1', issueDate: '2026-03-31', notes: 'Importación masiva job-legado',
+    const legacy = await purchases().Mutation.registerDirectPurchase(null, { idempotencyKey: 'd01-legacy-0001', input: { thirdPartyId: responsible, docKind: 'ELECTRONIC_INVOICE', docNumber: 'LEG-1', issueDate: '2026-03-31', notes: 'Importación masiva job-legado',
       lines: [{ unitType: 'PRODUCT', unitId: product, qty: 10, unitPrice: '10000' }] } }, context)
+
     expect(legacy).toMatchObject({ success: true, invoice: { tax: '0.00', total: '100000.00' } })
     const found = await q(sqlText, { store: STORE })
+
     expect(found.map(row => [row.document, row.classification, Number(row.linesWithoutTax)])).toEqual([['LEG-1', 'REVISAR_CONTRA_FACTURA', 1]])
   })
 })

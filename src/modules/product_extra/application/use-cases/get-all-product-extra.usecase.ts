@@ -18,10 +18,10 @@ export class GetAllExtraProduct {
         private readonly repo: IProductExtraRepo
     ) { }
 
-
     async execute(id: string): Promise<UseCaseResponse> {
         try {
             const data = await this.repo.getAllByProductId(id)
+
             if (data) {
                 return {
                     success: true,
@@ -29,6 +29,7 @@ export class GetAllExtraProduct {
                     data: data
                 }
             }
+
             return {
                 success: false,
                 message: 'No product extras found',
@@ -82,6 +83,7 @@ export class GetExtrasInStock {
     async execute(): Promise<UseCaseResponse<ProductExtra[]>> {
         try {
             const data = await this.repo.getAllInStockByStore()
+
             return {
                 success: true,
                 message: 'Extras in stock retrieved successfully',

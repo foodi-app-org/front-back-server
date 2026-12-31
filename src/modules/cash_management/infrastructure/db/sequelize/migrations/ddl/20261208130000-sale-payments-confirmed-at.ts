@@ -1,6 +1,5 @@
-import type { QueryInterface } from 'sequelize'
-
 import { addPerformanceIndexes, type PerformanceIndex, removePerformanceIndexes } from '@shared/infrastructure/db/sequelize/migrations/performance-index'
+import type { QueryInterface } from 'sequelize'
 
 /**
  * Money movements of a period (sales indicators: getTodaySales / getSalesAmountToday, refund reports)
@@ -9,6 +8,7 @@ import { addPerformanceIndexes, type PerformanceIndex, removePerformanceIndexes 
  * Tenant-scoped and idempotent.
  */
 const TAG = 'spc'
+
 export const INDEXES: readonly PerformanceIndex[] = [
   { table: 'sale_payments', fields: ['idStore', 'status', 'confirmedAt', 'direction', 'settlementAmountMinor'], name: 'confirmed' }
 ]

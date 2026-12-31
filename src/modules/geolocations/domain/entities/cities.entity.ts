@@ -1,4 +1,3 @@
-
 /**
  * Cities Entity
  * Represents a status order type within a store, created by a user.
@@ -27,12 +26,18 @@ export interface ICities {
  */
 export class Cities {
   public ctId: string
+
   public dId: string
+
   public cName: string
+
   public code_ctId?: string
+
   public cState: StateCities = StateCities.ACTIVE
+
   // Timestamps
   public createdAt: Date = new Date()
+
   public updatedAt: Date = new Date()
 
   /**
@@ -49,11 +54,11 @@ export class Cities {
   }
 }
 
-
-
 export class PaginationMeta {
   public totalRecords: number
+
   public totalPages: number
+
   public currentPage: number
 
   constructor(totalRecords: number, pageSize: number, currentPage: number) {
@@ -68,8 +73,11 @@ export class PaginationMeta {
  */
 export class CitiesPaginationResponse {
   public success: boolean = true
+
   public message: string
+
   public data: Cities[]
+
   public pagination: PaginationMeta
 
   constructor(

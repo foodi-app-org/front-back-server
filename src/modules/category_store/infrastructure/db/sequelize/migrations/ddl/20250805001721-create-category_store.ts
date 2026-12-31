@@ -2,7 +2,6 @@ import { QueryInterface } from 'sequelize'
 
 import { CategoryStoreColumns, MODEL_CAT_STORE_NAME } from '../../../../repositories/sequelize-model'
 
-
 /**
  * Creates the `category_store` table in the provided schema.
  *

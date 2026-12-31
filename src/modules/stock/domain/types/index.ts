@@ -88,6 +88,7 @@ export interface StockSourceDocument {
 export const stockSourceColumns = (source: StockSourceDocument | null | undefined): { sourceDocType: string | null, sourceDocId: string | null } => {
   const type = source?.type?.trim() ?? ''
   const id = source?.id?.trim() ?? ''
+
   return type !== '' && id !== '' && type.length <= STOCK_SOURCE_TYPE_MAX && id.length <= STOCK_SOURCE_ID_MAX
     ? { sourceDocType: type, sourceDocId: id }
     : { sourceDocType: null, sourceDocId: null }

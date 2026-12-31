@@ -1,8 +1,7 @@
-import { Op } from 'sequelize'
-
 import { MigrationFolder } from '@shared/infrastructure/db/sequelize/migrations/umzug.config'
 import { models } from '@shared/infrastructure/db/sequelize/orm/models'
 import { getTenantName } from '@shared/utils/tenant.utils'
+import { Op } from 'sequelize'
 
 import type { CategoryTaxInput } from '../domain/resolve-line-tax'
 
@@ -21,5 +20,6 @@ export const loadCategoryTaxes = async (storeId: string): Promise<Map<string, Ca
     ? await models.EconomicActivity.schema(MigrationFolder.Public).findAll({ where: { eaId: eaIds }, attributes: ['eaId', 'eaCode'], raw: true }) as Array<{ eaId: string, eaCode: string }>
     : []
   const codeById = new Map(activities.map(activity => [activity.eaId, activity.eaCode]))
+
   return new Map(rows.map(row => [row.carProId, { taxCode: row.taxCode ?? null, activityCode: row.eaId ? codeById.get(row.eaId) ?? null : null }]))
 }

@@ -1,6 +1,5 @@
 import { IProductExtraRepo } from '../../domain/repositories/product-optional-extra.repository'
 
-
 interface DeleteProductExtraInput {
     exPid: string
     extraName?: string,
@@ -18,7 +17,6 @@ interface DeleteProductUseCaseResponse<T = any> {
     errors?: { message: string; path?: string[]; type?: string }[]
 }
 
-
 /**
  * Use case for creating or updating optional product extras
  */
@@ -32,6 +30,7 @@ export class UpdateProductOptionalUseCase {
         try {
 
             const existing = await this.repo.findById(String(input.exPid), transaction)
+
             if (!existing) {
                 return {
                     success: false,
@@ -46,17 +45,18 @@ export class UpdateProductOptionalUseCase {
                 ...(input.extraName !== undefined ? { extraName: String(input.extraName) } : {}),
                 ...(input.extraPrice !== undefined ? { extraPrice: input.extraPrice } : {})
             }
-
             // Otra persona lo cambió desde la lectura: no se pisa. Si ya quedó como se pide (doble envío), sigue.
             const nameChanged = input.expected?.extraName != null && input.extraName !== undefined &&
                 String(existing.extraName) !== input.expected.extraName && String(existing.extraName) !== String(input.extraName)
             const priceChanged = input.expected?.extraPrice != null && input.extraPrice !== undefined &&
                 Number(existing.extraPrice) !== Number(input.expected.extraPrice) && Number(existing.extraPrice) !== Number(input.extraPrice)
+
             if (nameChanged || priceChanged) {
                 const now = [
                     nameChanged ? `el nombre ahora es «${existing.extraName}»` : '',
                     priceChanged ? `el precio ahora es $ ${Number(existing.extraPrice).toLocaleString('es-CO')}` : ''
                 ].filter(Boolean).join(' y ')
+
                 return {
                     success: false,
                     message: `Otra persona cambió este complemento mientras lo editabas: ${now}. No se guardó nada. Revisa y guarda de nuevo.`,
@@ -68,6 +68,7 @@ export class UpdateProductOptionalUseCase {
             // manageStock is a catalog flag; persist it when provided so an
             // operator can enable/disable inventory control for the complement.
             const manageStockProvided = input.manageStock !== undefined
+
             if (manageStockProvided) {
                 patch.manageStock = Boolean(input.manageStock)
             }
@@ -110,7 +111,6 @@ export class UpdateProductOptionalUseCase {
                     data: null
                 }
             }
-
 
             return {
                 success: true,

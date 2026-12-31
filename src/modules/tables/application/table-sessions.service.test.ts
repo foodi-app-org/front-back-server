@@ -1,7 +1,10 @@
 import { handlesTab } from '@shared/infrastructure/authorization/visibility-scope'
+
 import type { TableSession, TableSessionItem } from '../domain/table-session'
 import { TableSessionError } from '../domain/table-session'
-import type { FloorTableRow, SessionEventRecord, SessionRepository, SessionTx, TableActivityEvent, TableLink } from './table-sessions.ports'
+import type {
+ FloorTableRow, SessionEventRecord, SessionRepository, SessionTx, TableActivityEvent, TableLink
+} from './table-sessions.ports'
 import { TableSessionService } from './table-sessions.service'
 
 /**
@@ -20,26 +23,34 @@ function memory (tables: FloorTableRow[]) {
   }
   const assertOneGroup = (links: typeof state.links) => {
     const active = links.filter(l => l.unlinkedAt === null).map(l => l.tableId)
+
     if (new Set(active).size !== active.length) throw new Error('UNIQUE constraint failed: table_session_tables.tableId')
   }
   const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value))
   const assertUnique = (sessions: TableSession[]) => {
     const active = sessions.filter(s => s.status === 'OPEN' || s.status === 'PAYMENT_PENDING').map(s => s.tableId)
+
     if (new Set(active).size !== active.length) throw new Error('UNIQUE constraint failed: table_sessions.tableId')
   }
+  const charging = new Set<string>()
   const txOf = (draft: typeof state): SessionTx => ({
     findTable: async id => tables.find(t => t.tableId === id) ?? null,
     lockTable: async () => undefined,
     listTables: async () => tables,
     lockSession: async id => clone(draft.sessions.find(s => s.sessionId === id) ?? null),
+    isBeingCharged: async id => charging.has(id),
     findSession: async id => clone(draft.sessions.find(s => s.sessionId === id) ?? null),
     findActiveByTable: async id => clone(draft.sessions.find(s => s.tableId === id && (s.status === 'OPEN' || s.status === 'PAYMENT_PENDING')) ?? null),
     lockClient: async () => true,
     listActiveSessions: async () => clone(draft.sessions.filter(s => s.status === 'OPEN' || s.status === 'PAYMENT_PENDING')),
     listHistory: async (id, limit, handler) => clone(draft.sessions.filter(s => (!id || s.tableId === id) && (!handler || handlesTab(s, handler))).slice(0, limit)),
-    insertSession: async session => { const next = [...draft.sessions, clone(session)]; assertUnique(next); draft.sessions = next },
+    insertSession: async session => { const next = [...draft.sessions, clone(session)]
+
+ assertUnique(next); draft.sessions = next },
     updateSession: async session => {
-      const next = draft.sessions.map(s => s.sessionId === session.sessionId ? clone(session) : s); assertUnique(next); draft.sessions = next
+      const next = draft.sessions.map(s => s.sessionId === session.sessionId ? clone(session) : s)
+
+ assertUnique(next); draft.sessions = next
     },
     listItems: async ids => clone(draft.items.filter(i => ids.includes(i.sessionId))),
     insertItems: async items => { draft.items.push(...clone(items)) },
@@ -57,7 +68,9 @@ function memory (tables: FloorTableRow[]) {
     findActiveLink: async id => clone(draft.links.find(l => l.tableId === id && l.unlinkedAt === null) ?? null),
     linksAvailable: async () => true,
     listLinks: async ids => clone(draft.links.filter(l => ids.includes(l.sessionId) && l.unlinkedAt === null)),
-    insertLink: async link => { const next = [...draft.links, { ...clone(link), unlinkedAt: null }]; assertOneGroup(next); draft.links = next },
+    insertLink: async link => { const next = [...draft.links, { ...clone(link), unlinkedAt: null }]
+
+ assertOneGroup(next); draft.links = next },
     closeLinks: async (sessionId, at, tableId) => {
       draft.links = draft.links.map(l => l.sessionId === sessionId && l.unlinkedAt === null && (!tableId || l.tableId === tableId) ? { ...l, unlinkedAt: at } : l)
     },
@@ -84,8 +97,10 @@ function memory (tables: FloorTableRow[]) {
       // Commit: merge onto the LATEST state and re-check the unique index, as the database
       // would for two concurrent transactions that both read the table as free.
       const merged = [...state.sessions.filter(s => !draft.sessions.some(d => d.sessionId === s.sessionId)), ...draft.sessions]
+
       assertUnique(merged)
       const links = [...state.links.filter(l => !draft.links.some(d => d.linkId === l.linkId)), ...draft.links]
+
       assertOneGroup(links)
       state = { sessions: merged, items: draft.items, events: draft.events, links, moved: draft.moved }
 
@@ -94,7 +109,7 @@ function memory (tables: FloorTableRow[]) {
     read: async work => work(txOf(clone(state)))
   }
 
-  return { repository, state: () => state, txOf: () => txOf(state) }
+  return { repository, charging, state: () => state, txOf: () => txOf(state) }
 }
 
 const TABLES: FloorTableRow[] = [
@@ -136,23 +151,49 @@ describe('TableSessionService', () => {
   it('abre una cuenta: la mesa pasa a OCUPADA y publica después del commit', async () => {
     const { service, published } = setup()
     const view = await service.open({ tableId: 't1', guests: 3 }, actor)
+
     expect(view.session).toMatchObject({ status: 'OPEN', guests: 3, version: 1, openedBy: 'waiter-1' })
     const floor = await service.floor()
+
     expect(floor.find(entry => entry.table.tableId === 't1')?.status).toBe('OCCUPIED')
     expect(floor.find(entry => entry.table.tableId === 't2')?.status).toBe('AVAILABLE')
     expect(floor.find(entry => entry.table.tableId === 't3')?.status).toBe('INACTIVE')
     expect(published).toEqual([expect.objectContaining({ eventType: 'TABLE_SESSION_OPENED', tableId: 't1', version: 1, storeId: 'store-1' })])
   })
 
+  it('mientras el cliente paga con QR la cuenta no cambia, ni desde ella ni desde otra que la toque', async () => {
+    const { db, service, published } = setup()
+    const paying = await service.open({ tableId: 't1' }, actor)
+    const other = await service.open({ tableId: 't2' }, actor)
+
+    await service.addItems({ sessionId: paying.session.sessionId, items: [{ pId: 'burger', quantity: 1 }] }, actor)
+    await service.addItems({ sessionId: other.session.sessionId, items: [{ pId: 'burger', quantity: 1 }] }, actor)
+    db.charging.add(paying.session.sessionId)
+    const before = [JSON.stringify(db.state()), published.length]
+    const itemIds = db.state().items.filter(item => item.sessionId === other.session.sessionId).map(item => item.itemId)
+
+    for (const change of [
+      () => service.addItems({ sessionId: paying.session.sessionId, items: [{ pId: 'burger', quantity: 1 }] }, actor),
+      () => service.cancel({ sessionId: paying.session.sessionId, reason: 'Se fueron' }, actor, { canApprove: true }),
+      () => service.moveItems({ sessionId: other.session.sessionId, itemIds, toTableId: 't1' }, actor),
+      () => service.joinTables({ sessionId: other.session.sessionId, tableIds: ['t1'] }, actor)
+    ]) await expect(change()).rejects.toMatchObject({ code: 'TABLE_SESSION_CHARGING' })
+    expect([JSON.stringify(db.state()), published.length]).toEqual(before)
+    db.charging.clear()
+    await service.addItems({ sessionId: paying.session.sessionId, items: [{ pId: 'burger', quantity: 1 }] }, actor)
+  })
+
   it('dos empleados abriendo la misma mesa: solo uno gana y el otro no publica', async () => {
     const { service, published } = setup()
     const results = await Promise.all([code(service.open({ tableId: 't1' }, actor)), code(service.open({ tableId: 't1' }, actor))])
+
     expect(results.sort()).toEqual(['OK', 'TABLE_ALREADY_OPEN'])
     expect(published).toHaveLength(1)
   })
 
   it('rechaza abrir una mesa inactiva o inexistente', async () => {
     const { service } = setup()
+
     expect(await code(service.open({ tableId: 't3' }, actor))).toBe('TABLE_INACTIVE')
     expect(await code(service.open({ tableId: 'nope' }, actor))).toBe('TABLE_NOT_FOUND')
   })
@@ -162,6 +203,7 @@ describe('TableSessionService', () => {
     const { session } = await service.open({ tableId: 't1' }, actor)
     const first = await service.addItems({ sessionId: session.sessionId, expectedVersion: 1, items: [{ pId: 'burger', quantity: 2, extras: [{ exPid: 'cheese', quantity: 1 }] }] }, actor)
     const second = await service.addItems({ sessionId: session.sessionId, expectedVersion: first.session.version, items: [{ pId: 'soda', quantity: 3 }] }, actor)
+
     // 2×7000 + 1×1000 + 3×3500.50 = 25501.50 → 2550150 minor
     expect(second.totals.consumedMinor.toString()).toBe('2550150')
     expect(second.totals.pendingMinor.toString()).toBe('2550150')
@@ -174,6 +216,7 @@ describe('TableSessionService', () => {
   it('dos empleados modificando la misma cuenta: el segundo recibe conflicto de versión', async () => {
     const { service } = setup()
     const { session } = await service.open({ tableId: 't1' }, actor)
+
     await service.addItems({ sessionId: session.sessionId, expectedVersion: 1, items: [{ pId: 'burger', quantity: 1 }] }, actor)
     expect(await code(service.addItems({ sessionId: session.sessionId, expectedVersion: 1, items: [{ pId: 'soda', quantity: 1 }] }, actor)))
       .toBe('TABLE_SESSION_VERSION_CONFLICT')
@@ -185,6 +228,7 @@ describe('TableSessionService', () => {
     const input = { sessionId: session.sessionId, items: [{ pId: 'burger', quantity: 1 }], requestKey: 'req-add-000001' }
     const once = await service.addItems(input, actor)
     const twice = await service.addItems(input, actor)
+
     expect(twice.items).toHaveLength(1)
     expect(twice.session.version).toBe(once.session.version)
     expect(published.filter(event => event.eventType === 'TABLE_ORDER_ADDED')).toHaveLength(1)
@@ -193,6 +237,7 @@ describe('TableSessionService', () => {
   it('un fallo dentro de la transacción no deja cambios ni publica', async () => {
     const { service, published, db } = setup()
     const { session } = await service.open({ tableId: 't1' }, actor)
+
     expect(await code(service.addItems({ sessionId: session.sessionId, items: [{ pId: 'ghost', quantity: 1 }] }, actor))).toBe('TABLE_PRODUCT_UNAVAILABLE')
     expect(db.state().items).toHaveLength(0)
     expect(published).toHaveLength(1)
@@ -201,22 +246,27 @@ describe('TableSessionService', () => {
   it('pedir la cuenta exige consumos; agregar después la reabre', async () => {
     const { service } = setup()
     const { session } = await service.open({ tableId: 't1' }, actor)
+
     expect(await code(service.requestBill({ sessionId: session.sessionId }, actor))).toBe('TABLE_SESSION_EMPTY')
     await service.addItems({ sessionId: session.sessionId, items: [{ pId: 'burger', quantity: 1 }] }, actor)
     const billed = await service.requestBill({ sessionId: session.sessionId }, actor)
+
     expect(billed.session.status).toBe('PAYMENT_PENDING')
     expect((await service.floor()).find(entry => entry.table.tableId === 't1')?.status).toBe('PAYMENT_PENDING')
     const added = await service.addItems({ sessionId: session.sessionId, items: [{ pId: 'soda', quantity: 1 }] }, actor)
+
     expect(added.session.status).toBe('OPEN')
   })
 
   it('no cancela una cuenta con saldo sin autorización; con autorización exige motivo', async () => {
     const { service } = setup()
     const { session } = await service.open({ tableId: 't1' }, actor)
+
     await service.addItems({ sessionId: session.sessionId, items: [{ pId: 'burger', quantity: 1 }] }, actor)
     expect(await code(service.cancel({ sessionId: session.sessionId }, actor, { canApprove: false }))).toBe('TABLE_SESSION_HAS_BALANCE')
     expect(await code(service.cancel({ sessionId: session.sessionId }, actor, { canApprove: true }))).toBe('TABLE_SESSION_REASON_REQUIRED')
     const cancelled = await service.cancel({ sessionId: session.sessionId, reason: 'Cliente se fue' }, actor, { canApprove: true })
+
     expect(cancelled.session).toMatchObject({ status: 'CANCELLED', cancelReason: 'Cliente se fue', closedBy: 'waiter-1' })
     expect((await service.floor()).find(entry => entry.table.tableId === 't1')?.status).toBe('AVAILABLE')
   })
@@ -224,17 +274,20 @@ describe('TableSessionService', () => {
   it('una cuenta vacía se cancela sin autorización especial', async () => {
     const { service } = setup()
     const { session } = await service.open({ tableId: 't1' }, actor)
+
     expect((await service.cancel({ sessionId: session.sessionId }, actor, { canApprove: false })).session.status).toBe('CANCELLED')
   })
 
   it('traslada una cuenta a una mesa libre y nunca a una ocupada o inactiva', async () => {
     const { service, published } = setup()
     const a = await service.open({ tableId: 't1' }, actor)
+
     await service.open({ tableId: 't2' }, actor)
     expect(await code(service.transfer({ sessionId: a.session.sessionId, toTableId: 't2' }, actor))).toBe('TABLE_ALREADY_OPEN')
     expect(await code(service.transfer({ sessionId: a.session.sessionId, toTableId: 't3' }, actor))).toBe('TABLE_INACTIVE')
     await service.cancel({ sessionId: (await service.floor()).find(e => e.table.tableId === 't2')!.session!.session.sessionId }, actor, { canApprove: false })
     const moved = await service.transfer({ sessionId: a.session.sessionId, toTableId: 't2' }, actor)
+
     expect(moved.session.tableId).toBe('t2')
     expect(published.at(-1)).toMatchObject({ eventType: 'TABLE_SESSION_TRANSFERRED', tableId: 't2' })
   })
@@ -256,6 +309,7 @@ describe('TableSessionService', () => {
     it('cierra la cuenta con la venta, una sola vez', async () => {
       const { db, view } = await prepare()
       const { session, events } = await TableSessionService.settle(db.txOf(), settleInput(view.session.sessionId))
+
       expect(session).toMatchObject({ status: 'CLOSED', saleId: 'sale-1', saleReference: 'SALE-1', settledTotal: '15000.00', closedBy: 'cashier-1' })
       expect(events.map(event => event.type)).toEqual(['TABLE_PAYMENT_REGISTERED', 'TABLE_SESSION_CLOSED'])
       // A second settlement (duplicate payment) is rejected: the tab is no longer active.
@@ -264,6 +318,7 @@ describe('TableSessionService', () => {
 
     it('rechaza una venta que no coincide con los consumos', async () => {
       const { db, view } = await prepare()
+
       expect(await code(TableSessionService.settle(db.txOf(), settleInput(view.session.sessionId, {
         lines: [{ pId: 'burger', quantity: 1, extras: [] }]
       })))).toBe('TABLE_SESSION_LINES_MISMATCH')
@@ -274,11 +329,13 @@ describe('TableSessionService', () => {
       const { session } = await TableSessionService.settle(db.txOf(), settleInput(view.session.sessionId, {
         lines: [{ pId: 'burger', quantity: 1, extras: [{ exPid: 'cheese', quantity: 1 }] }, { pId: 'burger', quantity: 1, extras: [] }]
       }))
+
       expect(session.status).toBe('CLOSED')
     })
 
     it('rechaza si el precio de catálogo cambió (conserva el precio histórico mostrado)', async () => {
       const { db, view } = await prepare()
+
       expect(await code(TableSessionService.settle(db.txOf(), settleInput(view.session.sessionId, {
         currentPrice: async () => '800000'
       })))).toBe('TABLE_SESSION_PRICES_CHANGED')
@@ -286,6 +343,7 @@ describe('TableSessionService', () => {
 
     it('rechaza si cambió el precio de un extra', async () => {
       const { db, view } = await prepare()
+
       expect(await code(TableSessionService.settle(db.txOf(), settleInput(view.session.sessionId, {
         currentExtraPrice: async () => '150000'
       })))).toBe('TABLE_SESSION_PRICES_CHANGED')
@@ -293,6 +351,7 @@ describe('TableSessionService', () => {
 
     it('rechaza otra mesa o una versión antigua', async () => {
       const { db, view } = await prepare()
+
       expect(await code(TableSessionService.settle(db.txOf(), settleInput(view.session.sessionId, { tableId: 't2' })))).toBe('TABLE_SESSION_TABLE_MISMATCH')
       expect(await code(TableSessionService.settle(db.txOf(), settleInput(view.session.sessionId, { expectedVersion: 1 })))).toBe('TABLE_SESSION_VERSION_CONFLICT')
     })
@@ -301,6 +360,7 @@ describe('TableSessionService', () => {
   it('una requestKey reutilizada para otra operación no devuelve otro resultado', async () => {
     const { service } = setup()
     const { session } = await service.open({ tableId: 't1', requestKey: 'req-shared-0001' }, actor)
+
     expect(await code(service.addItems({ sessionId: session.sessionId, items: [{ pId: 'burger', quantity: 1 }], requestKey: 'req-shared-0001' }, actor)))
       .toBe('TABLE_SESSION_REQUEST_REUSED')
   })
@@ -308,6 +368,7 @@ describe('TableSessionService', () => {
   it('una requestKey reutilizada por OTRO usuario no devuelve su resultado (REQUEST_CONFLICT)', async () => {
     const { service } = setup()
     const { session } = await service.open({ tableId: 't1' }, actor)
+
     await service.update({ sessionId: session.sessionId, guests: 3, requestKey: 'req-actor-0001' }, actor)
     expect(await code(service.update({ sessionId: session.sessionId, guests: 3, requestKey: 'req-actor-0001' }, { id: 'waiter-2', storeId: 'store-1' })))
       .toBe('TABLE_SESSION_REQUEST_CONFLICT')
@@ -318,10 +379,12 @@ describe('TableSessionService', () => {
   it('actualizar precios lleva la cuenta al precio vigente y queda auditado', async () => {
     const { service, db } = setup()
     const { session } = await service.open({ tableId: 't1' }, actor)
+
     await service.addItems({ sessionId: session.sessionId, items: [{ pId: 'burger', quantity: 2 }] }, actor)
     PRICES.burger.minor = '800000'
     try {
       const view = await service.reprice({ sessionId: session.sessionId }, actor)
+
       expect(view.totals.consumedMinor.toString()).toBe('1600000')
       expect(db.state().events.at(-1)).toMatchObject({ type: 'TABLE_SESSION_UPDATED', payload: { repriced: true, previousTotalMinor: '1400000', totalMinor: '1600000' } })
     } finally {
@@ -349,6 +412,7 @@ describe('TableSessionService — unificar mesas y separar', () => {
   }
   const openWith = async (service: TableSessionService, tableId: string, orders: Array<Array<{ pId: string, quantity: number }>>, who = actor, guests: number | null = null) => {
     let view = await service.open({ tableId, guests }, who)
+
     for (const items of orders) view = await service.addItems({ sessionId: view.session.sessionId, expectedVersion: view.session.version, items }, who)
 
     return view
@@ -358,14 +422,17 @@ describe('TableSessionService — unificar mesas y separar', () => {
     const { service, published } = setupGroup()
     const host = await openWith(service, 't1', [[{ pId: 'burger', quantity: 1 }]])
     const view = await service.joinTables({ sessionId: host.session.sessionId, expectedVersion: host.session.version, tableIds: ['t4'] }, actor)
+
     expect(view.session.version).toBe(host.session.version + 1)
     const floor = await service.floor()
     const t4 = floor.find(entry => entry.table.tableId === 't4')!
+
     expect(t4).toMatchObject({ status: 'OCCUPIED', linkedTo: { tableId: 't1', tableName: 'Mesa 1' } })
     expect(t4.session?.session.sessionId).toBe(host.session.sessionId)
     expect(floor.find(entry => entry.table.tableId === 't1')?.session?.tables).toEqual([{ tableId: 't1', tableName: 'Mesa 1' }, { tableId: 't4', tableName: 'Mesa 4' }])
     expect(await code(service.open({ tableId: 't4' }, actor))).toBe('TABLE_LINKED')
     const other = await service.open({ tableId: 't5' }, actor)
+
     expect(await code(service.transfer({ sessionId: other.session.sessionId, toTableId: 't4' }, actor))).toBe('TABLE_LINKED')
     // Realtime: the host table and the joined one.
     expect(published.filter(e => e.eventType === 'TABLE_LINKED').map(e => e.tableId).sort()).toEqual(['t1', 't4'])
@@ -375,6 +442,7 @@ describe('TableSessionService — unificar mesas y separar', () => {
     const { service, db } = setupGroup()
     const host = await openWith(service, 't1', [[{ pId: 'burger', quantity: 2 }]], actor, 2)
     const guest = await openWith(service, 't2', [[{ pId: 'soda', quantity: 1 }], [{ pId: 'burger', quantity: 1 }]], actor, 3)
+
     await service.update({ sessionId: guest.session.sessionId, expectedVersion: guest.session.version, clientId: 'client-b' }, actor)
     const before = await service.get(guest.session.sessionId)
     const view = await service.joinTables({
@@ -388,15 +456,18 @@ describe('TableSessionService — unificar mesas y separar', () => {
     expect(view.session).toMatchObject({ guests: 5, clientId: null, nextOrderNumber: 4, status: 'OPEN' })
     expect(view.totals.consumedMinor).toBe(BigInt(700000 * 2 + 350050 + 700000))
     const merged = db.state().sessions.find(s => s.sessionId === guest.session.sessionId)!
+
     expect(merged).toMatchObject({ status: 'MERGED', mergedIntoSessionId: host.session.sessionId })
     // Reservations follow their lines to the host tab/table (no release, no new reservation).
     expect(db.state().moved).toEqual([{ itemIds: before!.items.map(i => i.itemId), fromSessionId: guest.session.sessionId, sessionId: host.session.sessionId, tableId: 't1' }])
     // Audit: the lines that came from the merged tab and their renumbered orders (old → new).
     const origin = { sessionId: guest.session.sessionId, tableId: 't2', itemIds: before!.items.map(i => i.itemId), orderMap: { 1: 2, 2: 3 } }
     const mergedEvents = db.state().events.filter(e => e.type === 'TABLE_SESSIONS_MERGED')
+
     expect(mergedEvents.find(e => e.sessionId === guest.session.sessionId)?.payload).toMatchObject({ itemIds: origin.itemIds, orderMap: origin.orderMap })
     expect(mergedEvents.find(e => e.sessionId === host.session.sessionId)?.payload.origins).toEqual([origin])
     const floor = await service.floor()
+
     expect(floor.find(e => e.table.tableId === 't2')).toMatchObject({ status: 'OCCUPIED', linkedTo: { tableId: 't1' } })
   })
 
@@ -404,13 +475,16 @@ describe('TableSessionService — unificar mesas y separar', () => {
     const { service } = setupGroup()
     const host = await openWith(service, 't1', [[{ pId: 'burger', quantity: 1 }]])
     const billed = await service.requestBill({ sessionId: host.session.sessionId, expectedVersion: host.session.version }, actor)
+
     expect(billed.session.status).toBe('PAYMENT_PENDING')
     await openWith(service, 't2', [[{ pId: 'soda', quantity: 1 }]])
     const view = await service.joinTables({ sessionId: host.session.sessionId, expectedVersion: billed.session.version, tableIds: ['t2'] }, actor)
+
     expect(view.session.status).toBe('OPEN')
     // Only free tables joined: nothing changes in the bill.
     const again = await service.requestBill({ sessionId: host.session.sessionId, expectedVersion: view.session.version }, actor)
     const linked = await service.joinTables({ sessionId: host.session.sessionId, expectedVersion: again.session.version, tableIds: ['t4'] }, actor)
+
     expect(linked.session.status).toBe('PAYMENT_PENDING')
   })
 
@@ -421,6 +495,7 @@ describe('TableSessionService — unificar mesas y separar', () => {
     const snapshot = JSON.stringify(db.state().sessions)
     const join = (tableIds: string[], extra: Record<string, unknown> = {}, who: typeof actor & { scope?: 'ALL' | 'OWN' } = actor) =>
       code(service.joinTables({ sessionId: host.session.sessionId, expectedVersion: host.session.version, tableIds, ...extra }, who))
+
     expect(await join(['t2'], { expectedVersions: { [guest.session.sessionId]: 1 } })).toBe('TABLE_SESSION_VERSION_CONFLICT')
     expect(await join(['t2'], {}, { ...actor, scope: 'OWN' })).toBe('TABLE_SESSION_FORBIDDEN')
     expect(await join(['t1'])).toBe('TABLE_GROUP_INVALID')
@@ -428,6 +503,7 @@ describe('TableSessionService — unificar mesas y separar', () => {
     expect(await join([])).toBe('TABLE_SESSION_INVALID_INPUT')
     expect(JSON.stringify(db.state().sessions)).toBe(snapshot)
     const other = await service.open({ tableId: 't5' }, actor)
+
     await service.joinTables({ sessionId: other.session.sessionId, expectedVersion: other.session.version, tableIds: ['t4'] }, actor)
     expect(await join(['t4'])).toBe('TABLE_LINKED')
   })
@@ -436,8 +512,10 @@ describe('TableSessionService — unificar mesas y separar', () => {
     const { service, db } = setupGroup()
     const host = await openWith(service, 't1', [[{ pId: 'burger', quantity: 1 }]])
     const input = { sessionId: host.session.sessionId, expectedVersion: host.session.version, tableIds: ['t4'], requestKey: 'join-req-0001' }
+
     await service.joinTables(input, actor)
     const replay = await service.joinTables(input, actor)
+
     expect(replay.session.version).toBe(host.session.version + 1)
     expect(db.state().links.filter(l => l.unlinkedAt === null)).toHaveLength(1)
   })
@@ -446,8 +524,10 @@ describe('TableSessionService — unificar mesas y separar', () => {
     const { service, db } = setupGroup()
     const host = await service.open({ tableId: 't1' }, actor)
     const joined = await service.joinTables({ sessionId: host.session.sessionId, expectedVersion: 1, tableIds: ['t4', 't5'] }, actor)
+
     await service.cancel({ sessionId: host.session.sessionId, expectedVersion: joined.session.version }, actor, { canApprove: false })
     const floor = await service.floor()
+
     expect(['t1', 't4', 't5'].map(id => floor.find(e => e.table.tableId === id)?.status)).toEqual(['AVAILABLE', 'AVAILABLE', 'AVAILABLE'])
 
     const tab = await openWith(service, 't1', [[{ pId: 'burger', quantity: 1 }]])
@@ -457,6 +537,7 @@ describe('TableSessionService — unificar mesas y separar', () => {
       saleId: 'sale-1', saleReference: 'V-1', saleTotal: '7000', lines: [{ pId: 'burger', quantity: 1, extras: [] }], actorId: 'cashier',
       currentPrice: async pId => PRICES[pId].minor, currentExtraPrice: async () => null
     })
+
     expect(events.map(e => [e.type, e.tableId])).toEqual([['TABLE_PAYMENT_REGISTERED', 't1'], ['TABLE_SESSION_CLOSED', 't1'], ['TABLE_UNLINKED', 't4']])
     expect(db.state().links.filter(l => l.unlinkedAt === null)).toHaveLength(0)
   })
@@ -465,6 +546,7 @@ describe('TableSessionService — unificar mesas y separar', () => {
     const { service } = setupGroup()
     const host = await service.open({ tableId: 't1' }, actor)
     const joined = await service.joinTables({ sessionId: host.session.sessionId, expectedVersion: 1, tableIds: ['t4'] }, actor)
+
     expect(await code(service.unlinkTable({ sessionId: host.session.sessionId, expectedVersion: joined.session.version, tableId: 't1' }, actor))).toBe('TABLE_GROUP_INVALID')
     expect(await code(service.unlinkTable({ sessionId: host.session.sessionId, expectedVersion: joined.session.version, tableId: 't5' }, actor))).toBe('TABLE_GROUP_INVALID')
     await service.unlinkTable({ sessionId: host.session.sessionId, expectedVersion: joined.session.version, tableId: 't4' }, actor)
@@ -476,14 +558,17 @@ describe('TableSessionService — unificar mesas y separar', () => {
     const tab = await openWith(service, 't1', [[{ pId: 'burger', quantity: 1 }, { pId: 'soda', quantity: 2 }]])
     const soda = tab.items.find(i => i.pId === 'soda')!
     const after = await service.moveItems({ sessionId: tab.session.sessionId, expectedVersion: tab.session.version, itemIds: [soda.itemId], toTableId: 't4' }, actor)
+
     expect(after.items.filter(i => i.status === 'ACTIVE').map(i => i.pId)).toEqual(['burger'])
     const created = db.state().sessions.find(s => s.tableId === 't4' && s.status === 'OPEN')!
+
     expect(created).toMatchObject({ assignedTo: 'waiter-1', nextOrderNumber: 2 })
     expect(db.state().items.filter(i => i.sessionId === created.sessionId).map(i => [i.pId, i.orderNumber])).toEqual([['soda', 1]])
     expect(db.state().moved.at(-1)).toEqual({ itemIds: [soda.itemId], fromSessionId: tab.session.sessionId, sessionId: created.sessionId, tableId: 't4' })
 
     const busy = await openWith(service, 't2', [[{ pId: 'soda', quantity: 1 }]])
     const burger = after.items.find(i => i.pId === 'burger')!
+
     await service.moveItems({ sessionId: tab.session.sessionId, expectedVersion: after.session.version, itemIds: [burger.itemId], toTableId: 't2' }, actor)
     expect(db.state().items.filter(i => i.sessionId === busy.session.sessionId).sort((a, b) => a.orderNumber - b.orderNumber).map(i => [i.pId, i.orderNumber])).toEqual([['soda', 1], ['burger', 2]])
   })
@@ -496,6 +581,7 @@ describe('TableSessionService — unificar mesas y separar', () => {
     const [first, second] = tab.items
     const move = (itemId: string, toTableId: string) => service.moveItems({ sessionId: tab.session.sessionId, itemIds: [itemId], toTableId }, actor, blocked)
     const snapshot = JSON.stringify(db.state())
+
     await expect(move(first.itemId, 't4')).rejects.toMatchObject({ code: 'LICENSE_REQUIRED', message: blocked })
     expect(JSON.stringify(db.state())).toBe(snapshot)
     await move(first.itemId, 't2')
@@ -510,6 +596,7 @@ describe('TableSessionService — unificar mesas y separar', () => {
     const line = tab.items[0]
     const move = (itemIds: string[], toTableId: string) =>
       code(service.moveItems({ sessionId: tab.session.sessionId, expectedVersion: tab.session.version, itemIds, toTableId }, actor))
+
     expect(await move(['nope'], 't4')).toBe('TABLE_ITEMS_INVALID')
     expect(await move([line.itemId], 't1')).toBe('TABLE_ITEMS_INVALID')
     expect(await move([line.itemId], 't3')).toBe('TABLE_INACTIVE')
@@ -539,6 +626,7 @@ describe('TableSessionService — unificar mesas y separar', () => {
     const join = (moved: string) => code(racing(db, moved).joinTables({ sessionId: hostId, expectedVersion: host.session.version, tableIds: ['t2'] }, actor))
     const move = (moved: string, toTableId: string) =>
       code(racing(db, moved).moveItems({ sessionId: hostId, expectedVersion: host.session.version, itemIds: [host.items[0].itemId], toTableId }, actor))
+
     expect(await join(guest.session.sessionId)).toBe('TABLE_SESSION_VERSION_CONFLICT')
     expect(await join(hostId)).toBe('TABLE_SESSION_VERSION_CONFLICT')
     expect(await move(hostId, 't4')).toBe('TABLE_SESSION_VERSION_CONFLICT')
@@ -552,6 +640,7 @@ describe('TableSessionService — unificar mesas y separar', () => {
     const tab = await service.open({ tableId: 't2' }, actor)
     const locks: string[] = []
     const view = await racing(db, null, locks).transfer({ sessionId: tab.session.sessionId, expectedVersion: tab.session.version, toTableId: 't1' }, actor)
+
     expect(view.session.tableId).toBe('t1')
     expect(locks).toEqual(['table:t1', 'table:t2', `session:${tab.session.sessionId}`])
   })
@@ -564,9 +653,11 @@ describe('TableSessionService — unificar mesas y separar', () => {
     const move = { sessionId: tab.session.sessionId, expectedVersion: tab.session.version, itemIds: [tab.items[0].itemId], toTableId: 't4' }
     // The group's tab is moved off its main table under the lock: rejected, nothing changes.
     const snapshot = JSON.stringify(db.state())
+
     expect(await code(racing(db, host.session.sessionId).moveItems(move, actor))).toBe('TABLE_SESSION_VERSION_CONFLICT')
     expect(JSON.stringify(db.state())).toBe(snapshot)
     const locks: string[] = []
+
     await racing(db, null, locks).moveItems(move, actor)
     expect(locks).toEqual(['table:t1', 'table:t2', 'table:t4', `session:${tab.session.sessionId}`, `session:${host.session.sessionId}`])
     expect((await service.get(host.session.sessionId))!.session.version).toBe(joined.session.version + 1)
@@ -576,6 +667,7 @@ describe('TableSessionService — unificar mesas y separar', () => {
     const { service } = setupGroup()
     const host = await service.open({ tableId: 't1' }, actor)
     const guest = await service.open({ tableId: 't2' }, actor)
+
     await service.joinTables({ sessionId: host.session.sessionId, expectedVersion: 1, tableIds: ['t2'] }, actor)
     await expect(service.addItems({ sessionId: guest.session.sessionId, expectedVersion: guest.session.version, items: [{ pId: 'soda', quantity: 1 }] }, actor))
       .rejects.toMatchObject({ code: 'TABLE_SESSION_NOT_ACTIVE', message: 'Esta cuenta se unió a otra mesa. Recarga el salón.' })
@@ -584,8 +676,10 @@ describe('TableSessionService — unificar mesas y separar', () => {
   it('separar a una mesa libre: la cuenta nueva la atiende quien atendía la origen (o quien la abrió), no quien mueve', async () => {
     const { service, db } = setupGroup()
     const tab = await openWith(service, 't1', [[{ pId: 'burger', quantity: 1 }, { pId: 'soda', quantity: 1 }]])
+
     db.state().sessions.find(s => s.sessionId === tab.session.sessionId)!.assignedTo = 'system'
     const soda = tab.items.find(i => i.pId === 'soda')!
+
     await service.moveItems({ sessionId: tab.session.sessionId, expectedVersion: tab.session.version, itemIds: [soda.itemId], toTableId: 't4' }, { id: 'waiter-2', storeId: 'store-1' })
     expect(db.state().sessions.find(s => s.tableId === 't4' && s.status === 'OPEN')).toMatchObject({ assignedTo: 'waiter-1', openedBy: 'waiter-2' })
   })
@@ -596,6 +690,7 @@ describe('TableSessionService.consume · apertura de la cuenta (gracia de la lic
     const { db, service } = setup()
     const view = await service.open({ tableId: 't1' }, actor)
     const draft = db.state()
+
     draft.sessions[0].updatedAt = '2099-01-01T00:00:00.000Z'
     await expect(TableSessionService.consume(db.txOf(), { sessionId: view.session.sessionId, tableId: 't1' }))
       .resolves.toEqual({ openedAt: view.session.openedAt })

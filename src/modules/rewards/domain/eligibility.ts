@@ -41,6 +41,7 @@ export const USABLE_ELIGIBILITY: ReadonlySet<string> = new Set(['UNLOCKED', 'PRO
 export function eligibilityState(e: EligibilitySnapshot, now: Date, policy: EligibilityPolicy = ELIGIBILITY_POLICY_V1): EligibilityState {
   if (e.vestedAt) return 'UNLOCKED'
   if (!e.unbackedSince) return 'PROVISIONAL'
+
   return now.getTime() < graceEndsAt(e.unbackedSince, policy) ? 'GRACE_PERIOD' : 'RESTRICTED'
 }
 
@@ -52,6 +53,7 @@ export type VestingEvidence = { effectiveSales: number; activeDays: number }
 export function shouldVest(e: EligibilitySnapshot, evidence: VestingEvidence, now: Date, policy: EligibilityPolicy = ELIGIBILITY_POLICY_V1): boolean {
   if (e.vestedAt || e.unbackedSince || !e.backedSince) return false
   if (evidence.effectiveSales >= policy.vestMinEffectiveSales && evidence.activeDays >= policy.vestMinActiveDays) return true
+
   return now.getTime() - Date.parse(e.backedSince) >= policy.vestAfterBackedDays * DAY_MS
 }
 
@@ -71,9 +73,12 @@ export type EligibilityTransition =
 export function nextEligibility(e: EligibilitySnapshot, backed: boolean | null, evidence: VestingEvidence, now: Date, policy: EligibilityPolicy = ELIGIBILITY_POLICY_V1): EligibilityTransition {
   if (e.vestedAt || backed === null) return { kind: 'NONE' }
   const at = now.toISOString()
+
   if (!backed) return e.unbackedSince ? { kind: 'NONE' } : { kind: 'BACKING_LOST', patch: { unbackedSince: at, backedSince: null } }
   if (e.unbackedSince) return { kind: 'BACKING_RESTORED', patch: { unbackedSince: null, backedSince: at } }
   const current = { ...e, backedSince: e.backedSince ?? at }
+
   if (shouldVest(current, evidence, now, policy)) return { kind: 'VESTED', patch: { vestedAt: at, backedSince: current.backedSince } }
+
   return e.backedSince ? { kind: 'NONE' } : { kind: 'BACKING_CONFIRMED', patch: { backedSince: at } }
 }

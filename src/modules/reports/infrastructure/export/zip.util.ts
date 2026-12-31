@@ -12,16 +12,18 @@ export interface ZipEntry {
 
 const crcTable: number[] = (() => {
   const table: number[] = []
+
   for (let n = 0; n < 256; n++) {
     let c = n
+
     for (let k = 0; k < 8; k++) {
       c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1
     }
     table[n] = c >>> 0
   }
+
   return table
 })()
-
 /**
  * Computes a CRC-32 checksum (ZIP standard) for a buffer.
  *
@@ -30,15 +32,17 @@ const crcTable: number[] = (() => {
  */
 const crc32 = (buf: Buffer): number => {
   let crc = 0xffffffff
+
   for (let i = 0; i < buf.length; i++) {
     crc = crcTable[(crc ^ buf[i]) & 0xff] ^ (crc >>> 8)
   }
+
   return (crc ^ 0xffffffff) >>> 0
 }
-
 const dosDateTime = (date: Date): { time: number; date: number } => {
   const time = ((date.getHours() & 0x1f) << 11) | ((date.getMinutes() & 0x3f) << 5) | ((Math.floor(date.getSeconds() / 2)) & 0x1f)
   const d = (((date.getFullYear() - 1980) & 0x7f) << 9) | (((date.getMonth() + 1) & 0x0f) << 5) | (date.getDate() & 0x1f)
+
   return { time, date: d }
 }
 
@@ -66,9 +70,9 @@ export const createZip = (entries: ZipEntry[]): Buffer => {
     const useDeflate = compressed.length < entry.content.length
     const method = useDeflate ? 8 : 0
     const data = useDeflate ? compressed : entry.content
-
     // Local file header
     const local = Buffer.alloc(30)
+
     local.writeUInt32LE(0x04034b50, 0)
     local.writeUInt16LE(20, 4) // version needed
     local.writeUInt16LE(0x0800, 6) // flags: UTF-8 names
@@ -85,6 +89,7 @@ export const createZip = (entries: ZipEntry[]): Buffer => {
 
     // Central directory header
     const central = Buffer.alloc(46)
+
     central.writeUInt32LE(0x02014b50, 0)
     central.writeUInt16LE(20, 4) // version made by
     central.writeUInt16LE(20, 6) // version needed
@@ -109,8 +114,8 @@ export const createZip = (entries: ZipEntry[]): Buffer => {
 
   const centralDir = Buffer.concat(centralParts)
   const localData = Buffer.concat(localParts)
-
   const end = Buffer.alloc(22)
+
   end.writeUInt32LE(0x06054b50, 0)
   end.writeUInt16LE(0, 4)
   end.writeUInt16LE(0, 6)

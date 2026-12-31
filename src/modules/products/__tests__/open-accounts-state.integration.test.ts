@@ -35,6 +35,7 @@ describe('Producto en cuentas abiertas y estado pedido — integración SQLite',
     await sandbox.setup()
     ;({ productResolvers: { Mutation: products } } = await import('../interfaces/graphql/resolvers/products.resolver') as unknown as { productResolvers: { Mutation: typeof products } })
     const module = await import('../../stock/interfaces/graphql/resolvers/inventory-availability.resolver') as unknown as Record<string, typeof inventory>
+
     inventory = Object.values(module).find(item => typeof item?.Query?.productDisableImpact === 'function') as typeof inventory
   })
   afterAll(async () => { await sandbox.teardown() })
@@ -56,6 +57,7 @@ describe('Producto en cuentas abiertas y estado pedido — integración SQLite',
     await tab('mesa-2', 'PAYMENT_PENDING')
     await order('espera-1', 'PENDING')
     const denied = await run(editor)
+
     expect(denied.success).toBe(false)
     expect(denied.message).toContain('«Pizza» está en 2 cuentas abiertas y 1 pedido en espera. Se necesita autorización')
     expect(await state()).toBe(1)
@@ -88,9 +90,12 @@ describe('Producto en cuentas abiertas y estado pedido — integración SQLite',
     const pricing = new SequelizeSalePricingRepository(STORE)
     const price = async (pId: string, extras: Array<{ exPid: string, quantity: number }> = []) => await sandbox.db.connect().transaction(async (transaction: never) => {
       const product = await pricing.getProduct(pId, transaction)
+
       await pricing.getExtras(pId, extras, transaction)
+
       return product.unitPrice
     })
+
     expect(await price('pizza')).toBe(1000)
     await expect(price('pizza', [{ exPid: 'queso', quantity: 1 }])).rejects.toThrow('Un complemento de esta cuenta está eliminado o ya no pertenece al producto. Restáuralo desde la ficha del producto o quítalo de la cuenta.')
     await expect(price('fantasma')).rejects.toThrow('Un producto de esta cuenta ya no existe en el catálogo. Quítalo de la cuenta para poder cobrar.')
@@ -134,8 +139,10 @@ describe('Producto en cuentas abiertas y estado pedido — integración SQLite',
 
   it('estado cambiado por otra persona: no se toca y dice cuál es; si ya es el pedido, no choca', async () => {
     const set = async (pState: number, expectedState?: number) => await products.updateStatusProduct({}, { pId: 'pizza', pState, expectedState }, editor)
+
     expect(await set(-1, 1)).toMatchObject({ success: true })
     const restore = await set(1, 0)
+
     expect(restore).toMatchObject({ success: false })
     expect(restore.message).toContain('ahora está archivado')
     expect(await state()).toBe(-1)
@@ -149,19 +156,23 @@ describe('Producto en cuentas abiertas y estado pedido — integración SQLite',
     const hold = async (id: string, sourceType: string, quantity: number) => { await query(
       `INSERT INTO ${table('inventory_reservations')} ("reservationId","idStore","unitType","unitId","sourceType","sourceId","sessionId","tableId","quantity","consumedQty","releasedQty","status","createdBy","createdAt","updatedAt","version")
        VALUES (:id,:store,'PRODUCT','pizza',:sourceType,:id,'s','t',:quantity,0,0,'ACTIVE','w',:now,:now,1)`, { id, store: STORE, sourceType, quantity, now }) }
+
     await hold('danada', 'LOT_HOLD', 3)
     await hold('mesa', 'TABLE_SESSION_ITEM', 2)
     const relay = await import('../../stock/infrastructure/outbox/inventory-outbox.relay')
     const { eventBus } = await import('@shared/infrastructure/event-bus')
     const { SequelizeCashRepository } = await import('../../cash_management/infrastructure/repositories/sequelize-cash.repository')
     const { InventoryLedger } = await import('../../stock/infrastructure/reservations/inventory-ledger')
+
     await relay.settleInventoryFlushes()
     await relay.flushInventoryOutbox(STORE)
     const publish = jest.spyOn(eventBus, 'publish').mockImplementation(() => undefined as never)
+
     try {
       await new SequelizeCashRepository(STORE).transaction(async tx => { await new InventoryLedger(tx, STORE).enqueue([{ unitType: 'PRODUCT', unitId: 'pizza' }]) })
       await relay.flushInventoryOutbox(STORE)
       const units = publish.mock.calls.flatMap(([event]) => (event as unknown as { payload: { units: unknown[] } }).payload.units)
+
       expect(units).toEqual([{ unitType: 'PRODUCT', unitId: 'pizza', onHand: 10, reserved: 5, available: 5, shortage: 0, managed: true, blocked: 3, openOrders: 2 }])
     } finally { publish.mockRestore() }
   })

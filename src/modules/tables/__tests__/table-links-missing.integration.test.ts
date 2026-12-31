@@ -23,6 +23,7 @@ describe('Mesas sin la tabla de vínculos — integración SQLite', () => {
   beforeAll(async () => {
     await sandbox.setup()
     const now = new Date().toISOString()
+
     for (const [tableId, name] of [[T1, 'Mesa 1'], [T2, 'Mesa 2'], [T3, 'Mesa 3']] as const) {
       await exec(`INSERT INTO ${table('store_tables')} ("tableId","tableName","seats","section","tableState","createdAt","updatedAt")
         VALUES (:tableId,:name,4,'Salón',1,:now,:now)`, { tableId, name, now })
@@ -36,10 +37,10 @@ describe('Mesas sin la tabla de vínculos — integración SQLite', () => {
     const { SequelizeTableSessionRepository } = await import('../infrastructure/repositories/sequelize-table-session.repository')
     const { SequelizeTableRepository } = await import('../infrastructure/repositories/sequelize.controller.repository')
     const service = new TableSessionService(STORE, new SequelizeTableSessionRepository(STORE), catalog, { publish: () => undefined })
-
     const opened = await service.open({ tableId: T1 }, actor)
     const moved = await service.transfer({ sessionId: opened.session.sessionId, expectedVersion: opened.session.version, toTableId: T2 }, actor)
     const floor = await service.floor()
+
     expect([T1, T2, T3].map(id => [id, floor.find(entry => entry.table.tableId === id)?.status])).toEqual([[T1, 'AVAILABLE'], [T2, 'OCCUPIED'], [T3, 'AVAILABLE']])
     await expect(service.joinTables({ sessionId: opened.session.sessionId, expectedVersion: moved.session.version, tableIds: [T3] }, actor))
       .rejects.toMatchObject({ code: 'TABLE_GROUPS_UNAVAILABLE', message: 'Unir mesas no está disponible: falta actualizar la base de datos de la tienda.' })

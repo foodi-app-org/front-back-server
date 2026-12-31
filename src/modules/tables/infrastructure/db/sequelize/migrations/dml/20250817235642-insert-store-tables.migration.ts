@@ -71,7 +71,6 @@ export const up = async (
   schemaName: string
 ): Promise<void> => {
   const now = new Date()
-
   const tablesDataWithIds = storeTablesData.map((data, index) => ({
     ...data,
     tableId: uuidv4(),

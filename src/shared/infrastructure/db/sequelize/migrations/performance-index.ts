@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+
 import type { QueryInterface } from 'sequelize'
 
 /**
@@ -24,7 +25,6 @@ const ALREADY_EXISTS = /already exists|duplicate key name/i
 const MISSING_TABLE = /no such table|does not exist|no description found|unknown table/i
 // A tenant whose earlier column migration has not run yet: the lookup stays unindexed instead of blocking its sales.
 const MISSING_COLUMN = /no such column|has no column named/i
-
 const message = (error: unknown): string => (error instanceof Error ? error.message : String(error))
 
 export const performanceIndexName = (schemaName: string, tag: string, name: string): string =>
@@ -56,6 +56,7 @@ export async function removePerformanceIndexes (
   for (const index of indexes) {
     try {
       const name = performanceIndexName(schemaName, tag, index.name)
+
       if (qi.sequelize.getDialect() === 'postgres') {
         // removeIndex emits an unqualified `DROP INDEX IF EXISTS "name"`: resolved through search_path,
         // it never finds the tenant schema's index and silently does nothing.

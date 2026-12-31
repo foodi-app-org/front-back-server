@@ -1,4 +1,5 @@
 import { GraphQLError } from 'graphql'
+
 import type { GraphQLContext } from '../../types/context'
 
 /**
@@ -42,6 +43,7 @@ export const registerFeatureAccessChecker = (next: FeatureAccessChecker | null):
 export const assertFeatureAvailable = async (storeId: string, feature: string, audienceMessage?: string): Promise<void> => {
   if (!checker || !storeId) return
   const decision = await checker(storeId, feature)
+
   if (decision.allowed) return
   // A third party (e.g. the invitee) gets a neutral message: the store's commercial status is not theirs to see.
   if (audienceMessage) throw new GraphQLError(audienceMessage, { extensions: { code: 'FEATURE_LOCKED', feature } })
@@ -55,10 +57,13 @@ export const assertFeatureAvailable = async (storeId: string, feature: string, a
 
 export const enforceFeatureGate = async (operation: string, context: GraphQLContext): Promise<void> => {
   const feature = FEATURE_GATES[operation]
+
   if (!feature || !checker) return
   const storeId = (context as { access?: { idStore?: string } })?.access?.idStore
+
   if (!storeId) return // the RBAC policy already required a store for every gated operation
   const decision = await checker(storeId, feature)
+
   if (decision.allowed) return
   throw new GraphQLError(decision.description ?? 'Esta funcionalidad aún no está disponible para tu comercio.', {
     extensions: {

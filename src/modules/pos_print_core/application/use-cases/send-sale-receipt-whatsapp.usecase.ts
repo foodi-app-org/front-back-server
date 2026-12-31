@@ -48,11 +48,13 @@ export class SendSaleReceiptWhatsappUseCase {
 
   async execute (input: SendSaleReceiptInput): Promise<SendSaleReceiptResult> {
     const phone = normalizeWhatsappPhone(input.phone)
+
     if (!phone) {
       return { success: false, status: 'INVALID_PHONE', message: 'Ingresa un número de WhatsApp válido con indicativo de país.', phone: null }
     }
 
     const saleCode = String(input.saleCode ?? '').trim()
+
     if (!saleCode) {
       return { success: false, status: 'SALE_NOT_FOUND', message: 'No encontramos esa venta en este comercio.', phone }
     }
@@ -63,6 +65,7 @@ export class SendSaleReceiptWhatsappUseCase {
 
     const scope: ReceiptSenderScope = input.sender === 'STORE' ? 'STORE' : 'USER'
     const sender = await this.deps.resolveSender(scope)
+
     if (!sender.remoteSessionId) {
       return {
         success: false,
@@ -78,6 +81,7 @@ export class SendSaleReceiptWhatsappUseCase {
     // Se lee la venta de la base justo antes de enviar: el comprobante refleja
     // cualquier cambio (pagos, descuentos, cliente) hecho mientras el modal estaba abierto.
     let sale: WhatsappReceiptData | null
+
     try {
       sale = await this.deps.loadSale(saleCode)
     } catch {
@@ -90,10 +94,13 @@ export class SendSaleReceiptWhatsappUseCase {
 
     // Nunca se recorta información: un pedido largo sale en varios mensajes, en orden.
     const parts = splitWhatsappReceipt(buildWhatsappReceiptText(sale))
+
     for (const [index, part] of parts.entries()) {
       const sent = index === 0 ? '' : ` Se enviaron ${index} de ${parts.length} partes; reenvía el comprobante completo.`
+
       try {
         const result = await this.deps.gateway.send(sender.remoteSessionId, phone, part)
+
         if (!result.ok) {
           return { success: false, status: 'FAILED', message: `${result.message || 'No fue posible enviar el comprobante.'}${sent}`, phone }
         }
@@ -109,15 +116,19 @@ export class SendSaleReceiptWhatsappUseCase {
 /** Ventana deslizante en memoria por comercio (por hora). */
 export const createHourlyLimiter = (limit: number, now: () => number = Date.now) => {
   const hits = new Map<string, number[]>()
+
   return (key: string): boolean => {
     const since = now() - 3600_000
     const recent = (hits.get(key) ?? []).filter(at => at > since)
+
     if (recent.length >= limit) {
       hits.set(key, recent)
+
       return false
     }
     recent.push(now())
     hits.set(key, recent)
+
     return true
   }
 }

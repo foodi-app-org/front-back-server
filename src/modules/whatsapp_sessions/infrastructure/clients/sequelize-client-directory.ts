@@ -3,7 +3,9 @@ import { Op } from 'sequelize'
 import { models } from '../../../../shared/infrastructure/db/sequelize/orm/models'
 import { getTenantName } from '../../../../shared/utils/tenant.utils'
 import { ClientsStateEnum } from '../../../clients/infrastructure/db/sequelize/models/sequelize-table.model'
-import { type ClientDirectoryPort, type ClientRecipientRow, type NewClientFromWhatsapp, phoneKey } from '../../domain/client-directory.port'
+import {
+ type ClientDirectoryPort, type ClientRecipientRow, type NewClientFromWhatsapp, phoneKey
+} from '../../domain/client-directory.port'
 
 /** Client directory on the tenant's `clients` table (same model the clients module uses). */
 export const sequelizeClientDirectory: ClientDirectoryPort = {
@@ -13,10 +15,13 @@ export const sequelizeClientDirectory: ClientDirectoryPort = {
       attributes: ['clientNumber']
     })
     const keys = new Set<string>()
+
     for (const row of rows) {
       const key = phoneKey(row.get('clientNumber') as string | null)
+
       if (key) keys.add(key)
     }
+
     return keys
   },
   createMany: async (idStore, clients: NewClientFromWhatsapp[]) => {
@@ -35,6 +40,7 @@ export const sequelizeClientDirectory: ClientDirectoryPort = {
       })) as never,
       { transaction }
     ))
+
     return created.length
   },
   clientsWithPhone: async (idStore) => {
@@ -46,8 +52,10 @@ export const sequelizeClientDirectory: ClientDirectoryPort = {
       } as never,
       attributes: ['cliId', 'clientName', 'clientLastName', 'clientNumber']
     })
+
     return rows.map((row): ClientRecipientRow => {
       const name = [row.get('clientName'), row.get('clientLastName')].filter(part => typeof part === 'string' && part.trim()).join(' ').trim()
+
       return { id: String(row.get('cliId')), name, clientNumber: String(row.get('clientNumber')) }
     })
   }

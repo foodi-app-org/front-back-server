@@ -31,6 +31,7 @@ const normalize = (value: unknown): string | null => {
   if (value === null || value === undefined) return null
   if (typeof value === 'boolean') return value ? 'true' : 'false'
   const text = String(value).trim()
+
   return text ? text : null
 }
 
@@ -46,5 +47,6 @@ export const diffProductTax = (
     if (after[field] === undefined) return []
     const previousValue = normalize(before?.[field])
     const nextValue = normalize(after[field])
+
     return previousValue === nextValue ? [] : [{ field, previousValue, nextValue }]
   })

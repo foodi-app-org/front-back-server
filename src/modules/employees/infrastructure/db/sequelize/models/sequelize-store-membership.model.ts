@@ -14,11 +14,17 @@ export const STORE_MEMBERSHIP_TABLE = 'store_memberships'
 
 export class SequelizeStoreMembershipModel extends Model {
   declare id: string
+
   declare userId: string
+
   declare idStore: string
+
   declare eId: string
+
   declare status: string
+
   declare createdAt: Date
+
   declare updatedAt: Date
 }
 

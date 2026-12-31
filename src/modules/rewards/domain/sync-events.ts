@@ -1,5 +1,8 @@
 import { createHash } from 'node:crypto'
-import { ORDER_STATE_CONCLUDED, ORDER_STATE_REJECTED, settleSale, type RefundFact, type SaleFacts } from '../../sales/domain/sale-settlement'
+
+import {
+ ORDER_STATE_CONCLUDED, ORDER_STATE_REJECTED, type RefundFact, type SaleFacts,settleSale
+} from '../../sales/domain/sale-settlement'
 
 /**
  * Sale facts exchanged between a local installation and the central authority.
@@ -47,6 +50,7 @@ export function salePayload(facts: SaleFacts): SalePayload {
     status: r.status, amountMinor: r.amountMinor.toString(), units: r.units,
     confirmedAt: r.confirmedAt, cancelledAt: r.cancelledAt ?? null, requestedAt: r.requestedAt
   })).sort((a, b) => `${a.requestedAt}|${a.status}|${a.amountMinor}|${a.confirmedAt}`.localeCompare(`${b.requestedAt}|${b.status}|${b.amountMinor}|${b.confirmedAt}`))
+
   return {
     saleId: facts.saleId, saleReference: facts.saleReference, orderState: facts.orderState, createdAt: facts.createdAt,
     originalMinor: facts.originalMinor.toString(), soldUnits: facts.soldUnits, refunds
@@ -67,22 +71,28 @@ export function payloadFacts(payload: SalePayload): SaleFacts {
 
 export function saleEventType(facts: SaleFacts): SaleEventType {
   const { state } = settleSale(facts)
+
   if (state === 'CANCELLED') return 'sale.cancelled'
+
   return state === 'PARTIALLY_REFUNDED' || state === 'FULLY_REFUNDED' ? 'sale.refund.completed' : 'sale.completed'
 }
 
 function validPayload(value: unknown): value is SalePayload {
   if (!value || typeof value !== 'object') return false
   const p = value as Record<string, unknown>
+
   if (!isSyncId(p.saleId) || typeof p.saleReference !== 'string' || p.saleReference.length > 100) return false
   if (p.orderState !== ORDER_STATE_CONCLUDED && p.orderState !== ORDER_STATE_REJECTED) return false
   if (!isIso(p.createdAt) || typeof p.originalMinor !== 'string' || !MINOR.test(p.originalMinor) || !isCount(p.soldUnits)) return false
   if (!Array.isArray(p.refunds) || p.refunds.length > 200) return false
+
   return p.refunds.every((raw: unknown) => {
     if (!raw || typeof raw !== 'object') return false
     const r = raw as Record<string, unknown>
+
     if (!REFUND_STATUS.has(String(r.status)) || typeof r.amountMinor !== 'string' || !MINOR.test(r.amountMinor) || !isCount(r.units)) return false
     if (!isIso(r.requestedAt) || (r.confirmedAt !== null && !isIso(r.confirmedAt)) || (r.cancelledAt !== null && !isIso(r.cancelledAt))) return false
+
     return r.status !== 'COMPLETED' || r.confirmedAt !== null
   })
 }
@@ -100,6 +110,7 @@ export function parseSaleSyncEvent(raw: unknown, merchantId: string, installatio
   const e = raw as Record<string, unknown>
   const eventId = isSyncId(e.eventId) ? e.eventId : null
   const fail = (reason: string): ParsedSyncEvent => ({ ok: false, eventId, reason })
+
   if (!eventId) return fail('EVENT_ID_INVALID')
   if (e.schemaVersion !== SYNC_SCHEMA_VERSION) return fail('SCHEMA_VERSION_UNSUPPORTED')
   if (e.merchantId !== merchantId || e.installationId !== installationId) return fail('IDENTITY_MISMATCH')
@@ -108,11 +119,15 @@ export function parseSaleSyncEvent(raw: unknown, merchantId: string, installatio
   if (!isIso(e.occurredAt) || !isIso(e.recordedAt)) return fail('TIMESTAMP_INVALID')
   if (!validPayload(e.payload)) return fail('PAYLOAD_INVALID')
   const payload = e.payload
+
   if (e.aggregateId !== payload.saleId) return fail('AGGREGATE_MISMATCH')
   const facts = payloadFacts(payload)
+
   if (saleEventType(facts) !== e.type) return fail('TYPE_MISMATCH')
   const expectedKey = saleIdempotencyKey(installationId, payload.saleId, e.aggregateVersion as number)
+
   if (e.idempotencyKey !== expectedKey) return fail('IDEMPOTENCY_KEY_INVALID')
+
   return { ok: true, event: e as unknown as SaleSyncEvent }
 }
 

@@ -86,6 +86,7 @@ export function parseExtendedUserAgent(userAgent: string, ip?: string): Extended
 export function clientDeviceName(info: Pick<BrowserInfo, 'name' | 'os' | 'model'>): string {
   const browser = info.name !== 'Unknown' ? info.name : 'Navegador'
   const where = info.model !== 'Unknown' ? info.model : info.os
+
   return where !== 'Unknown' ? `${browser} en ${where}` : browser
 }
 
@@ -97,8 +98,10 @@ function detectOsVersion(userAgent: string, os: string): string {
     Windows: /Windows NT ([0-9.]+)/
   }
   const match = pattern[os] ? userAgent.match(pattern[os]) : null
+
   if (!match) return ''
   if (os === 'Windows') return match[1] === '10.0' ? '10/11' : match[1]
+
   return match[1].replace(/_/g, '.')
 }
 
@@ -108,6 +111,7 @@ function detectOsVersion(userAgent: string, os: string): string {
 function detectDeviceType(userAgent: string): 'Mobile' | 'Tablet' | 'Desktop' {
   if (/iPad|Tablet/i.test(userAgent) || (/Android/i.test(userAgent) && !/Mobile/i.test(userAgent))) return 'Tablet'
   if (/Mobile|Android|iPhone|iPod|Windows Phone/i.test(userAgent)) return 'Mobile'
+
   return 'Desktop'
 }
 
@@ -128,6 +132,7 @@ function detectDeviceModel(userAgent: string): string {
   for (const [model, pattern] of Object.entries(DEVICE_MODEL_PATTERNS)) {
     if (pattern.test(userAgent)) return model
   }
+
   return 'Unknown'
 }
 
@@ -151,8 +156,10 @@ const BROWSER_PATTERNS: Record<string, RegExp> = {
 function detectBrowser(userAgent: string): { name: string; version: string; family: string } {
   for (const [name, pattern] of Object.entries(BROWSER_PATTERNS)) {
     const match = userAgent.match(pattern)
+
     if (match) return { name, version: match[1], family: name }
   }
+
   return { name: 'Unknown', version: 'Unknown', family: 'Unknown' }
 }
 
@@ -173,6 +180,7 @@ function detectOperatingSystem(userAgent: string): string {
   for (const [os, pattern] of Object.entries(OS_PATTERNS)) {
     if (pattern.test(userAgent)) return os
   }
+
   return 'Unknown'
 }
 
@@ -184,6 +192,7 @@ function normalizeOS(os: string): string {
     'Macintosh': 'macOS',
     'Mac OS X': 'macOS'
   }
+
   return map[os] || os
 }
 
@@ -193,4 +202,3 @@ function normalizeOS(os: string): string {
 function isBot(userAgent: string): boolean {
   return /bot|crawl|spider|slurp|bing|yandex/i.test(userAgent)
 }
-

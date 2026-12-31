@@ -1,5 +1,3 @@
-import { Router } from 'express'
-
 import { SaveSubscriptionUseCase } from '@modules/push_notifications/application/use-cases/save-subscription.usecase'
 import { SendPushNotificationUseCase } from '@modules/push_notifications/application/use-cases/send-push-notification.usecase'
 import { PushSenderPort } from '@modules/push_notifications/domain/ports/push-sender.port'
@@ -8,6 +6,7 @@ import { InMemoryPushSubscriptionRepository } from '@modules/push_notifications/
 import { WebPushSenderAdapter } from '@modules/push_notifications/infrastructure/adapters/web-push-sender.adapter'
 import { PushNotificationsController } from '@modules/push_notifications/interfaces/res/controllers/push-notifications.controller'
 import { createPushNotificationsRouter } from '@modules/push_notifications/interfaces/res/routes/push-notifications.routes'
+import { Router } from 'express'
 
 /**
  * Composition root for the push_notifications mini-hexagon.
@@ -38,6 +37,7 @@ export const createPushNotificationsModule = (
  */
 function assertDemoFlagIsSafe(): void {
   const allowDemo = process.env.ALLOW_UNAUTHENTICATED_DEMO === 'true'
+
   if (process.env.NODE_ENV === 'production' && allowDemo) {
     throw new Error('ALLOW_UNAUTHENTICATED_DEMO must not be enabled in production.')
   }

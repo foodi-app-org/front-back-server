@@ -1,4 +1,6 @@
-import { ProductOptionalExtra, resolveSelectionRules, StateProductOptionalExtra } from '../../domain/entities/product-optional-extra.entity'
+import {
+ ProductOptionalExtra, resolveSelectionRules, StateProductOptionalExtra
+} from '../../domain/entities/product-optional-extra.entity'
 import { IProductOptionalExtraRepo } from '../../domain/repositories/product-optional-extra.repository'
 
 export type UpdateProductOptionalInput = Partial<ProductOptionalExtra>
@@ -30,6 +32,7 @@ export class UpdateProductOptionalUseCase {
       const existing = input.code
         ? await this.repo.findByCode(String(input.code))
         : null
+
       // El código lo pone el equipo: si es de otro producto, guardarlo cambiaría el grupo ajeno.
       if (existing && String(existing.pId) !== String(input.pId ?? '')) {
         return { success: false, message: 'No fue posible guardar el grupo. Recarga la página e intenta de nuevo.', data: null }
@@ -42,8 +45,8 @@ export class UpdateProductOptionalUseCase {
       // existente, para que una edición parcial no pise mínimo/máximo.
       const minFromInput = input.numbersOptionalMin ??
         (input.required !== undefined ? undefined : existing?.numbersOptionalMin)
-
       let rules: ReturnType<typeof resolveSelectionRules>
+
       try {
         rules = resolveSelectionRules({
           numbersOptionalOnly: input.numbersOptionalOnly ?? existing?.numbersOptionalOnly,
@@ -52,6 +55,7 @@ export class UpdateProductOptionalUseCase {
         })
       } catch (error) {
         const message = error instanceof Error ? error.message : 'Regla de selección inválida.'
+
         return { success: false, message, errors: [{ message, path: 'numbersOptionalMin' }] }
       }
 

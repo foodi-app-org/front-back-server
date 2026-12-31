@@ -8,6 +8,7 @@ describe('stockSourceColumns (2.4)', () => {
 
   it('sin origen, o con tipo o identificador vacío: NULL en ambas columnas', () => {
     const none = { sourceDocType: null, sourceDocId: null }
+
     expect(stockSourceColumns(null)).toEqual(none)
     expect(stockSourceColumns(undefined)).toEqual(none)
     expect(stockSourceColumns({ type: 'SALE', id: '  ' })).toEqual(none)

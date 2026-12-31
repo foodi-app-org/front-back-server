@@ -1,7 +1,5 @@
-
 import { Store } from '../../domain/entities/store.entity'
 import { StoreRepository } from '../../domain/repositories/store.repository'
-
 
 /**
  * Use case responsible for creating a new store
@@ -18,6 +16,7 @@ export class FindStoreByUserIdUseCase {
    */
   async execute(id: string): Promise<Store | null> {
     const store = await this.storeRepository.findByUserId(id)
+
     return store
   }
 }

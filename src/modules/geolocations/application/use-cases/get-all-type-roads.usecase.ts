@@ -9,6 +9,7 @@ export class GetAllTypeRoadsUseCase {
 
   async execute(): Promise<{ success: boolean, message: string, data: TypeRoad[] }> {
     const data = await this.typeRoadRepository.getAllActive()
+
     return { success: true, message: 'Type roads retrieved successfully', data }
   }
 }

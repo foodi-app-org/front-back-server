@@ -1,6 +1,16 @@
+import { QueryTypes, type Sequelize } from 'sequelize'
+import { conceptMovementsMinor } from '@modules/accounting/application/accounting-queries'
+import type { TransactionPort } from '@modules/cash_management/domain/repositories/cash.repository'
+import { SequelizeCashRepository } from '@modules/cash_management/infrastructure/repositories/sequelize-cash.repository'
+import { PRODUCT_MODEL_SOLD } from '@modules/products/infrastructure/db/sequelize/models/sequelize-product-sold.model'
+import { MODEL_SALE_REFUND_ITEMS,MODEL_SALE_REFUNDS } from '@modules/sales_refunds/infrastructure/db/sequelize/models/sequelize-sale-refunds.model'
+import { SALE_TAX_LINE_MODEL } from '@modules/status_order/infrastructure/db/sequelize/models/sequelize-sale-tax-line.model'
+import { STATUS_ORDER_MODEL } from '@modules/status_order/infrastructure/db/sequelize/models/sequelize-status_orders.model'
 import {
-  salePartitionKeys, salePartitionTables, unionPerPartition, type SalePartitionTables,
-  saleViewsForTenant, saleViewsForTenantInRange, saleViewsOf, type SaleHistoryViews, msOf } from '@modules/status_order/infrastructure/persistence/sale-history.views'
+msOf,type SaleHistoryViews,   salePartitionKeys, type SalePartitionTables,
+salePartitionTables,   saleViewsForTenant, saleViewsForTenantInRange, saleViewsOf, unionPerPartition } from '@modules/status_order/infrastructure/persistence/sale-history.views'
+import { ORDER_STATUS_TYPE_MODEL } from '@modules/status_order_types/infrastructure/db/sequelize/models/sequelize-status_orders_types.model'
+import { MigrationFolder } from '@shared/infrastructure/db/sequelize/migrations/umzug.config'
 /**
  * TAX-2.7: lectura del reporte fiscal desde sale_tax_lines (snapshot inmutable por tarifa).
  *
@@ -15,30 +25,18 @@ import {
  * FECHA DE LA DEVOLUCIÓN (`confirmedAt`, texto ISO) en los mismos días civiles de Bogotá: el
  * periodo fiscal declara la devolución cuando ocurre, aunque la venta sea de un periodo anterior.
  */
-import { QueryTypes, type Sequelize } from 'sequelize'
-
 import { models } from '@shared/infrastructure/db/sequelize/orm/models'
 import connect from '@shared/infrastructure/db/sequelize/sequelize.connect'
 import { getPeriodRange, toStoredUtcFormat } from '@shared/utils/period-range.utils'
 import { getTenantName } from '@shared/utils/tenant.utils'
-import { STATUS_ORDER_MODEL } from '@modules/status_order/infrastructure/db/sequelize/models/sequelize-status_orders.model'
-import { ORDER_STATUS_TYPE_MODEL } from '@modules/status_order_types/infrastructure/db/sequelize/models/sequelize-status_orders_types.model'
-import { MODEL_SALE_REFUNDS, MODEL_SALE_REFUND_ITEMS } from '@modules/sales_refunds/infrastructure/db/sequelize/models/sequelize-sale-refunds.model'
-import { SALE_TAX_LINE_MODEL } from '@modules/status_order/infrastructure/db/sequelize/models/sequelize-sale-tax-line.model'
-import { PRODUCT_MODEL_SOLD } from '@modules/products/infrastructure/db/sequelize/models/sequelize-product-sold.model'
-import { MigrationFolder } from '@shared/infrastructure/db/sequelize/migrations/umzug.config'
 
-import { SequelizeCashRepository } from '@modules/cash_management/infrastructure/repositories/sequelize-cash.repository'
-import type { TransactionPort } from '@modules/cash_management/domain/repositories/cash.repository'
-import { conceptMovementsMinor } from '@modules/accounting/application/accounting-queries'
-
+import { isTaxCode,TAX_CATALOG } from '../domain/tax-catalog'
 import {
-  TAX_PAYABLE_FAMILIES, buildActivityRows, buildTaxReport, reconcileTaxReport, taxReportDays, type TaxActivityAggregateRow,
-  type TaxActivityRow, type TaxTimingRow,
-  type TaxAggregateRow, type TaxLedgerMovement, type TaxPayableConcept, type TaxReport,
-  buildUnclassifiedSummary, type TaxUnclassifiedSummary
+buildActivityRows, buildTaxReport, buildUnclassifiedSummary, reconcileTaxReport, TAX_PAYABLE_FAMILIES, type TaxActivityAggregateRow,
+  type TaxActivityRow, type TaxAggregateRow, type TaxLedgerMovement, type TaxPayableConcept, type TaxReport,
+taxReportDays, type TaxTimingRow,
+type TaxUnclassifiedSummary
 } from '../domain/tax-report'
-import { TAX_CATALOG, isTaxCode } from '../domain/tax-catalog'
 
 /**
  * D8 (decisión): el periodo FISCAL se corta en la hora legal de Colombia (America/Bogota) aunque el
@@ -69,7 +67,6 @@ const ordersOf = (t: string, m: TaxReportTables): string => m.views?.orders ??
   `(SELECT *, ${msOf('"createdAt"')} AS "createdAtMs" FROM "${t}.${m.STATUS_ORDER_MODEL}")`
 const soldOf = (t: string, m: TaxReportTables): string => m.views?.sold ?? `"${t}.${m.PRODUCT_SOLD_MODEL ?? PRODUCT_MODEL_SOLD}"`
 const taxLinesOf = (t: string, m: TaxReportTables): string => m.views?.taxLines ?? `"${t}.${m.SALE_TAX_LINE_MODEL}"`
-
 /**
  * Las tablas por defecto pasan a las proyecciones del comercio; unas tablas explícitas se respetan.
  * Con `range` (ventas creadas en ese rango almacenado) solo se leen esos trimestres y cada brazo filtra por
@@ -79,6 +76,7 @@ const taxLinesOf = (t: string, m: TaxReportTables): string => m.views?.taxLines 
 const withViews = async (tenant: string, m: TaxReportTables, range?: { startAt: string, endAt: string }): Promise<TaxReportTables> => {
   if (m !== TAX_REPORT_TABLES || m.views) return m
   if (!range) return { ...m, views: await saleViewsForTenant(tenant) }
+
   return { ...m, views: await saleViewsForTenantInRange(tenant, { fromMs: Date.parse(isoBound(range.startAt)), toMs: Date.parse(isoBound(range.endAt)) }) }
 }
 
@@ -168,6 +166,7 @@ const partitionsOfRange = async (db: Pick<Sequelize, 'query'>, tenant: string, r
   }
   const fromMs = Date.parse(isoBound(range.startAt))
   const toMs = Date.parse(isoBound(range.endAt))
+
   return { fromMs, toMs, parts: await salePartitionTables(port, await salePartitionKeys(port, { fromMs, toMs })) }
 }
 const concludedLinesSql = (t: string, p: SalePartitionTables, m: TaxReportTables, where: string): string => `
@@ -207,6 +206,7 @@ export async function queryTaxReportByActivity (
   const range = taxReportRange(fromDate, toDate)
   const partitioned = tables === TAX_REPORT_TABLES ? await partitionsOfRange(db, tenant, range) : null
   const scoped = await withViews(tenant, tables, range)
+
   tables = await withViews(tenant, tables)
   const replacements = { idStore, concluded: TAX_REPORT_CONCLUDED_STATE, ...range }
   const rows = partitioned
@@ -221,6 +221,7 @@ export async function queryTaxReportByActivity (
     replacements: { idStore, concluded: TAX_REPORT_CONCLUDED_STATE, refundStart: isoBound(range.startAt), refundEnd: isoBound(range.endAt) }
   })
   const eaIds = [...new Set(rows.map(row => row.eaId).filter((id): id is string => Boolean(id)))]
+
   return buildActivityRows(rows, eaIds.length ? await activities(eaIds) : new Map(), { delivery, refunds })
 }
 
@@ -239,6 +240,10 @@ export const taxReportUnclassifiedSql = (t: string, m: TaxReportTables = TAX_REP
         AND o."createdAtMs" >= ${msOf(':startAt')} AND o."createdAtMs" < ${msOf(':endAt')};
       `
 
+/** La tienda aún no tiene la columna `taxSource` (SQLite y PostgreSQL). */
+export const isMissingTaxSource = (error: unknown): boolean =>
+  /no such column:?[^\n]*\btaxSource\b|column [^\n]*\btaxSource\b[^\n]* does not exist/i.test(error instanceof Error ? error.message : String(error))
+
 export async function queryTaxReportUnclassified (
   db: Pick<Sequelize, 'query'>,
   tenant: string,
@@ -254,6 +259,7 @@ export async function queryTaxReportUnclassified (
       type: QueryTypes.SELECT,
       replacements: { idStore, concluded: TAX_REPORT_CONCLUDED_STATE, ...range, ...(partitioned ? { fromMs: partitioned.fromMs, toMs: partitioned.toMs } : {}) }
     })
+
   return buildUnclassifiedSummary(row)
 }
 
@@ -262,6 +268,7 @@ const readActivities = async (eaIds: string[]): Promise<ReadonlyMap<string, { co
   const rows = await models.EconomicActivity.schema(MigrationFolder.Public).findAll({
     where: { eaId: eaIds }, attributes: ['eaId', 'eaCode', 'eaName'], raw: true
   }) as Array<{ eaId: string, eaCode: string, eaName: string }>
+
   return new Map(rows.map(row => [row.eaId, { code: String(row.eaCode), name: String(row.eaName ?? '') }]))
 }
 
@@ -294,13 +301,13 @@ export const taxReportRefundsSql = (t: string, m: TaxReportTables = TAX_REPORT_T
 
 /** sale_refund_items no guarda taxKind: se toma del catálogo para casar con la fila de ventas. */
 const refundKind = (code: unknown): string => isTaxCode(code) ? TAX_CATALOG[code].kind : 'PERCENT'
-
 /** confirmedAt es texto ISO-8601: mismos límites que report-data.service (refundBounds). */
 const isoBound = (stored: string): string => new Date(stored.trim().replace(' ', 'T').replace(/ ?\+00:00$/, 'Z')).toISOString()
 
 /** Rango almacenado [startAt, endAt) de días civiles en Bogotá (mismo formato que los reportes). */
 export const taxReportRange = (fromDate: string, toDate: string): { startAt: string, endAt: string } => {
   const range = getPeriodRange({ preset: 'custom', from: fromDate, to: toDate, timezone: TAX_REPORT_TIMEZONE })
+
   return { startAt: toStoredUtcFormat(range.startAt), endAt: toStoredUtcFormat(range.endAt) }
 }
 
@@ -317,12 +324,14 @@ export async function queryTaxReport (
     type: QueryTypes.SELECT,
     replacements: { idStore, concluded: TAX_REPORT_CONCLUDED_STATE, ...range }
   })
+
   tables = await withViews(tenant, tables)
   const refundRows = await db.query<Omit<TaxAggregateRow, 'taxKind'>>(taxReportRefundsSql(tenant, tables), {
     type: QueryTypes.SELECT,
     replacements: { idStore, concluded: TAX_REPORT_CONCLUDED_STATE, refundStart: isoBound(range.startAt), refundEnd: isoBound(range.endAt) }
   })
   const refunds = refundRows.map(row => ({ ...row, taxKind: refundKind(row.taxCode) }))
+
   return buildTaxReport({ from: fromDate, to: toDate, sales, refunds })
 }
 
@@ -333,6 +342,7 @@ export async function queryTaxReport (
 export async function readTaxLedgerMovements (tx: TransactionPort, idStore: string, fromDate: string, toDate: string): Promise<TaxLedgerMovement[]> {
   const concepts = Object.keys(TAX_PAYABLE_FAMILIES) as TaxPayableConcept[]
   const rows = await conceptMovementsMinor(tx, idStore, concepts, { from: fromDate, to: toDate })
+
   return rows.map(row => ({ ...row, concept: row.concept as TaxPayableConcept }))
 }
 
@@ -363,6 +373,7 @@ export const taxReportTimingSql = (tx: Pick<TransactionPort, 'table'>, m: TaxRep
 export async function readTaxTimingRows (tx: TransactionPort, idStore: string, fromDate: string, toDate: string, tables: TaxReportTables = TAX_REPORT_TABLES): Promise<TaxTimingRow[]> {
   const range = taxReportRange(fromDate, toDate)
   const resolved = tables === TAX_REPORT_TABLES && !tables.views ? { ...tables, views: await saleViewsOf(tx) } : tables
+
   return await tx.query<TaxTimingRow>(taxReportTimingSql(tx, resolved), {
     idStore, concluded: TAX_REPORT_CONCLUDED_STATE, ...range, payStart: isoBound(range.startAt), payEnd: isoBound(range.endAt)
   })
@@ -381,13 +392,16 @@ export async function loadTaxReport (idStore: string, from: Date, to: Date): Pro
   const byActivity = await queryTaxReportByActivity(sequelize, getTenantName(idStore), idStore, fromDate, toDate, readActivities)
     .catch((error: unknown) => {
       console.warn('[taxes] taxReport.byActivity unavailable:', error instanceof Error ? error.message : error)
+
       return null
     })
   // D-13: informativo, igual que byActivity.
   const unclassified = await queryTaxReportUnclassified(sequelize, getTenantName(idStore), idStore, fromDate, toDate)
     .catch((error: unknown) => {
       console.warn('[taxes] taxReport.unclassified unavailable:', error instanceof Error ? error.message : error)
+
       return null
     })
+
   return { ...report, reconciliation: reconcileTaxReport(report, ledger, timing), byActivity, unclassified }
 }

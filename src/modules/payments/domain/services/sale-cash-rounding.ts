@@ -17,9 +17,9 @@ export interface SaleCashRoundingView {
 }
 
 const INTEGER = /^-?(0|[1-9]\d*)$/
-
 const toMinor = (value: string): bigint => {
   if (!INTEGER.test(value)) throw new Error(`Importe en unidades menores inválido: ${value}`)
+
   return BigInt(value)
 }
 
@@ -29,6 +29,7 @@ export const formatPesos = (minorUnits: bigint): string => {
   const abs = minorUnits < 0n ? -minorUnits : minorUnits
   const units = (abs / 100n).toString().replace(/\B(?=(\d{3})+(?!\d))/g, '.')
   const cents = abs % 100n
+
   return `${sign}$ ${units}${cents === 0n ? '' : `,${cents.toString().padStart(2, '0')}`}`
 }
 
@@ -41,10 +42,12 @@ export const formatPesos = (minorUnits: bigint): string => {
  */
 export function saleCashRounding (payments: readonly RoundingPayment[]): SaleCashRoundingView | null {
   const cash = payments.filter(p => p.paymentKind === 'CASH' && p.direction === 'COLLECTION' && p.status === 'CONFIRMED')
+
   if (cash.length === 0) return null
   let total = 0n
   let collected = 0n
   let rounding = 0n
+
   for (const p of cash) {
     total += toMinor(p.amountAppliedMinor)
     collected += toMinor(p.settlementAmountMinor)
@@ -52,6 +55,7 @@ export function saleCashRounding (payments: readonly RoundingPayment[]): SaleCas
   }
   if (collected - total !== rounding) throw new Error('El redondeo registrado no cuadra con lo aplicado y lo cobrado')
   const applied = rounding !== 0n
+
   return {
     applied,
     saleTotalMinor: total.toString(),

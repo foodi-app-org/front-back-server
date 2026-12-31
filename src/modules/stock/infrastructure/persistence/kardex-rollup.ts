@@ -21,6 +21,7 @@ export interface KardexSqlPort {
 export const KARDEX_ROLLUP = 'stock_history_rollup'
 const SLOT_MS = 15 * 60 * 1000
 const MEASURES = ['entries', 'sales', 'refunds', 'adjustments', 'net'] as const
+
 type Measure = typeof MEASURES[number]
 
 export const UNDATED_SLOT = -1
@@ -44,6 +45,7 @@ const prefixOf = (table: string): string => `skr_${table.replace(/[^a-zA-Z0-9]/g
 function delta (rollup: string, row: 'NEW' | 'OLD', sign: 1 | -1): string {
   const kind = kindOf(row)
   const m = measureSql(row, kind)
+
   return `INSERT INTO ${rollup} ("pId", "slot", ${MEASURES.map(c => `"${c}"`).join(', ')})
     SELECT ${row}."pId", ${slotOf(row)}, ${MEASURES.map(c => `${sign} * (${m[c]})`).join(', ')} WHERE true
     ON CONFLICT ("pId", "slot") DO UPDATE SET ${MEASURES.map(c => `"${c}" = "${c}" + excluded."${c}"`).join(', ')};`
@@ -53,6 +55,7 @@ function delta (rollup: string, row: 'NEW' | 'OLD', sign: 1 | -1): string {
 export async function installKardexRollup (sql: KardexSqlPort): Promise<void> {
   const history = sql.table('stock_history')
   const rollup = sql.table(KARDEX_ROLLUP)
+
   await sql.exec(`CREATE TABLE IF NOT EXISTS ${rollup} (
     "pId" VARCHAR(36) NOT NULL, "slot" INTEGER NOT NULL,
     ${MEASURES.map(c => `"${c}" INTEGER NOT NULL DEFAULT 0`).join(', ')},
@@ -63,6 +66,7 @@ export async function installKardexRollup (sql: KardexSqlPort): Promise<void> {
     [`${prefix}_upd`, `AFTER UPDATE OF "pId", "delta", "type", "meta", "createdAt" ON ${history} BEGIN ${delta(rollup, 'OLD', -1)} ${delta(rollup, 'NEW', 1)} END`],
     [`${prefix}_del`, `AFTER DELETE ON ${history} BEGIN ${delta(rollup, 'OLD', -1)} END`]
   ]
+
   for (const [name, body] of triggers) {
     await sql.exec(`DROP TRIGGER IF EXISTS "${name}"`)
     await sql.exec(`CREATE TRIGGER "${name}" ${body}`)
@@ -74,12 +78,14 @@ export async function installKardexRollup (sql: KardexSqlPort): Promise<void> {
 export function kardexRollupLiveSql (history: string): string {
   const kind = kindOf('h')
   const m = measureSql('h', kind)
+
   return `SELECT h."pId" AS "pId", ${slotOf('h')} AS "slot", ${MEASURES.map(c => `SUM(${m[c]}) AS "${c}"`).join(', ')}
     FROM ${history} h GROUP BY 1, 2`
 }
 
 export async function rebuildKardexRollup (sql: KardexSqlPort): Promise<void> {
   const rollup = sql.table(KARDEX_ROLLUP)
+
   await sql.exec(`DELETE FROM ${rollup}`)
   await sql.exec(`INSERT INTO ${rollup} ("pId", "slot", ${MEASURES.map(c => `"${c}"`).join(', ')})
     SELECT "pId", "slot", ${MEASURES.map(c => `"${c}"`).join(', ')} FROM (${kardexRollupLiveSql(sql.table('stock_history'))})`)
@@ -88,6 +94,7 @@ export async function rebuildKardexRollup (sql: KardexSqlPort): Promise<void> {
 /** Rows (pId, slot) whose totals differ from the kardex: one read-only statement. */
 export async function compareKardexRollup (sql: Pick<KardexSqlPort, 'query' | 'table'>, limit = 20): Promise<Array<Record<string, unknown>>> {
   const rollup = sql.table(KARDEX_ROLLUP)
+
   return await sql.query(`WITH e AS (${kardexRollupLiveSql(sql.table('stock_history'))})
     SELECT COALESCE(e."pId", r."pId") AS "pId", COALESCE(e."slot", r."slot") AS "slot" FROM e
       FULL OUTER JOIN ${rollup} r ON r."pId" = e."pId" AND r."slot" = e."slot"
@@ -100,10 +107,13 @@ const installed = new Set<string>()
 /** Whether the tenant has the rollup (SQLite; cached once found, false on other dialects). */
 export async function hasKardexRollup (sql: Pick<KardexSqlPort, 'query' | 'table'>): Promise<boolean> {
   const name = sql.table(KARDEX_ROLLUP).replace(/^"|"$/g, '')
+
   if (installed.has(name)) return true
   try {
     const found = (await sql.query('SELECT 1 AS "x" FROM sqlite_master WHERE "type" = \'table\' AND "name" = :name', { name })).length > 0
+
     if (found) installed.add(name)
+
     return found
   } catch {
     return false
@@ -119,6 +129,7 @@ export interface KardexMonth { month: number, entries: number, sales: number, re
  */
 export async function kardexMonths (sql: Pick<KardexSqlPort, 'query' | 'table'>, unitId: string, year: number, timeZone: string): Promise<KardexMonth[] | null> {
   const starts = zonedMonthStartsMs(year, timeZone)
+
   if (starts.some(ms => ms % SLOT_MS !== 0)) return null
   const slots = starts.map(ms => ms / SLOT_MS)
   const month = `CASE ${slots.slice(1, 12).map((s, i) => `WHEN "slot" < ${s} THEN ${i + 1}`).join(' ')} ELSE 12 END`
@@ -126,8 +137,10 @@ export async function kardexMonths (sql: Pick<KardexSqlPort, 'query' | 'table'>,
     FROM ${sql.table(KARDEX_ROLLUP)} WHERE "pId" = :unitId AND "slot" >= :from AND "slot" < :to GROUP BY 1`,
   { unitId, from: slots[0], to: slots[12] })
   const months: KardexMonth[] = Array.from({ length: 12 }, (_, i) => ({ month: i + 1, entries: 0, sales: 0, refunds: 0, adjustments: 0, net: 0 }))
+
   for (const row of rows) {
     const bucket = months[Number(row.month) - 1]
+
     for (const c of MEASURES) bucket[c] = Number(row[c] ?? 0)
   }
 

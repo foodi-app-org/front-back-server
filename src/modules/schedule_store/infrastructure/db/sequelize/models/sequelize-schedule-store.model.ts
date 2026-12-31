@@ -35,13 +35,21 @@ export type IScheduleStoreCreationAttributes = Optional<IScheduleStoreAttributes
  */
 export class SequelizeScheduleStoreModel extends Model<IScheduleStoreAttributes, IScheduleStoreCreationAttributes> implements IScheduleStoreAttributes {
   declare schId: string
+
   declare id: string
+
   declare idStore: string
+
   declare schDay: number
+
   declare schHoSta: string
+
   declare schHoEnd: string
+
   declare schState: number
+
   declare readonly createdAt: Date
+
   declare readonly updatedAt: Date
 }
 

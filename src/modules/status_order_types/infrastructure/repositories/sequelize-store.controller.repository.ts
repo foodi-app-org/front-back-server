@@ -7,6 +7,7 @@ import type { SequelizeStatusOrderTypesModel } from '../db/sequelize/models/sequ
 
 export class SequelizeStatusOrderTypesRepository implements StatusTypesOrderTypesRepository {
   private readonly genericService: GenericService<SequelizeStatusOrderTypesModel>
+
   private readonly tenant: string
 
   constructor(tenant: string = MigrationFolder.Public) {
@@ -19,6 +20,7 @@ export class SequelizeStatusOrderTypesRepository implements StatusTypesOrderType
       const created = await models.StatusOrderTypes.schema(this.tenant).create({
         ...typeOrder
       })
+
       return created
     } catch (e) {
       if (e instanceof Error) {
@@ -34,15 +36,15 @@ export class SequelizeStatusOrderTypesRepository implements StatusTypesOrderType
         .schema(this.tenant)
         .findOne({
           where: { name: String(name) },
-          raw: true,
+          raw: true
         })
 
       return scheduleStore
     } catch (e) {
       if (e instanceof Error) {
-        throw new Error(e.message);
+        throw new Error(e.message)
       }
-      throw new Error(String(e));
+      throw new Error(String(e))
     }
   }
 
@@ -69,8 +71,9 @@ export class SequelizeStatusOrderTypesRepository implements StatusTypesOrderType
         .schema(this.tenant)
         .findOne({
           where: { idStatus: String(id) },
-          raw: true,
+          raw: true
         })
+
       return data
     }
     catch (e) {

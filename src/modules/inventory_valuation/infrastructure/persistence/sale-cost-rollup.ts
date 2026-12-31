@@ -1,9 +1,10 @@
 import type { Sequelize } from 'sequelize'
-
 import { partitionRouter } from '@modules/partitioning/main/partition-catalog'
 import { type PhysicalTable, sequelizeSqlPort, type SqlPort } from '@shared/infrastructure/persistence/partitioning'
 
-import type { CostCategoryTotals, CostKind, CostRange, CostSlotTotals, CostTotals, CostUnitTotals, OpenUnknownUnits } from '../../application/sale-cost-store'
+import type {
+ CostCategoryTotals, CostKind, CostRange, CostSlotTotals, CostTotals, CostUnitTotals, OpenUnknownUnits
+} from '../../application/sale-cost-store'
 import { SLOT_MS } from '../../application/sale-cost-store'
 import { SALE_COST_DIRTY, SALE_COST_LINE } from './sale-cost-line.partition'
 
@@ -45,10 +46,12 @@ const slotExpr = (column = '"recognizedAtMs"'): string => `CAST(${column} / ${SL
 
 function windowsSql (windows: readonly Window[]): string {
   const range = (w: Window): string => `("recognizedAtMs" >= ${Math.trunc(w.fromMs)} AND "recognizedAtMs" < ${Math.trunc(w.toMs)})`
+
   if (windows.length <= 16) return windows.map(range).join(' OR ')
   const aligned = windows.filter(w => w.fromMs % SLOT_MS === 0 && w.toMs % SLOT_MS === 0)
   const partial = windows.filter(w => !aligned.includes(w))
   const slots: number[] = []
+
   for (const w of aligned) for (let s = w.fromMs / SLOT_MS; s < w.toMs / SLOT_MS; s++) slots.push(s)
   const bounds = { fromMs: Math.min(...aligned.map(w => w.fromMs)), toMs: Math.max(...aligned.map(w => w.toMs)) }
 
@@ -57,8 +60,10 @@ function windowsSql (windows: readonly Window[]): string {
 
 export function slotWindows (slots: readonly number[]): Window[] {
   const out: Window[] = []
+
   for (const slot of [...slots].sort((a, b) => a - b)) {
     const last = out[out.length - 1]
+
     if (last && last.toMs === slot * SLOT_MS) last.toMs += SLOT_MS
     else out.push({ fromMs: slot * SLOT_MS, toMs: (slot + 1) * SLOT_MS })
   }
@@ -104,6 +109,7 @@ const keyOf = (row: LiveRow, grouping: Grouping): string => GROUP_BY[grouping].m
 export async function liveCost (port: ReadPort, windows: readonly Window[], grouping: Grouping): Promise<LiveRow[]> {
   if (!windows.length) return []
   const parts = await partitionsFor(port, windows)
+
   if (!parts.length) return []
   const fields = GROUP_BY[grouping]
   const select = fields.map(field => `${EXPRESSIONS[field]} AS "${field}"`).join(', ')
@@ -113,9 +119,11 @@ export async function liveCost (port: ReadPort, windows: readonly Window[], grou
       SUM(CASE WHEN "costMinor" IS NULL THEN "qty" ELSE 0 END) AS "unknownQty"
     FROM ${part.table} WHERE (${condition}) ${part.withSales ? '' : 'AND "kind" = \'RETURN\''} GROUP BY ${group}`)
   const out = new Map<string, LiveRow>()
+
   // SQLite caps a compound SELECT at 500 terms: partitions are read in groups.
   for (let start = 0; start < statements.length; start += 100) {
     const rows = await port.query<Record<string, unknown>>(statements.slice(start, start + 100).join('\nUNION ALL\n'))
+
     for (const raw of rows) {
       const row: LiveRow = {
         slot: Number(raw.slot ?? 0), kind: raw.kind as CostKind, unitType: String(raw.unitType ?? ''), unitId: String(raw.unitId ?? ''), categoryId: String(raw.categoryId ?? ''),
@@ -123,6 +131,7 @@ export async function liveCost (port: ReadPort, windows: readonly Window[], grou
       }
       const key = keyOf(row, grouping)
       const acc = out.get(key)
+
       if (acc) { acc.qty += row.qty; acc.costMinor += row.costMinor; acc.unknownQty += row.unknownQty } else out.set(key, row)
     }
   }
@@ -159,10 +168,12 @@ const installed = new Map<string, boolean>()
 /** Whether a rollup table exists for the port's tenant (cached once found). */
 export async function hasCostRollup (port: ReadPort, table: string = COST_ROLLUP.detail): Promise<boolean> {
   const name = port.table(table)
+
   if (installed.get(name)) return true
   try {
     const rows = await port.query<{ n: number }>('SELECT COUNT(*) AS "n" FROM sqlite_master WHERE "type" = \'table\' AND "name" = :name', { name: name.replace(/^"|"$/g, '') })
     const found = Number(rows[0]?.n ?? 0) > 0
+
     if (found) installed.set(name, true)
 
     return found
@@ -176,9 +187,11 @@ async function plan (port: ReadPort, range: Window): Promise<{ stored: { from: n
   if (!await hasCostRollup(port) || !await hasCostRollup(port, COST_ROLLUP.slot) || !await hasCostRollup(port, COST_ROLLUP.dirty)) return { stored: null, live: [range] }
   const from = Math.ceil(range.fromMs / SLOT_MS)
   const to = Math.floor(range.toMs / SLOT_MS)
+
   if (from >= to) return { stored: null, live: [range] }
   const dirty = (await port.query<{ slot: number | string }>(`SELECT "slot" FROM ${port.table(COST_ROLLUP.dirty)} WHERE "slot" >= :from AND "slot" < :to`, { from, to })).map(row => Number(row.slot))
   const live: Window[] = []
+
   if (range.fromMs < from * SLOT_MS) live.push({ fromMs: range.fromMs, toMs: from * SLOT_MS })
   if (to * SLOT_MS < range.toMs) live.push({ fromMs: to * SLOT_MS, toMs: range.toMs })
   live.push(...slotWindows(dirty))
@@ -188,11 +201,14 @@ async function plan (port: ReadPort, range: Window): Promise<{ stored: { from: n
 
 async function hasIndex (port: ReadPort, index: string): Promise<boolean> {
   const name = port.table(index)
+
   if (installed.get(name)) return true
   try {
     const rows = await port.query<{ n: number }>('SELECT COUNT(*) AS "n" FROM sqlite_master WHERE "type" = \'index\' AND "name" = :name', { name: name.replace(/^"|"$/g, '') })
     const found = Number(rows[0]?.n ?? 0) > 0
+
     if (found) installed.set(name, true)
+
     return found
   } catch {
     return false
@@ -202,6 +218,7 @@ async function hasIndex (port: ReadPort, index: string): Promise<boolean> {
 /** `INDEXED BY` del índice cubriente cuando el rango es largo y el índice existe; vacío en otro caso (misma respuesta). */
 async function coveringHint (port: ReadPort, stored: { from: number, to: number }, index: string): Promise<string> {
   if (stored.to - stored.from < LONG_RANGE_SLOTS) return ''
+
   return await hasIndex(port, index) ? `INDEXED BY ${port.table(index)}` : ''
 }
 
@@ -211,8 +228,10 @@ const AGGREGATES = 'SUM("qty") AS "qty", CAST(SUM("costMinor") AS TEXT) AS "cost
 
 function merge<T extends CostTotals> (rows: readonly T[], key: (row: T) => string): T[] {
   const out = new Map<string, T>()
+
   for (const row of rows) {
     const acc = out.get(key(row))
+
     if (acc) { acc.qty += row.qty; acc.costMinor += row.costMinor; acc.unknownQty += row.unknownQty } else out.set(key(row), { ...row })
   }
 
@@ -223,10 +242,12 @@ function merge<T extends CostTotals> (rows: readonly T[], key: (row: T) => strin
 export async function rollupCostSlots (port: ReadPort, range: CostRange): Promise<CostSlotTotals[]> {
   const { stored, live } = await plan(port, range)
   const rows: CostSlotTotals[] = (await liveCost(port, live, 'slot')).map(row => ({ slot: row.slot, kind: row.kind, qty: row.qty, costMinor: row.costMinor, unknownQty: row.unknownQty }))
+
   if (stored) {
     const kept = await port.query<Record<string, unknown>>(
       `SELECT "slot", "kind", "qty", CAST("costMinor" AS TEXT) AS "cost", "unknownQty" FROM ${port.table(COST_ROLLUP.slot)}
         WHERE "slot" >= :from AND "slot" < :to ${exclude(stored.dirty)}`, { from: stored.from, to: stored.to })
+
     for (const row of kept) rows.push({ slot: Number(row.slot), kind: row.kind as CostKind, ...totalsOf(row) })
   }
 
@@ -237,10 +258,12 @@ export async function rollupCostSlots (port: ReadPort, range: CostRange): Promis
 export async function rollupCostByUnit (port: ReadPort, range: CostRange): Promise<CostUnitTotals[]> {
   const { stored, live } = await plan(port, range)
   const rows: CostUnitTotals[] = (await liveCost(port, live, 'unit')).map(row => ({ unitType: row.unitType, unitId: row.unitId, kind: row.kind, qty: row.qty, costMinor: row.costMinor, unknownQty: row.unknownQty }))
+
   if (stored) {
     const kept = await port.query<Record<string, unknown>>(
       `SELECT "unitType", "unitId", "kind", ${AGGREGATES} FROM ${port.table(COST_ROLLUP.detail)} ${await coveringHint(port, stored, COST_ROLLUP_INDEX.unit)}
         WHERE "slot" >= :from AND "slot" < :to ${exclude(stored.dirty)} GROUP BY "unitType", "unitId", "kind"`, { from: stored.from, to: stored.to })
+
     for (const row of kept) rows.push({ unitType: String(row.unitType), unitId: String(row.unitId), kind: row.kind as CostKind, ...totalsOf(row) })
   }
 
@@ -251,17 +274,21 @@ export async function rollupCostByUnit (port: ReadPort, range: CostRange): Promi
 export async function rollupCostByCategory (port: ReadPort, range: CostRange): Promise<CostCategoryTotals[]> {
   const { stored, live } = await plan(port, range)
   const rows: CostCategoryTotals[] = (await liveCost(port, live, 'category')).map(row => ({ categoryId: row.categoryId, kind: row.kind, qty: row.qty, costMinor: row.costMinor, unknownQty: row.unknownQty, extraQty: row.unitType === 'EXTRA' ? row.qty : 0 }))
+
   if (stored) {
     const kept = await port.query<Record<string, unknown>>(
       `SELECT "categoryId", "kind", ${AGGREGATES}, SUM(CASE WHEN "unitType" = 'EXTRA' THEN "qty" ELSE 0 END) AS "extraQty" FROM ${port.table(COST_ROLLUP.detail)} ${await coveringHint(port, stored, COST_ROLLUP_INDEX.category)}
         WHERE "slot" >= :from AND "slot" < :to ${exclude(stored.dirty)} GROUP BY "categoryId", "kind"`, { from: stored.from, to: stored.to })
+
     for (const row of kept) rows.push({ categoryId: String(row.categoryId), kind: row.kind as CostKind, ...totalsOf(row), extraQty: Number(row.extraQty ?? 0) })
   }
 
   const out = new Map<string, CostCategoryTotals>()
+
   for (const row of rows) {
     const key = `${row.categoryId}|${row.kind}`
     const acc = out.get(key)
+
     if (acc) { acc.qty += row.qty; acc.costMinor += row.costMinor; acc.unknownQty += row.unknownQty; acc.extraQty += row.extraQty } else out.set(key, { ...row })
   }
 
@@ -292,6 +319,7 @@ export async function installSaleCostRollupIndexes (sql: SqlPort): Promise<void>
 /** Marks every slot holding a cost row (by recognition instant) as dirty: the next refreshes rebuild the rollup. Resumable: the marks persist. */
 export async function markAllCostSlotsDirty (sql: SqlPort): Promise<number> {
   const tables = await partitionRouter.forRange(sql, SALE_COST_LINE, null, null)
+
   for (const table of tables) {
     await sql.exec(`INSERT OR IGNORE INTO ${sql.table(COST_ROLLUP.dirty)} ("slot") SELECT DISTINCT ${slotExpr()} FROM ${table}`)
   }
@@ -320,10 +348,12 @@ async function insertRows (sql: SqlPort, table: string, columns: readonly string
     const params: Record<string, unknown> = {}
     const values = rows.slice(start, start + BATCH).map((row, r) => `(${row.map((value, c) => {
       const name = `v${r}_${c}`
+
       params[name] = typeof value === 'bigint' ? value.toString() : value
 
       return typeof value === 'bigint' ? `CAST(:${name} AS INTEGER)` : `:${name}`
     }).join(',')})`)
+
     await sql.exec(`INSERT INTO ${table} (${columns.map(c => `"${c}"`).join(',')}) VALUES ${values.join(',')}`, params)
   }
 }
@@ -340,14 +370,17 @@ async function applySlots (sql: SqlPort, pending: readonly Pending[], computed: 
   const current = new Map((await sql.query<{ slot: number | string, rev: number | string }>(
     `SELECT "slot", "rev" FROM ${sql.table(COST_ROLLUP.dirty)} WHERE "slot" IN (${pending.map(p => p.slot).join(',')})`)).map(row => [Number(row.slot), Number(row.rev)]))
   const kept = new Set(pending.filter(p => current.get(p.slot) === p.rev).map(p => p.slot))
+
   if (!kept.size) return 0
   const list = [...kept].join(',')
   const rows = computed.detail.filter(row => kept.has(row.slot))
+
   await sql.exec(`DELETE FROM ${sql.table(COST_ROLLUP.slot)} WHERE "slot" IN (${list})`)
   await sql.exec(`DELETE FROM ${sql.table(COST_ROLLUP.detail)} WHERE "slot" IN (${list})`)
   await insertRows(sql, sql.table(COST_ROLLUP.detail), ['slot', 'kind', 'unitType', 'unitId', 'categoryId', 'qty', 'costMinor', 'unknownQty'],
     rows.map(row => [row.slot, row.kind, row.unitType, row.unitId, row.categoryId, row.qty, row.costMinor, row.unknownQty]))
   const slots = merge(rows.map(row => ({ slot: row.slot, kind: row.kind, qty: row.qty, costMinor: row.costMinor, unknownQty: row.unknownQty })), row => `${row.slot}|${row.kind}`)
+
   await insertRows(sql, sql.table(COST_ROLLUP.slot), ['slot', 'kind', 'qty', 'costMinor', 'unknownQty'], slots.map(row => [row.slot, row.kind, row.qty, row.costMinor, row.unknownQty]))
   await sql.exec(`DELETE FROM ${sql.table(COST_ROLLUP.dirty)} WHERE "slot" IN (${list})`)
 
@@ -357,6 +390,7 @@ async function applySlots (sql: SqlPort, pending: readonly Pending[], computed: 
 /** Recomputes up to `maxSlots` dirty slots inside the caller's write transaction (migrations, tests). */
 export async function refreshSaleCostRollup (sql: SqlPort, maxSlots = 50_000): Promise<number> {
   const pending = await pendingSlots(sql, maxSlots)
+
   if (!pending.length) return 0
 
   return await applySlots(sql, pending, await computeSlots(sql, pending.map(p => p.slot)))
@@ -369,8 +403,10 @@ export async function refreshSaleCostRollup (sql: SqlPort, maxSlots = 50_000): P
  */
 export async function syncSaleCostRollup (db: Sequelize, idStore: string, maxSlots = 5_000): Promise<number> {
   const read = sequelizeSqlPort(idStore, null, db)
+
   if (!await hasCostRollup(read, COST_ROLLUP.dirty) || !await hasCostRollup(read)) return 0
   const pending = await pendingSlots(read, maxSlots)
+
   if (!pending.length) return 0
   const computed = await computeSlots(read, pending.map(p => p.slot))
 
@@ -384,10 +420,13 @@ export async function syncSaleCostRollup (db: Sequelize, idStore: string, maxSlo
  */
 export async function rebuildSaleCostRollup (db: Sequelize, idStore: string, options: { batch?: number, maxBatches?: number, restart?: boolean } = {}): Promise<{ folded: number, pending: number }> {
   const { batch = 2_000, maxBatches = Number.MAX_SAFE_INTEGER, restart = true } = options
+
   if (restart) await db.transaction(async transaction => { await installSaleCostRollup(sequelizeSqlPort(idStore, transaction, db)); await resetSaleCostRollup(sequelizeSqlPort(idStore, transaction, db)) })
   let folded = 0
+
   for (let run = 0; run < maxBatches; run++) {
     const done = await syncSaleCostRollup(db, idStore, batch)
+
     if (!done) break
     folded += done
   }
@@ -412,27 +451,34 @@ export async function reconcileSaleCost (port: ReadPort, range: CostRange, optio
   const last = Math.floor(range.toMs / SLOT_MS)
   const chunk = options.slotsPerChunk ?? 2_000
   const differences: CostDifference[] = []
+
   for (let from = first; from < last; from += chunk) {
     const to = Math.min(last, from + chunk)
     const dirty = new Set((await port.query<{ slot: number | string }>(`SELECT "slot" FROM ${port.table(COST_ROLLUP.dirty)} WHERE "slot" >= :from AND "slot" < :to`, { from, to })).map(row => Number(row.slot)))
     const clean = Array.from({ length: to - from }, (_, index) => from + index).filter(slot => !dirty.has(slot))
+
     if (!clean.length) continue
     const direct = { slot: new Map<string, CostTotals>(), detail: new Map<string, CostTotals>() }
     const windows = slotWindows(clean)
+
     for (const row of await liveCost(port, windows, 'slot')) direct.slot.set(`${row.slot}|${row.kind}`, row)
     for (const row of await liveCost(port, windows, 'detail')) direct.detail.set(`${row.slot}|${row.kind}|${row.unitType}|${row.unitId}|${row.categoryId}`, row)
     const stored = { slot: new Map<string, CostTotals>(), detail: new Map<string, CostTotals>() }
     const slotRows = await port.query<Record<string, unknown>>(`SELECT "slot", "kind", "qty", CAST("costMinor" AS TEXT) AS "cost", "unknownQty" FROM ${port.table(COST_ROLLUP.slot)} WHERE "slot" >= :from AND "slot" < :to`, { from, to })
+
     for (const row of slotRows) if (!dirty.has(Number(row.slot))) stored.slot.set(`${row.slot}|${row.kind}`, totalsOf(row))
     const detailRows = await port.query<Record<string, unknown>>(`SELECT "slot", "kind", "unitType", "unitId", "categoryId", "qty", CAST("costMinor" AS TEXT) AS "cost", "unknownQty" FROM ${port.table(COST_ROLLUP.detail)} WHERE "slot" >= :from AND "slot" < :to`, { from, to })
+
     for (const row of detailRows) if (!dirty.has(Number(row.slot))) stored.detail.set(`${row.slot}|${row.kind}|${row.unitType}|${row.unitId}|${row.categoryId}`, totalsOf(row))
     for (const level of ['slot', 'detail'] as const) {
       for (const key of new Set([...stored[level].keys(), ...direct[level].keys()])) {
         const a = stored[level].get(key) ?? null
         const b = direct[level].get(key) ?? null
+
         if (SAME(a, b)) continue
         const [slot, kind] = key.split('|')
         const plain = (totals: CostTotals | null): CostTotals | null => totals && { qty: totals.qty, costMinor: totals.costMinor, unknownQty: totals.unknownQty }
+
         differences.push({ slot: Number(slot), kind: kind as CostKind, level, key, stored: plain(a), direct: plain(b) })
       }
     }

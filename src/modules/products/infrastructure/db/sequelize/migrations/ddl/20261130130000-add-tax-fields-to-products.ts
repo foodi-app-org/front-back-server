@@ -16,7 +16,6 @@ const COLUMNS = {
   taxCode: { type: DataTypes.STRING(20), allowNull: true },
   priceIncludesTax: { type: DataTypes.BOOLEAN, allowNull: true }
 } as const
-
 const describe = async (qi: QueryInterface, table: { tableName: string, schema: string }): Promise<Record<string, unknown> | null> => {
   try {
     return await qi.describeTable(table)
@@ -30,6 +29,7 @@ export async function up (qi: QueryInterface, schemaName: string): Promise<void>
   for (const tableName of TABLES) {
     const table = { tableName, schema: schemaName }
     const columns = await describe(qi, table)
+
     if (!columns) continue
     for (const [column, definition] of Object.entries(COLUMNS)) {
       if (!(column in columns)) await qi.addColumn(table, column, { ...definition })
@@ -42,6 +42,7 @@ export async function down (qi: QueryInterface, schemaName: string): Promise<voi
   for (const tableName of TABLES) {
     const table = { tableName, schema: schemaName }
     const columns = await describe(qi, table)
+
     if (!columns) continue
     for (const column of Object.keys(COLUMNS)) {
       if (column in columns) await qi.removeColumn(table, column)

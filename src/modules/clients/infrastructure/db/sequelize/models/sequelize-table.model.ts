@@ -65,18 +65,31 @@ export class SequelizeClientModel
   extends Model<IClientAttributes, IClientCreationAttributes>
   implements IClientAttributes {
   declare cliId: string
+
   declare idStore: string
+
   declare idUser: string | null
+
   declare email: string | null
+
   declare clState: ClientsStateEnum
+
   declare gender: number
+
   declare clientAddress: string | null
+
   declare clientNumber: string | null
+
   declare clientName: string | null
+
   declare default: boolean | null
+
   declare clientLastName: string | null
+
   declare ccClient: string | null
+
   declare readonly createdAt: Date
+
   declare readonly updatedAt: Date
 }
 /**

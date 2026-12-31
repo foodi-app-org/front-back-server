@@ -1,56 +1,61 @@
-import { getTenantName, removeTenantPrefix } from '@shared/utils/tenant.utils'
-import { fn, col, literal, Op, QueryTypes, where as sqlWhere } from 'sequelize'
-import { v4 as uuidv4 } from 'uuid'
-
-import { DuplicateBarcodeError } from '../../domain/errors/duplicate-barcode.error'
-import type { ProductTaxAudit, ProductTaxChangeRecord } from '../../domain/services/product-tax-audit'
-import { PRODUCT_TAX_CHANGES_TABLE } from '../db/sequelize/migrations/ddl/20261201100000-create-product-tax-changes'
 import type { Transaction } from 'sequelize'
+import { getTenantName, removeTenantPrefix } from '@shared/utils/tenant.utils'
+import {
+ col, fn, literal, Op, QueryTypes, where as sqlWhere
+} from 'sequelize'
+import { v4 as uuidv4 } from 'uuid'
 
 import { MigrationFolder } from '../../../../shared/infrastructure/db/sequelize/migrations/umzug.config'
 import { models } from '../../../../shared/infrastructure/db/sequelize/orm/models'
 import { GenericService } from '../../../../shared/infrastructure/persistence'
+import { SequelizeCashRepository } from '../../../cash_management/infrastructure/repositories/sequelize-cash.repository'
+import { EXTRA_PRODUCT_MODEL } from '../../../product_extra/infrastructure/db/sequelize/models/sequelize-product-extra.model/sequelize-product-extra.model'
+import { PRODUCT_OPTIONAL_EXTRA_MODEL } from '../../../product_optional_extra/infrastructure/db/sequelize/models/sequelize-product-optional-extra.model'
+import {
+ hasRollup as hasSaleRollup, rollupProductUnits, SALE_ROLLUP
+} from '../../../sales/infrastructure/persistence/sale-rollup'
+import {
+ type SaleHistoryViews, saleHistoryViewsFor, salePartitionKeys, salePartitionSubset, type SalePartitionTables, salePartitionTables, unionPerPartition
+} from '../../../status_order/infrastructure/persistence/sale-history.views'
+import { ORDER_STATUS_TYPE_MODEL } from '../../../status_order_types/infrastructure/db/sequelize/models/sequelize-status_orders_types.model'
+import { DisableProductError, lockDisableImpact } from '../../../stock/application/use-cases/disable-product-inventory.usecase'
+import { InventoryLots } from '../../../stock/infrastructure/lots/inventory-lots'
+import { loadActiveReservations } from '../../../stock/infrastructure/reservations/availability.loader'
 import { AvailableProduct } from '../../domain/entities/available_product.entity'
 import {
   Product,
   ProductPagination,
   StateProduct
 } from '../../domain/entities/products.entity'
+import { DuplicateBarcodeError } from '../../domain/errors/duplicate-barcode.error'
 import {
-  ProductRepository,
+  ALL_PRODUCT_LIST_METRICS,
   ProductListFilters,
+  type ProductListMetrics,
+  type ProductListMetricsSelection,
+  ProductRepository,
   type ProductWriteGuard
 } from '../../domain/repositories/products.repository'
 import { normalizeBarcode } from '../../domain/services/barcode.service'
-import { parseSkuSequence } from '../../domain/services/sku.service'
-import { planProductSearch } from '../../domain/services/product-search.service'
-import { buildProductSearchWhere } from '../db/sequelize/product-search.where'
 import {
   applyReservations,
-  reservedMatching,
-  toInventorySummary,
   type InventoryStatusFilter,
-  type InventorySummary
+  type InventorySummary,
+  reservedMatching,
+  toInventorySummary
 } from '../../domain/services/inventory-summary.service'
+import {
+ conflictingFields, ProductChangedError, ProductStateChangedError
+} from '../../domain/services/product-edit-conflict'
+import { planProductSearch } from '../../domain/services/product-search.service'
+import type { ProductTaxAudit, ProductTaxChangeRecord } from '../../domain/services/product-tax-audit'
+import { parseSkuSequence } from '../../domain/services/sku.service'
 import type { StockSnapshot } from '../../domain/services/stock-status.service'
+import { PRODUCT_TAX_CHANGES_TABLE } from '../db/sequelize/migrations/ddl/20261201100000-create-product-tax-changes'
+import { StateProductAvailable } from '../db/sequelize/models/sequelize-available-product.model'
+import { buildProductSearchWhere } from '../db/sequelize/product-search.where'
 import { loadLowStockThreshold } from '../low-stock-threshold.reader'
 import { inventorySummaryAggregates, physicalStatusSql } from './product-inventory-summary.sql'
-import { SequelizeCashRepository } from '../../../cash_management/infrastructure/repositories/sequelize-cash.repository'
-import { DisableProductError, lockDisableImpact } from '../../../stock/application/use-cases/disable-product-inventory.usecase'
-import { conflictingFields, ProductChangedError, ProductStateChangedError } from '../../domain/services/product-edit-conflict'
-import { InventoryLots } from '../../../stock/infrastructure/lots/inventory-lots'
-import { loadActiveReservations } from '../../../stock/infrastructure/reservations/availability.loader'
-import { StateProductAvailable } from '../db/sequelize/models/sequelize-available-product.model'
-import { type SaleHistoryViews, type SalePartitionTables, saleHistoryViewsFor, salePartitionKeys, salePartitionSubset, salePartitionTables, unionPerPartition } from '../../../status_order/infrastructure/persistence/sale-history.views'
-import { hasRollup as hasSaleRollup, rollupProductUnits, SALE_ROLLUP } from '../../../sales/infrastructure/persistence/sale-rollup'
-import { ORDER_STATUS_TYPE_MODEL } from '../../../status_order_types/infrastructure/db/sequelize/models/sequelize-status_orders_types.model'
-import { EXTRA_PRODUCT_MODEL } from '../../../product_extra/infrastructure/db/sequelize/models/sequelize-product-extra.model/sequelize-product-extra.model'
-import { PRODUCT_OPTIONAL_EXTRA_MODEL } from '../../../product_optional_extra/infrastructure/db/sequelize/models/sequelize-product-optional-extra.model'
-import {
-  ALL_PRODUCT_LIST_METRICS,
-  type ProductListMetrics,
-  type ProductListMetricsSelection
-} from '../../domain/repositories/products.repository'
 
 /** Umbral de stock bajo y reservas activas por producto (pId → unidades). */
 interface InventoryContext {
@@ -62,7 +67,6 @@ interface InventoryContext {
 const ORDER_STATE_CONCLUDED = 4
 /** Estado activo de extras (exState) y opcionales (state). */
 const EXTRA_STATE_ACTIVE = 1
-
 /** Nombre de tabla calificado por tenant: `"<tenant>.<tabla>"`. */
 const tenantTable = (tenant: string, table: string) => `"${tenant}.${table}"`
 
@@ -74,6 +78,7 @@ const tenantTable = (tenant: string, table: string) => `"${tenant}.${table}"`
  */
 export const listMetricsSoldSql = (tenant: string, parts: readonly SalePartitionTables[]): string => {
   const t = (table: string) => tenantTable(tenant, table)
+
   return `
         SELECT "pId", SUM("units") AS "units"
         FROM (
@@ -104,6 +109,7 @@ export const listMetricsSoldSql = (tenant: string, parts: readonly SalePartition
  */
 export const listMetricsRefundedSql = (tenant: string, parts: ReadonlyArray<Pick<SalePartitionTables, 'key' | 'index' | 'line'>>): string => {
   const t = (table: string) => tenantTable(tenant, table)
+
   return `
         SELECT "pId", SUM("units") AS "units"
         FROM (
@@ -127,6 +133,7 @@ export const listMetricsRefundedSql = (tenant: string, parts: ReadonlyArray<Pick
  */
 export const listMetricsExtrasSql = (tenant: string): string => {
   const t = (table: string) => tenantTable(tenant, table)
+
   return `
         SELECT "pId", SUM("total") AS "total"
         FROM (
@@ -145,9 +152,9 @@ export const LIST_METRICS_REPLACEMENTS = Object.freeze({
   concluded: ORDER_STATE_CONCLUDED,
   active: EXTRA_STATE_ACTIVE
 })
-import type { SequelizeProductModel } from '../db/sequelize/models/sequelize-product.model'
 import { QueryProductFoodsAllArgs } from 'generated/graphql'
 
+import type { SequelizeProductModel } from '../db/sequelize/models/sequelize-product.model'
 import { isDuplicateBarcodeError } from './duplicate-barcode.detector'
 
 const rethrowProductWriteError = (e: unknown): never => {
@@ -159,14 +166,13 @@ const rethrowProductWriteError = (e: unknown): never => {
 
 export class SequelizeProductRepository implements ProductRepository {
   private readonly genericService: GenericService<SequelizeProductModel>
-  private readonly tenant: string
 
+  private readonly tenant: string
 
   constructor(tenant?: string) {
     this.tenant = tenant ?? MigrationFolder.Public
     this.genericService = new GenericService(models.Product)
   }
-
 
   async create(data: Product, taxAudit?: ProductTaxAudit): Promise<Product | null> {
     try {
@@ -181,8 +187,10 @@ export class SequelizeProductRepository implements ProductRepository {
         }, { transaction })
         // R7.01 (INV-12): el saldo inicial entra al kardex en la misma transacción (stock = Σ delta).
         const initialStock = Number(created.get('stock') ?? 0)
+
         if (created.get('manageStock') && initialStock !== 0) {
           const movementId = uuidv4()
+
           await models.StockHistory.schema(this.tenant).create({
             id: movementId,
             pId: String(created.get('pId')),
@@ -198,6 +206,7 @@ export class SequelizeProductRepository implements ProductRepository {
             })
           }
         }
+
         return { result: created, pId: created?.pId ?? null }
       }, true)
     } catch (e) {
@@ -217,10 +226,14 @@ export class SequelizeProductRepository implements ProductRepository {
   ): Promise<T> {
     if (!taxAudit?.changes.length && !transactional) return (await write()).result
     const sequelize = models.Product.sequelize
+
     if (!sequelize) throw new Error('Sequelize instance is not available for Product')
+
     return sequelize.transaction(async transaction => {
       const { result, pId } = await write(transaction)
+
       await this.writeTaxAudit(taxAudit, pId, transaction)
+
       return result
     })
   }
@@ -228,6 +241,7 @@ export class SequelizeProductRepository implements ProductRepository {
   private async writeTaxAudit(taxAudit: ProductTaxAudit | undefined, pId: string | null, transaction: Transaction): Promise<void> {
     if (!pId || !taxAudit?.changes.length) return
     const createdAt = new Date()
+
     await models.Product.sequelize!.getQueryInterface().bulkInsert(
       { tableName: PRODUCT_TAX_CHANGES_TABLE, schema: this.tenant },
       taxAudit.changes.map(change => ({
@@ -240,6 +254,7 @@ export class SequelizeProductRepository implements ProductRepository {
   /** R2.07: historial fiscal del producto, del más reciente al más antiguo. */
   async listTaxChanges(pId: string, page: { page: number, max: number }): Promise<{ total: number, rows: ProductTaxChangeRecord[] }> {
     const sequelize = models.Product.sequelize
+
     if (!sequelize) throw new Error('Sequelize instance is not available for Product')
     const table = tenantTable(this.tenant, PRODUCT_TAX_CHANGES_TABLE)
     const [rows, counted] = await Promise.all([
@@ -252,6 +267,7 @@ export class SequelizeProductRepository implements ProductRepository {
         { type: QueryTypes.SELECT, replacements: { pId } }
       )
     ])
+
     return { total: Number(counted[0]?.total ?? 0), rows }
   }
 
@@ -266,6 +282,7 @@ export class SequelizeProductRepository implements ProductRepository {
       limit: page.max,
       offset: (page.page - 1) * page.max
     })
+
     return { total: count, rows }
   }
 
@@ -285,6 +302,7 @@ export class SequelizeProductRepository implements ProductRepository {
       limit: 200,
       raw: true
     }) as unknown as Array<{ pCode?: string | null }>
+
     return rows.reduce((max, row) => Math.max(max, parseSkuSequence(row.pCode) ?? 0), 0)
   }
 
@@ -293,6 +311,7 @@ export class SequelizeProductRepository implements ProductRepository {
       const scheduleStore = models.Product.schema(this.tenant).findOne({
         where: { pCode: String(pCodeRef) }
       })
+
       return scheduleStore
     } catch (e) {
       if (e instanceof Error) {
@@ -331,11 +350,14 @@ export class SequelizeProductRepository implements ProductRepository {
     actor: { canApprove: boolean, expectedState?: number } = { canApprove: false }
   ): Promise<Product | null> {
     const storeId = removeTenantPrefix(this.tenant)
+
     return await new SequelizeCashRepository(storeId).transaction(async (port, transaction) => {
       // Buscar sin filtrar por pState.
       const product = await models.Product.schema(this.tenant).findOne({ where: { pId }, transaction, lock: transaction.LOCK.UPDATE })
+
       if (!product) return null
       const current = Number(product.get('pState'))
+
       if (current === pState) return product.get({ plain: true }) as Product
       if (actor.expectedState !== undefined && actor.expectedState !== current) throw new ProductStateChangedError(current)
       if (pState !== StateProduct.ACTIVE) await lockDisableImpact(port, storeId, pId, actor, { allowArchived: true })
@@ -377,6 +399,7 @@ export class SequelizeProductRepository implements ProductRepository {
 
     // Price range on ProPrice
     const priceClause: Record<symbol, number> = {}
+
     if (typeof filters.priceMin === 'number') priceClause[Op.gte] = filters.priceMin
     if (typeof filters.priceMax === 'number') priceClause[Op.lte] = filters.priceMax
     if (Object.getOwnPropertySymbols(priceClause).length > 0) {
@@ -388,8 +411,10 @@ export class SequelizeProductRepository implements ProductRepository {
       for (const raw of filters.orderBy) {
         if (!raw || typeof raw !== 'string') continue
         const [field, dirRaw] = raw.split(':')
+
         if (!SequelizeProductRepository.SORTABLE_FIELDS.has(field)) continue
         const direction = String(dirRaw).toUpperCase() === 'DESC' ? 'DESC' : 'ASC'
+
         orderFields.push({ field, direction })
       }
     }
@@ -542,6 +567,7 @@ export class SequelizeProductRepository implements ProductRepository {
           pageSize: pagination?.max ?? 0,
           mode: (pagination as any)?.mode ?? 'offset'
         }
+
         return {
           success: false,
           message: 'No data',
@@ -569,6 +595,7 @@ export class SequelizeProductRepository implements ProductRepository {
         pageSize: pagination?.max ?? 0,
         mode: (pagination as any)?.mode ?? 'offset'
       }
+
       return {
         success: false,
         message: e instanceof Error ? e.message : 'Unknown error',
@@ -587,6 +614,7 @@ export class SequelizeProductRepository implements ProductRepository {
         },
         raw: true
       })
+
       return product
     } catch (e) {
       if (e instanceof Error) {
@@ -606,6 +634,7 @@ export class SequelizeProductRepository implements ProductRepository {
   async findByProBarCode(barcode: string): Promise<Product | null> {
     try {
       const normalized = normalizeBarcode(barcode)
+
       if (!normalized) {
         return null
       }
@@ -616,6 +645,7 @@ export class SequelizeProductRepository implements ProductRepository {
         },
         raw: true
       })
+
       return product ?? null
     } catch (e) {
       if (e instanceof Error) {
@@ -638,10 +668,12 @@ export class SequelizeProductRepository implements ProductRepository {
   async findAnyByProBarCode(barcode: string, idStore?: string): Promise<Product | null> {
     try {
       const normalized = normalizeBarcode(barcode)
+
       if (!normalized) {
         return null
       }
       const where: Record<string, unknown> = { ProBarCode: normalized }
+
       if (idStore) {
         where.idStore = idStore
       }
@@ -649,6 +681,7 @@ export class SequelizeProductRepository implements ProductRepository {
         where,
         raw: true
       })
+
       return product ?? null
     } catch (e) {
       if (e instanceof Error) {
@@ -703,18 +736,23 @@ export class SequelizeProductRepository implements ProductRepository {
   /** Escritura con comprobaciones: producto bloqueado, revisado y guardado en una sola transacción. */
   private async guardedUpdate(id: string, data: Partial<Product>, taxAudit: ProductTaxAudit | undefined, guard: ProductWriteGuard): Promise<Product | null> {
     const storeId = removeTenantPrefix(this.tenant)
+
     return await new SequelizeCashRepository(storeId).transaction(async (port, transaction) => {
       if (guard.disable) await lockDisableImpact(port, storeId, id, guard.disable)
       const fields = Object.keys(data).filter(field => field in models.Product.getAttributes())
       const row = await models.Product.schema(this.tenant).findOne({ attributes: ['pId', ...fields], where: { pId: id }, transaction, lock: transaction.LOCK.UPDATE })
+
       if (!row) return null
       const current = row.get({ plain: true }) as Product
+
       if (guard.expected) {
         const conflicts = conflictingFields(guard.expected, current as unknown as Record<string, unknown>, data as Record<string, unknown>)
+
         if (conflicts.length) throw new ProductChangedError(conflicts, current)
       }
       await row.update(data, { transaction })
       await this.writeTaxAudit(taxAudit, id, transaction)
+
       return row.get({ plain: true }) as Product
     })
   }
@@ -722,21 +760,25 @@ export class SequelizeProductRepository implements ProductRepository {
   async update(id: string, data: Partial<Product>, taxAudit?: ProductTaxAudit, guard?: ProductWriteGuard): Promise<Product | null> {
     try {
       if (guard) return await this.guardedUpdate(id, data, taxAudit, guard)
+
       return await this.withTaxAudit(taxAudit, async transaction => {
         const [affectedCount, updatedRows] = await models.Product.schema(this.tenant).update(data, {
           where: { pId: id },
           returning: true,
           transaction
         })
+
         if (!affectedCount || !updatedRows || updatedRows.length === 0) {
           return { result: null, pId: id }
         }
+
         return { result: updatedRows[0], pId: id }
       })
     } catch (e) {
       return rethrowProductWriteError(e)
     }
   }
+
   async findByProductAndStore(pId: string, idStore: string): Promise<Product | null> {
     try {
       const product = await models.Product.schema(this.tenant).findOne({
@@ -745,9 +787,11 @@ export class SequelizeProductRepository implements ProductRepository {
           idStore
         }
       })
+
       if (!product) {
         return null
       }
+
       return product
     } catch (e) {
       if (e instanceof Error) {
@@ -759,8 +803,10 @@ export class SequelizeProductRepository implements ProductRepository {
 
   async registerAvailableDays(items: Partial<AvailableProduct>[]): Promise<AvailableProduct[]> {
     const model = models.AvailableProduct.schema(this.tenant)
+
     return await new SequelizeCashRepository(removeTenantPrefix(this.tenant)).transaction(async (_port, transaction) => {
       const saved: AvailableProduct[] = []
+
       // El producto bloqueado ordena dos envíos simultáneos del mismo horario.
       for (const pId of [...new Set(items.map(item => String(item.pId)))].sort()) {
         await models.Product.schema(this.tenant).findOne({ attributes: ['pId'], where: { pId }, transaction, lock: transaction.LOCK.UPDATE })
@@ -772,8 +818,10 @@ export class SequelizeProductRepository implements ProductRepository {
         const row = existing
           ? await existing.update({ startDate: item.startDate, endDate: item.endDate }, { transaction })
           : await model.create({ ...item }, { transaction })
+
         saved.push(row)
       }
+
       return saved
     })
   }
@@ -793,17 +841,20 @@ export class SequelizeProductRepository implements ProductRepository {
   ): Promise<Map<string, ProductListMetrics>> {
     const metrics = new Map<string, ProductListMetrics>()
     const ids = [...new Set(pIds.filter(Boolean))]
+
     if (ids.length === 0) return metrics
     if (!selection.sold && !selection.extras && !selection.availability) return metrics
     for (const id of ids) metrics.set(id, { totalSold: 0, extrasCount: 0, availability: [] })
 
     const sequelize = models.Product.sequelize
+
     if (!sequelize) throw new Error('Sequelize instance is not available')
 
     const availabilityWhere: Record<string, unknown> = {
       pId: { [Op.in]: ids },
       state: StateProductAvailable.ACTIVE
     }
+
     if (idStore) availabilityWhere.idStore = idStore
 
     const [soldRows, extraRows, availability] = await Promise.all([
@@ -825,16 +876,20 @@ export class SequelizeProductRepository implements ProductRepository {
 
     for (const row of soldRows) {
       const entry = metrics.get(row.pId)
+
       if (entry) entry.totalSold = Math.max(0, Number(row.units ?? 0))
     }
     for (const row of extraRows) {
       const entry = metrics.get(row.pId)
+
       if (entry) entry.extrasCount = Number(row.total ?? 0)
     }
     for (const row of availability ?? []) {
       const entry = row.pId ? metrics.get(String(row.pId)) : undefined
+
       if (entry) entry.availability.push(row)
     }
+
     return metrics
   }
 
@@ -907,8 +962,10 @@ export class SequelizeProductRepository implements ProductRepository {
       // Desired state keyed by weekday. The last entry for a day wins so the
       // reconciliation stays deterministic even with duplicated input.
       const desiredByDay = new Map<number, Partial<AvailableProduct>>()
+
       for (const item of input) {
         const day = Number(item?.dayAvailable)
+
         if (Number.isInteger(day) && day >= 0 && day <= 6) {
           desiredByDay.set(day, item)
         }
@@ -923,8 +980,8 @@ export class SequelizeProductRepository implements ProductRepository {
         },
         transaction
       })
-
       const currentByDay = new Map<number, typeof currentRows[number]>()
+
       for (const row of currentRows) {
         currentByDay.set(Number(row.dayAvailable), row)
       }
@@ -933,6 +990,7 @@ export class SequelizeProductRepository implements ProductRepository {
       const daysToRemove = [...currentByDay.keys()].filter(
         (day) => !desiredByDay.has(day)
       )
+
       if (daysToRemove.length > 0) {
         await model.destroy({
           where: {
@@ -1013,17 +1071,16 @@ export class SequelizeProductRepository implements ProductRepository {
 
   async getAllProductSoldByPCodeRef(pCodeRef: string): Promise<Product[] | null> {
     try {
-      const products = await this.fetchProducts(pCodeRef);
-      const extras = await this.fetchExtras(pCodeRef, products.map(p => p.pId));
-
-      const extrasGrouped = this.groupExtrasByProductId(extras);
+      const products = await this.fetchProducts(pCodeRef)
+      const extras = await this.fetchExtras(pCodeRef, products.map(p => p.pId))
+      const extrasGrouped = this.groupExtrasByProductId(extras)
 
       return this.mapProductsWithExtras(products, extrasGrouped)
     } catch (e) {
       if (e instanceof Error) {
-        throw new Error(`Failed to get ProductSold: ${e.message}`);
+        throw new Error(`Failed to get ProductSold: ${e.message}`)
       }
-      throw new Error(`Unexpected error: ${String(e)}`);
+      throw new Error(`Unexpected error: ${String(e)}`)
     }
   }
 
@@ -1040,6 +1097,7 @@ export class SequelizeProductRepository implements ProductRepository {
       table: (name: string) => tenantTable(this.tenant, name)
     }
     const replacements = { concluded: LIST_METRICS_REPLACEMENTS.concluded, ids }
+
     if (!await hasSaleRollup(port, SALE_ROLLUP.product)) {
       return await port.query(listMetricsSoldSql(this.tenant, await this.salePartitions()), replacements)
     }
@@ -1066,11 +1124,13 @@ export class SequelizeProductRepository implements ProductRepository {
         await sequelize.query(sql, { type: QueryTypes.SELECT, replacements: params ?? {} }) as never[],
       table: (name: string) => tenantTable(this.tenant, name)
     }
+
     return await salePartitionTables(port, await salePartitionKeys(port, { all: true }))
   }
 
   private async saleViews(): Promise<SaleHistoryViews> {
     const sequelize = models.Product.sequelize!
+
     return saleHistoryViewsFor(removeTenantPrefix(this.tenant),
       (sql, params) => sequelize.query(sql, { type: QueryTypes.SELECT, replacements: params ?? {} }) as never,
       name => tenantTable(this.tenant, name))
@@ -1079,6 +1139,7 @@ export class SequelizeProductRepository implements ProductRepository {
   /** Consultar productos vendidos */
   private async fetchProducts(pCodeRef: string): Promise<any[]> {
     const views = await this.saleViews()
+
     return models.Product.sequelize!.query(`SELECT * FROM ${views.sold} WHERE "pCodeRef" = :pCodeRef`,
       { type: QueryTypes.SELECT, replacements: { pCodeRef } })
   }
@@ -1087,6 +1148,7 @@ export class SequelizeProductRepository implements ProductRepository {
   private async fetchExtras(pCodeRef: string, pIds: string[]): Promise<any[]> {
     if (pIds.length === 0) return []
     const views = await this.saleViews()
+
     return models.Product.sequelize!.query(`SELECT * FROM ${views.extrasSold} WHERE "pCodeRef" = :pCodeRef AND "pId" IN (:pIds)`,
       { type: QueryTypes.SELECT, replacements: { pCodeRef, pIds } })
   }
@@ -1094,7 +1156,7 @@ export class SequelizeProductRepository implements ProductRepository {
   /** Agrupar extras por pId */
   private groupExtrasByProductId(extras: any[]) {
     return extras.reduce<Record<string, any[]>>((acc, extra) => {
-      if (!acc[extra.pId]) acc[extra.pId] = [];
+      if (!acc[extra.pId]) acc[extra.pId] = []
       acc[extra.pId].push({
         __typename: 'ExtProductFood',
         pId: extra.pId,
@@ -1107,9 +1169,10 @@ export class SequelizeProductRepository implements ProductRepository {
         createdAt: extra.createdAt,
         updatedAt: extra.updatedAt,
         state: null
-      });
-      return acc;
-    }, {});
+      })
+
+      return acc
+    }, {})
   }
 
   /** Unir productos con sus extras para formar el DTO final */
@@ -1121,14 +1184,14 @@ export class SequelizeProductRepository implements ProductRepository {
       getOneTags: null,
       unitPrice: prod.ProPrice,
       manageStock: !!prod.manageStock,
-      ProDescription: prod.ProDescription || "",
+      ProDescription: prod.ProDescription || '',
       ProImage: prod.ProImage,
       ProPrice: prod.ProPrice,
       stock: prod.ProQuantity || 1,
       ProQuantity: prod.ProQuantity,
       dataOptional: [], // lista de opcionales si las agregas después
       dataExtra: extrasGrouped[prod.pId] || []
-    }));
+    }))
   }
 
 }

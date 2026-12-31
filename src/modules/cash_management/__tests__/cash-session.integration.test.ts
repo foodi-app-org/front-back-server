@@ -28,7 +28,6 @@ describe('Sesión de caja — integración SQLite', () => {
     { denominationMinor: '1000000', quantity: ten },
     { denominationMinor: '500000', quantity: five }
   ].filter(d => d.quantity > 0)
-
   const cash = () => factory().CashServicesTenantFactory(cashier)
   let registerId: string
   let cashMethodId: string
@@ -40,9 +39,11 @@ describe('Sesión de caja — integración SQLite', () => {
       code: 'CAJA-1', name: 'Caja principal', defaultFloat: '100000.00', minimumFloat: '50000.00',
       closingTolerance: '0.00', blindCountRequired: false, active: true
     })
+
     registerId = register.id
     const methods = await services.financialMethodReader.findAll(STORE)
     const cashMethod = methods.find((x: { financialKind: string }) => x.financialKind === 'CASH')
+
     expect(cashMethod).toBeDefined()
     cashMethodId = cashMethod.payId
   })
@@ -55,18 +56,22 @@ describe('Sesión de caja — integración SQLite', () => {
       registerId, details: bills(2), source: 'TREASURY', reference: 'Fondo de tesorería',
       idempotencyKey: 'open-1', selectedPaymentMethodIds: [cashMethodId]
     })
+
     firstSessionId = opened.id
     expect(opened).toMatchObject({ status: 'OPEN', openingMinor: '10000000' })
 
     const entry = await operations.move({ sessionId: opened.id, type: 'MANUAL_IN', amount: '20000.00', reason: 'Base adicional', idempotencyKey: 'in-1' })
+
     await operations.move({ sessionId: opened.id, type: 'EXPENSE', amount: '5000.00', reason: 'Bolsas', reference: 'Factura 123', idempotencyKey: 'exp-1' })
 
     let s = await session(opened.id)
+
     expect(s.expectedBalanceMinor).toBe('11500000')
     expect(s.movementSequence).toBe(2)
 
     // Replaying the same key returns the original movement and does not post twice.
     const replay = await operations.move({ sessionId: opened.id, type: 'MANUAL_IN', amount: '20000.00', reason: 'Base adicional', idempotencyKey: 'in-1' })
+
     expect(replay.id).toBe(entry.id)
     expect((await session(opened.id)).expectedBalanceMinor).toBe('11500000')
 
@@ -80,6 +85,7 @@ describe('Sesión de caja — integración SQLite', () => {
       sessionId: opened.id, version: s.version, retained: '100000.00', destination: 'Caja fuerte',
       confirmedTransfer: true, idempotencyKey: 'close-1'
     })
+
     expect(closed).toMatchObject({ status: 'CLOSED', retainedMinor: '10000000', transferredMinor: '1500000', expectedBalanceMinor: '10000000' })
   })
 
@@ -92,14 +98,15 @@ describe('Sesión de caja — integración SQLite', () => {
     const unsubscribe = eventBus.subscribe(cashManagementChangedSubscriber(pubsub))
     const viewer = await cashSignals(pubsub, STORE)
     const { operations } = cash()
-
     const expectChange = async (topic: string) => {
       let timeout: ReturnType<typeof setTimeout> | undefined
+
       try {
         const result = await Promise.race([
           viewer.next(),
           new Promise((_, reject) => { timeout = setTimeout(() => reject(new Error(`Evento ausente: ${topic}`)), 2000) })
         ])
+
         expect(result).toMatchObject({
           value: { storeId: STORE, kind: 'CHANGE', topics: expect.arrayContaining([topic]) }
         })
@@ -114,18 +121,22 @@ describe('Sesión de caja — integración SQLite', () => {
         code: 'CAJA-WS', name: 'Caja de sincronización', defaultFloat: '100000.00', minimumFloat: '50000.00',
         closingTolerance: '0.00', blindCountRequired: false, active: true
       })
+
       await expectChange('CATALOG')
 
       const opened = await operations.open({
         registerId: register.id, details: bills(2), source: 'TREASURY', reference: 'Tesorería',
         idempotencyKey: 'open-ws', selectedPaymentMethodIds: [cashMethodId]
       })
+
       await expectChange('SESSION')
       await operations.begin(opened.id, opened.version)
       await expectChange('SESSION')
       const closing = await operations.getSession(opened.id)
+
       await operations.count({ sessionId: opened.id, phase: 'CLOSING', version: closing.version, details: bills(2), idempotencyKey: 'count-ws' })
       const counted = await operations.getSession(opened.id)
+
       await expectChange('SESSION')
       await operations.finalize({
         sessionId: opened.id, version: counted.version, retained: '100000.00',
@@ -143,6 +154,7 @@ describe('Sesión de caja — integración SQLite', () => {
 
   it('rechaza reutilizar una clave de idempotencia con otro importe', async () => {
     const { operations } = cash()
+
     await expect(operations.move({ sessionId: firstSessionId, type: 'MANUAL_IN', amount: '99999.00', reason: 'Base adicional', idempotencyKey: 'in-1' }))
       .rejects.toMatchObject({ code: 'IDEMPOTENCY_CONFLICT' })
   })
@@ -160,6 +172,7 @@ describe('Sesión de caja — integración SQLite', () => {
       idempotencyKey: 'open-2', selectedPaymentMethodIds: [cashMethodId]
     })
     let s = await session(opened.id)
+
     await operations.begin(opened.id, s.version)
     s = await session(opened.id)
     // $95.000 counted against $100.000 expected.
@@ -178,6 +191,7 @@ describe('Sesión de caja — integración SQLite', () => {
       sessionId: opened.id, version: s.version, retained: '0.00', destination: 'Caja fuerte',
       confirmedTransfer: true, idempotencyKey: 'close-2'
     })
+
     expect(closed).toMatchObject({ status: 'CLOSED', approvedBy: supervisor.id, transferredMinor: '9500000' })
   })
 
@@ -188,6 +202,7 @@ describe('Sesión de caja — integración SQLite', () => {
     const opened = await ops.open({ registerId: register.id, details: bills(2), source: 'TREASURY', reference: 'Fondo',
       idempotencyKey: 'open-owner', selectedPaymentMethodIds: [cashMethodId] })
     let s = await session(opened.id)
+
     await ops.begin(opened.id, s.version)
     s = await session(opened.id)
     await ops.count({ sessionId: opened.id, phase: 'CLOSING', version: s.version, details: bills(1, 4, 1), idempotencyKey: 'count-owner' })
@@ -196,6 +211,7 @@ describe('Sesión de caja — integración SQLite', () => {
     await ops.approve({ sessionId: opened.id, version: s.version, reason: 'Faltante revisado por el dueño' })
     s = await session(opened.id)
     const closed = await ops.finalize({ sessionId: opened.id, version: s.version, retained: '0.00', destination: 'Caja fuerte', confirmedTransfer: true, idempotencyKey: 'close-owner' })
+
     expect(closed).toMatchObject({ status: 'CLOSED', approvedBy: owner.id })
   })
 
@@ -219,6 +235,7 @@ describe('Sesión de caja — integración SQLite', () => {
     ]))
 
     const supervisorShift = await b.open({ ...opening, registerId: third.id, idempotencyKey: 'open-parallel-b' })
+
     expect(cashierShift).toMatchObject({ status: 'OPEN', openedBy: cashier.id })
     expect(supervisorShift).toMatchObject({ status: 'OPEN', openedBy: supervisor.id })
     expect(await b.registers()).toEqual(expect.arrayContaining([

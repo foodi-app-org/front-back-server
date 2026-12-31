@@ -1,4 +1,3 @@
-
 import { MigrationFolder } from '../../../../shared/infrastructure/db/sequelize/migrations/umzug.config'
 import { getTenantName } from '../../../../shared/utils/tenant.utils'
 import { FindUserByEmailUseCase, FindUserByIdUseCase } from '../../application'
@@ -11,16 +10,13 @@ import { JwtTokenService } from '../../infrastructure/services/jwt-token.service
 const userRepository = new SequelizeUserRepository(MigrationFolder.Public)
 const encrypter = new BcryptEncrypterService()
 const tokenService = new JwtTokenService()
-
 // Casos de uso
 const createUserUseCase = new CreateUserUseCase(
     userRepository,
     tokenService,
     encrypter
 )
-
 const findUserByEmailUseCase = new FindUserByEmailUseCase(userRepository)
-
 const findUserByIdUseCase = new FindUserByIdUseCase(userRepository)
 
 // Servicio exportable
@@ -32,6 +28,7 @@ export const UserServices = {
 
 export const UserServicesTenantFactory = (tenant: string) => {
     const userRepository = new SequelizeUserRepository(getTenantName(tenant))
+
     return {
         create: new CreateUserUseCase(
             userRepository,

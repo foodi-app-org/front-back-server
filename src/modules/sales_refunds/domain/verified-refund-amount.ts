@@ -15,12 +15,15 @@ export interface ConfirmedRefundEvidenceRow {
 function minor(v: string | number | null): bigint {
   if(v === null || !/^(0|[1-9]\d*)$/.test(String(v))) throw Error('REFUND_PERIOD_AMOUNT_INVALID')
   const amount=BigInt(String(v))
+
   if(amount > BigInt(Number.MAX_SAFE_INTEGER))throw Error('REFUND_PERIOD_AMOUNT_UNSAFE')
+
   return amount
 }
 export function sumVerifiedConfirmedRefunds(rows: readonly ConfirmedRefundEvidenceRow[]): bigint {
   const refunds=new Set<string>(), payments=new Set<string>()
   let total=0n
+
   for(const r of rows){
     if(!r.refundId || refunds.has(r.refundId) || !r.paymentId || payments.has(r.paymentId))
       throw Error('REFUND_PERIOD_DUPLICATE_OR_MISSING_ID')
@@ -32,5 +35,6 @@ export function sumVerifiedConfirmedRefunds(rows: readonly ConfirmedRefundEviden
     total+=minor(r.amountMinor)
     if(total>BigInt(Number.MAX_SAFE_INTEGER))throw Error('REFUND_PERIOD_AMOUNT_UNSAFE')
   }
+
   return total
 }

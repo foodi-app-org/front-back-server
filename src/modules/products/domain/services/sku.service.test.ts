@@ -1,4 +1,6 @@
-import { buildSkuPrefix, formatSku, generateUniqueSku, normalizeSku, parseSkuSequence } from './sku.service'
+import {
+ buildSkuPrefix, formatSku, generateUniqueSku, normalizeSku, parseSkuSequence
+} from './sku.service'
 
 describe('sku.service', () => {
   it('prefijo: 3 letras sin tildes; PRD sin categoría; relleno con X', () => {
@@ -20,6 +22,7 @@ describe('sku.service', () => {
   it('genera el siguiente libre', async () => {
     const taken = new Set(['HAM-000006'])
     const sku = await generateUniqueSku({ prefix: 'HAM', lastSequence: 5, exists: async (code) => taken.has(code) })
+
     expect(sku).toBe('HAM-000007')
   })
 })

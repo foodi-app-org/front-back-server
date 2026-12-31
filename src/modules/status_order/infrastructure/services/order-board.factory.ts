@@ -12,13 +12,16 @@ import { SequelizeOrderBoardRepository } from '../repositories/sequelize-order-b
 export function createOrderBoardService(authenticatedStoreId: string) {
   const facts = new SequelizeSalesFactsRepository(authenticatedStoreId)
   const workflows = new SequelizeOrderWorkflowRepository(authenticatedStoreId)
+
   // Never pass a client-provided tenant name to the factory.
   return new MoveOrderBoardStatusUseCase(
     new SequelizeOrderBoardRepository(getTenantName(authenticatedStoreId), async pCodeRef => {
       const [sale] = await facts.byReferences([pCodeRef])
+
       return sale ? settleSale(sale).state === 'FULLY_REFUNDED' : false
     }, async () => {
       const workflow = await workflows.get()
+
       return (from, to) => {
         try {
           assertWorkflowTransition(workflow, from, to)

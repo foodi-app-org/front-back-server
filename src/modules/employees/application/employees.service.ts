@@ -1,16 +1,26 @@
-import { SequelizeCashRepository } from '../../cash_management/infrastructure/repositories/sequelize-cash.repository'
-import type { AccessEventKind, AccessEventReason, AccessEventsPort } from '../../../shared/infrastructure/realtime/access-events'
-import { Op, type Transaction, type WhereOptions } from 'sequelize'
+import {
+ Op, type Transaction, type WhereOptions
+} from 'sequelize'
 
-import { SUPERADMIN_ROLE, type StoreMembership } from '../../../shared/infrastructure/authorization/access-resolver'
-import { hasPermission, normalizePermissionMap, type PermissionMap } from '../../../shared/infrastructure/authorization/permission-catalog'
+import { type StoreMembership,SUPERADMIN_ROLE } from '../../../shared/infrastructure/authorization/access-resolver'
+import { canFinishCashShift } from '../../../shared/infrastructure/authorization/cash-shift'
+import {
+ hasPermission, normalizePermissionMap, type PermissionMap
+} from '../../../shared/infrastructure/authorization/permission-catalog'
 import { models } from '../../../shared/infrastructure/db/sequelize/orm/models'
+import type {
+ AccessEventKind, AccessEventReason, AccessEventsPort
+} from '../../../shared/infrastructure/realtime/access-events'
 import { getTenantName } from '../../../shared/utils/tenant.utils'
+import type { SecurityAuditPort } from '../../auth/domain/ports/security-audit.port'
+import { SequelizeCashRepository } from '../../cash_management/infrastructure/repositories/sequelize-cash.repository'
 import type { WhatsappSessionsService } from '../../whatsapp_sessions/application/whatsapp-sessions.service'
-import { WhatsappSessionScope } from '../../whatsapp_sessions/infrastructure/db/sequelize/models/sequelize-whatsapp-session.model'
 import type { WhatsappGatewayPort } from '../../whatsapp_sessions/domain/whatsapp-gateway.port'
+import { WhatsappSessionScope } from '../../whatsapp_sessions/infrastructure/db/sequelize/models/sequelize-whatsapp-session.model'
 import { EmployeeError } from '../domain/errors/employee.error'
-import { createInvitationToken, INVITATION_TTL_HOURS, invitationUrl } from '../domain/invitation-token'
+import {
+ createInvitationToken, INVITATION_TTL_HOURS, invitationUrl
+} from '../domain/invitation-token'
 import type { EmailSenderPort, InvitationMessage } from '../domain/ports/invitation-delivery.port'
 import {
   EmployeeStatus,
@@ -21,13 +31,12 @@ import {
   SequelizeEmployeeModel
 } from '../infrastructure/db/sequelize/models/sequelize-employee.model'
 import { SequelizeStoreMembershipModel } from '../infrastructure/db/sequelize/models/sequelize-store-membership.model'
-import type { SecurityAuditPort } from '../../auth/domain/ports/security-audit.port'
-import { indexPendingInvitation, unindexPendingInvitation } from './pending-invitation-index'
 import {
   emailInvitationHtml,
   emailInvitationSubject,
   whatsappInvitationText
 } from '../infrastructure/delivery/invitation-templates'
+import { indexPendingInvitation, unindexPendingInvitation } from './pending-invitation-index'
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/
 const MAX_PAGE_SIZE = 100
@@ -79,9 +88,9 @@ export interface InvitationLimits {
 
 const limitFromEnv = (value: string | undefined, fallback: number): number => {
   const parsed = Number(value)
+
   return Number.isFinite(parsed) && parsed >= 1 && parsed <= 10_000 ? Math.floor(parsed) : fallback
 }
-
 const INVITATION_WINDOW_MS = 3600_000
 
 export interface InvitationQuota {
@@ -100,8 +109,10 @@ export interface InvitationQuota {
 export const invitationQuota = (sentInWindow: Date[], limit: number): InvitationQuota => {
   const used = sentInWindow.length
   const remaining = Math.max(0, limit - used)
+
   if (remaining > 0) return { limit, used, remaining, nextAvailableAt: null }
   const newestFirst = sentInWindow.map(date => date.getTime()).sort((a, b) => b - a)
+
   return { limit, used, remaining, nextAvailableAt: new Date(newestFirst[limit - 1] + INVITATION_WINDOW_MS) }
 }
 
@@ -109,6 +120,7 @@ export const invitationQuota = (sentInWindow: Date[], limit: number): Invitation
 const waitLabel = (ms: number): string => {
   if (ms < 60_000) return 'menos de 1 minuto'
   const minutes = Math.ceil(ms / 60_000)
+
   return minutes === 1 ? '1 minuto' : `${minutes} minutos`
 }
 
@@ -148,13 +160,19 @@ export interface EmployeesDeps {
   audit?: SecurityAuditPort
 }
 
+/** Only someone who already joined: anybody can invite any e-mail, and its locks belong to that person. */
+const hasJoined = (employee: Pick<SequelizeEmployeeModel, 'idUser' | 'status'>): boolean =>
+  Boolean(employee.idUser) && (employee.status === EmployeeStatus.ACTIVE || employee.status === EmployeeStatus.SUSPENDED)
+
 interface RoleRow { idRole: string, name: string, state: number, permissions: unknown }
 
 export const normalizeEmail = (value: unknown): string => {
   const email = typeof value === 'string' ? value.trim().toLowerCase() : ''
+
   if (!EMAIL_PATTERN.test(email) || email.length > 254) {
     throw new EmployeeError('BAD_USER_INPUT', 'Ingresa un correo electrónico válido.')
   }
+
   return email
 }
 
@@ -162,27 +180,32 @@ export const normalizeEmail = (value: unknown): string => {
 export const normalizePhone = (value: unknown): string | null => {
   if (value === undefined || value === null || value === '') return null
   let digits = String(value).replace(/\D/g, '')
+
   if (digits.length === 10 && digits.startsWith('3')) digits = `57${digits}`
   if (digits.length < 8 || digits.length > 15) {
     throw new EmployeeError('BAD_USER_INPUT', 'Ingresa un número de WhatsApp válido con indicativo de país.')
   }
+
   return digits
 }
 
 const normalizeName = (value: unknown): string => {
   const name = typeof value === 'string' ? value.trim().replace(/\s+/g, ' ') : ''
+
   if (name.length < 2 || name.length > 120) {
     throw new EmployeeError('BAD_USER_INPUT', 'El nombre debe tener entre 2 y 120 caracteres.')
   }
+
   return name
 }
 
 /** True when every (view, action) of `target` is also in `actor`. */
-export const isPermissionSubset = (target: PermissionMap, actor: PermissionMap): boolean => {
-  return Object.entries(target).every(([view, actions]) =>
-    actions.every(action => hasPermission(actor, view, action))
+export const isPermissionSubset = (target: PermissionMap, actor: PermissionMap): boolean => Object.entries(target).every(([view, actions]) =>
+    actions.every(action => hasPermission(actor, view, action) ||
+      // `cash` is the part of `finance` about one's own shift: whoever has it in finance can already do it.
+      // Taking money out of the drawer (`cash.update`) is `finance.create` there, not `finance.update`.
+      (view === 'cash' && hasPermission(actor, 'finance', action === 'update' ? 'create' : action)))
   )
-}
 
 export class EmployeesService {
   private readonly now: () => Date
@@ -192,8 +215,11 @@ export class EmployeesService {
   }
 
   private get access (): StoreMembership { return this.deps.access }
+
   private get tenant (): string { return getTenantName(this.access.idStore) }
+
   private get employees () { return SequelizeEmployeeModel.schema(this.tenant) }
+
   private get invitations () { return SequelizeEmployeeInvitationModel.schema(this.tenant) }
 
   /* ------------------------------------------------------------ */
@@ -232,28 +258,34 @@ export class EmployeesService {
       : null
 
     if (!employee) throw new EmployeeError('EMPLOYEE_NOT_FOUND', 'El empleado no existe.')
+
     return employee
   }
 
   /**
    * Owner only: clears the retry counters (password attempts, WhatsApp
-   * recovery codes) of an employee's account. Audited.
+   * recovery codes) of the account of an employee who already joined. Audited.
    */
   async unlockAccess (eId: string): Promise<number> {
     if (!this.access.isOwner) throw new EmployeeError('FORBIDDEN', 'Solo el propietario puede desbloquear accesos.')
     const employee = await this.findEmployee(eId)
-    if (!this.deps.accessLocks || !employee.eEmail) return 0
+
+    if (!this.deps.accessLocks || !employee.eEmail || !hasJoined(employee)) return 0
     const before = await this.deps.accessLocks.read(employee.eEmail, employee.ePhone)
+
     if (before.length === 0) return 0
     await this.deps.accessLocks.clear(employee.eEmail, employee.ePhone)
     await this.record('EMPLOYEE_ACCESS_UNLOCKED', employee, { reasons: before.map(lock => lock.reason).join(',') })
+
     return 1
   }
 
   /** Employee of this store the actor may administer (same guards as edits). */
   async manageableEmployee (eId: string): Promise<SequelizeEmployeeModel> {
     const employee = await this.findEmployee(eId)
+
     await this.assertManageable(employee)
+
     return employee
   }
 
@@ -273,6 +305,7 @@ export class EmployeesService {
 
     if (employee.idRole && !this.access.isOwner) {
       const role = await models.Role.schema(this.tenant).findOne({ where: { idRole: employee.idRole }, raw: true }) as RoleRow | null
+
       if (role && !isPermissionSubset(normalizePermissionMap(role.permissions), this.access.permissions)) {
         throw new EmployeeError('FORBIDDEN', 'No puedes administrar a un empleado con más permisos que los tuyos.')
       }
@@ -332,12 +365,15 @@ export class EmployeesService {
 
   async profile (eId: string) {
     const { data } = await this.list({ eId, max: 1 })
+
     return data[0] ?? null
   }
 
   async activityActorId (eId: string): Promise<string | null> {
     const employee = await this.findEmployee(eId)
+
     if (employee.eState <= 0) throw new EmployeeError('EMPLOYEE_NOT_FOUND', 'El empleado no existe.')
+
     return employee.idUser
   }
 
@@ -345,6 +381,7 @@ export class EmployeesService {
     const max = Math.min(Math.max(Number(args.max) || 25, 1), MAX_PAGE_SIZE)
     const page = Math.max(Number(args.page) || 1, 1)
     const where: Record<string, unknown> = { idStore: this.access.idStore, eState: { [Op.gt]: 0 } }
+
     if (args.eId !== undefined) where.eId = args.eId
 
     if (args.status && Object.values(EmployeeStatus).includes(args.status as EmployeeStatus)) {
@@ -352,8 +389,10 @@ export class EmployeesService {
     }
 
     const term = args.search?.trim()
+
     if (term) {
       const like = { [Op.like]: `%${term.replace(/[%_]/g, '')}%` }
+
       Object.assign(where, { [Op.or]: [{ name: like }, { eEmail: like }, { ePhone: like }] })
     }
 
@@ -363,13 +402,11 @@ export class EmployeesService {
       limit: max,
       offset: (page - 1) * max
     })
-
     const roleIds = [...new Set(rows.map(row => row.idRole).filter(Boolean))] as string[]
     const roles = roleIds.length
       ? await models.Role.schema(this.tenant).findAll({ where: { idRole: roleIds }, raw: true }) as RoleRow[]
       : []
     const rolesById = new Map(roles.map(role => [role.idRole, role]))
-
     const eIds = rows.map(row => row.eId)
     const invitations = eIds.length
       ? await this.invitations.findAll({ where: { eId: eIds }, order: [['createdAt', 'DESC']] })
@@ -378,11 +415,13 @@ export class EmployeesService {
     const personLimit = (this.deps.limits ?? invitationLimits()).personPerHour
     const windowStart = this.now().getTime() - INVITATION_WINDOW_MS
     const sentInWindow = new Map<string, Date[]>()
+
     for (const invitation of invitations) {
       if (!lastInvitation.has(invitation.eId)) lastInvitation.set(invitation.eId, invitation)
       // Same filter as assertWithinLimits, so the table never promises a send the mutation rejects.
       if (invitation.idStore !== this.access.idStore) continue
       const createdAt = new Date(invitation.createdAt)
+
       if (createdAt.getTime() < windowStart) continue
       sentInWindow.set(invitation.eId, [...(sentInWindow.get(invitation.eId) ?? []), createdAt])
     }
@@ -390,10 +429,9 @@ export class EmployeesService {
     const store = await models.Store.schema('public').findOne({
       attributes: ['id'], where: { idStore: this.access.idStore }, raw: true
     }) as { id: string | null } | null
-
     const totalPages = Math.max(1, Math.ceil(count / max))
     const locks = await Promise.all(rows.map(async row =>
-      row.eEmail && this.deps.accessLocks
+      row.eEmail && this.deps.accessLocks && hasJoined(row)
         ? await this.deps.accessLocks.read(row.eEmail, row.ePhone).catch(() => [])
         : []))
 
@@ -401,6 +439,7 @@ export class EmployeesService {
       data: rows.map((row, index) => {
         const role = row.idRole ? rolesById.get(row.idRole) : undefined
         const invitation = lastInvitation.get(row.eId)
+
         return {
           eId: row.eId,
           name: row.name,
@@ -441,8 +480,10 @@ export class EmployeesService {
 
   async history (eId?: string | null) {
     const where: Record<string, unknown> = { idStore: this.access.idStore }
+
     if (eId) where.eId = eId
     const rows = await this.invitations.findAll({ where, order: [['createdAt', 'DESC']], limit: 200 })
+
     return rows.map(row => this.invitationView(row))
   }
 
@@ -483,6 +524,7 @@ export class EmployeesService {
         { name, ePhone: phone, idRole: role.idRole, status: EmployeeStatus.INVITED, invitedBy: this.access.userId },
         { where: { eId: employee.eId, idStore: this.access.idStore, status: [EmployeeStatus.INVITED, EmployeeStatus.REVOKED], eState: 1 } }
       )
+
       if (marked !== 1) {
         throw new EmployeeError('EMPLOYEE_ALREADY_ACTIVE', 'Este correo ya pertenece a un empleado del comercio.')
       }
@@ -501,7 +543,9 @@ export class EmployeesService {
     }
 
     const delivery = await this.issueAndDeliver(employee, role, input.channel, input.sender ?? null, route)
+
     await this.record('EMPLOYEE_INVITED', employee, { role: role.name, channel: input.channel, delivery: delivery.status })
+
     return { eId: employee.eId, delivery }
   }
 
@@ -520,6 +564,7 @@ export class EmployeesService {
     // Corrects a mistyped number before sending again (pending invitations only).
     if (phone !== undefined && phone !== null && phone !== '') {
       const normalized = normalizePhone(phone)
+
       if (normalized !== employee.ePhone) await employee.update({ ePhone: normalized })
     }
 
@@ -529,7 +574,9 @@ export class EmployeesService {
 
     const role = await this.assignableRole(employee.idRole)
     const delivery = await this.issueAndDeliver(employee, role, channel, sender ?? null)
+
     await this.record('EMPLOYEE_INVITATION_RESENT', employee, { channel, delivery: delivery.status })
+
     return delivery
   }
 
@@ -546,6 +593,7 @@ export class EmployeesService {
       { status: EmployeeStatus.REVOKED },
       { where: { eId: employee.eId, idStore: this.access.idStore, status: EmployeeStatus.INVITED } }
     )
+
     if (revoked !== 1) {
       throw new EmployeeError('EMPLOYEE_ALREADY_ACTIVE', 'La invitación ya fue aceptada.')
     }
@@ -553,6 +601,7 @@ export class EmployeesService {
     await this.revokePending(employee.eId)
     await unindexPendingInvitation(this.access.idStore, employee.eId)
     await this.record('EMPLOYEE_INVITATION_REVOKED', employee)
+
     return true
   }
 
@@ -562,6 +611,7 @@ export class EmployeesService {
   ): Promise<void> {
     if (!employee.idUser) {
       await apply()
+
       return
     }
     await new SequelizeCashRepository(this.access.idStore).beforeEmployeeAccessChange(
@@ -574,6 +624,7 @@ export class EmployeesService {
 
   async updateRole (eId: string, idRole: string) {
     const employee = await this.findEmployee(eId)
+
     await this.assertManageable(employee)
     const role = await this.assignableRole(idRole)
     const previous = employee.idRole
@@ -581,13 +632,12 @@ export class EmployeesService {
       : null
     const nextPermissions = normalizePermissionMap(role.permissions)
     const apply = (transaction?: Transaction) => employee.update({ idRole: role.idRole }, { transaction })
-    const canClose = hasPermission(nextPermissions, 'finance', 'create') || hasPermission(nextPermissions, 'finance', 'update')
-    const canRead = hasPermission(nextPermissions, 'finance', 'create') || hasPermission(nextPermissions, 'finance', 'read') ||
-      hasPermission(nextPermissions, 'orders', 'create')
-    if (canClose && canRead) await apply()
+
+    if (canFinishCashShift(nextPermissions)) await apply()
     else await this.changeAccessAfterCashClose(employee, apply)
     await this.notify(employee, 'CHANGED', 'ROLE_CHANGED')
     await this.record('EMPLOYEE_ROLE_CHANGED', employee, { from: previous?.name ?? null, to: role.name })
+
     return { eId: employee.eId, role: { idRole: role.idRole, name: role.name } }
   }
 
@@ -600,9 +650,11 @@ export class EmployeesService {
 
     for (const eId of new Set(eIds)) {
       const employee = await this.findEmployee(eId)
+
       await this.assertManageable(employee)
 
       const from = status === EmployeeStatus.SUSPENDED ? EmployeeStatus.ACTIVE : EmployeeStatus.SUSPENDED
+
       if (employee.status !== from) continue
 
       if (status === EmployeeStatus.SUSPENDED) {
@@ -627,6 +679,7 @@ export class EmployeesService {
 
     for (const eId of new Set(eIds)) {
       const employee = await this.findEmployee(eId)
+
       await this.assertManageable(employee)
       await this.changeAccessAfterCashClose(employee, transaction =>
         employee.update({ status: EmployeeStatus.REVOKED, eState: 0 }, { transaction })
@@ -652,10 +705,12 @@ export class EmployeesService {
     const store = await models.Store.schema('public').findOne({
       attributes: ['id'], where: { idStore: this.access.idStore }, raw: true
     }) as { id: string } | null
+
     if (!store?.id) return
     const owner = await models.User.schema('public').findOne({
       attributes: ['email'], where: { id: store.id }, raw: true
     }) as { email: string } | null
+
     if (owner?.email && owner.email.trim().toLowerCase() === email) {
       throw new EmployeeError('BAD_USER_INPUT', 'Ese correo es del propietario del comercio; ya tiene acceso total.')
     }
@@ -671,13 +726,14 @@ export class EmployeesService {
     const now = this.now().getTime()
     const since = new Date(now - INVITATION_WINDOW_MS)
     const recent = { idStore: this.access.idStore, createdAt: { [Op.gte]: since } }
-
     const forPerson = eId
       ? await this.invitations.findAll({ attributes: ['createdAt'], where: { ...recent, eId } })
       : []
     const quota = invitationQuota(forPerson.map(invitation => new Date(invitation.createdAt)), limits.personPerHour)
+
     if (quota.nextAvailableAt) {
       const wait = waitLabel(quota.nextAvailableAt.getTime() - now)
+
       throw new EmployeeError(
         'RATE_LIMITED',
         `Ya enviaste ${quota.used} de ${quota.limit} invitaciones permitidas a esta persona en la última hora y no quedan envíos. Podrás reenviarla en ${wait}.`
@@ -686,12 +742,14 @@ export class EmployeesService {
 
     if (channel === InvitationChannel.WHATSAPP) {
       const byWhatsapp = await this.invitations.count({ where: { ...recent, channel: InvitationChannel.WHATSAPP } })
+
       if (byWhatsapp >= limits.whatsappPerHour) {
         throw new EmployeeError('RATE_LIMITED', `Llegaste al límite de ${limits.whatsappPerHour} invitaciones por WhatsApp por hora (protege tu número de un bloqueo). Usa el correo o espera un rato.`)
       }
     }
 
     const forStore = await this.invitations.count({ where: recent })
+
     if (forStore >= limits.storePerHour) {
       throw new EmployeeError('RATE_LIMITED', `Llegaste al límite de ${limits.storePerHour} invitaciones por hora para este comercio. Espera un rato e inténtalo de nuevo.`)
     }
@@ -754,7 +812,6 @@ export class EmployeesService {
     const { token, tokenHash } = createInvitationToken(this.access.idStore)
     const expiresAt = new Date(this.now().getTime() + INVITATION_TTL_HOURS * 3600_000)
     const recipient = channel === InvitationChannel.WHATSAPP ? employee.ePhone! : employee.eEmail!
-
     const invitation = await this.invitations.create({
       eId: employee.eId,
       idStore: this.access.idStore,
@@ -798,6 +855,7 @@ export class EmployeesService {
         ]
       }
     })
+
     if (outranked > 0) {
       await this.invitations.update(
         { status: InvitationStatus.REVOKED },
@@ -810,11 +868,13 @@ export class EmployeesService {
       attributes: ['status', 'eState'], where: { eId: employee.eId, idStore: this.access.idStore }, raw: true
     }) as { status: EmployeeStatus, eState: number } | null
     let stillInvited = current?.status === EmployeeStatus.INVITED && Number(current.eState) === 1
+
     // ACTIVE without an accepted invitation is an acceptance in progress (`activate` claims the employee before
     // consuming the token). Its link was revoked above or is this very one: if it fails it goes back to INVITED
     // and needs this link, so it is not withdrawn.
     if (current?.status === EmployeeStatus.ACTIVE && Number(current.eState) === 1) {
       const accepted = await this.invitations.count({ where: { eId: employee.eId, status: InvitationStatus.ACCEPTED } })
+
       if (accepted === 0) stillInvited = true
     }
     if (!stillInvited) {
@@ -830,6 +890,7 @@ export class EmployeesService {
     if (invitation.status !== InvitationStatus.PENDING) {
       const joined = current?.status === EmployeeStatus.ACTIVE || current?.status === EmployeeStatus.SUSPENDED
       const status = stillInvited ? invitation.status : joined ? InvitationStatus.ACCEPTED : InvitationStatus.REVOKED
+
       return { channel, senderType, status, error: null, inviteUrl: invitationUrl(token), expiresAt }
     }
 
@@ -839,7 +900,6 @@ export class EmployeesService {
     const store = await models.Store.schema('public').findOne({
       attributes: ['storeName'], where: { idStore: this.access.idStore }, raw: true
     }) as { storeName: string } | null
-
     const message: InvitationMessage = {
       employeeName: employee.name ?? employee.eEmail ?? '',
       storeName: store?.storeName ?? 'Tu comercio',
@@ -847,12 +907,12 @@ export class EmployeesService {
       url: invitationUrl(token),
       expiresAt
     }
-
     let error: string | null = null
 
     try {
       if (channel === InvitationChannel.WHATSAPP) {
         const result = await this.deps.gateway.send(remoteSessionId!, recipient, whatsappInvitationText(message))
+
         if (!result.ok) error = result.message
       } else {
         await this.deps.email.send({ to: recipient, subject: emailInvitationSubject(message), html: emailInvitationHtml(message) })
@@ -868,6 +928,7 @@ export class EmployeesService {
       { status: delivered, error, sentAt: error ? null : this.now() },
       { where: { idInvitation: invitation.idInvitation, status: InvitationStatus.PENDING } }
     )
+
     await invitation.reload()
     const status = written === 1 ? delivered : invitation.status
 

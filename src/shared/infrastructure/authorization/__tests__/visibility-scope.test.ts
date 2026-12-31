@@ -1,11 +1,14 @@
-import { canApproveDiscount, handlesTab, handlesWaitlistOrder, isPersonId, releaseAnomaliesAccess, visibilityScope, visibilityScopes } from '../visibility-scope'
 import { fullPermissions } from '../permission-catalog'
+import {
+ canApproveDiscount, handlesTab, handlesWaitlistOrder, isPersonId, releaseAnomaliesAccess, visibilityScope, visibilityScopes
+} from '../visibility-scope'
 
 const access = (permissions: unknown, extra: Partial<{ idStore: string; isOwner: boolean }> = {}) =>
   ({ idStore: 's1', isOwner: false, permissions, ...extra })
 
 describe('releaseAnomaliesAccess', () => {
   const full = { tables: ['read_all'], orders: ['read_all'] }
+
   it('dueño de la tienda: sí', () => {
     expect(releaseAnomaliesAccess(access({}, { isOwner: true }), 's1')).toBe(true)
   })

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+
 import type { PubSub } from 'graphql-subscriptions'
 
 import type { CashSignal } from '../../domain/events/cash-management-changed.event'
@@ -21,21 +22,18 @@ export async function cashSignals(
 ): Promise<AsyncIterableIterator<CashSignal>> {
   let closed = false
   let wake: (() => void) | undefined
-
   let queued: CashSignal | undefined = {
     eventId: randomUUID(),
     storeId,
     topics: [],
     kind: 'READY'
   }
-
   const notify = (): void => {
     const resolve = wake
 
     wake = undefined
     resolve?.()
   }
-
   const push = (event: CashSignal): void => {
     if (closed || event.storeId !== storeId) return
 
@@ -63,12 +61,10 @@ export async function cashSignals(
 
     notify()
   }
-
   const subscription = await pubsub.subscribe(
     cashTopic(storeId),
     push
   )
-
   const timer = setInterval(() => {
     push({
       eventId: randomUUID(),
@@ -98,7 +94,6 @@ export async function cashSignals(
       notify()
     }
   }
-
   /**
    * Explicitly typed iterator.
    *

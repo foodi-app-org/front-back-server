@@ -43,6 +43,7 @@ export interface OrderLineLike {
 /** Coerces a value to a finite number, falling back to 0 for null/NaN/∞. */
 const toFiniteNumber = (value: unknown): number => {
   const n = Number(value ?? 0)
+
   return Number.isFinite(n) ? n : 0
 }
 
@@ -53,10 +54,13 @@ const toFiniteNumber = (value: unknown): number => {
  */
 export const computeExtrasTotal = (extras?: OrderExtraLike[] | null): number => {
   if (!Array.isArray(extras)) return 0
+
   return extras.reduce((acc, extra) => {
     const price = toFiniteNumber(extra?.extraPrice)
     const qty = toFiniteNumber(extra?.quantity)
+
     if (qty < 1) return acc
+
     return acc + price * qty
   }, 0)
 }
@@ -90,10 +94,12 @@ export const normalizeSellableExtras = <T extends OrderExtraLike>(
 ): Array<T & { quantity: number }> => {
   if (!Array.isArray(extras)) return []
   const safeParentQty = toFiniteNumber(parentQty)
+
   return extras
     .filter((extra) => toFiniteNumber(extra?.quantity) >= 1)
     .map((extra) => {
       const normalizedQty = toFiniteNumber(extra?.quantity) || safeParentQty
+
       return { ...extra, quantity: normalizedQty }
     })
 }
@@ -107,7 +113,9 @@ export const computeLineBaseTotal = (line: OrderLineLike): number => {
   if (line?.free === true) return 0
   const price = toFiniteNumber(line?.priceProduct)
   const qty = toFiniteNumber(line?.cantProducts)
+
   if (qty <= 0) return 0
+
   return price * qty
 }
 
@@ -125,8 +133,10 @@ export const computeOrderTotal = (lines?: OrderLineLike[] | null): number => {
     // Courtesy lines contribute nothing: neither the base nor the extras of a
     // free product are counted (the whole gift is excluded from the total).
     if (line?.free === true) return acc
+
     return acc + computeLineBaseTotal(line) + computeExtrasTotal(line?.dataExtra)
   }, 0)
+
   return Number.isFinite(total) && total > 0 ? total : 0
 }
 
@@ -166,10 +176,12 @@ export const computeDiscountAmount = (
   grossTotal: number
 ): number => {
   const gross = toFiniteNumber(grossTotal)
+
   if (gross <= 0) return 0
 
   const type = String(discount?.type ?? 'PERCENT').toUpperCase()
   const rawValue = toFiniteNumber(discount?.value)
+
   if (rawValue <= 0) return 0
 
   if (type === 'AMOUNT') {
@@ -180,6 +192,7 @@ export const computeDiscountAmount = (
   // Default/PERCENT: clamp the percentage to [0, 100] then apply.
   const percent = Math.min(100, Math.max(0, rawValue))
   const amount = Math.round((gross * percent) / 100)
+
   return Math.min(amount, gross)
 }
 
@@ -196,5 +209,6 @@ export const computeNetTotal = (grossTotal: number, discountAmount: number): num
   const gross = toFiniteNumber(grossTotal)
   const discount = toFiniteNumber(discountAmount)
   const net = gross - discount
+
   return net > 0 ? net : 0
 }

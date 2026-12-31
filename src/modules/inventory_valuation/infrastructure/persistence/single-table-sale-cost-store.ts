@@ -1,17 +1,16 @@
 import { randomUUID } from 'node:crypto'
 
-import { fn, col, literal, Op, type Transaction } from 'sequelize'
-
 import { sequelizeStockHistoryProbe, tableHasColumns } from '@modules/stock/infrastructure/stock-history-source'
-import { sequelizeSqlPort } from '@shared/infrastructure/persistence/partitioning'
 import connect from '@shared/infrastructure/db/sequelize/sequelize.connect'
+import { sequelizeSqlPort } from '@shared/infrastructure/persistence/partitioning'
 import { getTenantName } from '@shared/utils/tenant.utils'
+import { col, fn, literal, Op, type Transaction } from 'sequelize'
 
+import type { UnitRef } from '../../application/inventory-valuation'
 import type {
   CostCategoryTotals, CostKind, CostRange, CostSlotTotals, CostUnitTotals, OpenUnknownUnits, ReturnCost, SaleCostRow, SaleCostStore, SoldCostLine, StagedSaleCost
 } from '../../application/sale-cost-store'
 import { costRow, SLOT_MS } from '../../application/sale-cost-store'
-import type { UnitRef } from '../../application/inventory-valuation'
 import { SequelizeSaleCostLineModel } from '../db/sequelize/models/sequelize-cost-layer.model'
 
 type Row = Record<string, unknown>
@@ -46,6 +45,7 @@ export class SingleTableSaleCostStore implements SaleCostStore {
   async settle (input: { saleRef: string, saleId: string }): Promise<Array<{ costMinor: bigint | null }>> {
     // The line counts in the period of its sale: `stage` ran before the header existed and may fall in the previous slot.
     const at = await this.saleInstant(input.saleId)
+
     await this.lines.update({ saleId: input.saleId, ...(at === null ? {} : { createdAt: new Date(at) }) }, { where: { saleRef: input.saleRef, kind: 'SALE' }, transaction: this.transaction ?? undefined })
     const rows = await this.lines.findAll({ attributes: ['costMinor'], where: { saleRef: input.saleRef, kind: 'SALE' }, raw: true, transaction: this.transaction ?? undefined }) as unknown as Row[]
 
@@ -98,10 +98,12 @@ export class SingleTableSaleCostStore implements SaleCostStore {
       where: { idStore: this.storeId, createdAt: { [Op.gte]: new Date(range.fromMs), [Op.lt]: new Date(range.toMs) } }, raw: true, transaction: this.transaction
     }) as unknown as Array<{ createdAt: Date | string, kind: CostKind, qty: number, costMinor: unknown }>
     const out = new Map<string, CostSlotTotals>()
+
     for (const row of rows) {
       const slot = Math.floor(new Date(row.createdAt).getTime() / SLOT_MS)
       const key = `${slot}|${row.kind}`
       const acc = out.get(key) ?? { slot, kind: row.kind, qty: 0, costMinor: 0n, unknownQty: 0 }
+
       acc.qty += Number(row.qty)
       if (row.costMinor == null) acc.unknownQty += Number(row.qty); else acc.costMinor += big(row.costMinor)
       out.set(key, acc)
@@ -112,6 +114,7 @@ export class SingleTableSaleCostStore implements SaleCostStore {
 
   async unitTotals (range: CostRange): Promise<CostUnitTotals[]> {
     const out = new Map<string, CostUnitTotals>()
+
     for (const row of await this.rows(range, ['unitType', 'unitId', 'sourceUnitId'], ['unitType', 'unitId', 'sourceUnitId'])) {
       // Recipe ingredients are charged to the sold dish.
       const unitType = row.sourceUnitId ? 'PRODUCT' : String(row.unitType)
@@ -119,6 +122,7 @@ export class SingleTableSaleCostStore implements SaleCostStore {
       const kind = row.kind as CostKind
       const key = `${unitType}|${unitId}|${kind}`
       const acc = out.get(key) ?? { unitType, unitId, kind, qty: 0, costMinor: 0n, unknownQty: 0 }
+
       acc.qty += Number(row.qty ?? 0); acc.costMinor += big(row.cost); acc.unknownQty += Number(row.unknownQty ?? 0)
       out.set(key, acc)
     }
@@ -159,8 +163,10 @@ export class SingleTableSaleCostStore implements SaleCostStore {
 
   async categoryTotals (range: CostRange): Promise<CostCategoryTotals[]> {
     const out = new Map<CostKind, CostCategoryTotals>()
+
     for (const row of await this.unitTotals(range)) {
       const acc = out.get(row.kind) ?? { categoryId: '', kind: row.kind, qty: 0, costMinor: 0n, unknownQty: 0, extraQty: 0 }
+
       acc.qty += row.qty; acc.costMinor += row.costMinor; acc.unknownQty += row.unknownQty
       if (row.unitType === 'EXTRA') acc.extraQty += row.qty
       out.set(row.kind, acc)

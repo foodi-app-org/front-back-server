@@ -8,7 +8,6 @@ import connect from '../../../../shared/infrastructure/db/sequelize/sequelize.co
 
 const sequelize = connect()
 
-
 export const MODEL_CAT_STORE_NAME = 'category_stores'
 
 /**
@@ -36,11 +35,17 @@ export class SequelizeCategoryStoreModel
   extends Model<ICategoryStoreAttributes, ICategoryStoreCreationAttributes>
   implements ICategoryStoreAttributes {
   declare catStore: string
+
   declare cName: string
+
   declare csDescription: string
+
   declare cState?: number
+
   declare cPathImage?: string
+
   declare createdAt?: Date
+
   declare updatedAt?: Date
 }
 

@@ -9,7 +9,6 @@ import { removeTenantPrefix } from '../../../../../utils/tenant.utils'
 import { MigrationFolder } from '../../migrations/umzug.config'
 import { models } from '../../orm/models'
 
-
 const migrate = [
   'User',
   'Store'
@@ -18,7 +17,7 @@ const migrate = [
 /**
  * Runs a dynamic migration to copy data from public schema models to the target schema.
  * Optionally skips some models (e.g., users) that should not be migrated.
- * 
+ *
  * @param {string} schemaName - Target schema name (e.g. 'tenant_abc')
  * @param {Sequelize} sequelize - Sequelize instance
  */
@@ -32,12 +31,12 @@ export const run = async (schemaName: string, sequelize: Sequelize): Promise<voi
         continue
       }
       const model: ModelStatic<Model<any, any>> = models[modelName]
-
       // Read all records from public schema
       const records = await model.schema(MigrationFolder.Public).findAll({
         where: { idStore: removeTenantPrefix(schemaName) },
         raw: true
       })
+
       if (!records.length) continue
 
       const cleaned = records.map((record) => ({

@@ -24,7 +24,6 @@ const BLOCKED: Partial<Record<NotificationReason, string>> = {
   OPTED_OUT: 'Este cliente pidió no recibir avisos.',
   ORDER_CLOSED: 'El pedido fue rechazado, cancelado o devuelto: ya no se informa su seguimiento.'
 }
-
 /** Propuesta inicial: todas menos la primera (el cliente acaba de pedir). */
 const suggested = (index: number, total: number): boolean => index > 0 || total === 1
 

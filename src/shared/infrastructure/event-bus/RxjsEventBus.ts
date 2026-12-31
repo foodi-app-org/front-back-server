@@ -1,22 +1,23 @@
 // src/shared/infrastructure/event-bus/RxjsEventBus.ts
-import { 
-  Subject, 
-  from, 
-  Subscription, 
-  of
+import {
+  from,
+  of,
+  Subject,
+  Subscription
 } from 'rxjs'
-import { 
-  filter, 
-  mergeMap, 
-  catchError, 
-  delay, 
+import {
+  catchError,
+  delay,
+  filter,
+  mergeMap,
   retry
 } from 'rxjs/operators'
+
 import type {
-  EventBus,
   DomainEvent,
   DomainSubscriber,
-  SubscriberOptions,
+  EventBus,
+  SubscriberOptions
 } from '../../domain/EventBus'
 import { createJobForHeavyHandler } from '../queue/producer'
 import { TypeSubscriber } from './RxjsEventBus.utils'
@@ -30,11 +31,13 @@ import { TypeSubscriber } from './RxjsEventBus.utils'
  */
 export class RxjsEventBus implements EventBus {
   private readonly bus$ = new Subject<DomainEvent>()
+
   private readonly activeSubs = new Map<string, Subscription>()
 
   publish = <T extends DomainEvent>(event: T): void => {
     if (!event || !event.name) {
       console.warn('[EventBus] ignored invalid event', event)
+
       return
     }
     this.bus$.next(event)
@@ -45,7 +48,7 @@ export class RxjsEventBus implements EventBus {
    * Returns an unsubscribe function.
    */
   subscribe = <T extends DomainEvent>(
-    subscriber: DomainSubscriber<T>,
+    subscriber: DomainSubscriber<T>
   ): (() => void) => {
     if (!subscriber || !subscriber.handler || !subscriber.eventName) {
       throw new Error('Invalid subscriber')
@@ -58,14 +61,15 @@ export class RxjsEventBus implements EventBus {
       priority: 0,
       once: false,
       type: TypeSubscriber.LIGHT,
-      ...(subscriber.options),
+      ...(subscriber.options)
     }
-
     const key = `${subscriber.eventName}:${subscriber.handler.toString().slice(0, 40)}`
+
     if (this.activeSubs.has(key)) {
       // prevent double registration
       return () => {
         const s = this.activeSubs.get(key)
+
         s?.unsubscribe()
         this.activeSubs.delete(key)
       }
@@ -79,8 +83,8 @@ export class RxjsEventBus implements EventBus {
           return from(
             Promise.resolve(createJobForHeavyHandler({
               event: e,
-              subscriberId: key,
-            })),
+              subscriberId: key
+            }))
           )
         }
 
@@ -88,21 +92,21 @@ export class RxjsEventBus implements EventBus {
         return from(Promise.resolve(subscriber.handler(e as T))).pipe(
           retry({
             count: opts.retry || 0,
-            delay: (_error, _retryCount) => of(null).pipe(delay(opts.retryDelayMs || 100)),
+            delay: (_error, _retryCount) => of(null).pipe(delay(opts.retryDelayMs || 100))
           }),
           catchError(err => {
             // metrics + logging
             console.error('[EventHandler Error]', subscriber.eventName, err)
+
             // recordMetric('event_handler_error', { name: subscriber.eventName })
             // route to DLQ, or swallow to keep stream alive
             return of(undefined)
-          }),
+          })
         )
-      }, opts.concurrency),
+      }, opts.concurrency)
     )
-
     const sub = pipeline$.subscribe({
-      error: err => console.error('[EventBus stream error]', err),
+      error: err => console.error('[EventBus stream error]', err)
     })
 
     this.activeSubs.set(key, sub)
@@ -113,6 +117,7 @@ export class RxjsEventBus implements EventBus {
         sub.unsubscribe()
         this.activeSubs.delete(key)
       }
+
       return originalUnsub
     }
 

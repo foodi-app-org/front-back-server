@@ -21,18 +21,31 @@ export enum EmployeeStatus {
 
 export class SequelizeEmployeeModel extends Model {
   declare eId: string
+
   declare idStore: string
+
   declare idUser: string | null
+
   declare idRole: string | null
+
   declare name: string | null
+
   declare eEmail: string | null
+
   declare ePhone: string | null
+
   declare eState: number
+
   declare status: string
+
   declare invitedBy: string | null
+
   declare acceptedAt: Date | null
+
   declare lastAccessAt: Date | null
+
   declare createdAt: Date
+
   declare updatedAt: Date
 }
 
@@ -83,21 +96,37 @@ export enum InvitationSenderType {
 
 export class SequelizeEmployeeInvitationModel extends Model {
   declare idInvitation: string
+
   declare eId: string
+
   declare idStore: string
+
   declare tokenHash: string
+
   declare channel: InvitationChannel
+
   declare senderType: InvitationSenderType
+
   declare senderUserId: string | null
+
   declare senderSessionId: string | null
+
   declare recipient: string
+
   declare status: InvitationStatus
+
   declare error: string | null
+
   declare expiresAt: Date
+
   declare sentAt: Date | null
+
   declare acceptedAt: Date | null
+
   declare createdBy: string
+
   declare createdAt: Date
+
   declare updatedAt: Date
 }
 

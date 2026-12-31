@@ -27,7 +27,6 @@ export const notifyRoleMembers = async (
       where: { idStore, idRole: roleIds, status: EmployeeStatus.ACTIVE },
       raw: true
     }) as Array<{ idUser: string | null }>
-
     const events = pubsubAccessEvents(pubsub)
 
     for (const { idUser } of members) {

@@ -1,7 +1,6 @@
-import { QueryTypes } from 'sequelize'
-
 import { MigrationFolder } from '@shared/infrastructure/db/sequelize/migrations/umzug.config'
 import { models } from '@shared/infrastructure/db/sequelize/orm/models'
+import { QueryTypes } from 'sequelize'
 
 import type { PrimaryEconomicActivity } from '../domain/tax-profile'
 
@@ -11,6 +10,7 @@ import type { PrimaryEconomicActivity } from '../domain/tax-profile'
  */
 export const readPrimaryActivity = async (storeId: string): Promise<PrimaryEconomicActivity | null> => {
   const db = models.StoreEconomicActivity.sequelize
+
   if (!db) throw new Error('Database connection not initialized')
   const qi = db.getQueryInterface()
   // quoteTable vive en el queryGenerator (no tipado en la API pública de Sequelize v6).
@@ -27,5 +27,6 @@ export const readPrimaryActivity = async (storeId: string): Promise<PrimaryEcono
     { type: QueryTypes.SELECT, replacements: { storeId, primary: true } }
   )
   const row = rows[0]
+
   return row?.code ? { code: String(row.code), name: String(row.name ?? '') } : null
 }

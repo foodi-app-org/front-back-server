@@ -1,4 +1,6 @@
-import { QueryInterface, QueryTypes, Transaction } from 'sequelize'
+import {
+ QueryInterface, QueryTypes, Transaction
+} from 'sequelize'
 
 import { STATUS_ORDER_MODEL } from '../../models/sequelize-status_orders.model'
 
@@ -42,7 +44,6 @@ import { STATUS_ORDER_MODEL } from '../../models/sequelize-status_orders.model'
  */
 
 const BATCH_SIZE = 500
-
 /** Schema-qualified, quoted table reference (SQLite emulates tenant schemas as
  *  a `"<schema>.<table>"` prefix, matching the repositories/migrations). */
 const table = (schemaName: string, name: string, postgres: boolean): string => postgres ? `"${schemaName}"."${name}"` : `"${schemaName}.${name}"`
@@ -59,7 +60,9 @@ interface CandidateRow {
  */
 const toLegacyPercent = (raw: unknown): number => {
   const n = Number(raw)
+
   if (!Number.isFinite(n) || n <= 0) return 0
+
   return Math.min(100, n)
 }
 
@@ -74,6 +77,7 @@ export const up = async (
   // keeps the migration safe if executed in isolation.
   try {
     const columns = await queryInterface.describeTable({ tableName: STATUS_ORDER_MODEL, schema: schemaName })
+
     if (!columns || !Object.prototype.hasOwnProperty.call(columns, 'netTotal')) {
       return
     }
@@ -113,14 +117,13 @@ export const up = async (
 
         const gross = Number(row.gross ?? 0)
         const safeGross = Number.isFinite(gross) && gross > 0 ? gross : 0
-
         const percent = toLegacyPercent(row.legacyDiscount)
         const discountAmount = percent > 0
           ? Math.min(safeGross, Math.round((safeGross * percent) / 100))
           : 0
         const netTotal = Math.max(0, safeGross - discountAmount)
-
         const hasDiscount = percent > 0 && discountAmount > 0
+
         if (hasDiscount) withDiscount += 1
 
         await sequelize.query(

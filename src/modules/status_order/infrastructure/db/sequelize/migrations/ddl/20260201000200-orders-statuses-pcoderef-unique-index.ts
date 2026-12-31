@@ -45,6 +45,7 @@ export const up = async (
     )
   } catch (error) {
     const message = error instanceof Error ? error.message.toLowerCase() : String(error)
+
     // Index already present: idempotent no-op.
     if (message.includes('already exists') || message.includes('duplicate key name')) {
       return
@@ -59,6 +60,7 @@ export const up = async (
         `[migration] Could not create UNIQUE index on ${schemaName}.${STATUS_ORDER_MODEL}.pCodeRef: ` +
         `duplicate values exist. De-duplicate and re-run. Original: ${error instanceof Error ? error.message : String(error)}`
       )
+
       return
     }
     throw error

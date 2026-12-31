@@ -5,21 +5,37 @@ import { v4 as uuidv4 } from 'uuid'
  */
 export class Device {
   readonly dId: string
+
   readonly userId?: string | null
+
   readonly deviceId: string
+
   deviceName: string
+
   readonly type?: string | null
+
   readonly shortName?: string | null
+
   readonly locationFormat?: string | null
+
   readonly platform?: string | null
+
   readonly version?: string | null
+
   readonly family?: string | null
+
   readonly os?: string | null
+
   readonly model?: string | null
+
   readonly ip?: string | null
+
   readonly isBot?: boolean | null
+
   dState: number
+
   readonly createdAt?: Date
+
   updatedAt?: Date
 
   /**

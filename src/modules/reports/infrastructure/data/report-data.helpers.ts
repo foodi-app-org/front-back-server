@@ -1,5 +1,3 @@
-import { msOf, saleTimestampSql, unionPerPartition } from '../../../status_order/infrastructure/persistence/sale-history.views'
-import type { SalePartitionTables } from '../../../status_order/infrastructure/persistence/sale-history.views'
 /**
  * @file report-data.helpers.ts
  * @description Pure, dependency-free helpers for report data shaping. Kept
@@ -9,9 +7,14 @@ import type { SalePartitionTables } from '../../../status_order/infrastructure/p
 
 import { DateTime } from 'luxon'
 import { ownerProductActiveSql } from '@modules/product_extra/infrastructure/owner-product-active.sql'
-
 import { getBucketKey } from '@shared/utils/period-range.utils'
+
 import { ORIGINAL_MINOR_SQL } from '../../../sales/infrastructure/persistence/sale-amounts.sql'
+import { isCorrectionRefundSql } from '../../../sales/infrastructure/queries/period-corrections'
+import type { SalePartitionTables } from '../../../status_order/infrastructure/persistence/sale-history.views'
+import {
+ msOf, saleTimestampSql, unionPerPartition
+} from '../../../status_order/infrastructure/persistence/sale-history.views'
 
 /** Aggregated base-product sales line (revenue excludes extras). */
 export interface SalesProductAggregate {
@@ -83,6 +86,7 @@ export const combineSalesByProductRows = (
   // Stable order for ties so a shared ranking and a top-N slice always agree.
   allRows.sort((a, b) => b.units - a.units || b.total - a.total ||
     a.product.localeCompare(b.product, 'es') || a.parent.localeCompare(b.parent, 'es') || a.type.localeCompare(b.type))
+
   return limit ? allRows.slice(0, limit) : allRows
 }
 
@@ -118,7 +122,6 @@ const salesOfPeriod = (t: string, m: ReportSqlModels, p: SalePartitionTables, jo
         WHERE i."idStatus" IN (SELECT st."idStatus" FROM "${t}.${m.ORDER_STATUS_TYPE_MODEL}" st WHERE st."state" ${state})
           AND i."partitionKey" = '${p.key}'
           AND i."createdAtMs" >= ${msOf(':startAt')} AND i."createdAtMs" < ${msOf(':endAt')}`
-
 /** Completed refunds confirmed in the period of concluded sales held by partition `p` (`r`, `o` = sale_index). */
 const refundsOfPeriod = (t: string, m: ReportSqlModels, p: SalePartitionTables): string => `
         FROM "${t}.sale_refunds" r
@@ -204,7 +207,6 @@ const netParts = (t: string, m: ReportSqlModels, value: LineValue, parts: (p: Sa
         ${unionPerPartition(m.parts, p => `${soldLines(t, m, p, value)}${parts(p)}`, none(PART_COLUMNS))}
         UNION ALL
         ${unionPerPartition(m.refundParts, p => `${refundedLines(t, m, p, value)}${parts(p)}`, none(PART_COLUMNS))}`
-
 const none = (columns: string): string => `SELECT ${columns.split(',').map(c => `NULL AS "${c}"`).join(', ')} WHERE 1 = 0`
 
 /**
@@ -230,6 +232,23 @@ export const reportSql = {
       FROM "${t}.${m.EXTRA_PRODUCT_MODEL}"
       WHERE "manageStock" = true AND "exState" = :active
         AND ${ownerProductActiveSql(`"${t}.${m.PRODUCT_MODEL}"`)}
+      ORDER BY "extraName" ASC;
+      `,
+  /**
+   * Existencias que conservan productos y complementos fuera del catálogo (desactivados o archivados): no se venden,
+   * pero siguen siendo inventario del negocio hasta darlas de baja.
+   */
+  inventoryInactiveProducts: (t: string, m: ReportSqlModels): string => `
+      SELECT "pCode" AS "code", "pName" AS "name", "stock" AS "stock", "ProPrice" AS "price"
+      FROM "${t}.${m.PRODUCT_MODEL}"
+      WHERE "manageStock" = true AND "pState" <> :active AND "stock" > 0
+      ORDER BY "pName" ASC;
+      `,
+  inventoryInactiveExtras: (t: string, m: ReportSqlModels): string => `
+      SELECT "exPid" AS "code", "extraName" AS "name", "stock" AS "stock", "extraPrice" AS "price"
+      FROM "${t}.${m.EXTRA_PRODUCT_MODEL}"
+      WHERE "manageStock" = true AND "stock" > 0
+        AND ("exState" <> :active OR NOT (${ownerProductActiveSql(`"${t}.${m.PRODUCT_MODEL}"`)}))
       ORDER BY "extraName" ASC;
       `,
   /** CATALOG: all products / all extras (active and inactive, flagged). */
@@ -307,18 +326,30 @@ export const reportSql = {
       GROUP BY "product", "parent"
       ORDER BY "units" DESC;
       `,
+  /** Medio de la venta `o` (con `pm` unido); en un pago mixto, todos los medios cobrados en su orden. */
+  saleMethodLabel: (t: string): string => `CASE
+          WHEN (SELECT COUNT(*) FROM "${t}.sale_payments" c WHERE c."saleId" = o."saleId" AND c."direction" = 'COLLECTION' AND c."status" = 'CONFIRMED') > 1
+          THEN (SELECT GROUP_CONCAT(n."name", ' + ') FROM (SELECT c."methodNameSnapshot" AS "name" FROM "${t}.sale_payments" c
+            WHERE c."saleId" = o."saleId" AND c."direction" = 'COLLECTION' AND c."status" = 'CONFIRMED' ORDER BY c."paymentKind" <> 'CASH', c."id") n)
+          ELSE pm."name" END`,
+  /** Un pago mixto aparece al filtrar por cualquiera de sus medios. */
+  saleMethodFilter: (t: string): string => `AND (o."payId" IN (:paymentIds) OR EXISTS (SELECT 1 FROM "${t}.sale_payments" c
+          WHERE c."saleId" = o."saleId" AND c."direction" = 'COLLECTION' AND c."status" = 'CONFIRMED' AND c."payId" IN (:paymentIds)))`,
   /**
    * R3.06: completed refunds of concluded sales confirmed in [:refundStart, :refundEnd),
    * as negative detail rows (same population as "Devoluciones del periodo").
    * The payment method (shown and filtered) is the one the money went back through, or the sale's.
    */
-  salesDetailRefunds: (t: string, m: ReportSqlModels, payClause = ''): string => `
+  salesDetailRefunds: (t: string, m: ReportSqlModels, filtered = false): string => `
       ${unionPerPartition(m.refundParts, p => `
       SELECT
         s."pCodeRef" AS "code",
         r."confirmedAt" AS "date",
         r."amountMinor" AS "refundMinor",
-        COALESCE(rp."methodNameSnapshot", pm."name") AS "paymentMethod",
+        CASE WHEN ${isCorrectionRefundSql(`"${t}.sale_corrections"`, 'r."id"')} THEN 1 ELSE 0 END AS "correction",
+        COALESCE((SELECT CASE WHEN COUNT(*) > 1 THEN GROUP_CONCAT(n."name", ' + ') END FROM (SELECT lp."methodNameSnapshot" AS "name"
+          FROM "${t}.sale_refund_legs" l INNER JOIN "${t}.sale_payments" lp ON lp."id" = l."originalPaymentId"
+          WHERE l."refundId" = r."id" ORDER BY lp."paymentKind" <> 'CASH', lp."id") n), rp."methodNameSnapshot", pm."name") AS "paymentMethod",
         s."channel" AS "channel"
       ${refundsOfPeriod(t, m, p)}
       INNER JOIN ${p.sale} s ON s."saleNo" = o."saleNo"
@@ -326,7 +357,8 @@ export const reportSql = {
       LEFT JOIN "${t}.${m.PAYMENT_METHOD_MODEL}" pm ON s."payId" = pm."payId"
       WHERE r."status" = 'COMPLETED' AND ty."state" = :concluded
         AND r."confirmedAt" >= :refundStart AND r."confirmedAt" < :refundEnd
-        ${payClause.replace('o."payId"', 'COALESCE(rp."payId", s."payId")')}`, none('code,date,refundMinor,paymentMethod,channel'))};
+        ${filtered ? `AND (COALESCE(rp."payId", s."payId") IN (:paymentIds) OR EXISTS (SELECT 1 FROM "${t}.sale_refund_legs" l
+          INNER JOIN "${t}.sale_payments" lp ON lp."id" = l."originalPaymentId" WHERE l."refundId" = r."id" AND lp."payId" IN (:paymentIds)))` : ''}`, none('code,date,refundMinor,correction,paymentMethod,channel'))};
       `,
   /**
    * Paid sales cancelled in [:refundStart, :refundEnd): their status stays concluded, so they are found through the
@@ -354,12 +386,17 @@ export const reportSql = {
         SELECT ${at(saleTimestampSql('o."createdAtMs"'))} AS "at", 1 AS "orders", ${original} AS "saleMinor", 0 AS "refundMinor"
         ${salesOfPeriod(t, m, p, `INNER JOIN ${p.sale} o ON o."saleNo" = i."saleNo"`)}`, none('at,orders,saleMinor,refundMinor'))}
         UNION ALL
-        SELECT ${at('r."confirmedAt"')} AS "at", 0 AS "orders", 0 AS "saleMinor", r."amountMinor" AS "refundMinor"
+        -- The replaced version of a corrected sale leaves the sales of the day; it is not a refund.
+        SELECT ${at('r."confirmedAt"')} AS "at", CASE WHEN k."refundId" IS NULL THEN 0 ELSE -1 END AS "orders",
+          CASE WHEN k."refundId" IS NULL THEN 0 ELSE -r."amountMinor" END AS "saleMinor",
+          CASE WHEN k."refundId" IS NULL THEN r."amountMinor" ELSE 0 END AS "refundMinor"
         FROM "${t}.sale_refunds" r
+        LEFT JOIN "${t}.sale_corrections" k ON k."refundId" = r."id" AND k."kind" = 'CONTENT' AND k."status" = 'APPLIED'
         INNER JOIN "${t}.sale_index" o ON o."saleId" = r."saleId"
         INNER JOIN "${t}.${m.ORDER_STATUS_TYPE_MODEL}" ty ON o."idStatus" = ty."idStatus"
         WHERE r."status" = 'COMPLETED' AND ty."state" = :concluded
           AND r."confirmedAt" >= :refundStart AND r."confirmedAt" < :refundEnd`
+
     return dayOf
       ? `SELECT "at", SUM("orders") AS "orders", SUM("saleMinor") AS "saleMinor", SUM("refundMinor") AS "refundMinor"
          FROM (${events}) ev GROUP BY "at" ORDER BY "at";`
@@ -389,14 +426,17 @@ export const reportSql = {
         -- distinct sales of the branches never overlap and their counts add up.
         SELECT p."payId" AS "payId", MAX(p."methodNameSnapshot") AS "paymentMethod",
                -- One confirmed collection per sale and method (unique index sale_payments_one_collection_per_method).
-               SUM(CASE WHEN p."direction" = 'COLLECTION' THEN 1 ELSE 0 END) AS "orders",
-               SUM(CASE WHEN p."direction" = 'COLLECTION' THEN p."amountAppliedMinor" ELSE 0 END) AS "collectedMinor",
-               SUM(CASE WHEN p."direction" = 'REFUND' THEN p."amountAppliedMinor" ELSE 0 END) AS "refundedMinor",
+               -- The money of a version replaced by a correction leaves «collected»: it was not returned to the customer.
+               SUM(CASE WHEN p."direction" = 'COLLECTION' THEN 1 WHEN k."refundId" IS NOT NULL THEN -1 ELSE 0 END) AS "orders",
+               SUM(CASE WHEN p."direction" = 'COLLECTION' THEN p."amountAppliedMinor" WHEN k."refundId" IS NOT NULL THEN -p."amountAppliedMinor" ELSE 0 END) AS "collectedMinor",
+               SUM(CASE WHEN p."direction" = 'REFUND' AND k."refundId" IS NULL THEN p."amountAppliedMinor" ELSE 0 END) AS "refundedMinor",
                SUM(CASE WHEN p."direction" = 'REFUND' THEN p."amountAppliedMinor" - p."settlementAmountMinor"
                     ELSE p."settlementAmountMinor" - p."amountAppliedMinor" END) AS "roundingMinor"
         FROM "${t}.sale_payments" p
         INNER JOIN "${t}.sale_index" o ON o."saleId" = p."saleId"
         INNER JOIN "${t}.${m.ORDER_STATUS_TYPE_MODEL}" ty ON o."idStatus" = ty."idStatus"
+        LEFT JOIN "${t}.sale_refunds" cr ON p."direction" = 'REFUND' AND cr."paymentId" = p."id"
+        LEFT JOIN "${t}.sale_corrections" k ON k."refundId" = cr."id" AND k."kind" = 'CONTENT' AND k."status" = 'APPLIED'
         WHERE p."status" = 'CONFIRMED' AND ty."state" = :concluded
           AND p."confirmedAt" >= :refundStart AND p."confirmedAt" < :refundEnd
         GROUP BY p."payId"
@@ -482,15 +522,19 @@ export const toSalesByDayRow = (day: string, orders: bigint, saleMinor: bigint, 
  */
 export const groupSalesByCivilDay = (rows: SalesDayEventRow[], timezone: string): SalesByDayRow[] => {
   const buckets = new Map<string, { orders: bigint, sale: bigint, refund: bigint }>()
+
   for (const row of rows) {
     const day = getBucketKey(row.at, 'day', timezone)
+
     if (!day) continue
     const bucket = buckets.get(day) ?? { orders: 0n, sale: 0n, refund: 0n }
+
     bucket.orders += toMinor(row.orders)
     bucket.sale += toMinor(row.saleMinor)
     bucket.refund += toMinor(row.refundMinor)
     buckets.set(day, bucket)
   }
+
   return [...buckets.entries()]
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([day, b]) => toSalesByDayRow(day, b.orders, b.sale, b.refund))
@@ -507,13 +551,17 @@ const WEEK_MS = 7 * 24 * 60 * 60 * 1000
 export const fixedUtcOffsetMinutes = (timezone: string, startIso: string, endIso: string): number | null => {
   const start = DateTime.fromISO(startIso, { zone: 'utc' })
   const end = DateTime.fromISO(endIso, { zone: 'utc' })
+
   if (!start.isValid || !end.isValid) return null
   const zoned = start.setZone(timezone)
+
   if (!zoned.isValid) return null
   const offset = zoned.offset
+
   for (let ms = start.toMillis() + WEEK_MS; ms < end.toMillis(); ms += WEEK_MS) {
     if (DateTime.fromMillis(ms, { zone: timezone }).offset !== offset) return null
   }
+
   return end.setZone(timezone).offset === offset ? offset : null
 }
 
@@ -524,6 +572,7 @@ export const fixedUtcOffsetMinutes = (timezone: string, startIso: string, endIso
  */
 export const civilDaySql = (column: string, dialect: string, offsetMinutes: number): string => {
   const minutes = Math.trunc(offsetMinutes)
+
   return dialect === 'postgres'
     ? `TO_CHAR((${column} AT TIME ZONE 'UTC') + (${minutes} * INTERVAL '1 minute'), 'YYYY-MM-DD')`
     : `SUBSTR(DATETIME(SUBSTR(${column}, 1, 19), '${minutes >= 0 ? '+' : ''}${minutes} minutes'), 1, 10)`
@@ -583,8 +632,10 @@ export const profitAndLossLabels = (complete: boolean): { gross: string, operati
 /** "12345.67" / "-0.50" → centavos. Rejects anything that is not an exact two-decimal amount. */
 export const decimalToMinor = (value: string): bigint => {
   const match = /^(-)?(\d+)\.(\d{2})$/.exec(String(value).trim())
+
   if (!match) throw new Error(`Monto contable inválido: ${value}`)
   const minor = BigInt(match[2]) * 100n + BigInt(match[3])
+
   return match[1] ? -minor : minor
 }
 
@@ -594,7 +645,9 @@ const basisPoints = (a: bigint, b: bigint): bigint => {
   const q = scaled / b
   const r = scaled % b
   const abs = (x: bigint) => (x < 0n ? -x : x)
+
   if (abs(r) * 2n >= abs(b)) return q + ((scaled < 0n) !== (b < 0n) ? -1n : 1n)
+
   return q
 }
 
@@ -631,11 +684,14 @@ export const buildProfitAndLoss = (
   let costRecorded = false
   let expenses = 0n
   let productionTransfer = 0n
+
   for (const row of rows) {
     const debit = decimalToMinor(row.debit)
     const credit = decimalToMinor(row.credit)
+
     if (row.type === 'INCOME') {
       const concept = conceptByCode.get(row.code)
+
       if (concept === 'SALES_RETURNS') salesReturns += debit - credit
       else if (concept === 'SALES_REVENUE' || concept === 'DELIVERY_REVENUE') operatingRevenue += credit - debit
       else otherIncome += credit - debit
@@ -657,6 +713,7 @@ export const buildProfitAndLoss = (
     : !costRecorded
         ? [PL_REASON_NO_COST]
         : (options.uncostedUnits ?? 0) > 0 ? [PL_REASON_UNCOSTED] : []
+
   return {
     operatingRevenueMinor: operatingRevenue,
     salesReturnsMinor: salesReturns,
@@ -684,6 +741,7 @@ export const PL_PRODUCTION_TRANSFER_NOTE = 'Al preparar productos, su costo pasa
 export const profitAndLossRows = (pl: ProfitAndLoss): Array<{ line: string, amount: number }> => {
   const label = profitAndLossLabels(pl.incompleteReasons.length === 0)
   const missingCost = pl.incompleteReasons.includes(PL_REASON_NO_COST)
+
   return [
     { line: 'Ingresos operacionales (ventas y domicilios)', amount: minorToNumber(pl.operatingRevenueMinor) },
     { line: 'Devoluciones en ventas', amount: minorToNumber(-pl.salesReturnsMinor) },
@@ -715,6 +773,7 @@ export const productMarginRows = (
     const cost = known ? minorToNumber(known.costMinor) : null
     const margin = cost === null ? null : Math.round((row.total - cost) * 100) / 100
     const costStatus = !unitCost ? 'Sin control de costo' : incomplete ? 'Pendiente: costo incompleto' : 'Costeado'
+
     return {
       type: row.type, product: row.product, units: row.units, revenue: row.total, cost, margin,
       marginPct: margin === null || row.total === 0 ? '—' : `${(Math.round(margin / row.total * 10000) / 100).toFixed(2)} %`,

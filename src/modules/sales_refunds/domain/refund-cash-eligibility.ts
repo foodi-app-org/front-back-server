@@ -17,12 +17,14 @@ export function refundCashIneligibility(session: RefundCashSessionState, actorId
   if (!money) return null
   if (money.amountMinor % money.unitMinor !== 0n) return 'NOT_REPRESENTABLE'
   if (money.amountMinor > money.expectedBalanceMinor) return 'INSUFFICIENT'
+
   return null
 }
 
 /** Lanza el error histórico de cada causa (los códigos no cambian para el cliente). */
 export function assertRefundCash(session: RefundCashSessionState, actorId: string, money?: RefundCashMoney): void {
   const reason = refundCashIneligibility(session, actorId, money)
+
   requireRule(reason !== 'NOT_OPEN', 'SESSION_NOT_OPEN', 'La caja no está abierta')
   ensure(reason !== 'NOT_OWNER', 'REFUND_CASH_OPERATOR', 'Solo el operador de la caja puede entregar efectivo')
   ensure(reason !== 'NOT_REPRESENTABLE', 'REFUND_CASH_NOT_REPRESENTABLE',

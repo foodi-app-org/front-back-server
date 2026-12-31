@@ -1,23 +1,29 @@
 /** @jest-environment node */
-import { calculateDeliveryDistribution, computeSaleSettlement, minor, type DeliveryMode, type SaleSettlement } from 'exact-cart-totals'
-import { AccountingError, normalizeDraft, type EntryDraft } from './journal'
-import { cashMovementEntry, closingVarianceEntry, openingEntry, saleCollectionEntry, type PaymentFacts } from './posting-rules'
+import {
+ calculateDeliveryDistribution, computeSaleSettlement, type DeliveryMode, minor, type SaleSettlement
+} from 'exact-cart-totals'
+
+import {
+ AccountingError, type EntryDraft,normalizeDraft
+} from './journal'
+import {
+ cashMovementEntry, closingVarianceEntry, openingEntry, type PaymentFacts,saleCollectionEntry
+} from './posting-rules'
 
 const payment = (over: Partial<PaymentFacts> = {}): PaymentFacts => ({
   id: 'pay-1', saleId: 'sale-1', sessionId: 'ses-1', paymentKind: 'CASH', direction: 'COLLECTION',
   amountAppliedMinor: '10000000', settlementAmountMinor: '10000000', roundingDeltaMinor: '0',
   actorId: 'u1', confirmedAt: '2026-11-29T15:00:00.000Z', ...over
 })
-
 const settlement = (over: Partial<SaleSettlement> = {}): SaleSettlement => ({
   classification: 'UNKNOWN', mode: null, currency: 'COP', policyVersion: null,
   merchandiseNet: '100000.00', tip: '0.00', posCharge: '0.00', checkoutTotal: '100000.00',
   customerFee: null, customerTotal: null, externalCharge: null, deliveryRevenue: null,
   merchantRevenue: null, thirdPartyPayable: null, merchantCost: null, ...over
 })
-
 const side = (draft: EntryDraft | null, concept: string) => {
   const line = normalizeDraft(draft!).lines.find(l => l.concept === concept)
+
   return line ? line.debitMinor - line.creditMinor : 0n
 }
 
@@ -48,6 +54,7 @@ describe('normalizeDraft', () => {
       { concept: 'TIPS_PAYABLE', debitMinor: 0n, creditMinor: 0n },
       { concept: 'SALES_REVENUE', debitMinor: 0n, creditMinor: 5n }
     ] })
+
     expect(draft.lines).toHaveLength(2)
   })
 })
@@ -57,8 +64,10 @@ it('contabiliza un cobro con fecha ISO si ICU usa barras y coloca el mes primero
     timeZone: 'America/Bogota', year: 'numeric', month: '2-digit', day: '2-digit'
   })
   const dateTimeFormat = jest.spyOn(Intl, 'DateTimeFormat').mockReturnValue(formatter)
+
   try {
     const draft = saleCollectionEntry(payment({ confirmedAt: '2026-11-30T03:00:00Z' }), settlement())
+
     expect(normalizeDraft(draft!).accountingDate).toBe('2026-11-29')
   } finally {
     dateTimeFormat.mockRestore()
@@ -69,6 +78,7 @@ describe('saleCollectionEntry', () => {
   it('la propina es una obligación con el personal, no un ingreso', () => {
     const draft = saleCollectionEntry(payment({ amountAppliedMinor: '11000000', settlementAmountMinor: '11000000' }),
       settlement({ tip: '10000.00', checkoutTotal: '110000.00' }))
+
     expect(side(draft, 'COLLECTION_CASH')).toBe(11000000n)
     expect(side(draft, 'SALES_REVENUE')).toBe(-10000000n)
     expect(side(draft, 'TIPS_PAYABLE')).toBe(-1000000n)
@@ -85,6 +95,7 @@ describe('saleCollectionEntry', () => {
   it('retiro en tienda (sin domicilio): solo mercancía', () => {
     const s = real('NONE', '0.00')
     const draft = saleCollectionEntry(paid(s), s)
+
     expect(side(draft, 'SALES_REVENUE')).toBe(-10000000n)
     expect(side(draft, 'DELIVERY_REVENUE')).toBe(0n)
     expect(side(draft, 'COLLECTION_CASH')).toBe(10000000n)
@@ -93,6 +104,7 @@ describe('saleCollectionEntry', () => {
   it('domicilio propio: el cargo es ingreso del comercio', () => {
     const s = real('MERCHANT', '8000.00')
     const draft = saleCollectionEntry(paid(s), s)
+
     expect(side(draft, 'DELIVERY_REVENUE')).toBe(-800000n)
     expect(side(draft, 'THIRD_PARTY_PAYABLE')).toBe(0n)
     expect(side(draft, 'COLLECTION_CASH')).toBe(10800000n)
@@ -101,6 +113,7 @@ describe('saleCollectionEntry', () => {
   it('domicilio propio con proveedor externo: el costo del proveedor no entra en el cobro', () => {
     const s = real('MERCHANT_EXTERNAL', '8000.00', '6000.00')
     const draft = saleCollectionEntry(paid(s), s)
+
     expect(side(draft, 'DELIVERY_REVENUE')).toBe(-800000n)
     expect(side(draft, 'COLLECTION_CASH')).toBe(10800000n)
   })
@@ -108,6 +121,7 @@ describe('saleCollectionEntry', () => {
   it('domicilio cobrado para un tercero: es una obligación, no un ingreso', () => {
     const s = real('THIRD_PARTY_COLLECTED', '5000.00')
     const draft = saleCollectionEntry(paid(s), s)
+
     expect(side(draft, 'THIRD_PARTY_PAYABLE')).toBe(-500000n)
     expect(side(draft, 'DELIVERY_REVENUE')).toBe(0n)
   })
@@ -116,6 +130,7 @@ describe('saleCollectionEntry', () => {
     'modalidad %s: el POS no cobra domicilio', mode => {
       const s = real(mode, mode === 'THIRD_PARTY_DIRECT' ? '5000.00' : '0.00', mode === 'THIRD_PARTY_DIRECT' ? null : '4000.00')
       const draft = saleCollectionEntry(paid(s), s)
+
       expect(side(draft, 'COLLECTION_CASH')).toBe(10000000n)
       expect(side(draft, 'SALES_REVENUE')).toBe(-10000000n)
     })
@@ -123,6 +138,7 @@ describe('saleCollectionEntry', () => {
   it('nunca adivina el dueño de un cargo antiguo sin clasificar', () => {
     const draft = saleCollectionEntry(payment({ amountAppliedMinor: '10500000', settlementAmountMinor: '10500000' }),
       settlement({ posCharge: '5000.00', checkoutTotal: '105000.00' }))
+
     expect(side(draft, 'UNCLASSIFIED_CHARGES')).toBe(-500000n)
     expect(side(draft, 'DELIVERY_REVENUE')).toBe(0n)
   })
@@ -130,6 +146,7 @@ describe('saleCollectionEntry', () => {
   it('el redondeo de efectivo hacia abajo lo absorbe el comercio', () => {
     const draft = saleCollectionEntry(payment({ amountAppliedMinor: '10002000', settlementAmountMinor: '10000000' }),
       settlement({ merchandiseNet: '100020.00', checkoutTotal: '100020.00' }))
+
     expect(side(draft, 'COLLECTION_CASH')).toBe(10000000n)
     expect(side(draft, 'CASH_ROUNDING')).toBe(2000n)
     expect(side(draft, 'SALES_REVENUE')).toBe(-10002000n)
@@ -138,6 +155,7 @@ describe('saleCollectionEntry', () => {
   it('el redondeo de efectivo hacia arriba queda a favor del comercio (crédito en 5395) y la venta no cambia', () => {
     const draft = saleCollectionEntry(payment({ amountAppliedMinor: '10002000', settlementAmountMinor: '10005000', roundingDeltaMinor: '3000' }),
       settlement({ merchandiseNet: '100020.00', checkoutTotal: '100020.00' }))
+
     expect(side(draft, 'COLLECTION_CASH')).toBe(10005000n)
     expect(side(draft, 'CASH_ROUNDING')).toBe(-3000n)
     expect(side(draft, 'SALES_REVENUE')).toBe(-10002000n)
@@ -151,6 +169,7 @@ describe('saleCollectionEntry', () => {
 
   it('una tarjeta va a fondos por liquidar, no a caja', () => {
     const draft = saleCollectionEntry(payment({ paymentKind: 'CARD' }), settlement())
+
     expect(side(draft, 'COLLECTION_CARD')).toBe(10000000n)
     expect(side(draft, 'COLLECTION_CASH')).toBe(0n)
   })
@@ -165,32 +184,39 @@ describe('caja', () => {
 
   it('un ingreso manual es un traslado, no un ingreso', () => {
     const draft = cashMovementEntry({ ...movement, type: 'MANUAL_IN', direction: 'IN' })
+
     expect(side(draft, 'CASH_IN_TRANSIT')).toBe(-100000n)
   })
 
   it('R7.02: pago a proveedor sin clasificación se rechaza; clasificado va a gasto o anticipo, nunca a 2205', () => {
     const out = { ...movement, type: 'SUPPLIER_PAYMENT', direction: 'OUT' as const }
+
     for (const accountingConcept of [undefined, null, 'ACCOUNTS_PAYABLE', 'SALES_REVENUE']) {
       expect(() => cashMovementEntry({ ...out, accountingConcept })).toThrow(expect.objectContaining({ code: 'ACCOUNTING_SUPPLIER_PAYMENT_UNCLASSIFIED' }))
     }
     const expense = cashMovementEntry({ ...out, accountingConcept: 'OPERATING_EXPENSES' })
+
     expect(side(expense, 'OPERATING_EXPENSES')).toBe(100000n)
     expect(side(expense, 'COLLECTION_CASH')).toBe(-100000n)
     const advance = cashMovementEntry({ ...out, accountingConcept: 'SUPPLIER_ADVANCES' })
+
     expect(side(advance, 'SUPPLIER_ADVANCES')).toBe(100000n)
     expect(side(advance, 'ACCOUNTS_PAYABLE')).toBe(0n)
   })
 
   it('R6.03: pago de propinas Dr 28150501 / Cr 1105', () => {
     const draft = cashMovementEntry({ ...movement, type: 'TIP_PAYOUT', direction: 'OUT' })
+
     expect(draft!.lines.map(l => [l.concept, l.debitMinor, l.creditMinor])).toEqual([
       ['COLLECTION_CASH', 0n, 100000n], ['TIPS_PAYABLE', 100000n, 0n]])
   })
 
   it('abrir con la base del turno anterior solo registra la diferencia de conteo', () => {
     const base = { sessionId: 's', registerId: 'r', openingMinor: '10000000', actorId: 'u', openedAt: '2026-11-29T15:00:00.000Z' }
+
     expect(openingEntry({ ...base, source: 'PREVIOUS_SESSION', openingVarianceMinor: '0' })).toBeNull()
     const draft = openingEntry({ ...base, source: 'PREVIOUS_SESSION', openingVarianceMinor: '-50000' })
+
     expect(side(draft, 'COLLECTION_CASH')).toBe(-50000n)
     expect(side(draft, 'CASH_OVER_SHORT')).toBe(50000n)
   })
@@ -202,6 +228,7 @@ describe('caja', () => {
   it('la fecha contable usa el día del comercio, no el de UTC', () => {
     // 2026-11-30 03:00 UTC is still 2026-11-29 in Bogotá.
     const draft = cashMovementEntry({ ...movement, type: 'EXPENSE', direction: 'OUT', createdAt: '2026-11-30T03:00:00.000Z' })
+
     expect(draft!.accountingDate).toBe('2026-11-29')
   })
 })
@@ -246,6 +273,7 @@ describe('C10: sobrante de caja como ingreso desde la fecha de corte', () => {
     const { fingerprint } = require('../application/ledger') as typeof import('../application/ledger')
     const first = normalizeDraft(closing('30000', '2026-12-01T20:00:00.000Z')!)
     const retry = normalizeDraft(closing('30000', '2026-12-01T20:00:00.000Z')!)
+
     expect(fingerprint(retry)).toBe(fingerprint(first))
     expect(first.lines.map(l => l.concept)).toEqual(['COLLECTION_CASH', 'CASH_OVER_SHORT'])
   })

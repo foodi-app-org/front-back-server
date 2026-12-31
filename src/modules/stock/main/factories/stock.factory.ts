@@ -1,10 +1,10 @@
+import { PubSub } from "graphql-subscriptions"
 import { PubSubEventAdapter } from "@modules/stock/adapters/PubSubEventAdapter"
 import { StockServiceOptions } from "@modules/stock/domain/types"
 import { SequelizeStockRepository } from "@modules/stock/infrastructure/repositories/sequelize.controller.repository"
 import { StockService } from "@modules/stock/service"
 import { getTenantName } from "@shared/utils/tenant.utils"
-import { PubSub } from "graphql-subscriptions"
-import { Transaction } from "sequelize"
+import { Transaction } from 'sequelize'
 
 export type StockServicesTenant = {
     reserve: (pId: string, quantity: number, trx?: Transaction, opts?: Partial<StockServiceOptions>) => Promise<any>

@@ -6,7 +6,6 @@ import { TokenGenerator } from '../../domain/interfaces/token-generator.interfac
 import { UserRepository } from '../../domain/repositories/user.repository'
 import { CreateUserDto } from '../dtos/create-user.dto'
 
-
 export class CreateUserUseCase {
   constructor(
     private readonly userRepository: UserRepository,
@@ -23,12 +22,12 @@ export class CreateUserUseCase {
     // SECURITY: never authenticate an existing account from a registration
     // request (it used to return a token for any known email).
     const existing = await this.userRepository.findByEmail(email)
+
     if (existing) {
       throw new Error('No fue posible crear la cuenta con este correo. Si ya tienes una, inicia sesión o recupera tu contraseña.')
     }
 
     const hashedPassword = await this.encrypter.hash(password)
-
     const user = new User(
       uuidv4(),
       name,
@@ -46,7 +45,6 @@ export class CreateUserUseCase {
       email: user.email,
       name: user.name
     })
-
     const refreshToken = this.tokenService.generateRefreshToken({
       sub: String(user?.id),
       email: String(user?.email),

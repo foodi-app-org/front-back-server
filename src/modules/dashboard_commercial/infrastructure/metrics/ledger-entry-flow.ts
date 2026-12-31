@@ -1,10 +1,9 @@
-import { QueryTypes } from 'sequelize'
-
 import { businessDate } from '@modules/accounting/domain/journal'
 import { sequelizeStockHistoryProbe, tableHasColumns } from '@modules/stock/infrastructure/stock-history-source'
 import connect from '@shared/infrastructure/db/sequelize/sequelize.connect'
 import { sequelizeSqlPort } from '@shared/infrastructure/persistence/partitioning'
 import { getTenantName } from '@shared/utils/tenant.utils'
+import { QueryTypes } from 'sequelize'
 
 import type { BucketAssigner } from '../../domain/metrics/metric-sources'
 

@@ -1,10 +1,13 @@
 import { literal, Op, type Transaction } from 'sequelize'
+import { StateProductExtra } from '@modules/product_extra/infrastructure/db/sequelize/models/sequelize-product-extra.model/sequelize-product-extra.model'
+import { StateProduct } from '@modules/products/domain/entities/products.entity'
+import { MigrationFolder } from '@shared/infrastructure/db/sequelize/migrations/umzug.config'
 import { models } from '@shared/infrastructure/db/sequelize/orm/models'
 import { getTenantName } from '@shared/utils/tenant.utils'
-import { MigrationFolder } from '@shared/infrastructure/db/sequelize/migrations/umzug.config'
-import { StateProduct } from '@modules/products/domain/entities/products.entity'
-import { StateProductExtra } from '@modules/product_extra/infrastructure/db/sequelize/models/sequelize-product-extra.model/sequelize-product-extra.model'
-import { money, positiveQuantity, SaleValidationError } from '../../application/sale-pricing-policy'
+
+import {
+ money, positiveQuantity, SaleValidationError
+} from '../../application/sale-pricing-policy'
 
 type CatalogExtra = { exPid: string; extraName: string; extraPrice: number }
 type Selection = { exPid?: unknown; quantity?: unknown }
@@ -12,6 +15,7 @@ type Selection = { exPid?: unknown; quantity?: unknown }
 /** All catalog and read-back queries are scoped to the authenticated tenant and sale transaction. */
 export class SequelizeSalePricingRepository {
   private readonly tenant: string
+
   constructor(idStore: string) { this.tenant = getTenantName(idStore) }
 
   /**
@@ -35,6 +39,7 @@ export class SequelizeSalePricingRepository {
   /** El producto se desactivó o se borró con la cuenta abierta: nombra cuál y qué hacer. */
   private async unavailableProduct(pId: string, transaction: Transaction): Promise<string> {
     const row = await models.Product.schema(this.tenant).findOne({ attributes: ['pName'], where: { pId }, transaction, raw: true }) as unknown as { pName?: string | null } | null
+
     return row
       ? `«${row.pName ?? 'Un producto'}» está desactivado y no se puede cobrar. Restáuralo desde Productos eliminados o quítalo de la cuenta.`
       : 'Un producto de esta cuenta ya no existe en el catálogo. Quítalo de la cuenta para poder cobrar.'
@@ -44,9 +49,11 @@ export class SequelizeSalePricingRepository {
     const row = await models.Product.schema(this.tenant).findOne({
       where: { pId, pState: StateProduct.ACTIVE }, transaction, lock: transaction.LOCK.UPDATE
     })
+
     if (!row) throw new SaleValidationError(await this.unavailableProduct(pId, transaction))
     const plain = row.get({ plain: true }) as { taxCode?: string | null; priceIncludesTax?: boolean | number | null; vat?: unknown; carProId?: string | null }
     const includes = plain.priceIncludesTax
+
     return {
       unitPrice: money(row.ProPrice, `product ${pId}.ProPrice`), name: row.pName ?? undefined,
       taxCode: plain.taxCode ?? null,
@@ -61,11 +68,13 @@ export class SequelizeSalePricingRepository {
     const category = await models.CategoryProduct.schema(this.tenant).findOne({
       where: { carProId }, attributes: ['taxCode', 'eaId'], transaction, raw: true
     }) as { taxCode?: string | null; eaId?: string | null } | null
+
     if (!category) return null
     const eaId = category.eaId ?? null
     const activity = eaId
       ? await models.EconomicActivity.schema(MigrationFolder.Public).findOne({ where: { eaId }, attributes: ['eaCode'], transaction, raw: true }) as { eaCode?: string | null } | null
       : null
+
     return { taxCode: category.taxCode ?? null, eaId, activityCode: activity?.eaCode ?? null }
   }
 
@@ -74,6 +83,7 @@ export class SequelizeSalePricingRepository {
   async getExtras(pId: string, selections: readonly Selection[], transaction: Transaction): Promise<(CatalogExtra & { quantity: number })[]> {
     if (!selections.length) return []
     const requested = new Map<string, number>()
+
     for (const entry of selections) {
       if (typeof entry.exPid !== 'string' || !entry.exPid.trim()) throw new SaleValidationError('Missing extra identifier')
       if (requested.has(entry.exPid)) throw new SaleValidationError(`Duplicate extra: ${entry.exPid}`)
@@ -84,9 +94,12 @@ export class SequelizeSalePricingRepository {
       transaction, lock: transaction.LOCK.UPDATE, order: [['exPid', 'ASC']]
     })
     const found = new Map(rows.map(row => [String(row.exPid), row]))
+
     return [...requested].map(([exPid, quantity]) => {
       const row = found.get(exPid)
+
       if (!row) throw new SaleValidationError('Un complemento de esta cuenta está eliminado o ya no pertenece al producto. Restáuralo desde la ficha del producto o quítalo de la cuenta.')
+
       // @ts-ignore
       return { exPid, quantity, extraName: String(row.extraName), extraPrice: money(row.extraPrice, `extra ${exPid}.price`) }
     })

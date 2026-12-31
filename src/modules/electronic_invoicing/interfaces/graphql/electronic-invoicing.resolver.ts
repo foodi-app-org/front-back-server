@@ -1,10 +1,10 @@
+import { GraphQLError } from 'graphql'
 import { sessionActor } from '@modules/cash_management/infrastructure/validators/cash-access'
 import { nitCheckDigit } from '@modules/third_parties/domain/third-party'
 import { createHourlyQuota } from '@modules/whatsapp_sessions/application/whatsapp-sessions.service'
 import { hasPermission } from '@shared/infrastructure/authorization/permission-catalog'
 import { isEmailConfigured } from '@shared/infrastructure/mail/email-sender.factory'
 import type { GraphQLContext } from '@shared/types/context'
-import { GraphQLError } from 'graphql'
 
 import {
  FiscalAdminError, FiscalAdminService
@@ -71,7 +71,6 @@ const mutate = async (context: GraphQLContext, message: string, work: (scope: Re
   }
 }
 const check = (condition: unknown, code: string, message: string): void => { if (!condition) throw new FiscalAdminError(code, message) }
-
 /** Un comercio sin las tablas del módulo no lo usa: no es un error. */
 const orWithoutTables = async <T>(work: Promise<T>, empty: T): Promise<T> => work.catch((error: unknown) => { if (missingTable(error)) return empty
 

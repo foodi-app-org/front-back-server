@@ -1,4 +1,3 @@
-
 export enum ConfigurationScope {
   APP = 'APP',
   STORE = 'STORE',

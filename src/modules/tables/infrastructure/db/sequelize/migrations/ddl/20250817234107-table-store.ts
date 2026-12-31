@@ -2,7 +2,6 @@ import { QueryInterface } from 'sequelize'
 
 import { columnsTable, STORE_TABLES } from '../../models/sequelize-table.model'
 
-
 /**
  * Creates the `store_tables` table in the provided schema.
  *

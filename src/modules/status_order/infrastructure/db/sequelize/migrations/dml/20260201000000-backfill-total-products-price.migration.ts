@@ -1,7 +1,9 @@
-import { QueryInterface, QueryTypes, Transaction } from 'sequelize'
+import {
+ QueryInterface, QueryTypes, Transaction
+} from 'sequelize'
 
-import { SHOPPING_CART_MODEL } from '../../../../../../shopping/infrastructure/db/sequelize/models/sequelize-shopping-cart.model'
 import { EXTRA_PRODUCT_MODEL_SOLD } from '../../../../../../product_extra/infrastructure/db/sequelize/models/sequelize-product-extra.model/sequelize-product-extra-sold.model'
+import { SHOPPING_CART_MODEL } from '../../../../../../shopping/infrastructure/db/sequelize/models/sequelize-shopping-cart.model'
 import { STATUS_ORDER_MODEL } from '../../models/sequelize-status_orders.model'
 
 /**
@@ -43,7 +45,6 @@ import { STATUS_ORDER_MODEL } from '../../models/sequelize-status_orders.model'
  */
 
 const BATCH_SIZE = 500
-
 /** Builds a schema-qualified, quoted table reference (SQLite emulates the
  * tenant schema as a `"<schema>.<table>"` prefix, matching the repositories). */
 const table = (schemaName: string, name: string, postgres: boolean): string => postgres ? `"${schemaName}"."${name}"` : `"${schemaName}.${name}"`
@@ -60,7 +61,6 @@ export const up = async (
   schemaName: string
 ): Promise<void> => {
   const sequelize = queryInterface.sequelize
-
   let processed = 0
   let corrected = 0
   let skipped = 0
@@ -113,6 +113,7 @@ export const up = async (
         lastKey = row.stPId
 
         const computed = Number(row.computedTotal ?? 0)
+
         // Only overwrite when we reconstructed a strictly positive amount. A
         // zero result means either no line items or a genuine zero sale; in
         // both cases we must not touch the row (keeps legitimate zeros and

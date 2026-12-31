@@ -1,9 +1,9 @@
 import { DateTime } from 'luxon'
 
 import { ReportJob, ReportTable } from '../domain/types'
+import { ReportDataService } from '../infrastructure/data/report-data.service'
 import { SequelizeReportJobRepository } from '../infrastructure/repositories/sequelize-report-job.repository'
 import { ReportStorageService } from '../infrastructure/storage/report-storage.service'
-import { ReportDataService } from '../infrastructure/data/report-data.service'
 import { ReportExportService } from './export/report-export.service'
 import { ReportNotificationService } from './report-notification.service'
 
@@ -35,7 +35,6 @@ export class ReportJobProcessor {
     const startedMs = Date.now()
     const tenantRepo = this.repo
     const data = new ReportDataService(`tenant_${job.idStore}`)
-
     let storedFile: string | undefined
     const current = async () => (await tenantRepo.findById(job.id)) ?? job
 
@@ -54,6 +53,7 @@ export class ReportJobProcessor {
         totalRecords += table.rows.length
 
         const progress = Math.min(90, Math.round((tables.length / total) * 80) + 5)
+
         if (!await this.emit('report:progress', job.id, {
           progress,
           stage: `Procesando ${tables.length}/${total}`,
@@ -73,9 +73,9 @@ export class ReportJobProcessor {
           timezone: job.timezone
         }
       })
-
       // Unique, non-guessable file name within the shared storage folder.
       const unique = `${Date.now()}_${job.id.slice(0, 8)}_${generated.fileName}`
+
       storedFile = unique
       await this.storage.write(unique, generated.content)
 
@@ -95,10 +95,12 @@ export class ReportJobProcessor {
 
       if (!finished) {
         await this.storage.remove(unique)
+
         return current()
       }
       storedFile = undefined
       await this.notifier.publish('report:completed', finished)
+
       return finished
     } catch (error) {
       if (storedFile) await this.storage.remove(storedFile)
@@ -110,8 +112,10 @@ export class ReportJobProcessor {
         finishedAt: new Date(),
         durationMs: Date.now() - startedMs
       }, 'PROCESSING')
+
       if (!failed) return current()
       await this.notifier.publish('report:failed', failed)
+
       return failed
     }
   }
@@ -125,7 +129,9 @@ export class ReportJobProcessor {
     patch: { progress?: number; stage?: string; recordsProcessed?: number }
   ): Promise<boolean> {
     const updated = await this.repo.update(jobId, patch, 'PROCESSING')
+
     if (updated) await this.notifier.publish(event, updated)
+
     return updated !== null
   }
 }

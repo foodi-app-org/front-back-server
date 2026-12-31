@@ -23,6 +23,7 @@ const filter = (extra: Record<string, unknown> = {}) => ({
 })
 const monthIn = (date: Date): { year: number, month: number } => {
   const parts = new Intl.DateTimeFormat('en-US', { timeZone: ZONE, year: 'numeric', month: 'numeric' }).formatToParts(date)
+
   return { year: Number(parts.find(p => p.type === 'year')?.value), month: Number(parts.find(p => p.type === 'month')?.value) }
 }
 
@@ -47,6 +48,7 @@ describe('Dashboard con el historial de ventas por partición (SQLite)', () => {
       pCodeRef: 'DASH-A', idStatus: done.idStatus, createdAt: AT.a, totalProductsPrice: 26000, discountAmount: 2600, netTotal: 23400,
       taxIncludedTotal: 100, lines: [pizza(2, [{ extraId: 'queso', unitPrice: 1000 }]), { productId: 'prod-soda', name: 'Gaseosa', unitPrice: 5000, quantity: 1 }]
     })
+
     // B: IVA excluido 1.900 cobrado aparte: el neto de mercancía es 11.900 − 1.900 = 10.000.
     await seedSale(STORE, { pCodeRef: 'DASH-B', idStatus: done.idStatus, createdAt: AT.b, totalProductsPrice: 10000, netTotal: 11900, taxAddedTotal: 1900, lines: [pizza(1)] })
     // Cortesía: línea y complemento valen 0 en el ingreso; la unidad sí cuenta.
@@ -62,6 +64,7 @@ describe('Dashboard con el historial de ventas por partición (SQLite)', () => {
       ("id","idStore","saleId","originalPaymentId","saleReference","cashSessionId","status","scope","amountMinor","reason","requestedBy","requestedAt","confirmedAt","idempotencyKey","requestHash")
       VALUES (:id,:store,:saleId,'pay-1','DASH-A','session-1',:status,'SELECTED',450000,'Sobró','cashier-1',:at,:confirmedAt,:id,'hash')`,
     { replacements: { id, store: STORE, saleId: a.saleId, status, at: REFUND_AT.toISOString(), confirmedAt } })
+
     await refund('refund-done', 'COMPLETED', REFUND_AT.toISOString())
     await refund('refund-pending', 'PENDING_EXTERNAL', null)
     for (const [id, refundId] of [['item-done', 'refund-done'], ['item-pending', 'refund-pending']]) {
@@ -73,11 +76,13 @@ describe('Dashboard con el historial de ventas por partición (SQLite)', () => {
 
   it('las ventas del periodo quedan en dos particiones distintas', async () => {
     const rows = await lazy().seed.saleIndexRows(STORE, '"pCodeRef" IN (:refs)', { refs: ['DASH-A', 'DASH-B'] })
+
     expect(new Set(rows.map(row => row.partitionKey)).size).toBe(2)
   })
 
   it('top productos: reparte el descuento por venta y resta la línea devuelta en el periodo', async () => {
     const top = await repo().getTopProducts(filter() as never)
+
     expect(top.map(({ productName, unitsSold, revenue }) => ({ productName, unitsSold, revenue }))).toEqual([
       // Pizza: (20.000 + 1.000) × 0,9 + 10.000 × (10.000 / 10.000) = 28.900; la venta abierta y la antigua no cuentan.
       { productName: 'Pizza', unitsSold: 3, revenue: 28900 },
@@ -88,27 +93,32 @@ describe('Dashboard con el historial de ventas por partición (SQLite)', () => {
 
   it('ventas por categoría: mismas cifras que top productos', async () => {
     const { slices, totalRevenue } = await repo().getSalesByCategory(filter() as never)
+
     expect(totalRevenue).toBe(28900)
     expect(slices).toEqual([expect.objectContaining({ categoryId: null, revenue: 28900, units: 4, percentage: 100 })])
   })
 
   it('pedidos recientes: cuenta y pagina desde el índice, detalle de la partición de cada venta', async () => {
     const page = await repo().getRecentOrders(filter({ page: 1, pageSize: 10 }) as never)
+
     expect(page.total).toBe(3)
     expect(page.rows.map(row => row.code)).toEqual(['DASH-B', 'DASH-GIFT', 'DASH-A'])
     expect(page.rows[2]).toMatchObject({ productSummary: 'Pizza', extraItems: 1, total: 26000, discountAmount: 2600, netTotal: 23400, statusState: 4 })
     expect((await repo().getRecentOrders(filter({ sortBy: 'total', sortDirection: 'ASC' }) as never)).rows.map(row => row.code)).toEqual(['DASH-GIFT', 'DASH-B', 'DASH-A'])
     expect((await repo().getRecentOrders(filter({ page: 2, pageSize: 1 }) as never)).rows.map(row => row.code)).toEqual(['DASH-GIFT'])
     const found = await repo().getRecentOrders(filter({ search: 'dash-a' }) as never)
+
     expect({ total: found.total, codes: found.rows.map(row => row.code) }).toEqual({ total: 1, codes: ['DASH-A'] })
   })
 
   it('pedidos recientes: filtra por estado en SQL y devuelve el estado real de cada venta', async () => {
     const open = await repo().getRecentOrders(filter({ statusStates: [0, 1, 2, 3, 5] }) as never)
+
     expect(open.rows.map(row => row.code)).toEqual(['DASH-OPEN'])
     expect(open.rows[0].statusState).not.toBe(4)
     expect(open.total).toBe(1)
     const every = await repo().getRecentOrders(filter({ statusStates: [0, 1, 2, 3, 4, 5] }) as never)
+
     expect(every.rows.map(row => row.code)).toEqual(['DASH-B', 'DASH-OPEN', 'DASH-GIFT', 'DASH-A'])
     expect(every).toMatchObject({ total: 4, hasMore: false, nextCursor: null })
     // Sin statusStates: solo concluidas (contrato anterior).
@@ -119,8 +129,10 @@ describe('Dashboard con el historial de ventas por partición (SQLite)', () => {
     const walked: string[] = []
     let after: string | null = null
     let pages = 0
+
     do {
       const page = await repo().getRecentOrders(filter({ pageSize: 1, statusStates: [0, 1, 2, 3, 4, 5], ...(after ? { after } : {}) }) as never)
+
       walked.push(...page.rows.map(row => row.code))
       expect(page.hasMore).toBe(page.nextCursor !== null)
       after = page.nextCursor
@@ -128,12 +140,14 @@ describe('Dashboard con el historial de ventas por partición (SQLite)', () => {
     } while (after && pages < 10)
     expect(walked).toEqual(['DASH-B', 'DASH-OPEN', 'DASH-GIFT', 'DASH-A'])
     // Un cursor manipulado no inyecta SQL: se lee como primera página.
-    const forged = await repo().getRecentOrders(filter({ pageSize: 1, after: Buffer.from("1.x' OR 1=1 --.1").toString('base64url') }) as never)
+    const forged = await repo().getRecentOrders(filter({ pageSize: 1, after: Buffer.from('1.x\' OR 1=1 --.1').toString('base64url') }) as never)
+
     expect(forged.rows.map(row => row.code)).toEqual(['DASH-B'])
   })
 
   it('pedidos recientes: búsqueda parcial sin conteo y comodines literales', async () => {
     const partial = await repo().getRecentOrders(filter({ search: 'dash-' }) as never)
+
     expect(partial.rows.map(row => row.code)).toEqual(['DASH-B', 'DASH-GIFT', 'DASH-A'])
     expect(partial.total).toBeNull()
     expect((await repo().getRecentOrders(filter({ search: 'DASH_' }) as never)).rows).toEqual([])
@@ -147,6 +161,7 @@ describe('Dashboard con el historial de ventas por partición (SQLite)', () => {
     const b = monthIn(AT.b)
     const month = async (productId: string, at: { year: number, month: number }) =>
       (await repo().getProductSalesByMonth(productId, at.year, ZONE)).months[at.month - 1]
+
     if (a.year === b.year && a.month === b.month) throw new Error('fixture: A y B deben caer en meses distintos')
     expect(await month('prod-pizza', a)).toMatchObject({ unitsSold: 2, grossRevenue: 21000, soldRevenue: 18900, discountedRevenue: 2100 })
     expect(await month('prod-pizza', b)).toMatchObject({ unitsSold: 1, grossRevenue: 10000, soldRevenue: 10000 })
@@ -157,6 +172,7 @@ describe('Dashboard con el historial de ventas por partición (SQLite)', () => {
 
   it('impuesto del periodo = snapshot de ventas concluidas − impuesto devuelto confirmado', async () => {
     const f = filter()
+
     // 100,00 (A) + 1.900,00 (B) − 50,00 devuelto = 1.950,00.
     expect(await repo().taxCollectedMinor(f.startAt, f.endAt)).toBe(195000n)
   })

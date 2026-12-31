@@ -1,4 +1,4 @@
-import { IProduct } from "@modules/products/domain"
+import { IProduct } from '@modules/products/domain'
 
 export enum StateShoppingCart {
   ACTIVE = 1,

@@ -18,8 +18,8 @@ export const up = async (queryInterface: QueryInterface, schemaName: string): Pr
   const tenantTable = postgres ? `"${schemaName}"."${EMPLOYEE_TABLE}"` : `"${schemaName}.${EMPLOYEE_TABLE}"`
   const indexTable = postgres ? `"public"."${STORE_MEMBERSHIP_TABLE}"` : `"public.${STORE_MEMBERSHIP_TABLE}"`
   const idStore = removeTenantPrefix(schemaName)
-
   let rows: Array<{ eId: string, idUser: string }> = []
+
   try {
     rows = await sequelize.query<{ eId: string, idUser: string }>(
       `SELECT "eId", "idUser" FROM ${tenantTable} WHERE "status" = :status AND "idUser" IS NOT NULL`,
@@ -35,6 +35,7 @@ export const up = async (queryInterface: QueryInterface, schemaName: string): Pr
         `SELECT "id" FROM ${indexTable} WHERE "userId" = :userId AND "idStore" = :idStore LIMIT 1`,
         { type: QueryTypes.SELECT, replacements: { userId: row.idUser, idStore } }
       )
+
       if (existing) continue
 
       await sequelize.query(

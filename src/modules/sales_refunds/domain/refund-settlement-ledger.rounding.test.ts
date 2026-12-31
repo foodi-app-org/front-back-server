@@ -1,4 +1,4 @@
-import { verifyRefundSettlement, type RefundSettlementSource } from './refund-settlement-ledger'
+import { type RefundSettlementSource,verifyRefundSettlement } from './refund-settlement-ledger'
 
 const row = (patch: Partial<RefundSettlementSource> = {}): RefundSettlementSource => ({
   refundId: 'r1', saleId: 's1', saleReference: 'T-1', status: 'COMPLETED', requestedAt: '2026-11-30T10:00:00Z', confirmedAt: '2026-11-30T10:00:00Z',
@@ -18,6 +18,7 @@ describe('ledger de devoluciones con redondeo de efectivo', () => {
 
   it('paso sin efectivo (settled 0): sin movimiento es correcto y con movimiento es error', () => {
     const zero = { amountMinor: '3000', paymentAmountMinor: '3000', paymentSettlementMinor: '0', paymentRoundingMinor: '-3000', cashTenderedMinor: '0' }
+
     expect(verifyRefundSettlement([row({ ...zero, movementId: null, movementDirection: null, movementType: null, movementAmountMinor: null, movementSessionId: null, movementStoreId: null })], 'st')[0].issues).toEqual([])
     expect(verifyRefundSettlement([row({ ...zero, movementAmountMinor: '0' })], 'st')[0].issues).toContain('REFUND_CASH_ZERO_MOVEMENT')
   })

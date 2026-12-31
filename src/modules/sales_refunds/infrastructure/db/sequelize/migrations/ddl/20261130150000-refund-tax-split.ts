@@ -1,6 +1,6 @@
 import { DataTypes, type QueryInterface } from 'sequelize'
 
-import { MODEL_SALE_REFUNDS, MODEL_SALE_REFUND_ITEMS } from '../../models/sequelize-sale-refunds.model'
+import { MODEL_SALE_REFUND_ITEMS,MODEL_SALE_REFUNDS } from '../../models/sequelize-sale-refunds.model'
 
 /**
  * TAX-2.5: reparto base/impuesto de lo devuelto (reporte fiscal y contabilidad de la devolución).
@@ -21,10 +21,8 @@ export const REFUND_ITEM_COLUMNS = {
 } as const
 
 const TABLES = [[MODEL_SALE_REFUNDS, REFUND_COLUMNS], [MODEL_SALE_REFUND_ITEMS, REFUND_ITEM_COLUMNS]] as const
-
 const missingTable = (error: unknown): boolean =>
   /no description found|no such table|does not exist|unknown table|no table/i.test(error instanceof Error ? error.message : String(error))
-
 const describe = async (qi: QueryInterface, table: { tableName: string, schema: string }): Promise<Record<string, unknown> | null> => {
   try {
     return await qi.describeTable(table)
@@ -39,6 +37,7 @@ export async function up (qi: QueryInterface, schemaName: string): Promise<void>
   for (const [tableName, definitions] of TABLES) {
     const table = { tableName, schema: schemaName }
     const columns = await describe(qi, table)
+
     if (!columns) continue
     for (const [column, definition] of Object.entries(definitions)) {
       if (!(column in columns)) await qi.addColumn(table, column, { ...definition })
@@ -51,6 +50,7 @@ export async function down (qi: QueryInterface, schemaName: string): Promise<voi
   for (const [tableName, definitions] of TABLES) {
     const table = { tableName, schema: schemaName }
     const columns = await describe(qi, table)
+
     if (!columns) continue
     for (const column of Object.keys(definitions)) {
       if (column in columns) await qi.removeColumn(table, column)

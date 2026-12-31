@@ -100,56 +100,105 @@ export class SequelizeProductModel
   extends Model<IProductAttributes, IProductCreationAttributes>
   implements IProductAttributes {
   declare pId: string
+
   declare idStore?: string
+
   declare id?: string
+
   declare carProId?: string
+
   declare sizeId?: string
+
   declare colorId?: string
+
   declare cId?: string
+
   declare dId?: string
+
   declare ctId?: string
+
   declare fId?: string
+
   declare caId?: string
+
   declare poPriority?: number
+
   declare stock?: number
+
   declare minStock?: number
+
   declare maxStock?: number | null
+
   declare manageStock?: boolean
+
   declare previousStock?: number
+
   declare valueDelivery?: number
+
   declare pName: string
+
   declare tgId?: string
+
   declare pCode: string
+
   declare ProPrice?: number
+
   declare vat?: number
+
   declare taxCode?: string | null
+
   declare priceIncludesTax?: boolean | null
+
   declare itemType?: string | null
+
   declare supplyType?: string | null
 
   declare measureUnit?: string | null
+
   declare ProDescuento?: number
+
   declare ProUniDisponibles?: number
+
   declare ProDescription?: string
+
   declare pState: StateProduct
+
   declare sTateLogistic?: number
+
   declare ProProtegido?: number
+
   declare ProAssurance?: string
+
   declare ProStar?: number
+
   declare ProImage?: string
+
   declare ProWidth?: number
+
   declare ProHeight?: number
+
   declare free?: number
+
   declare ProLength?: string
+
   declare ProWeight?: string
+
   declare ProQuantity?: number
+
   declare ProOutstanding?: number
+
   declare ProDelivery?: number
+
   declare ProVoltaje?: string
+
   declare ProBarCode?: string
+
   declare originalPid?: string
+
   declare pCodeRef?: string
+
   declare readonly createdAt: Date
+
   declare updatedAt: Date
 }
 

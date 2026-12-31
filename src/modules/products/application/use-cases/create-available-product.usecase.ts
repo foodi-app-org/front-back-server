@@ -1,8 +1,6 @@
 import { AvailableProduct } from '../../domain/entities/available_product.entity'
 import { ProductRepository } from '../../domain/repositories/products.repository'
 
-
-
 /**
  * Input DTO to register one or more AvailableProducts
  */
@@ -129,11 +127,13 @@ export class RegisterAvailableProductUseCase {
       }
     }
   }
+
   /**
  * Utility to parse HH:mm string into minutes
  */
   private parseTime(time: string): number {
     const [hours, minutes] = time.split(':').map(Number)
+
     return hours * 60 + minutes
   }
 }

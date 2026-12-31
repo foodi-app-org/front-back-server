@@ -1,29 +1,43 @@
 import { randomUUID } from 'node:crypto'
 
 import { paymentCorrectionEntry } from '@modules/accounting/domain/posting-rules'
-import { type Actor, fingerprint, isSuperAdmin } from '@modules/cash_management/application/use-cases/cash-operations'
+import {
+ type Actor, fingerprint, isSuperAdmin
+} from '@modules/cash_management/application/use-cases/cash-operations'
 import type { CashSession } from '@modules/cash_management/domain/entities/cash.entity'
 import { CashError } from '@modules/cash_management/domain/services/cash-money'
 import { policyOf } from '@modules/cash_management/domain/services/cash-state'
 import type { SalePayment } from '@modules/payments/domain/entities/sale-payment.entity'
 import { withCorrection } from '@modules/payments/domain/services/payment-correction'
 import { formatPesos } from '@modules/payments/domain/services/sale-cash-rounding'
-import { assertRestockable, blockOf, physicalCash, planRefund, taxVersioned, validateSale } from '@modules/sales_refunds/application/use-cases/manage-sale-refunds.usecase'
+import {
+ assertRestockable, blockOf, physicalCash, planRefund, taxVersioned, validateSale
+} from '@modules/sales_refunds/application/use-cases/manage-sale-refunds.usecase'
 import type { SaleRefund, SaleRefundItem } from '@modules/sales_refunds/domain/refund.entity'
 import { RefundError } from '@modules/sales_refunds/domain/refund-math'
 import type { RefundSaleSnapshot } from '@modules/sales_refunds/domain/repositories/sale-refunds.repository'
 
-import type { CorrectionsRepository, CorrectionWork, OwnerVerifier, PaymentMethod, SoldSale, UnitRef } from '../../domain/correction-work'
+import type {
+ CorrectionsRepository, CorrectionWork, OwnerVerifier, PaymentMethod, SoldSale, UnitRef
+} from '../../domain/correction-work'
 import {
   APPROVAL_TTL_MS, type ContentDraft, CORRECTION_MAX_AGE_DAYS, CORRECTION_MAX_PER_SALE, CORRECTION_REASONS, type CorrectionDraft, CorrectionError, type CorrectionQuote, type CorrectionReason,
   type CorrectionStatus, countExplains, drawerCovers, ensure, nextReference, normalizeDraft, type Notice, type PaymentDraft, requestExpired, type SaleCorrection, type SideView
 } from '../../domain/sale-correction'
-import { netCost, recipeProblem, returnedCosts } from '../../domain/sale-costs'
-import { buildVersion, cashFor, describeChanges, type LineSplit, linesView, priceVersion, sameContent, type VersionLine } from './content-plan'
+import {
+ netCost, recipeProblem, returnedCosts
+} from '../../domain/sale-costs'
+import {
+ buildVersion, cashFor, courtesyUnitTaxes, describeChanges, isAllCourtesy, type LineSplit, linesView, priceVersion, sameContent, sameInventory, unavailableUnits, type VersionLine
+} from './content-plan'
 
 /** El carrito de la versión nueva antepone «C-» a la referencia, y su columna admite 100. */
 const MAX_REFERENCE = 98
 const DAY_MS = 86_400_000
+const WALLET_DESTINATION = 'Este medio solo se cobra con el QR del comercio: no se puede dar por pagado en una corrección'
+const WALLET_REFERENCE = 'Esa referencia ya se usó en un pago confirmado por Nequi. Verifica el movimiento en la cuenta del comercio'
+const unitsOf = (lines: ReadonlyArray<{ productId: string, extras: ReadonlyArray<{ extraId: string }> }>): UnitRef[] =>
+  lines.flatMap(({ productId, extras }) => [{ unitType: 'PRODUCT' as const, unitId: productId }, ...extras.map(({ extraId }) => ({ unitType: 'EXTRA' as const, unitId: extraId }))])
 const abs = (value: bigint): bigint => value < 0n ? -value : value
 
 interface Context { sale: SoldSale, payment: SalePayment, original: CashSession, current: CashSession, blockers: Notice[], warnings: Notice[], superseded: boolean }
@@ -44,7 +58,7 @@ export interface CorrectionInput { saleReference: string, cashSessionId: string,
  *   - Medio de pago: se reemplaza el cobro y un asiento mueve el valor entre cuentas.
  *   - Contenido: se devuelve la original y se registra una versión nueva en la misma transacción. Del cajón solo sale o
  *     entra la diferencia.
- * La pide quien tiene la caja, la autoriza el propietario con su clave y queda en una bitácora que no se puede cambiar.
+ * La pide quien tiene la caja, la autoriza el propietario con su clave o con Google y queda en una bitácora que no se puede cambiar.
  */
 export class ManageSaleCorrectionsUseCase {
   constructor (
@@ -69,11 +83,14 @@ export class ManageSaleCorrectionsUseCase {
       const methods: Array<PaymentMethod & { rejection: string | null }> = []
 
       for (const method of original ? await work.methods() : []) {
-        if (method.payId !== payment?.payId) methods.push({ ...method, rejection: await work.methodRejection(original!.id, method.payId) })
+        if (method.payId === payment?.payId) continue
+        const { verifiedMethod } = await work.walletFacts({ payId: method.payId, saleIds: [], reference: null })
+
+        methods.push({ ...method, rejection: verifiedMethod ? WALLET_DESTINATION : await work.methodRejection(original!.id, method.payId) })
       }
 
       return {
-        sale, payment, methods,
+        sale, payment, methods, catalog: await work.catalogStatus(unitsOf(sale.lines)),
         ownSessions: (await work.refunds.listActiveCashSessions()).filter(session => session.status === 'OPEN' && session.openedBy === this.actor.id).map(session => ({ id: session.id, registerName: session.registerName ?? 'Caja' })),
         originalSession: original ? { id: original.id, status: original.status, registerName: await work.registerName(original.registerId), mine: original.openedBy === this.actor.id } : null,
         open: this.expired(open) ? null : open, versions: await work.versions(sale.saleId)
@@ -152,9 +169,12 @@ export class ManageSaleCorrectionsUseCase {
     })
   }
 
-  /** Solo el propietario, con su clave y sobre exactamente lo que vio. Sirve en su equipo o en el del cajero. */
-  async approve (input: { id: string, quoteHash: string, login?: string | null, password: string }): Promise<SaleCorrection> {
-    const owner = await this.verifyOwner({ login: input.login?.trim() || null, password: input.password, storeId: this.actor.storeId, sessionUserId: this.actor.id })
+  /** Solo el propietario, con su clave o con Google, y sobre exactamente lo que vio. La clave sirve en su equipo o en el del cajero; Google, solo desde su sesión. */
+  async approve (input: { id: string, quoteHash: string, login?: string | null, password?: string | null, identityProof?: string | null }): Promise<SaleCorrection> {
+    const { userId: owner, method } = await this.verifyOwner({
+      login: input.login?.trim() || null, password: input.password ?? null, identityProof: input.identityProof ?? null,
+      resource: `${input.id}:${input.quoteHash}`, storeId: this.actor.storeId, sessionUserId: this.actor.id
+    })
 
     return await this.repository.transaction(async work => {
       const correction = await this.locked(work, input.id)
@@ -166,7 +186,7 @@ export class ManageSaleCorrectionsUseCase {
       ensure(await work.transition(correction.id, ['REQUESTED', 'APPROVED'], {
         status: 'APPROVED', approvedBy: owner, approvedAt: at.toISOString(), approvalExpiresAt: new Date(at.getTime() + APPROVAL_TTL_MS).toISOString()
       }), 'CORRECTION_STATE', 'Esta corrección ya se resolvió')
-      await work.record(correction.id, 'APPROVED', owner, { quoteHash: input.quoteHash, fromSessionOf: this.actor.id })
+      await work.record(correction.id, 'APPROVED', owner, { quoteHash: input.quoteHash, fromSessionOf: this.actor.id, method })
 
       return (await work.get(correction.id))!
     })
@@ -204,7 +224,10 @@ export class ManageSaleCorrectionsUseCase {
 
       ensure(this.hash(correction.draft, plan) === correction.quoteHash, 'CORRECTION_CHANGED', 'La venta o la caja cambiaron desde que se autorizó. Descártala y pide una nueva')
       ensure(plan.quote.customerDeltaMinor === '0' || input.moneyConfirmed === true, 'CORRECTION_MONEY_CONFIRMATION', 'Confirma que ya cobraste o devolviste la diferencia')
-      const { profitDeltaMinor: _profit, inventory: _inventory, ...outcome } = await this.execute(work, plan, correction)
+      const { profitDeltaMinor: _profit, inventory, ...outcome } = await this.execute(work, plan, correction)
+
+      // La huella no incluye el inventario: una receta o un control de inventario editados después de pedirla moverían otra cosa.
+      ensure(sameInventory(correction.quote.inventory, inventory), 'CORRECTION_CHANGED', 'El inventario que se movería ya no es el que se autorizó: cambió una receta o el control de inventario de un producto. Descártala y pide una nueva')
 
       ensure(await work.transition(correction.id, ['APPROVED'], { ...outcome, status: 'APPLIED', appliedBy: this.actor.id, appliedAt: this.now().toISOString() }),
         'CORRECTION_STATE', 'Esta corrección ya se resolvió')
@@ -294,6 +317,7 @@ export class ManageSaleCorrectionsUseCase {
     ensure(sale, 'CORRECTION_SALE_NOT_FOUND', 'No encontramos esa venta')
     const collections = (await work.payments(sale.saleId)).filter(p => p.direction === 'COLLECTION' && p.status === 'CONFIRMED')
 
+    ensure(collections.length <= 1, 'CORRECTION_PAYMENT_UNSUPPORTED', 'Esta venta se pagó con varios medios y no se puede corregir. Haz una devolución y registra la venta de nuevo')
     ensure(collections.length === 1, 'CORRECTION_PAYMENT_UNSUPPORTED', 'Esta venta no tiene un único cobro confirmado y no se puede corregir')
     const [payment] = collections
 
@@ -320,7 +344,6 @@ export class ManageSaleCorrectionsUseCase {
     block(await work.hasActiveCancellation(sale.saleId), 'CORRECTION_CANCELLED', 'Esta venta tiene una cancelación')
     block(this.now().getTime() - sale.createdAt.getTime() > CORRECTION_MAX_AGE_DAYS * DAY_MS, 'CORRECTION_TOO_OLD', `Solo se corrigen ventas de los últimos ${CORRECTION_MAX_AGE_DAYS} días`)
     block(versions.length >= CORRECTION_MAX_PER_SALE, 'CORRECTION_LIMIT', `Esta venta ya se corrigió ${CORRECTION_MAX_PER_SALE} veces. Revísala con tu contador`)
-    block(BigInt(payment.amountAppliedMinor) === 0n, 'CORRECTION_ZERO_SALE', 'Esta venta no tuvo cobro: no hay nada que corregir')
 
     return { sale, payment, original, current, blockers, warnings: [], superseded: Boolean(version) }
   }
@@ -335,11 +358,17 @@ export class ManageSaleCorrectionsUseCase {
     const closed = original.status === 'CLOSED'
     const registerName = await work.registerName(original.registerId)
 
+    block(applied === 0n, 'CORRECTION_ZERO_SALE', 'Esta venta no tuvo cobro: no hay medio de pago que corregir')
     block(method.payId === payment.payId, 'CORRECTION_NO_CHANGES', 'La venta ya tiene ese medio de pago')
     block(method.payId !== payment.payId && method.kind === 'CASH' && payment.paymentKind === 'CASH', 'CORRECTION_SAME_CASH', 'Los dos medios son efectivo: la caja y la contabilidad no cambiarían')
     block(!closed && original.status !== 'OPEN', 'CORRECTION_SESSION_COUNTING', `La caja «${registerName}» está cerrando. Espera a que termine el conteo`)
     block(original.status === 'OPEN' && current.id !== original.id && !isSuperAdmin(this.actor), 'CORRECTION_ORIGINAL_SESSION', `La caja «${registerName}», donde se cobró, sigue abierta: el cambio se hace desde ella`)
     block(await work.methodRejection(original.id, method.payId) !== null, 'CORRECTION_METHOD_NOT_ENABLED', `«${method.name}» no estaba habilitado en la caja «${registerName}» en ese turno`)
+    const wallet = await this.walletFacts(work, sale, method.payId, method.kind === 'CASH' ? null : draft.externalReference)
+
+    block(wallet.verifiedMethod && method.payId !== payment.payId, 'CORRECTION_WALLET_UNVERIFIED', WALLET_DESTINATION)
+    block(wallet.collected, 'CORRECTION_WALLET_CONFIRMED', 'Nequi confirmó el pago de esta venta: su medio de pago no se puede cambiar. Para devolver el dinero usa una devolución')
+    block(wallet.referenceUsed, 'CORRECTION_WALLET_REFERENCE_USED', WALLET_REFERENCE)
     const cash = method.kind === 'CASH' ? cashFor(applied, BigInt(policyOf(original).rounding.unitMinor), draft.rounding) : { settledMinor: applied, options: null }
 
     block(cash.settledMinor === null, 'CORRECTION_ROUNDING_REQUIRED', 'Ese valor no se puede pagar exacto en efectivo. Indica cuánto se recibió')
@@ -374,7 +403,7 @@ export class ManageSaleCorrectionsUseCase {
       settlement: cashDelta === 0n ? 'NON_CASH' : closed ? 'COUNT' : 'ORIGINAL_OPEN',
       before: side(payment.methodNameSnapshot, payment.paymentKind, BigInt(payment.settlementAmountMinor)), after: side(method.name, method.kind, settled),
       differenceMinor: '0', cashDeltaMinor: (closed ? 0n : cashDelta).toString(), customerDeltaMinor: '0', inventory: [], profitDeltaMinor: null,
-      fiscal: await work.hasFiscalDocument(sale.reference) ? { code: 'FISCAL_KEPT', message: 'Si el documento electrónico ya se expidió, conserva el medio de pago anterior. Si aún no ha salido, saldrá con el nuevo' } : null,
+      fiscal: await this.invoiced(work, sale) ? { code: 'FISCAL_KEPT', message: 'Si el documento electrónico ya se expidió, conserva el medio de pago anterior. Si aún no ha salido, saldrá con el nuevo' } : null,
       roundingOptions: cash.options, warnings, blockers
     }
 
@@ -390,8 +419,17 @@ export class ManageSaleCorrectionsUseCase {
     const { lines, splits } = await buildVersion(sale, draft, { extras: async (productId, extras) => await work.catalogExtras(productId, extras), line: async line => await work.catalogLine(line) })
     const next = priceVersion(lines, draft.discount)
 
+    blockers.push(...unavailableUnits(lines, await work.catalogStatus(unitsOf(lines))))
+    blockers.push(...courtesyUnitTaxes(lines))
+
     block(sameContent(sale, draft), 'CORRECTION_NO_CHANGES', 'No cambiaste nada de la venta')
-    block(next.netMinor <= 0n, 'CORRECTION_ZERO_TOTAL', 'La venta quedaría en cero. Para anularla usa «Cancelar venta»')
+    // Regalar lo entregado no es anular: la mercancía sale con su costo y sin ingreso, igual que una venta sin cobro.
+    const courtesy = next.netMinor === 0n && isAllCourtesy(lines)
+    const invoiced = await this.invoiced(work, sale)
+
+    block(next.netMinor <= 0n && !courtesy, 'CORRECTION_ZERO_TOTAL', 'La venta quedaría en cero por el descuento. Si regalas los productos, márcalos como «Cortesía»; para anularla usa «Cancelar venta»')
+    // El motor fiscal no expide documentos en cero: la nota anularía el anterior y no saldría ninguno en su lugar.
+    block(courtesy && invoiced, 'CORRECTION_COURTESY_INVOICED', 'Esta venta tiene documento electrónico y no se puede dejar toda en cortesía: no saldría un documento nuevo en su lugar')
     const method = await work.method(payment.payId)
 
     ensure(method, 'CORRECTION_METHOD_NOT_FOUND', `«${payment.methodNameSnapshot}» está inactivo: actívalo para liquidar la diferencia`)
@@ -414,9 +452,16 @@ export class ManageSaleCorrectionsUseCase {
     const settled = cash.settledMinor ?? next.netMinor
     const delta = settled - refundCash
 
+    if (delta > 0n && !isCash) {
+      const wallet = await this.walletFacts(work, sale, method.payId, draft.externalReference)
+
+      block(wallet.verifiedMethod || wallet.collected, 'CORRECTION_WALLET_UNVERIFIED', `La diferencia de ${formatPesos(delta)} no se puede cobrar por «${method.name}» en una corrección: ese medio exige el QR. Registra lo adicional como otra venta`)
+      block(wallet.referenceUsed, 'CORRECTION_WALLET_REFERENCE_USED', WALLET_REFERENCE)
+    }
     if (isCash && delta !== 0n && !blockers.length) this.checkDrawer(context, current, delta)
     if (!isCash) await this.describeProof(work, context, draft.externalReference, delta < 0n)
     if (delta > 0n) warnings.push({ code: 'CUSTOMER_PRESENT', message: `El cliente debe pagar ${formatPesos(delta)} más. Si ya se fue, no aumentes la venta: registra lo que se llevó como baja de inventario` })
+    if (courtesy && delta < 0n) warnings.push({ code: 'COURTESY_REFUND', message: `Se le devuelven ${formatPesos(abs(delta))} al cliente y la venta queda como cortesía, sin cobro. Autoriza solo si se le va a entregar ese dinero` })
     if (BigInt(payment.amountAppliedMinor) > sale.netMinor) warnings.push({ code: 'CHARGES_KEPT', message: 'La propina y el domicilio se quedan en la venta original, con su medio de pago. Si ese medio también está mal, corrígelo primero' })
 
     const quote: CorrectionQuote = {
@@ -428,11 +473,23 @@ export class ManageSaleCorrectionsUseCase {
       after: { methodName: method.name, paymentKind: method.kind, netMinor: next.netMinor.toString(), taxMinor: next.taxMinor.toString(), discountMinor: next.discountMinor.toString(), settledMinor: settled.toString(), lines: linesView(lines) },
       differenceMinor: (next.netMinor - sale.netMinor).toString(), cashDeltaMinor: (isCash ? delta : 0n).toString(), customerDeltaMinor: delta.toString(),
       inventory: [], profitDeltaMinor: null,
-      fiscal: await work.hasFiscalDocument(sale.reference) ? { code: 'FISCAL_NOTE', message: 'Saldrá una nota que anula el documento electrónico anterior y un documento nuevo con otro número' } : null,
+      fiscal: invoiced && !courtesy ? { code: 'FISCAL_NOTE', message: 'Saldrá una nota que anula el documento electrónico anterior y un documento nuevo con otro número' } : null,
       roundingOptions: cash.options, warnings, blockers
     }
 
     return { kind: 'CONTENT', quote, context, method, refundSale, lines, splits, netMinor: next.netMinor, settledMinor: settled, refundCashMinor: refundCash, rounding: cash.options ? draft.rounding : null, discount: draft.discount, externalReference: draft.externalReference }
+  }
+
+  /** Una venta con neto cero nunca expide documento: su intención fiscal queda bloqueada (ZERO_TOTAL) y no hay nada que anular. */
+  private async invoiced (work: CorrectionWork, sale: SoldSale): Promise<boolean> {
+    return sale.netMinor > 0n && await work.hasFiscalDocument(sale.reference)
+  }
+
+  /** Una venta corregida conserva el dinero de la original: se mira toda su cadena de versiones. */
+  private async walletFacts (work: CorrectionWork, sale: SoldSale, payId: string, reference: string | null): Promise<Awaited<ReturnType<CorrectionWork['walletFacts']>>> {
+    const saleIds = [...new Set([sale.saleId, ...(await work.versions(sale.saleId)).map(version => version.saleId)])]
+
+    return await work.walletFacts({ payId, saleIds, reference })
   }
 
   /** La referencia va en su propia línea y con autor: nunca mezclada con lo que afirma el sistema. */
@@ -607,7 +664,7 @@ export class ManageSaleCorrectionsUseCase {
 
     for (const line of [...lines, ...sale.lines]) { names.set(`PRODUCT:${line.productId}`, line.name); for (const extra of line.extras) names.set(`EXTRA:${extra.extraId}`, extra.name) }
     for (const recipe of recipes.values()) for (const ingredient of recipe ?? []) names.set(`PRODUCT:${ingredient.ingredientId}`, ingredient.name)
-    const inventory = [...await work.stock(units)].map(([key, stock]) => ({ name: names.get(key) ?? 'Producto', delta: stock - (stockBefore.get(key) ?? stock) })).filter(row => row.delta !== 0).sort((a, b) => a.name.localeCompare(b.name))
+    const inventory = [...await work.stock(units)].map(([key, stock]) => ({ unit: key, name: names.get(key) ?? 'Producto', delta: stock - (stockBefore.get(key) ?? stock) })).filter(row => row.delta !== 0).sort((a, b) => a.name.localeCompare(b.name))
     const { before, after } = plan.quote
     const income = BigInt(after.netMinor) - BigInt(after.taxMinor) - (BigInt(before.netMinor) - BigInt(before.taxMinor))
 

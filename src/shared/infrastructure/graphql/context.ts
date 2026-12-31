@@ -2,13 +2,13 @@
 
 import { Request, Response } from 'express'
 import { GraphQLError } from 'graphql'
+import { PubSub } from 'graphql-subscriptions'
 
 import { currentAuthVersion, tokenAuthVersion } from '../../../modules/auth/infrastructure/services/auth-version.service'
+import { checkTemporarySession } from '../../../modules/auth/infrastructure/services/temporary-session.guard'
 import { JwtTokenService } from '../../../modules/user/infrastructure/services/jwt-token.service'
 import { GraphQLContext } from '../../types/context'
 import { getUserFromToken } from '../../utils/jwt.utils'
-import { checkTemporarySession } from '../../../modules/auth/infrastructure/services/temporary-session.guard'
-import { PubSub } from 'graphql-subscriptions'
 
 interface IContextParams {
   req: Request
@@ -19,13 +19,10 @@ interface IContextParams {
 export const context = async ({ req, res, pubsub }: IContextParams): Promise<GraphQLContext> => {
   try {
     const tokenService = new JwtTokenService()
-
     const setCookies: string[] = []
     const setHeaders: string[] = []
-
     const token = req.headers['authorization']?.split(' ')[1] ?? null
     const restaurant = req.headers['restaurant'] ?? null
-
     // Block all tenant-scoped requests that arrive without a restaurant header.
     // IntrospectionQuery is allowed through (no restaurant required).
     const operationName = (req.body as { operationName?: string })?.operationName
@@ -92,8 +89,10 @@ export const context = async ({ req, res, pubsub }: IContextParams): Promise<Gra
     // request so revocation is immediate; it can never switch stores.
     let temporarySession: GraphQLContext['temporarySession'] = null
     let activeStore = restaurant as string
+
     if (decoded.sid !== undefined) {
       const check = await checkTemporarySession(decoded)
+
       if (!check.ok) {
         throw new GraphQLError(check.reason === 'EXPIRED' ? 'Temporary session expired' : 'Session revoked', {
           extensions: { code: 'UNAUTHENTICATED', http: { status: 401 }, message: 'Temporary session ' + check.reason.toLowerCase() }
@@ -116,6 +115,7 @@ export const context = async ({ req, res, pubsub }: IContextParams): Promise<Gra
     }
 
     const userAgent = req.headers['user-agent']
+
     return {
       req,
       res,

@@ -1,5 +1,5 @@
-import { connect } from '@shared/infrastructure/db/sequelize/sequelize.connect'
 import { DataTypes, Model } from 'sequelize'
+import { connect } from '@shared/infrastructure/db/sequelize/sequelize.connect'
 
 const sequelize = connect()
 
@@ -15,28 +15,51 @@ export const REPORT_JOB_MODEL = 'report_jobs'
  */
 export class SequelizeReportJobModel extends Model {
   declare id: string
+
   declare idStore: string
+
   declare idUser: string | null
+
   declare reportIds: string
+
   declare filters: string | null
+
   declare format: string
+
   declare startDate: string
+
   declare endDate: string
+
   declare timezone: string
+
   declare status: string
+
   declare progress: number
+
   declare stage: string | null
+
   declare recordsProcessed: number | null
+
   declare fileName: string | null
+
   declare fileSize: number | null
+
   declare mimeType: string | null
+
   declare errorMessage: string | null
+
   declare attempts: number
+
   declare startedAt: Date | null
+
   declare finishedAt: Date | null
+
   declare durationMs: number | null
+
   declare expiresAt: Date | null
+
   declare readonly createdAt: Date
+
   declare readonly updatedAt: Date
 }
 

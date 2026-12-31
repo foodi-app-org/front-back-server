@@ -12,6 +12,7 @@ describe('loadTaxProfile', () => {
     const readPrimaryActivity = jest.fn(async () => null)
     const at = new Date('2026-12-01T15:00:00Z')
     const profile = await loadTaxProfile('store-1', { readSettings, readLegal, readPrimaryActivity }, at)
+
     expect(readPrimaryActivity).toHaveBeenCalledWith('store-1')
     expect(readSettings).toHaveBeenCalledWith('store-1')
     expect(readLegal).toHaveBeenCalledWith('store-1', at)
@@ -24,6 +25,7 @@ describe('loadTaxProfile', () => {
       readLegal: async () => ({ taxRegime: 'RESPONSABLE_IVA', isFranchise: true }),
       readPrimaryActivity: async () => null
     })
+
     expect(profile).toMatchObject({ isFranchise: true, defaultTaxCode: 'IVA_19' })
   })
 

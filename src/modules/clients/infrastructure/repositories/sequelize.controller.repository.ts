@@ -1,29 +1,30 @@
-import { removeTenantPrefix } from '@shared/utils/tenant.utils'
-import { sequelizeSqlPort } from '@shared/infrastructure/persistence/partitioning'
+import { col, fn, Op, type Order, type Transaction,type WhereOptions } from 'sequelize'
 import { partitionRouter } from '@modules/partitioning/main/partition-catalog'
-import { Op, fn, col, type WhereOptions, type Order, type Transaction } from 'sequelize'
+import { sequelizeSqlPort } from '@shared/infrastructure/persistence/partitioning'
+import { removeTenantPrefix } from '@shared/utils/tenant.utils'
 
+import { MigrationFolder } from '../../../../shared/infrastructure/db/sequelize/migrations/umzug.config'
 import { models } from '../../../../shared/infrastructure/db/sequelize/orm/models'
 import { GenericService } from '../../../../shared/infrastructure/persistence'
 import {
-  Clients,
+  CLIENT_STATUS,
   ClientListQuery,
   ClientListResult,
   ClientProfilePatch,
-  ClientStatus,
-  ClientStatusCounts,
+  Clients,
   ClientsPagination,
-  CLIENT_STATUS
+  ClientStatus,
+  ClientStatusCounts
 } from '../../domain/entities/clients.entity'
 import { ClientsRepository } from '../../domain/repositories/clients.repository'
 import { ClientsStateEnum, type SequelizeClientModel } from '../db/sequelize/models/sequelize-table.model'
 import { buildClientSearchCondition, normalizeSearchTerm } from './search-term'
-import { MigrationFolder } from '../../../../shared/infrastructure/db/sequelize/migrations/umzug.config'
 
 const toError = (e: unknown): Error => (e instanceof Error ? e : new Error(String(e)))
 
 export class SequelizeClientsRepository implements ClientsRepository {
   private readonly genericService: GenericService<SequelizeClientModel>
+
   private readonly tenant: string
 
   constructor(tenant?: string) {
@@ -92,8 +93,8 @@ export class SequelizeClientsRepository implements ClientsRepository {
       { idStore: query.idStore },
       this.statusCondition(query.status)
     ]
-
     const term = normalizeSearchTerm(query.search)
+
     if (term) {
       conditions.push(this.searchCondition(term))
     }
@@ -131,13 +132,15 @@ export class SequelizeClientsRepository implements ClientsRepository {
         group: ['clState'],
         raw: true
       }) as unknown as Array<{ clState: number, total: string | number }>
-
       const counts: ClientStatusCounts = { active: 0, inactive: 0 }
+
       for (const row of rows) {
         const total = Number(row.total)
+
         if (row.clState > 0) counts.active += total
         else counts.inactive += total
       }
+
       return counts
     } catch (e) {
       throw toError(e)
@@ -160,6 +163,7 @@ export class SequelizeClientsRepository implements ClientsRepository {
         { ...patch, updatedAt: new Date() },
         { where }
       )
+
       if (affected === 0) return null
 
       return await this.findAnyById(cliId)
@@ -175,6 +179,7 @@ export class SequelizeClientsRepository implements ClientsRepository {
         // Un eliminado no vuelve por esta vía, tampoco si se borró mientras tanto.
         { where: { cliId, idStore, clState: { [Op.ne]: CLIENT_STATUS.DELETED } } }
       )
+
       return affected > 0
     } catch (e) {
       throw toError(e)
@@ -191,9 +196,11 @@ export class SequelizeClientsRepository implements ClientsRepository {
           { clState: CLIENT_STATUS.DELETED, updatedAt: new Date() },
           { where: { cliId, idStore, clState: { [Op.ne]: CLIENT_STATUS.DELETED } }, transaction }
         )
+
         if (affected === 0) return 'missing' as const
         if (await this.countSalesReferencing(cliId, transaction) > 0) throw new Referenced('has-history')
         if (await this.countOpenOrdersReferencing(cliId, idStore, transaction) > 0) throw new Referenced('has-open-orders')
+
         return 'deleted' as const
       })
     } catch (e) {
@@ -206,10 +213,13 @@ export class SequelizeClientsRepository implements ClientsRepository {
     try {
       const sql = sequelizeSqlPort(removeTenantPrefix(this.tenant), transaction)
       let total = 0
+
       for (const sale of await partitionRouter.forRange(sql, 'sale', null, null)) {
         const [row] = await sql.query<{ n: number | string }>(`SELECT COUNT(*) AS "n" FROM ${sale} WHERE "clientId" = :cliId`, { cliId })
+
         total += Number(row?.n ?? 0)
       }
+
       return total
     } catch (e) {
       throw toError(e)
@@ -230,9 +240,11 @@ export class SequelizeClientsRepository implements ClientsRepository {
       const carries = (snapshot: string): boolean => {
         try {
           const cart = JSON.parse(snapshot) as { values?: { cliId?: unknown } | null, customer?: { id?: unknown } | null }
+
           return cart.values?.cliId === cliId || cart.customer?.id === cliId
         } catch { return false }
       }
+
       return Number(tabs?.n ?? 0) + parked.filter(row => carries(row.snapshot)).length
     } catch (e) {
       throw toError(e)

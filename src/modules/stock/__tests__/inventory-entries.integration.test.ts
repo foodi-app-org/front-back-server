@@ -42,6 +42,7 @@ describe('Entradas de inventario por origen — integración SQLite', () => {
 
   it('sobrante: entra al promedio con Dr 1435 / Cr 429505 y exige motivo', async () => {
     const id = await product('Gaseosa', 10)
+
     await open(id, '107.10')
     expect(await enter(id, { origin: 'COUNT', units: 2 })).toMatchObject({ success: false, code: 'INVENTORY_ENTRY_NOTE_REQUIRED' })
     expect(await enter(id, { origin: 'COUNT', units: 2, note: 'Aparecieron en bodega' })).toMatchObject({ success: true, stock: 12, unitCost: '107.10', value: '214.20', replayed: false })
@@ -53,6 +54,7 @@ describe('Entradas de inventario por origen — integración SQLite', () => {
 
   it('preparación propia sin costo conocido: solo cantidad, sin proveedor, sin asiento y sin inventar costo', async () => {
     const id = await product('Almuerzo', 0)
+
     expect(await enter(id, { origin: 'PRODUCTION', units: 20 })).toMatchObject({ success: true, stock: 20, unitCost: null, value: null })
     expect(await enter(id, { origin: 'PRODUCTION', units: 5 })).toMatchObject({ success: true, stock: 25 })
     expect(await lines(id)).toEqual([])
@@ -61,6 +63,7 @@ describe('Entradas de inventario por origen — integración SQLite', () => {
 
   it('preparación con costo: Dr 1435 / Cr 519540; sin indicarlo, la siguiente tanda usa el promedio', async () => {
     const id = await product('Torta', 0)
+
     expect(await enter(id, { origin: 'PRODUCTION', units: 4, unitCost: '25.50' })).toMatchObject({ success: true, value: '102.00' })
     expect(await enter(id, { origin: 'PRODUCTION', units: 2 })).toMatchObject({ success: true, unitCost: '25.50', value: '51.00' })
     expect(await layer(id)).toEqual({ qtyOnHand: 6, valueMinor: 15300 })
@@ -74,14 +77,17 @@ describe('Entradas de inventario por origen — integración SQLite', () => {
     const insumo = await product('Harina', 100)
     const plate = await product('Pizza', 0, { manageStock: false })
     const { SequelizeRecipeRepository } = require('@modules/recipes/infrastructure/recipe.repository')
+
     await new SequelizeRecipeRepository(STORE).save(plate, [{ ingredientId: insumo, qty: 2 }], actor.id)
     expect(await enter(plate, { origin: 'PRODUCTION', units: 3 })).toMatchObject({ success: false, code: 'INVENTORY_ENTRY_HAS_RECIPE' })
     const unmanaged = await product('Servicio', 0, { manageStock: false })
+
     expect(await enter(unmanaged, { origin: 'PRODUCTION', units: 3 })).toMatchObject({ success: false, code: 'INVENTORY_UNMANAGED' })
   })
 
   it('ya las tenía: valora existentes y nuevas contra 360510; no aplica con costo', async () => {
     const id = await product('Arroz', 4)
+
     expect(await enter(id, { origin: 'OPENING', units: 6 })).toMatchObject({ success: false, code: 'INVENTORY_ENTRY_COST_REQUIRED' })
     expect(await enter(id, { origin: 'OPENING', units: 6, unitCost: '10' })).toMatchObject({ success: true, stock: 10, value: '100.00' })
     expect(await layer(id)).toEqual({ qtyOnHand: 10, valueMinor: 10000 })
@@ -94,6 +100,7 @@ describe('Entradas de inventario por origen — integración SQLite', () => {
   it('permisos: sobrante exige inventory.update y apertura finance.approve', async () => {
     const id = await product('Permisos', 0)
     const seller = context({ isOwner: false, permissions: { inventory: ['create'] } })
+
     expect(await enter(id, { origin: 'COUNT', units: 1, note: 'x' }, seller)).toMatchObject({ code: 'INVENTORY_ENTRY_FORBIDDEN' })
     expect(await enter(id, { origin: 'OPENING', units: 1, unitCost: '5' }, seller)).toMatchObject({ code: 'INVENTORY_ENTRY_FORBIDDEN' })
     expect(await enter(id, { origin: 'PRODUCTION', units: 1 }, seller)).toMatchObject({ success: true, stock: 1 })
@@ -104,6 +111,7 @@ describe('Entradas de inventario por origen — integración SQLite', () => {
     const input = { idempotencyKey: 'entry-same-key', unitId: id, origin: 'PRODUCTION', units: 3, unitCost: '10' }
     const send = async (patch = {}) => await inventory().Mutation.registerInventoryEntry(null, { input: { ...input, ...patch } }, context())
     const results = await Promise.all([send(), send(), send()])
+
     expect(results.map(result => result.replayed).sort()).toEqual([false, true, true])
     expect(await send({ units: 4 })).toMatchObject({ success: false, code: 'INVENTORY_ENTRY_CONFLICT' })
     expect(await stockOf(id)).toBe(3)
@@ -113,6 +121,7 @@ describe('Entradas de inventario por origen — integración SQLite', () => {
   it('las vías antiguas no pueden borrar el costo: producto y complemento', async () => {
     const id = await product('Con costo', 5)
     const raise = async (stock: number) => await stockResolvers().Mutation.restockProduct(undefined, { input: { pId: id, stock } }, context())
+
     expect(await raise(6)).toMatchObject({ success: true })
     await open(id, '10')
     expect(await raise(9)).toMatchObject({ success: false, code: 'INVENTORY_COST_REQUIRED', data: { stock: 6 } })
@@ -121,10 +130,12 @@ describe('Entradas de inventario por origen — integración SQLite', () => {
     const extra = String((await sandbox.db.models.ProductExtra.schema(sandbox.db.tenant).create({ pId: id, extraName: 'Queso', extraPrice: 500, manageStock: true, stock: 2, state: 1, idStore: STORE })).get('exPid'))
     const edit = async (extraName: string, stock: number) => await Object.values(extraResolvers() as Record<string, any>).find(value => value?.Mutation?.editExtraProductFoods)
       .Mutation.editExtraProductFoods(undefined, { exPid: extra, extraName, extraPrice: 500, manageStock: true, stock }, context())
+
     expect(await edit('Queso', 3)).toMatchObject({ success: true })
     expect(await enter(extra, { unitType: 'EXTRA', origin: 'OPENING', units: 1, unitCost: '2' })).toMatchObject({ success: true, stock: 4 })
     expect(await edit('Renombrado', 9)).toMatchObject({ success: false })
     const [row] = await sql(`SELECT "extraName","stock" FROM ${t('products_extras')} WHERE "exPid"=:extra`, { extra })
+
     expect(row).toEqual({ extraName: 'Queso', stock: 4 })
     // Sin subir existencias el complemento se sigue editando.
     expect(await edit('Renombrado', 4)).toMatchObject({ success: true })
@@ -133,11 +144,13 @@ describe('Entradas de inventario por origen — integración SQLite', () => {
   it('agotar unidades sin costo no bloquea la compra siguiente', async () => {
     const id = await product('Agotado', 2)
     const { SaleCosting } = require('@modules/inventory_valuation/application/sale-costing')
+
     await db().transaction(async (transaction: unknown) => {
       await sandbox.db.models.Product.schema(sandbox.db.tenant).update({ stock: 0 }, { where: { pId: id }, transaction })
       await new SaleCosting(STORE, transaction).issue({ unitType: 'PRODUCT', unitId: id }, 2, 'T-agotado')
     })
     const supplierId = (await parties().Mutation.createThirdParty(null, { input: { kind: 'JURIDICA', docType: 'NIT', docNumber: '800197268', name: 'Andina', isSupplier: true, isCustomer: false } }, context())).thirdParty.id
+
     expect(await purchases().Mutation.receiveGoods(null, { idempotencyKey: 'receive-after-zero', input: { thirdPartyId: supplierId, lines: [{ unitType: 'PRODUCT', unitId: id, qty: 3, unitCost: '10' }] } }, context()))
       .toMatchObject({ success: true })
     expect(await layer(id)).toEqual({ qtyOnHand: 3, valueMinor: 3000 })
@@ -147,13 +160,16 @@ describe('Entradas de inventario por origen — integración SQLite', () => {
     const products = require('@modules/products/interfaces/graphql/resolvers/products.resolver')
     const resolver = Object.values(products as Record<string, any>).find(value => value?.Mutation?.editProductFoods)
     const id = await product('Lasaña', 0, { supplyType: 'PREPARED' })
+
     expect(await describeOf(id)).toMatchObject({ supplyType: 'PREPARED', hasRecipe: false })
     const edit = async (supplyType: string) => await resolver.Mutation.editProductFoods(undefined, { input: { pId: id, supplyType } }, context())
+
     expect(await edit('PURCHASED')).toMatchObject({ success: true })
     expect(await describeOf(id)).toMatchObject({ supplyType: 'PURCHASED' })
     expect(await edit('OTRO')).toMatchObject({ success: false, message: 'El tipo de producto no es válido.' })
     expect((await sql(`SELECT name FROM pragma_table_info('${sandbox.db.tenant}.product_models_sold') WHERE name='supplyType'`))).toEqual([])
     const migration = require('@modules/products/infrastructure/db/sequelize/migrations/ddl/20261221110000-add-supply-type-to-products')
+
     await expect(migration.up(db().getQueryInterface(), sandbox.db.tenant)).resolves.toBeUndefined()
   })
 
@@ -189,6 +205,7 @@ describe('Entradas de inventario por origen — integración SQLite', () => {
 
   it('la migración es repetible', async () => {
     const migration = require('../infrastructure/db/sequelize/migrations/ddl/20261221100000-inventory-entries')
+
     await expect(migration.up(db().getQueryInterface(), sandbox.db.tenant)).resolves.toBeUndefined()
   })
 })

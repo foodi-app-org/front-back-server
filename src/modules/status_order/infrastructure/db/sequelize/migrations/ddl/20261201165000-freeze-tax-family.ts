@@ -1,7 +1,9 @@
-import { DataTypes, type QueryInterface, type Transaction } from 'sequelize'
+import {
+ DataTypes, type QueryInterface, type Transaction
+} from 'sequelize'
 
-import { SALE_TAX_LINE_MODEL } from '../../models/sequelize-sale-tax-line.model'
 import { PG_LOCK_TIMEOUT, withLockRetry } from '../../../../../../../shared/infrastructure/db/sequelize/migrations/lock-retry'
+import { SALE_TAX_LINE_MODEL } from '../../models/sequelize-sale-tax-line.model'
 
 /**
  * R9.06 (DAT-5/DIAN-8): congela la familia y el tributo DIAN del código vendido. Aditiva, nullable, idempotente
@@ -13,7 +15,6 @@ const COLUMNS = {
   product_models_sold: { taxFamily: { type: DataTypes.STRING(10), allowNull: true }, taxDianCode: { type: DataTypes.STRING(4), allowNull: true } },
   [SALE_TAX_LINE_MODEL]: { family: { type: DataTypes.STRING(10), allowNull: true }, dianCode: { type: DataTypes.STRING(4), allowNull: true } }
 } as const
-
 const missingTable = (error: unknown): boolean =>
   /no description found|no such table|does not exist|unknown table|no table/i.test(error instanceof Error ? error.message : String(error))
 
@@ -33,6 +34,7 @@ export async function up (qi: QueryInterface, schemaName: string): Promise<void>
         await apply(qi, schemaName, [{ transaction }])
       })
     })
+
     return
   }
   await apply(qi, schemaName, [])
@@ -42,6 +44,7 @@ async function apply (qi: QueryInterface, schemaName: string, tx: [] | [{ transa
   for (const [tableName, definitions] of Object.entries(COLUMNS)) {
     const table = { tableName, schema: schemaName }
     let columns: Record<string, unknown>
+
     try { columns = await qi.describeTable(table) } catch (error) { if (missingTable(error)) continue; throw error }
     for (const [column, definition] of Object.entries(definitions)) {
       if (!(column in columns)) await qi.addColumn(table, column, { ...definition }, ...tx)
@@ -54,6 +57,7 @@ export async function down (qi: QueryInterface, schemaName: string): Promise<voi
   for (const [tableName, definitions] of Object.entries(COLUMNS)) {
     const table = { tableName, schema: schemaName }
     const columns = await qi.describeTable(table).catch(() => null)
+
     if (!columns) continue
     for (const column of Object.keys(definitions)) if (column in columns) await qi.removeColumn(table, column)
   }

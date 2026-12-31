@@ -1,11 +1,15 @@
-import type { DeliveryOutcome, DeliveryProvider, DeliveryRequest } from '../../application/deliveries'
+import type {
+ DeliveryOutcome, DeliveryProvider, DeliveryRequest
+} from '../../application/deliveries'
 
 const STATUSES = new Set(['DELIVERED', 'PENDING', 'REJECTED'])
 const LOOPBACK = new Set(['localhost', '127.0.0.1', '::1', '[::1]'])
 
 function parse(body: unknown): DeliveryOutcome {
   const value = body as { status?: unknown; reference?: unknown; reason?: unknown } | null
+
   if (!value || typeof value.status !== 'string' || !STATUSES.has(value.status)) throw new Error('DELIVERY_CONTRACT')
+
   return {
     status: value.status as DeliveryOutcome['status'],
     reference: typeof value.reference === 'string' && value.reference.length <= 120 ? value.reference : null,
@@ -30,8 +34,10 @@ export class HttpDeliveryProvider implements DeliveryProvider {
       headers: { 'content-type': 'application/json', authorization: `Bearer ${this.token}` },
       signal: AbortSignal.timeout(this.timeoutMs)
     }).catch(() => { throw new Error('DELIVERY_NETWORK') })
+
     if (response.status >= 500 || response.status === 429) throw new Error(`DELIVERY_HTTP_${response.status}`)
     if (!response.ok) return { status: 'REJECTED', reference: null, reason: `HTTP_${response.status}` }
+
     return parse(await response.json().catch(() => null))
   }
 
@@ -48,7 +54,9 @@ export class HttpDeliveryProvider implements DeliveryProvider {
 export function deliveryProviderFromEnv(env: NodeJS.ProcessEnv = process.env): DeliveryProvider | null {
   const url = env.REWARDS_DELIVERY_URL?.trim()
   const token = env.REWARDS_DELIVERY_TOKEN?.trim()
+
   if (!url || !token) return null
   const base = new URL(url.endsWith('/') ? url : `${url}/`)
+
   return new HttpDeliveryProvider((env.REWARDS_DELIVERY_PROVIDER ?? 'http').trim().slice(0, 40) || 'http', base, token)
 }

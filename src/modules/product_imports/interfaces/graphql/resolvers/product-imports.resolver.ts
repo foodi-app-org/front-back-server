@@ -6,9 +6,13 @@ import type { GraphQLContext } from '@shared/types/context'
 
 import { failedRowsCsv, reportCsv } from '../../../application/import-report'
 import { buildTemplate, templateCsv } from '../../../application/import-template'
-import type { BulkPatch, ImportActor, ImportJobRecord, ImportRowRecord, RowFilter, RowPatch } from '../../../application/product-import.service'
+import type {
+ BulkPatch, ImportActor, ImportJobRecord, ImportRowRecord, RowFilter, RowPatch
+} from '../../../application/product-import.service'
 import { currentTaxOptions } from '../../../domain/normalize-row'
-import { type ImportCapabilities, type ImportDocument, importFail, ProductImportError, type RawRow } from '../../../domain/product-import'
+import {
+ type ImportCapabilities, type ImportDocument, importFail, ProductImportError, type RawRow
+} from '../../../domain/product-import'
 import { writeTemplateXlsx } from '../../../infrastructure/template/xlsx-template.writer'
 import { productImports } from '../../../main/factories/product-import.factory'
 
@@ -23,7 +27,6 @@ export async function productImportGuard<T extends object> (empty: T, run: () =>
 }
 
 const iso = (value: Date | null): string | null => (value === null ? null : value.toISOString())
-
 const jobView = (job: ImportJobRecord, supplierNames: ReadonlyMap<string, string>) => ({
   id: job.id,
   status: job.status,
@@ -41,6 +44,7 @@ const jobView = (job: ImportJobRecord, supplierNames: ReadonlyMap<string, string
   report: job.report,
   error: job.error
 })
+
 type JobView = ReturnType<typeof jobView>
 
 const rowView = (record: ImportRowRecord) => ({
@@ -52,6 +56,7 @@ const rowView = (record: ImportRowRecord) => ({
   productId: record.productId,
   error: record.error
 })
+
 type RowView = ReturnType<typeof rowView>
 
 const noJob = { job: null as JobView | null }
@@ -65,6 +70,7 @@ function session (context: GraphQLContext) {
   const user = context.User as { name?: unknown, username?: unknown } | null | undefined
   const name = [user?.name, user?.username].find((value): value is string => typeof value === 'string' && value.trim() !== '') ?? null
   const actor: ImportActor = { id, name: name === null ? null : name.trim().slice(0, 150), canManageTax: canManageStoreSettings(context) }
+
   return { actor, capabilities, service: productImports(storeId) }
 }
 
@@ -72,9 +78,9 @@ const withJob = async (context: GraphQLContext, run: (scope: ReturnType<typeof s
   await productImportGuard(noJob, async () => {
     const scope = session(context)
     const job = await run(scope)
+
     return { job: jobView(job, await scope.service.supplierNames(job)) }
   })
-
 const CSV_MIME = 'text/csv; charset=utf-8'
 const csvFile = (fileName: string, content: string) => ({ fileName, mimeType: CSV_MIME, contentBase64: Buffer.from(content, 'utf8').toString('base64') })
 
@@ -87,6 +93,7 @@ function capabilitiesOf (context: GraphQLContext, storeId: string): ImportCapabi
   const access = context.access && context.access.idStore === storeId ? context.access : null
   const allowed = (policy: OperationPolicy | undefined): boolean =>
     access !== null && policy?.kind === 'permission' && policy.anyOf.some(([view, action]) => hasPermission(access.permissions, view, action))
+
   return {
     createProducts: allowed(MUTATION_POLICIES.updateProductFoods),
     updateProducts: allowed(MUTATION_POLICIES.editProductFoods),
@@ -107,6 +114,7 @@ export const productImportsResolvers = {
     productImportTemplate: async (_: unknown, args: { format: 'XLSX' | 'CSV' }, context: GraphQLContext) =>
       await productImportGuard(noFile, async () => {
         const workbook = buildTemplate(await session(context).service.templateData(), currentTaxOptions(new Date()))
+
         return args.format === 'CSV'
           ? { fileName: 'plantilla-productos.csv', mimeType: 'text/csv; charset=utf-8', contentBase64: Buffer.from(templateCsv(workbook), 'utf8').toString('base64') }
           : { fileName: 'plantilla-productos.xlsx', mimeType: XLSX_MIME, contentBase64: writeTemplateXlsx(workbook).toString('base64') }
@@ -116,22 +124,26 @@ export const productImportsResolvers = {
     productImportRows: async (_: unknown, args: { jobId: string, filter?: RowFilter | null, limit?: number | null, offset?: number | null }, context: GraphQLContext) =>
       await productImportGuard({ items: [] as RowView[], total: 0 }, async () => {
         const page = await session(context).service.rows(args.jobId, args.filter, args.limit, args.offset)
+
         return { items: page.items.map(rowView), total: page.total }
       }),
     productImports: async (_: unknown, args: { limit?: number | null, offset?: number | null }, context: GraphQLContext) =>
       await productImportGuard({ items: [] as JobView[], total: 0 }, async () => {
         const page = await session(context).service.history(args.limit, args.offset)
+
         return { items: page.items.map(job => jobView(job, new Map())), total: page.total }
       }),
     productImportFailedRows: async (_: unknown, args: { jobId: string }, context: GraphQLContext) =>
       await productImportGuard(noFile, async () => {
         const { service } = session(context)
+
         return csvFile('importacion-filas-fallidas.csv', failedRowsCsv(await service.allRows(args.jobId, { state: 'FAILED' })))
       }),
     productImportReportFile: async (_: unknown, args: { jobId: string }, context: GraphQLContext) =>
       await productImportGuard(noFile, async () => {
         const { service } = session(context)
         const job = await service.get(args.jobId)
+
         return csvFile('importacion-reporte.csv', reportCsv(job, job.report, await service.allRows(args.jobId)))
       })
   },
@@ -153,7 +165,9 @@ export const productImportsResolvers = {
     setProductImportTargetMargin: async (_: unknown, args: { percent?: string | null }, context: GraphQLContext) =>
       await productImportGuard(noJob, async () => {
         const { service, actor } = session(context)
+
         await service.setTargetMargin(args.percent, actor)
+
         return noJob
       }),
     confirmProductImport: async (_: unknown, args: { jobId: string, onlyValid?: boolean | null }, context: GraphQLContext) =>

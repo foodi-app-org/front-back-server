@@ -30,12 +30,15 @@ export class SequelizeShoppingCartRepository implements ShoppingCartRepository {
   /** First line of the sale whose cart reference is `cartRef` (kept for the former contract). */
   async findCodeRef(cartRef: string): Promise<ShoppingCart | null> {
     const sql = sequelizeSqlPort(this.store)
+
     for (const sale of await partitionRouter.forRange(sql, 'sale', null, null)) {
       const [row] = await sql.query<{ pCodeRef: string }>(`SELECT "pCodeRef" FROM ${sale} WHERE "shoppingCartRefCode" = :cartRef LIMIT 1`, { cartRef })
+
       if (!row) continue
       const reader = new SaleHistoryReader(this.store)
       const location = await reader.locate(sql, { pCodeRef: row.pCodeRef })
       const [line] = location ? await reader.lines(sql, location) : []
+
       return (line ?? null) as unknown as ShoppingCart | null
     }
 
@@ -44,15 +47,19 @@ export class SequelizeShoppingCartRepository implements ShoppingCartRepository {
 
   async findById(id: string): Promise<ShoppingCart | null> {
     const sql = sequelizeSqlPort(this.store)
+
     for (const line of await partitionRouter.forRange(sql, 'sale_line', null, null)) {
       const [row] = await sql.query<{ saleNo: number }>(`SELECT "saleNo" FROM ${line} WHERE "lineId" = :id`, { id })
+
       if (!row) continue
       const [sale] = await sql.query<{ pCodeRef: string }>(`SELECT "pCodeRef" FROM ${sql.table('sale_index')} WHERE "partitionKey" = :key AND "saleNo" = :saleNo`,
         { key: line.partitionKey, saleNo: row.saleNo })
+
       if (!sale) return null
       const reader = new SaleHistoryReader(this.store)
       const location = await reader.locate(sql, { pCodeRef: sale.pCodeRef })
       const lines = location ? await reader.lines(sql, location) : []
+
       return (lines.find(candidate => candidate.shoppingCartId === id) ?? null) as unknown as ShoppingCart | null
     }
 
@@ -63,10 +70,12 @@ export class SequelizeShoppingCartRepository implements ShoppingCartRepository {
   async sumPrice(cartRef: string): Promise<number> {
     const sql = sequelizeSqlPort(this.store)
     let total = 0
+
     for (const sale of await partitionRouter.forRange(sql, 'sale', null, null)) {
       const line = await partitionRouter.forKey(sql, 'sale_line', sale.partitionKey)
       const [row] = await sql.query<{ total: number | null }>(`SELECT SUM(l."unitPrice" * l."quantity") AS "total" FROM ${line} l
         JOIN ${sale} s ON s."saleNo" = l."saleNo" WHERE s."shoppingCartRefCode" = :cartRef`, { cartRef })
+
       total += Number(row?.total ?? 0)
     }
 

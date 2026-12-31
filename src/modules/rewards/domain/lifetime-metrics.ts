@@ -1,6 +1,8 @@
+import { type SaleFacts,settleSale } from '../../sales/domain/sale-settlement'
 import { computeSalesIndicators } from '../../sales/domain/sales-indicators'
-import { settleSale, type SaleFacts } from '../../sales/domain/sale-settlement'
-import type { MetricDefinition, MetricReading, RewardCondition } from './rule-engine'
+import type {
+ MetricDefinition, MetricReading, RewardCondition
+} from './rule-engine'
 
 /**
  * Controlled registry of lifetime metrics. A program can only reference these keys;
@@ -36,7 +38,6 @@ export const LIFETIME_METRIC_LABELS: Readonly<Record<string, string>> = {
 export type LifetimeReadings = ReadonlyMap<string, MetricReading>
 const BOGOTA_OFFSET_MS = 5 * 60 * 60 * 1000
 const DAY_MS = 24 * 60 * 60 * 1000
-
 const bogotaDay = (iso: string): number => Math.floor((Date.parse(iso) - BOGOTA_OFFSET_MS) / DAY_MS)
 
 /**
@@ -53,19 +54,24 @@ export const isRewardableSale = (sale: SaleFacts): boolean => sale.soldUnits > 0
 export function lifetimeSalesReadings(all: readonly SaleFacts[], cutoff: string): Map<string, MetricReading> {
   const cohort = all.filter(isRewardableSale)
   const indicators = computeSalesIndicators({ cohort, periodRefunds: [], movements: [], cutoff })
+
   if (indicators.issues.length > 0 || indicators.effectiveNetAmountMinor < 0n) throw new Error('REWARDS_UNRELIABLE_SALES_FACTS')
   const days = new Set<number>()
+
   for (const sale of cohort) {
     const { state } = settleSale(sale, cutoff)
+
     if (state === 'PAID' || state === 'PARTIALLY_REFUNDED') days.add(bogotaDay(sale.createdAt))
   }
   const ordered = [...days].sort((a, b) => a - b)
   let best = 0
   let run = 0
+
   for (let i = 0; i < ordered.length; i++) {
     run = i > 0 && ordered[i] === ordered[i - 1] + 1 ? run + 1 : 1
     best = Math.max(best, run)
   }
+
   return new Map([
     ['sales.effective.count', { unit: 'count', value: String(indicators.effectiveSalesCount) }],
     ['sales.net.amount', { unit: 'COP_minor', value: indicators.effectiveNetAmountMinor.toString() }],
@@ -77,14 +83,18 @@ export function lifetimeSalesReadings(all: readonly SaleFacts[], cutoff: string)
 /** Current streak: consecutive Bogotá days with effective sales ending today or yesterday. */
 export function currentStreak(cohort: readonly SaleFacts[], cutoff: string): number {
   const days = new Set<number>()
+
   for (const sale of cohort) {
     const { state } = settleSale(sale, cutoff)
+
     if (state === 'PAID' || state === 'PARTIALLY_REFUNDED') days.add(bogotaDay(sale.createdAt))
   }
   const today = bogotaDay(cutoff)
   let day = days.has(today) ? today : today - 1
   let streak = 0
+
   while (days.has(day)) { streak++; day-- }
+
   return streak
 }
 
@@ -92,10 +102,12 @@ export function currentStreak(cohort: readonly SaleFacts[], cutoff: string): num
 export function isValidBarcode(value: unknown): boolean {
   if (typeof value !== 'string') return false
   const code = value.trim()
+
   if (!/^(\d{8}|\d{12,14})$/.test(code)) return false
   const digits = code.split('').map(Number)
   const check = digits.pop() as number
   const sum = digits.reverse().reduce((acc, digit, i) => acc + digit * (i % 2 === 0 ? 3 : 1), 0)
+
   return (10 - (sum % 10)) % 10 === check
 }
 

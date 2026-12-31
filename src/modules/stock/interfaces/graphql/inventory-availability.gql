@@ -73,6 +73,8 @@ type InventoryCommitmentLocator {
   reserved: Int!
   """Units set aside for damage or expiry: not in `reserved`, already subtracted from `available`."""
   held: Int!
+  """Units of sales waiting for their QR payment: they free themselves when the charge ends."""
+  collecting: Int!
   available: Int!
   managed: Boolean!
   """INCONSISTENT_RESERVED_STOCK: committed units exceed physical stock."""
@@ -112,11 +114,44 @@ type ProductDisableImpact {
   """Open tabs and waitlist orders that carry the product, with or without stock control. Approval is needed when either is above 0."""
   openTabs: Int!
   openOrders: Int!
+  """Stock and inventory book value kept by the product and its active extras."""
+  held: HeldInventory!
+}
+
+"""Stock and inventory book value (ledger 1435). Values are null without access to costs."""
+type HeldInventory {
+  """Units that control stock."""
+  units: Int!
+  bookValue: String
+  """Part of `bookValue` from units without stock control: a write-off does not reach it."""
+  uncontrolledValue: String
+  """Units without a known cost: writing them off posts no entry."""
+  uncostedUnits: Int!
+}
+
+type InactiveInventoryItem {
+  pId: ID!
+  units: Int!
+  bookValue: String
+  uncontrolledValue: String
+  uncostedUnits: Int!
+}
+
+"""What disabled products still keep. Totals cover the whole store; `items`, only the requested products."""
+type InactiveInventory {
+  products: Int!
+  units: Int!
+  bookValue: String
+  uncontrolledValue: String
+  uncostedUnits: Int!
+  items: [InactiveInventoryItem!]!
 }
 
 extend type Query {
   """Preview for the disable-product dialog: units in stock (product + extras) and units committed. Read-only."""
   productDisableImpact(pId: ID!): ProductDisableImpact!
+  """Stock and book value kept by disabled products. `pIds`: up to 100 products to detail."""
+  inactiveInventory(pIds: [ID!]!): InactiveInventory!
   """Who commits a unit: open table tabs and their outstanding quantities."""
   inventoryCommitments(unitType: String!, unitId: ID!): [InventoryCommitment!]!
   """Where the committed units are: detail of what the viewer handles (or all with read_all / owner), summary of the rest."""
@@ -166,8 +201,10 @@ input DisableProductInventoryInput {
   pId: ID!
   """KEEP (default): stock untouched, restored with the product. WRITE_OFF: product and extras written off with audited ADJUST movements."""
   inventory: String
-  """Required with WRITE_OFF (waste, damage, return to supplier...)."""
+  """Required with WRITE_OFF (waste, damage, expiry...). Goods returned to a supplier go through its credit note, not here."""
   reason: String
+  """State the user saw (1 active, 0 disabled). Rejected with PRODUCT_STATE_CHANGED when it is no longer that one."""
+  expectedState: Int
 }
 
 type DisableProductInventoryResult {

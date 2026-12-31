@@ -1,7 +1,9 @@
-import { asMinor, nonnegative, signedMinor, ZERO, requireRule } from '../../../cash_management/domain/services/cash-money'
+import type { CashMovement } from '../../../cash_management/domain/entities/cash.entity'
+import {
+ asMinor, nonnegative, requireRule,signedMinor, ZERO
+} from '../../../cash_management/domain/services/cash-money'
 import type { SalePayment } from '../entities/sale-payment.entity'
 import { correctionOf } from './payment-correction'
-import type { CashMovement } from '../../../cash_management/domain/entities/cash.entity'
 
 /**
  * Verify a sale OR a cash-session ledger without corrupting cross-session refunds.
@@ -21,6 +23,7 @@ export function verifyPayments(
   const known = new Map<string, SalePayment>([...originalPayments, ...payments].map(p => [p.id, p]))
   const linked = new Map<string, CashMovement[]>()
   const localPaymentIds = new Set(payments.map(p => p.id))
+
   for (const m of movements) {
     if (!m.paymentId || !localPaymentIds.has(m.paymentId)) {
       postingIssues.push('ORPHAN_PAYMENT_MOVEMENT')
@@ -34,6 +37,7 @@ export function verifyPayments(
       ids.add(p.id)
       const items = linked.get(p.id) ?? []
       const correction = correctionOf(p)
+
       if (p.status !== 'CONFIRMED') {
         // Cobro reemplazado al corregir su medio de pago: conserva su movimiento original (y su inverso, si el turno estaba abierto).
         const kept = p.status === 'CANCELLED' && correction && p.paymentKind === 'CASH' && items.length === 1 && items[0].type === 'SALE_CASH'
@@ -44,11 +48,13 @@ export function verifyPayments(
       confirmed++
       const a = nonnegative(p.amountAppliedMinor), s = nonnegative(p.settlementAmountMinor)
       const r = signedMinor(p.roundingDeltaMinor)
+
       requireRule(a + r === s, 'PAYMENT_ARITHMETIC', 'Arithmetic')
       if (p.direction === 'COLLECTION') {
         applied += a; settled += s; rounding += r
       } else {
         const original = known.get(p.originalPaymentId ?? '')
+
         requireRule(original && original.direction === 'COLLECTION' && original.status === 'CONFIRMED' &&
           original.idStore === p.idStore && original.saleId === p.saleId &&
           original.paymentKind === p.paymentKind,
@@ -70,6 +76,7 @@ export function verifyPayments(
           if (items.length !== 1) postingIssues.push('CASH_MOVEMENT_COUNT')
           else {
             const m = items[0]
+
             if (m.sessionId !== p.sessionId || m.idStore !== p.idStore || m.currency !== 'COP' ||
               m.type !== (p.direction === 'COLLECTION' ? 'SALE_CASH' : 'REFUND_CASH') ||
               m.direction !== (p.direction === 'COLLECTION' ? 'IN' : 'OUT') ||
@@ -87,6 +94,7 @@ export function verifyPayments(
     }
   }
   let expectedMinor: bigint | null = null
+
   try { if (expected !== null && expected !== undefined) expectedMinor = nonnegative(expected) }
   catch { issues.push('EXPECTED_INVALID') }
   // A cash session can refund sales from a DIFFERENT session, so refund > local applied is legal.
@@ -96,6 +104,7 @@ export function verifyPayments(
       (expectedMinor !== null && applied > expectedMinor) ? 'MISMATCH'
       : expectedMinor === null ? 'UNVERIFIABLE'
         : applied < expectedMinor ? 'PARTIAL' : 'MATCHED'
+
   return {
     paymentVerification,
     cashPostingVerification: postingIssues.length ? 'MISMATCH' : !confirmed ? 'UNVERIFIABLE' :

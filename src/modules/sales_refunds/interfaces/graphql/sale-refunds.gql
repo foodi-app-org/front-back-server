@@ -1,6 +1,17 @@
-enum SaleRefundScope { FULL_REMAINING SELECTED }
-enum SaleRefundDisposition { RESTOCK DAMAGED NO_STOCK }
-enum SaleRefundStatus { PENDING_EXTERNAL COMPLETED CANCELLED }
+enum SaleRefundScope {
+  FULL_REMAINING
+  SELECTED
+}
+enum SaleRefundDisposition {
+  RESTOCK
+  DAMAGED
+  NO_STOCK
+}
+enum SaleRefundStatus {
+  PENDING_EXTERNAL
+  COMPLETED
+  CANCELLED
+}
 input SaleRefundLineInput {
   shoppingCartId: ID!
   quantity: Int!
@@ -55,6 +66,18 @@ type PendingSaleRefund {
   ageDays: Int!
 }
 
+"Parte de una devolución que vuelve por uno de los medios de una venta mixta."
+type SaleRefundLeg {
+  id: ID!
+  originalPaymentId: ID!
+  paymentKind: FinancialPaymentKind!
+  amountMinor: String!
+  "Dinero entregado; solo difiere del importe en efectivo redondeado."
+  settlementMinor: String!
+  "null hasta que la devolución se confirma."
+  paymentId: ID
+}
+
 type SaleRefundView {
   id: ID!
   saleId: ID!
@@ -83,8 +106,12 @@ type SaleRefundView {
   cancelledBy: ID
   cancelledAt: String
   items: [SaleRefundItemView!]!
+  "Reparto por medio; vacío si la venta se pagó con uno solo."
+  legs: [SaleRefundLeg!]!
 }
-"""Base e impuesto de un importe devuelto, por código y tarifa. Vacío en ventas sin snapshot fiscal."""
+"""
+Base e impuesto de un importe devuelto, por código y tarifa. Vacío en ventas sin snapshot fiscal.
+"""
 type SaleRefundTaxPortion {
   taxCode: String!
   rate: String!
@@ -106,12 +133,25 @@ type SaleRefundPreviewLine {
   "Por qué la línea no admite «A inventario» (el producto o un complemento no es reintegrable en este comercio); null si sí. No bloquea la devolución."
   restockBlockedReason: SaleRefundRestockBlockReason
   allocatedMinor: String!
-  """Importe que aún se puede devolver de las unidades restantes de la línea (0 si no quedan)."""
+  """
+  Importe que aún se puede devolver de las unidades restantes de la línea (0 si no quedan).
+  """
   remainingMinor: String!
 }
-enum SaleRefundLineBlockReason { NO_REMAINING PENDING_REFUND }
-enum SaleRefundRestockBlockReason { STOCK_MISSING STOCK_UNMANAGED }
-enum RefundCashIneligibleReason { NOT_OWNER NOT_OPEN INSUFFICIENT NOT_REPRESENTABLE }
+enum SaleRefundLineBlockReason {
+  NO_REMAINING
+  PENDING_REFUND
+}
+enum SaleRefundRestockBlockReason {
+  STOCK_MISSING
+  STOCK_UNMANAGED
+}
+enum RefundCashIneligibleReason {
+  NOT_OWNER
+  NOT_OPEN
+  INSUFFICIENT
+  NOT_REPRESENTABLE
+}
 "Caja no cerrada del comercio candidata a entregar el efectivo de una devolución."
 type RefundCashOption {
   sessionId: ID!
@@ -130,10 +170,15 @@ type RefundCashOption {
 type SaleRefundPreview {
   saleReference: String!
   saleId: ID!
+  "En una venta mixta, el efectivo si lo hubo: es lo que sale primero."
   paymentKind: FinancialPaymentKind!
+  "Todos los medios con que se pagó la venta."
+  paymentKinds: [FinancialPaymentKind!]!
   merchandiseNetMinor: String!
   refundableMerchandiseMinor: String!
-  """Suma de lo que aún se puede devolver; no es la base original de la venta."""
+  """
+  Suma de lo que aún se puede devolver; no es la base original de la venta.
+  """
   remainingRefundableMinor: String!
   "Devolución externa pendiente (PENDING_EXTERNAL) que bloquea toda nueva solicitud de la venta; null si no hay. Misma regla que REFUND_PENDING_EXISTS."
   pendingRefundId: ID
@@ -154,7 +199,9 @@ type SaleRefundCashQuote {
   amountMinor: String!
   "Efectivo físico a entregar al cliente."
   cashMinor: String!
-  "cashMinor − amountMinor; distinto de 0 solo al revertir un cobro redondeado."
+  "Parte que vuelve por medios electrónicos (0 si toda la devolución es en efectivo)."
+  electronicMinor: String!
+  "Efectivo menos la mercancía que cubre; distinto de 0 solo al revertir un cobro redondeado."
   roundingMinor: String!
   representable: Boolean!
   "Base e impuesto de la mercancía devuelta, por tarifa."
@@ -178,7 +225,12 @@ extend type Query {
   getSaleRefunds(saleReference: String!): [SaleRefundView!]!
   "R-01: devoluciones externas pendientes del comercio (la más antigua primero, máx. 500). No vencen ni se confirman solas."
   getPendingSaleRefunds(limit: Int): [PendingSaleRefund!]!
-  getRefundCashOptions(saleReference: String!, scope: SaleRefundScope!, items: [SaleRefundLineInput!], defaultDisposition: SaleRefundDisposition): [RefundCashOption!]!
+  getRefundCashOptions(
+    saleReference: String!
+    scope: SaleRefundScope!
+    items: [SaleRefundLineInput!]
+    defaultDisposition: SaleRefundDisposition
+  ): [RefundCashOption!]!
   "Devolución creada con esta llave de idempotencia en esa venta; null si no existe, es de otra venta o no es visible para el actor. Espera al request en curso de la venta (mismo candado) antes de responder."
   getSaleRefundByKey(idempotencyKey: String!, saleReference: String!): SaleRefundView
 }
@@ -189,7 +241,10 @@ extend type Mutation {
 }
 
 # Read-only audit. Amounts in minor units (centésimas COP), not GraphQL Float.
-type SaleRefundKardexAmount { key: String! delta: Int! }
+type SaleRefundKardexAmount {
+  key: String!
+  delta: Int!
+}
 type SaleRefundKardexAudit {
   refundId: ID!
   verified: Boolean!

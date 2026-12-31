@@ -1,4 +1,5 @@
 import { MigrationFolder } from '@shared/infrastructure/db/sequelize/migrations/umzug.config'
+
 import { GetEconomicActivitiesUseCase } from '../../application/use-cases/get-economic-activities.usecase'
 import { GetStoreLegalProfileUseCase } from '../../application/use-cases/get-store-legal-profile.usecase'
 import { SaveStoreLegalProfileUseCase } from '../../application/use-cases/save-store-legal-profile.usecase'

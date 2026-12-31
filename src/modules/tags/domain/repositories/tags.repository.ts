@@ -1,5 +1,5 @@
 import {
- ShoppingCartPagination, TagProductEntity, TagState 
+ ShoppingCartPagination, TagProductEntity, TagState
 } from '../entities/tags.entity'
 
 /**
@@ -12,4 +12,3 @@ export interface TagProductRepository {
   findByName(nameTag: string): Promise<TagProductEntity | null>
   updateState(tgId: string, state: TagState, idStore: string): Promise<void>
 }
-  

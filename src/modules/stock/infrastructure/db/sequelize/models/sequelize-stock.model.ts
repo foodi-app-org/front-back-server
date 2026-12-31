@@ -54,14 +54,23 @@ export class SequelizeStockMovementModel
   implements IStockMovementAttributes
 {
   declare id: string
+
   declare idStockMoment: string
+
   declare productId: string
+
   declare movementType: MovementTypes
+
   declare quantity: number
+
   declare previousStock: number
+
   declare newStock: number
+
   declare reference?: string | null
+
   declare readonly createdAt: Date
+
   declare readonly updatedAt: Date
 }
 

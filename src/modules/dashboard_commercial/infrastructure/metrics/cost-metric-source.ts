@@ -1,8 +1,10 @@
+import { type SaleCostStore,SLOT_MS } from '../../../inventory_valuation/application/sale-cost-store'
 import { loadUnitCosts } from '../../../inventory_valuation/application/unit-costs'
 import { createSaleCostStore } from '../../../inventory_valuation/infrastructure/persistence/create-sale-cost-store'
-import { SLOT_MS, type SaleCostStore } from '../../../inventory_valuation/application/sale-cost-store'
-import type { BucketAssigner, CostMetricSource, MetricRange } from '../../domain/metrics/metric-sources'
-import { emptyCost, type CostAcc } from '../../domain/metrics/metric-types'
+import type {
+ BucketAssigner, CostMetricSource, MetricRange
+} from '../../domain/metrics/metric-sources'
+import { type CostAcc,emptyCost } from '../../domain/metrics/metric-types'
 import { uncostedUnitsBySlot } from '../../domain/metrics/uncosted-units'
 import { loadPurchaseCostAdjustments } from './purchase-cost-adjustment-source'
 
@@ -29,6 +31,7 @@ export function createCostMetricSource (
 
         if (key === null) return null
         const acc = out.get(key) ?? emptyCost()
+
         out.set(key, acc)
 
         return acc

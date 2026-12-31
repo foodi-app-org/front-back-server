@@ -17,11 +17,13 @@ describe('reconciliación con snapshot fiscal (TAX-2.3)', () => {
 
   it('IVA excluido: netTotal = bruto + taxAdded → MATCHED y cobro 11.900', () => {
     const row = inspectSale(sale({ netTotal: '11900.00', taxAdded: '1900.00' }, iva(false)))
+
     expect(row).toMatchObject({ status: 'MATCHED', issues: [], recorded: { gross: '10000.00', net: '11900.00', payable: '11900.00' } })
   })
 
   it('sin taxAdded en la cabecera la aritmética de la venta excluida no cuadra', () => {
     const row = inspectSale(sale({ netTotal: '11900.00' }, iva(false)))
+
     expect(row.status).toBe('MISMATCH')
     expect(row.issues).toContain('HEADER_ARITHMETIC_MISMATCH')
   })
@@ -34,6 +36,7 @@ describe('reconciliación con snapshot fiscal (TAX-2.3)', () => {
 
   it('taxAdded que no coincide con los snapshots de línea → HEADER_TAX_MISMATCH', () => {
     const row = inspectSale(sale({ netTotal: '11000.00', taxAdded: '1000.00' }, iva(false)))
+
     expect(row.issues).toContain('HEADER_TAX_MISMATCH')
     expect(row.status).not.toBe('MATCHED')
   })

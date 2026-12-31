@@ -1,4 +1,3 @@
-
 import { StatusOrderTypes } from '../../domain/entities/status_order_types.entity'
 import { StatusTypesOrderTypesRepository } from '../../domain/repositories/status_order_types.repository'
 
@@ -17,6 +16,7 @@ export class FindByNameStatusOrderTypeUseCase {
    */
   async execute(name: string): Promise<StatusOrderTypes | null> {
     const orderStatusType = await this.categoryStatusOrderRepository.findByName(name)
+
     return orderStatusType
   }
 }

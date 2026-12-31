@@ -1,8 +1,6 @@
-import type { PurchaseTransaction } from './purchase-transaction'
 import { randomUUID } from 'node:crypto'
-import { formatMinor, minor } from 'exact-cart-totals'
-import { col, fn, literal, Op, type Order, type Sequelize, type Transaction, type WhereOptions } from 'sequelize'
 
+import { formatMinor, minor } from 'exact-cart-totals'
 import { postEntry, reverseEntry } from '@modules/accounting/application/ledger'
 import { inventoryOpeningEntry, purchaseReceiptEntry } from '@modules/accounting/domain/purchase-posting-rules'
 import type { TransactionPort } from '@modules/cash_management/domain/repositories/cash.repository'
@@ -18,13 +16,27 @@ import { applyValuedMovement, InventoryMovementError } from '@modules/stock/infr
 import { bogotaDate, isIsoDate } from '@modules/third_parties/domain/third-party'
 import { SequelizeThirdPartyModel } from '@modules/third_parties/infrastructure/db/sequelize/models/sequelize-third-party.model'
 import { getTenantName } from '@shared/utils/tenant.utils'
+import {
+ col, fn, literal, Op, type Order, type Sequelize, type Transaction, type WhereOptions
+} from 'sequelize'
 
-import { linePending, linePendingValueMinor, RECEIPT_SORTS, RECEIPT_STATUSES, type ReceiptBillingStatus, receiptBillingStatus, receiptPendingValueMinor, receiptQuantities, type ReceiptSort } from '../../domain/goods-receipt'
-import { type InventoryUnitType, MAX_LINES, MAX_QTY, PurchaseError, purchaseFail, type PurchaseOrderStatus, receivingStatus, sumMinor } from '../../domain/purchase-order'
-import { SequelizeGoodsReceiptLineModel, SequelizeGoodsReceiptModel, SequelizeInventoryOpeningModel } from '../db/sequelize/models/sequelize-goods-receipt.models'
-import { SequelizePurchaseOrderLineModel, SequelizePurchaseOrderModel, SequelizeSupplierProductModel } from '../db/sequelize/models/sequelize-purchase-order.models'
+import {
+ linePending, linePendingValueMinor, RECEIPT_SORTS, RECEIPT_STATUSES, type ReceiptBillingStatus, receiptBillingStatus, receiptPendingValueMinor, receiptQuantities, type ReceiptSort
+} from '../../domain/goods-receipt'
+import {
+ type InventoryUnitType, MAX_LINES, MAX_QTY, PurchaseError, purchaseFail, type PurchaseOrderStatus, receivingStatus, sumMinor
+} from '../../domain/purchase-order'
+import {
+ SequelizeGoodsReceiptLineModel, SequelizeGoodsReceiptModel, SequelizeInventoryOpeningModel
+} from '../db/sequelize/models/sequelize-goods-receipt.models'
+import {
+ SequelizePurchaseOrderLineModel, SequelizePurchaseOrderModel, SequelizeSupplierProductModel
+} from '../db/sequelize/models/sequelize-purchase-order.models'
 import { SequelizePurchaseReturnModel } from '../db/sequelize/models/sequelize-supplier-credit-note.models'
-import { CONTROL_CHARS, foldName, NAME_FOLDS, requestHashOf, SequelizePurchaseOrderRepository } from './sequelize-purchase-order.repository'
+import type { PurchaseTransaction } from './purchase-transaction'
+import {
+ CONTROL_CHARS, foldName, NAME_FOLDS, requestHashOf, SequelizePurchaseOrderRepository
+} from './sequelize-purchase-order.repository'
 
 type Row = Record<string, unknown>
 
@@ -131,7 +143,6 @@ export interface ValuationView {
 
 const RECEIPT_ATTRIBUTES = ['id', 'number', 'thirdPartyId', 'purchaseOrderId', 'status', 'receivedAt', 'accountingDate', 'notes', 'costMinor', 'createdBy', 'reversedBy', 'reversedAt', 'reverseReason', 'requestHash']
 const RECEIPT_LINE_ATTRIBUTES = ['id', 'lineNo', 'purchaseOrderLineId', 'unitType', 'unitId', 'qty', 'unitCostMinor', 'costMinor', 'qtyInvoiced', 'qtyReturned', 'layerVersion', 'lotCode', 'expiresAt']
-
 const big = (value: unknown): bigint => BigInt(String(value ?? '0'))
 /** Kardex: los valores de salida son negativos y `formatMinor` solo acepta montos positivos. */
 const signedMinor = (value: bigint): string => value < 0n ? `-${formatMinor(-value)}` : formatMinor(value)
@@ -150,7 +161,9 @@ function translate (error: unknown): never {
  */
 export class SequelizeGoodsReceiptRepository {
   private readonly schema: string
+
   private readonly unit: SequelizeCashRepository
+
   private readonly orders: SequelizePurchaseOrderRepository
 
   constructor (readonly storeId: string, unit?: SequelizeCashRepository) {
@@ -160,37 +173,45 @@ export class SequelizeGoodsReceiptRepository {
   }
 
   private get receipts () { return SequelizeGoodsReceiptModel.schema(this.schema) }
+
   private get receiptLines () { return SequelizeGoodsReceiptLineModel.schema(this.schema) }
+
   private get poModel () { return SequelizePurchaseOrderModel.schema(this.schema) }
+
   private get poLines () { return SequelizePurchaseOrderLineModel.schema(this.schema) }
 
   async receive (input: ReceiptInput & { idempotencyKey: string }, actorId: string, scope?: PurchaseTransaction): Promise<GoodsReceiptView> {
     const key = (input.idempotencyKey ?? '').trim()
+
     if (key.length < 8 || key.length > 100) purchaseFail('PURCHASE_IDEMPOTENCY_KEY_INVALID', 'Falta la clave de idempotencia (8 a 100 caracteres)')
     const { idempotencyKey: _key, ...content } = input
     const hash = requestHashOf(content)
     const execute = async ({ port, transaction }: PurchaseTransaction) => {
       const existing = await this.receipts.findOne({ attributes: RECEIPT_ATTRIBUTES, where: { idempotencyKey: key }, raw: true, transaction }) as unknown as Row | null
+
       if (existing) {
         if (existing.requestHash !== hash) purchaseFail('PURCHASE_IDEMPOTENCY_CONFLICT', 'La clave ya se usó con otro contenido')
+
         return await this.view(existing, transaction)
       }
       try {
         return await this.receiveIn(port, transaction, input, key, hash, actorId)
       } catch (error) { return translate(error) }
     }
+
     return scope ? await execute(scope) : await this.unit.transaction(async (port, transaction) => await execute({ port, transaction }))
   }
 
   private async receiveIn (port: TransactionPort, transaction: Transaction, input: ReceiptInput, key: string, hash: string, actorId: string): Promise<GoodsReceiptView> {
     const supplier = await this.orders.requireSupplier(input.thirdPartyId, transaction)
+
     if (!Array.isArray(input.lines) || input.lines.length === 0) purchaseFail('PURCHASE_RECEIPT_EMPTY', 'Agrega al menos un producto recibido')
     if (input.lines.length > MAX_LINES) purchaseFail('PURCHASE_RECEIPT_TOO_LARGE', `Máximo ${MAX_LINES} líneas`)
     const notes = (input.notes ?? '').trim().slice(0, 500) || null
-
     // 1. Orden de compra (bloqueada primero): estado, proveedor y saldo por recibir de cada línea (tolerancia 0).
     let order: Row | null = null
     const orderLines = new Map<string, Row>()
+
     if (input.purchaseOrderId) {
       order = await this.poModel.findOne({ attributes: ['id', 'status', 'thirdPartyId'], where: { id: input.purchaseOrderId, idStore: this.storeId }, lock: transaction.LOCK.UPDATE, raw: true, transaction }) as unknown as Row | null
       if (!order) purchaseFail('PURCHASE_ORDER_NOT_FOUND', 'La orden de compra no existe')
@@ -205,21 +226,25 @@ export class SequelizeGoodsReceiptRepository {
     const seen = new Set<string>()
     const lines = input.lines.map((line, index) => {
       const unit: UnitRef = { unitType: line.unitType, unitId: line.unitId }
+
       if (!['PRODUCT', 'EXTRA'].includes(line.unitType) || !line.unitId) purchaseFail('PURCHASE_LINE_UNIT_INVALID', `Línea ${index + 1}: producto inválido`)
       if (seen.has(unitKey(unit))) purchaseFail('PURCHASE_LINE_DUPLICATE', `Línea ${index + 1}: el producto está repetido`)
       seen.add(unitKey(unit))
       if (!Number.isInteger(line.qty) || line.qty < 1 || line.qty > MAX_QTY) purchaseFail('PURCHASE_LINE_QTY_INVALID', `Línea ${index + 1}: la cantidad debe ser un entero positivo`)
       let orderLine: Row | null = null
+
       if (order) {
         orderLine = line.purchaseOrderLineId ? orderLines.get(line.purchaseOrderLineId) ?? null : null
         if (!orderLine || orderLine.unitType !== line.unitType || orderLine.unitId !== line.unitId) purchaseFail('PURCHASE_RECEIPT_LINE_NOT_IN_ORDER', `Línea ${index + 1}: el producto no está en la orden`)
         const pending = Number(orderLine!.qtyOrdered) - Number(orderLine!.qtyReceived)
+
         if (line.qty > pending) purchaseFail('PURCHASE_RECEIPT_EXCEEDS_ORDER', `Línea ${index + 1}: solo faltan ${pending} por recibir`)
       } else if (line.purchaseOrderLineId) {
         purchaseFail('PURCHASE_RECEIPT_LINE_NOT_IN_ORDER', `Línea ${index + 1}: indica la orden de compra`)
       }
       let unitCostMinor: bigint
       const given = (line.unitCost ?? '').trim()
+
       if (given) {
         try { unitCostMinor = minor(given, 'unitCost') } catch { return purchaseFail('PURCHASE_LINE_PRICE_INVALID', `Línea ${index + 1}: costo inválido (máximo dos decimales)`) }
       } else if (orderLine) {
@@ -229,9 +254,12 @@ export class SequelizeGoodsReceiptRepository {
       }
       if (unitCostMinor < 0n) purchaseFail('PURCHASE_LINE_PRICE_INVALID', `Línea ${index + 1}: el costo no puede ser negativo`)
       const expiresAt = (line.expiresAt ?? '').trim() || null
+
       if (expiresAt && !isIsoDate(expiresAt)) purchaseFail('PURCHASE_LINE_EXPIRY_INVALID', `Línea ${index + 1}: vencimiento AAAA-MM-DD`)
+
       return { ...line, unit, lineNo: index + 1, orderLine, unitCostMinor, costMinor: unitCostMinor * BigInt(line.qty), expiresAt, lotCode: (line.lotCode ?? '').trim().slice(0, 60) || null }
     })
+
     await this.orders.unitNames(lines.map(line => line.unit), transaction)
 
     // 3. Documento.
@@ -240,6 +268,7 @@ export class SequelizeGoodsReceiptRepository {
     const number = await this.orders.nextNumber('GOODS_RECEIPT', transaction)
     const accountingDate = bogotaDate(now)
     const total = sumMinor(lines.map(line => line.costMinor))
+
     await this.receipts.create({
       id, idStore: this.storeId, number, thirdPartyId: input.thirdPartyId, purchaseOrderId: input.purchaseOrderId ?? null, status: 'POSTED',
       receivedAt: now, accountingDate, notes, costMinor: String(total), idempotencyKey: key, requestHash: hash, createdBy: actorId, createdAt: now
@@ -248,17 +277,22 @@ export class SequelizeGoodsReceiptRepository {
     // 4. Unidades (bloqueo determinista) → capa de valoración → kardex valorado. La recepción es la única que mueve stock.
     const ledger = new InventoryLedger(port, this.storeId)
     const units = lines.map(line => line.unit).sort(byUnit)
+
     await ledger.lock(units)
     const stock = await ledger.stock(units)
+
     for (const unit of units) {
       const row = stock.get(unitKey(unit))
+
       if (row && !row.managed) purchaseFail('INVENTORY_UNIT_NOT_MANAGED', `Activa el control de inventario de «${row.name}» para recibirlo con costo`)
     }
     const valuation = new InventoryValuation(this.storeId, transaction)
+
     for (const line of [...lines].sort((a, b) => byUnit(a.unit, b.unit))) {
       const lineId = randomUUID()
       const layer = await valuation.lock(line.unit, physicalStock(stock.get(unitKey(line.unit))))
       const after = await valuation.receive(layer, line.qty, line.costMinor, true)
+
       await applyValuedMovement(port, transaction, this.storeId, {
         unit: line.unit, delta: line.qty, type: 'RESTOCK',
         meta: { reason: 'PURCHASE_RECEIPT', receiptId: id, receiptLineId: lineId, receiptNumber: number },
@@ -282,18 +316,22 @@ export class SequelizeGoodsReceiptRepository {
 
     // 5. Asiento: Dr Inventario / Cr Recepciones por facturar (mismo commit que el stock).
     const draft = purchaseReceiptEntry({ receiptId: id, number, accountingDate, createdBy: actorId, thirdPartyId: input.thirdPartyId, supplierName: supplier.name, costMinor: total })
+
     if (draft) await postEntry(port, this.storeId, draft)
+
     return await this.view(await this.lockedReceipt(id, transaction), transaction)
   }
 
   private async refreshOrderStatus (orderId: string, transaction: Transaction): Promise<void> {
     const lines = await this.poLines.findAll({ attributes: ['qtyOrdered', 'qtyReceived'], where: { orderId }, raw: true, transaction }) as unknown as Array<{ qtyOrdered: number, qtyReceived: number }>
     const status: PurchaseOrderStatus = receivingStatus(lines.map(line => ({ qtyOrdered: Number(line.qtyOrdered), qtyReceived: Number(line.qtyReceived) })))
+
     await this.poModel.update({ status, updatedAt: new Date() }, { where: { id: orderId }, transaction })
   }
 
   private async lockedReceipt (id: string, transaction: Transaction): Promise<Row> {
     const row = await this.receipts.findOne({ attributes: RECEIPT_ATTRIBUTES, where: { id, idStore: this.storeId }, lock: transaction.LOCK.UPDATE, raw: true, transaction }) as unknown as Row | null
+
     return row ?? purchaseFail('PURCHASE_RECEIPT_NOT_FOUND', 'La recepción no existe')
   }
 
@@ -303,27 +341,35 @@ export class SequelizeGoodsReceiptRepository {
    */
   async reverse (id: string, reason: string, actorId: string): Promise<GoodsReceiptView> {
     const text = (reason ?? '').trim()
+
     if (!text || text.length > 300) purchaseFail('PURCHASE_REASON_REQUIRED', 'Indica el motivo (máximo 300 caracteres)')
+
     return await this.unit.transaction(async (port, transaction) => {
       try {
         const receipt = await this.lockedReceipt(id, transaction)
+
         if (receipt.status !== 'POSTED') purchaseFail('PURCHASE_RECEIPT_ALREADY_REVERSED', 'La recepción ya fue revertida')
         if (receipt.purchaseOrderId) {
           const order = await this.poModel.findOne({ attributes: ['status'], where: { id: String(receipt.purchaseOrderId) }, lock: transaction.LOCK.UPDATE, raw: true, transaction }) as unknown as Row | null
+
           if (order?.status === 'CLOSED') purchaseFail('PURCHASE_ORDER_CLOSED', 'La orden de compra ya está cerrada')
         }
         const lines = await this.receiptLines.findAll({ attributes: RECEIPT_LINE_ATTRIBUTES, where: { receiptId: id }, raw: true, transaction }) as unknown as Row[]
+
         if (lines.some(line => Number(line.qtyInvoiced) > 0 || Number(line.qtyReturned) > 0)) {
           purchaseFail('PURCHASE_RECEIPT_REVERSAL_BLOCKED', 'La recepción ya tiene factura o devoluciones: registra una devolución al proveedor')
         }
         const ledger = new InventoryLedger(port, this.storeId)
         const units = lines.map(line => ({ unitType: line.unitType as InventoryUnitType, unitId: String(line.unitId) })).sort(byUnit)
+
         await ledger.lock(units)
         const stock = await ledger.stock(units)
         const valuation = new InventoryValuation(this.storeId, transaction)
+
         for (const line of [...lines].sort((a, b) => byUnit(a as unknown as UnitRef, b as unknown as UnitRef))) {
           const unit = { unitType: line.unitType as InventoryUnitType, unitId: String(line.unitId) }
           const layer = await valuation.lock(unit, physicalStock(stock.get(unitKey(unit))))
+
           if (layer.version !== Number(line.layerVersion)) {
             purchaseFail('PURCHASE_RECEIPT_REVERSAL_BLOCKED', 'Ya hubo movimientos valorados de esos productos después de la recepción: registra una devolución al proveedor')
           }
@@ -335,16 +381,19 @@ export class SequelizeGoodsReceiptRepository {
           })
           if (line.purchaseOrderLineId) {
             const poLine = await this.poLines.findOne({ attributes: ['qtyReceived'], where: { id: String(line.purchaseOrderLineId) }, raw: true, transaction }) as unknown as Row
+
             await this.poLines.update({ qtyReceived: Number(poLine.qtyReceived) - Number(line.qty) }, { where: { id: String(line.purchaseOrderLineId) }, transaction })
           }
         }
         if (receipt.purchaseOrderId) await this.refreshOrderStatus(String(receipt.purchaseOrderId), transaction)
         const now = new Date()
+
         await this.receipts.update({ status: 'REVERSED', reversedBy: actorId, reversedAt: now, reverseReason: text }, { where: { id }, transaction })
         await reverseEntry(port, this.storeId, {
           originalSourceType: 'PURCHASE_RECEIPT', originalSourceId: id, sourceId: `receipt-reversal:${id}`,
           accountingDate: bogotaDate(now), description: `Reverso de recepción #${String(receipt.number)}: ${text}`.slice(0, 300), createdBy: actorId
         })
+
         return await this.view(await this.lockedReceipt(id, transaction), transaction)
       } catch (error) { return translate(error) }
     })
@@ -353,44 +402,58 @@ export class SequelizeGoodsReceiptRepository {
   /** Apertura valorada (D-P13): valor de las existencias actuales de unidades que aún no tienen costo. */
   async openValuation (input: { idempotencyKey: string, lines: Array<{ unitType: InventoryUnitType, unitId: string, unitCost: string }> }, actorId: string): Promise<{ value: string, units: number, replayed: boolean }> {
     const key = (input.idempotencyKey ?? '').trim()
+
     if (key.length < 8 || key.length > 100) purchaseFail('PURCHASE_IDEMPOTENCY_KEY_INVALID', 'Falta la clave de idempotencia (8 a 100 caracteres)')
     if (!Array.isArray(input.lines) || input.lines.length === 0 || input.lines.length > 500) purchaseFail('VALUATION_OPENING_EMPTY', 'Indica de 1 a 500 productos')
     const hash = requestHashOf(input.lines)
+
     return await this.unit.transaction(async (port, transaction) => {
       const openings = SequelizeInventoryOpeningModel.schema(this.schema)
       const existing = await openings.findOne({ attributes: ['requestHash', 'valueMinor', 'units'], where: { idempotencyKey: key }, raw: true, transaction }) as unknown as Row | null
+
       if (existing) {
         if (existing.requestHash !== hash) purchaseFail('PURCHASE_IDEMPOTENCY_CONFLICT', 'La clave ya se usó con otro contenido')
+
         return { value: formatMinor(big(existing.valueMinor)), units: Number(existing.units), replayed: true }
       }
       try {
         const units = input.lines.map(line => ({ unitType: line.unitType, unitId: line.unitId })).sort(byUnit)
+
         if (new Set(units.map(unitKey)).size !== units.length) purchaseFail('PURCHASE_LINE_DUPLICATE', 'Hay productos repetidos')
         await this.orders.unitNames(units, transaction)
         const ledger = new InventoryLedger(port, this.storeId)
+
         await ledger.lock(units)
         const stock = await ledger.stock(units)
         const valuation = new InventoryValuation(this.storeId, transaction)
         let value = 0n
         let count = 0
+
         for (const line of [...input.lines].sort((a, b) => byUnit(a, b))) {
           const row = stock.get(unitKey(line))
+
           if (row && !row.managed) purchaseFail('INVENTORY_UNIT_NOT_MANAGED', `Activa el control de inventario de «${row.name}» para registrar su costo`)
           const onHand = row?.onHand ?? 0
+
           if (onHand <= 0) continue
           let cost: bigint
+
           try { cost = minor(String(line.unitCost ?? '').trim(), 'unitCost') } catch { return purchaseFail('PURCHASE_LINE_PRICE_INVALID', 'Costo inválido (máximo dos decimales)') }
           if (cost < 0n) purchaseFail('PURCHASE_LINE_PRICE_INVALID', 'El costo no puede ser negativo')
           const layer = await valuation.lock(line, onHand)
+
           await valuation.open(layer, onHand, cost * BigInt(onHand))
           await new InventoryLots(this.storeId, transaction).declareCost(line, cost)
           value += cost * BigInt(onHand)
           count += onHand
         }
         const id = randomUUID()
+
         await openings.create({ id, idStore: this.storeId, idempotencyKey: key, requestHash: hash, valueMinor: String(value), units: count, createdBy: actorId, createdAt: new Date() }, { transaction })
         const draft = inventoryOpeningEntry({ openingId: id, accountingDate: bogotaDate(), createdBy: actorId, valueMinor: value, units: count })
+
         if (draft) await postEntry(port, this.storeId, draft)
+
         return { value: formatMinor(value), units: count, replayed: false }
       } catch (error) { return translate(error) }
     })
@@ -405,6 +468,7 @@ export class SequelizeGoodsReceiptRepository {
         where: { [Op.or]: units.map(unit => ({ unitType: unit.unitType, unitId: unit.unitId })) }, raw: true, transaction
       }) as unknown as Row[] : []
       const byKey = new Map(rows.map(row => [`${String(row.unitType)}:${String(row.unitId)}`, row]))
+
       return units.map(unit => {
         const row = byKey.get(unitKey(unit))
         const physical = physicalStock(stock.get(unitKey(unit)))
@@ -416,6 +480,7 @@ export class SequelizeGoodsReceiptRepository {
           ? { qtyOnHand: 0, valueMinor: 0n }
           : uncovered ? { qtyOnHand: Math.max(0, physical ?? 0), valueMinor: (physical ?? 0) > 0 ? null : 0n } : layer
         const average = averageCost(state)
+
         return {
           unitType: unit.unitType as InventoryUnitType, unitId: unit.unitId, qtyOnHand: state.qtyOnHand,
           value: state.valueMinor === null ? null : formatMinor(state.valueMinor), averageCost: average === null ? null : formatMinor(average),
@@ -428,12 +493,14 @@ export class SequelizeGoodsReceiptRepository {
   async get (id: string): Promise<GoodsReceiptView | null> {
     return await this.unit.read(async (_port, transaction) => {
       const row = await this.receipts.findOne({ attributes: RECEIPT_ATTRIBUTES, where: { id, idStore: this.storeId }, raw: true, transaction }) as unknown as Row | null
+
       return row ? await this.view(row, transaction) : null
     })
   }
 
   async list (filter: ReceiptListFilter & { sort?: string | null, direction?: string | null, limit?: number | null, offset?: number | null }): Promise<{ items: GoodsReceiptView[], total: number }> {
     const sort = (filter.sort ?? 'NUMBER') as ReceiptSort
+
     if (!RECEIPT_SORTS.includes(sort)) purchaseFail('PURCHASE_RECEIPT_FILTER_INVALID', 'Orden no válido')
     if (filter.direction != null && !['ASC', 'DESC'].includes(filter.direction)) purchaseFail('PURCHASE_RECEIPT_FILTER_INVALID', 'Dirección de orden no válida')
     const direction = filter.direction === 'ASC' ? 'ASC' : 'DESC'
@@ -443,10 +510,12 @@ export class SequelizeGoodsReceiptRepository {
     const order: Order = sort === 'DATE'
       ? [['accountingDate', direction], ['number', direction]]
       : sort === 'COST' ? [['costMinor', direction], ['number', 'DESC']] : [['number', direction]]
+
     return await this.unit.read(async (_port, transaction) => {
       const where = this.filterWhere(filter)
       const rows = await this.receipts.findAll({ attributes: RECEIPT_ATTRIBUTES, where, order, limit, offset, raw: true, transaction }) as unknown as Row[]
       const total = await this.receipts.count({ where, transaction })
+
       return { items: await this.views(rows, transaction), total }
     })
   }
@@ -474,6 +543,7 @@ export class SequelizeGoodsReceiptRepository {
       }) as unknown as { units: number | string | null, value: number | string | null } | null
       const postedCount = Number(posted?.count ?? 0)
       const reversedCount = Number(reversed?.count ?? 0)
+
       return {
         total: postedCount + reversedCount,
         posted: postedCount,
@@ -493,15 +563,18 @@ export class SequelizeGoodsReceiptRepository {
   async movements (id: string): Promise<ReceiptMovementView[]> {
     return await this.unit.read(async (_port, transaction) => {
       const receipt = await this.receipts.findOne({ attributes: ['id'], where: { id, idStore: this.storeId }, raw: true, transaction })
+
       if (!receipt) purchaseFail('PURCHASE_RECEIPT_NOT_FOUND', 'La recepción no existe')
       const lines = await this.receiptLines.findAll({ attributes: ['id', 'unitType', 'unitId'], where: { receiptId: id }, raw: true, transaction }) as unknown as Row[]
       const sequelize = this.sequelize()
+
       if (!lines.length || !await stockHistoryHasSource(sequelizeStockHistoryProbe(sequelize, this.schema, transaction))) return []
       const returns = await SequelizePurchaseReturnModel.schema(this.schema).findAll({
         attributes: ['id', 'number', 'reason'], where: { idStore: this.storeId, receiptLineId: { [Op.in]: lines.map(line => String(line.id)) } }, raw: true, transaction
       }) as unknown as Row[]
       const returnById = new Map(returns.map(row => [String(row.id), row]))
       const sources: WhereOptions[] = [{ sourceDocType: { [Op.in]: ['GOODS_RECEIPT', 'GOODS_RECEIPT_REVERSAL'] }, sourceDocId: id }]
+
       if (returns.length) sources.push({ sourceDocType: 'PURCHASE_RETURN', sourceDocId: { [Op.in]: [...returnById.keys()] } })
       const rows = await SequelizeStockHistory.schema(this.schema).findAll({
         attributes: ['id', 'pId', 'delta', 'sourceDocType', 'sourceDocId', 'unitCostMinor', 'valueDeltaMinor', 'createdAt'],
@@ -510,9 +583,11 @@ export class SequelizeGoodsReceiptRepository {
       }) as unknown as Row[]
       const unitTypes = new Map(lines.map(line => [String(line.unitId), line.unitType as InventoryUnitType]))
       const names = await this.orders.unitNames(lines.map(line => ({ unitType: line.unitType as InventoryUnitType, unitId: String(line.unitId) })), transaction, false)
+
       return rows.map(row => {
         const unitType = unitTypes.get(String(row.pId)) ?? null
         const ret = row.sourceDocType === 'PURCHASE_RETURN' ? returnById.get(String(row.sourceDocId)) : undefined
+
         return {
           id: String(row.id),
           kind: MOVEMENT_KIND[String(row.sourceDocType)] ?? 'RECEIPT',
@@ -536,11 +611,13 @@ export class SequelizeGoodsReceiptRepository {
 
   private quoted (table: unknown): string {
     const generator = this.sequelize().getQueryInterface().queryGenerator as unknown as { quoteTable: (table: unknown) => string }
+
     return generator.quoteTable(table)
   }
 
   private whereSql (where: WhereOptions): string {
     const generator = this.sequelize().getQueryInterface().queryGenerator as unknown as { whereQuery: (where: WhereOptions) => string }
+
     return generator.whereQuery(where)
   }
 
@@ -548,6 +625,7 @@ export class SequelizeGoodsReceiptRepository {
   private filterWhere (filter: ReceiptListFilter): WhereOptions {
     const where: Record<string | symbol, unknown> = { idStore: this.storeId }
     const and: unknown[] = []
+
     if (filter.status) {
       if (!(RECEIPT_STATUSES as readonly string[]).includes(filter.status)) purchaseFail('PURCHASE_RECEIPT_FILTER_INVALID', 'Estado no válido')
       where.status = filter.status
@@ -556,11 +634,13 @@ export class SequelizeGoodsReceiptRepository {
     if (filter.purchaseOrderId) where.purchaseOrderId = filter.purchaseOrderId
     const from = (filter.from ?? '').trim()
     const to = (filter.to ?? '').trim()
+
     if ((from && !isIsoDate(from)) || (to && !isIsoDate(to)) || (from && to && from > to)) purchaseFail('PURCHASE_RECEIPT_FILTER_INVALID', 'Rango de fechas no válido (AAAA-MM-DD)')
     if (from && to) where.accountingDate = { [Op.between]: [from, to] }
     else if (from) where.accountingDate = { [Op.gte]: from }
     else if (to) where.accountingDate = { [Op.lte]: to }
     const search = (filter.search ?? '').trim()
+
     if (search) {
       if (search.length > SEARCH_MAX || CONTROL_CHARS.test(search)) purchaseFail('PURCHASE_RECEIPT_FILTER_INVALID', `La búsqueda admite hasta ${SEARCH_MAX} caracteres`)
       and.push({ [Op.or]: this.searchConditions(search) })
@@ -572,6 +652,7 @@ export class SequelizeGoodsReceiptRepository {
       and.push({ id: { [Op.in]: literal(`(SELECT "receiptId" FROM ${this.quoted(this.receiptLines.getTableName())} WHERE "idStore" = ${this.sequelize().escape(this.storeId)} AND "qty" > "qtyInvoiced" + "qtyReturned")`) } })
     }
     if (and.length) where[Op.and] = and
+
     return where as WhereOptions
   }
 
@@ -580,8 +661,10 @@ export class SequelizeGoodsReceiptRepository {
     const sequelize = this.sequelize()
     const conditions: WhereOptions[] = []
     const numeric = /^#?\s*(\d{1,9})$/.exec(search)
+
     if (numeric) {
       const number = Number(numeric[1])
+
       conditions.push({ number })
       conditions.push({ purchaseOrderId: { [Op.in]: literal(`(SELECT "id" FROM ${this.quoted(this.poModel.getTableName())} WHERE "idStore" = ${sequelize.escape(this.storeId)} AND "number" = ${number})`) } })
     }
@@ -589,7 +672,9 @@ export class SequelizeGoodsReceiptRepository {
     const pattern = sequelize.escape(`%${foldName(search).replace(/[\\%_]/g, match => `\\${match}`)}%`)
     const folded = NAME_FOLDS.reduce((expression, [from, to]) => `replace(${expression}, ${sequelize.escape(from)}, ${sequelize.escape(to)})`, 'lower("name")')
     const parties = this.quoted(SequelizeThirdPartyModel.schema(this.schema).getTableName())
+
     conditions.push({ thirdPartyId: { [Op.in]: literal(`(SELECT "id" FROM ${parties} WHERE "idStore" = ${sequelize.escape(this.storeId)} AND ${folded} LIKE ${pattern} ESCAPE '\\')`) } })
+
     return conditions
   }
 
@@ -617,6 +702,7 @@ export class SequelizeGoodsReceiptRepository {
     const poLines = poLineIds.length ? await this.poLines.findAll({ attributes: ['id', 'qtyOrdered'], where: { id: { [Op.in]: poLineIds } }, raw: true, transaction }) as unknown as Row[] : []
     const ordered = new Map(poLines.map(row => [String(row.id), Number(row.qtyOrdered)]))
     const linesByReceipt = new Map<string, Row[]>()
+
     for (const line of lines) linesByReceipt.set(String(line.receiptId), [...(linesByReceipt.get(String(line.receiptId)) ?? []), line])
 
     return rows.map(row => {
@@ -626,6 +712,7 @@ export class SequelizeGoodsReceiptRepository {
       }))
       const own = amounts.map(amount => {
         const { line, qty, qtyInvoiced, qtyReturned } = amount
+
         return {
           id: String(line.id), lineNo: Number(line.lineNo), purchaseOrderLineId: (line.purchaseOrderLineId as string | null) ?? null,
           unitType: line.unitType as InventoryUnitType, unitId: String(line.unitId), unitName: names.get(`${String(line.unitType)}:${String(line.unitId)}`) ?? null,
@@ -637,6 +724,7 @@ export class SequelizeGoodsReceiptRepository {
         }
       })
       const quantities = receiptQuantities(status, own)
+
       return {
         id: String(row.id), number: Number(row.number), thirdPartyId: String(row.thirdPartyId), supplierName: partyName.get(String(row.thirdPartyId)) ?? null,
         purchaseOrderId: (row.purchaseOrderId as string | null) ?? null,

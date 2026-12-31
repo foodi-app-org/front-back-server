@@ -1,9 +1,12 @@
 /** @jest-environment node */
 const mockCompute = jest.fn()
+
 jest.mock('./profitability-reader', () => ({ computeProfitability: (...args: unknown[]) => mockCompute(...args) }))
 jest.mock('../../../inventory_valuation/infrastructure/persistence/create-sale-cost-store', () => ({ createSaleCostStore: jest.fn(() => ({ store: 'shared' })) }))
 
-import { lastZonedMonths, readProductProfitabilityTrend, readUnprofitableProducts, sharedProfitabilityDeps } from './product-profitability-trend'
+import {
+ lastZonedMonths, readProductProfitabilityTrend, readUnprofitableProducts, sharedProfitabilityDeps
+} from './product-profitability-trend'
 import type { ProfitabilityDeps } from './profitability-reader'
 
 const row = (key: string, values: Record<string, unknown>) => ({
@@ -19,6 +22,7 @@ describe('lastZonedMonths', () => {
   it('meses civiles de la zona del comercio, el más antiguo primero, cruzando el año', () => {
     // 2026-02-01 01:00 UTC = 2026-01-31 20:00 en Bogotá: el mes en curso todavía es enero.
     const months = lastZonedMonths(new Date('2026-02-01T01:00:00.000Z'), 3, 'America/Bogota')
+
     expect(months).toEqual([
       { month: '2025-11', startAt: '2025-11-01T05:00:00.000Z', endAt: '2025-12-01T05:00:00.000Z' },
       { month: '2025-12', startAt: '2025-12-01T05:00:00.000Z', endAt: '2026-01-01T05:00:00.000Z' },
@@ -32,6 +36,7 @@ describe('readProductProfitabilityTrend', () => {
 
   it('una computación del motor por mes filtrada por el producto; sin fila o sin datos → null, nunca cero', async () => {
     const months = lastZonedMonths(new Date('2026-12-15T12:00:00.000Z'), 3, 'America/Bogota')
+
     mockCompute
       .mockResolvedValueOnce({ rows: [], salesTaxMinor: 0n })
       .mockResolvedValueOnce({ rows: [row('cafe', { revenueExTax: null, profit: null, marginPct: null, verdict: 'UNKNOWN' })], salesTaxMinor: 1_900n })
@@ -49,12 +54,14 @@ describe('readProductProfitabilityTrend', () => {
   it('a lo sumo 3 meses a la vez y una sola lectura de estados y margen objetivo para todos', async () => {
     let inFlight = 0
     let peak = 0
+
     mockCompute.mockImplementation(async (shared: ProfitabilityDeps) => {
       inFlight++; peak = Math.max(peak, inFlight)
       await shared.concludedStatusIds()
       await shared.targetMarginPct?.()
       await new Promise(resolve => setTimeout(resolve, 1))
       inFlight--
+
       return { rows: [], salesTaxMinor: 0n }
     })
 
@@ -68,6 +75,7 @@ describe('readProductProfitabilityTrend', () => {
 
   it('sharedProfitabilityDeps conserva un puerto de costo ya dado', async () => {
     const own = { unitTotals: jest.fn() }
+
     expect(sharedProfitabilityDeps({ ...deps, store: own } as unknown as ProfitabilityDeps).store).toBe(own)
   })
 })

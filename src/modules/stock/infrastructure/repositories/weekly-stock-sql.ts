@@ -14,7 +14,6 @@ export const weeklyStockSql = (tenant: string, dialect: string): string => {
   const table = dialect === 'sqlite'
     ? `"${tenant}.stock_history"`
     : `"${tenant}"."stock_history"`
-
   const sums = Array.from({ length: 8 }, (_, i) => `
     COALESCE(SUM(CASE
       WHEN h."createdAt" >= :start${i} AND h."createdAt" < :end${i}

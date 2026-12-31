@@ -2,8 +2,8 @@ import { randomUUID } from 'node:crypto'
 
 import type { TransactionPort } from '@modules/cash_management/domain/repositories/cash.repository'
 
-import { statusCategory, WorkflowError } from '../../domain/workflow'
 import { salesOf } from '../../../status_order/domain/ports/sale-records.port'
+import { statusCategory, WorkflowError } from '../../domain/workflow'
 
 /** State given to statuses created by the store: internal "in progress" (never 4/5). */
 export const CUSTOM_STATUS_STATE = 2
@@ -20,7 +20,9 @@ export type StatusTx = (work: (tx: TransactionPort) => Promise<unknown>) => Prom
 
 const cleanName = (raw: string) => {
   const name = String(raw ?? '').trim().replace(/\s+/g, ' ').toUpperCase()
+
   if (!name || name.length > MAX_NAME) throw new WorkflowError('WORKFLOW_INVALID_INPUT', `El nombre es obligatorio y admite hasta ${MAX_NAME} caracteres.`)
+
   return name
 }
 /** Same detection as table-sessions: the DB unique on "name" settles races the pre-checks cannot see. */
@@ -33,6 +35,7 @@ const nameTaken = (name: string) => (error: unknown): never => {
 const hex = (value?: string | null) => {
   if (value === undefined || value === null || value === '') return null
   if (!/^#[0-9A-Fa-f]{6}$/.test(value)) throw new WorkflowError('WORKFLOW_INVALID_INPUT', 'Los colores deben ser hexadecimales (#RRGGBB).')
+
   return value
 }
 
@@ -56,6 +59,7 @@ export class ManageOrderStatusesUseCase {
 
   private async one (tx: TransactionPort, idStatus: string): Promise<StatusRow> {
     const row = (await this.all(tx)).find(s => s.idStatus === idStatus && (s.active === true || Number(s.active) === 1))
+
     if (!row) throw new WorkflowError('WORKFLOW_UNKNOWN_STATUS', 'El estado no existe o está inactivo.')
 
     return row
@@ -64,19 +68,23 @@ export class ManageOrderStatusesUseCase {
   /** Inactive (removed) row holding the name; "name" is unique in the table, so it still blocks it. */
   private removedNamed (rows: StatusRow[], name: string): StatusRow | undefined {
     const removed = rows.filter(r => !(r.active === true || Number(r.active) === 1))
+
     return removed.find(r => r.name === name) ?? removed.find(r => r.name.trim().toUpperCase() === name)
   }
 
   private assertUniqueName (rows: StatusRow[], name: string, exceptId?: string) {
     const taken = rows.some(r => (r.active === true || Number(r.active) === 1) && r.idStatus !== exceptId && r.name.trim().toUpperCase() === name)
+
     // System names are reserved on create AND rename: a custom status renamed to one would become undeletable.
     if (taken || this.isSystem(name)) throw new WorkflowError('WORKFLOW_STATUS_NAME_TAKEN', `Ya existe un estado llamado ${name}.`)
   }
 
   async create (input: CreateStatusInput): Promise<StatusRow> {
     const name = cleanName(input.name)
+
     return this.transaction(async tx => {
       const rows = await this.all(tx)
+
       this.assertUniqueName(rows, name)
       // Last of the internal statuses; financial columns are always shown after them.
       const priority = Math.max(0, ...rows.filter(r => statusCategory(r.state) === 'INTERNAL').map(r => r.priority)) + 1
@@ -84,6 +92,7 @@ export class ManageOrderStatusesUseCase {
       // "name" is unique in the table: a removed (inactive) status still holds it, so it is revived
       // with its idStatus, keeping the board history that points at it.
       const removed = this.removedNamed(rows, name)
+
       if (removed) {
         // A financial row (legacy seeds) is never revived as internal: its sales would move to an internal column.
         if (statusCategory(removed.state) === 'FINANCIAL') {
@@ -91,6 +100,7 @@ export class ManageOrderStatusesUseCase {
         }
         const revived = { ...removed, name, description: input.description?.trim() || null, color: hex(input.color),
           backgroundColor: hex(input.backgroundColor), priority, active: true }
+
         await tx.exec(`UPDATE ${tx.table('order_status_types')} SET "name"=:name,"description"=:description,"color"=:color,
           "backgroundColor"=:backgroundColor,"state"=:state,"priority"=:priority,"active"=:active,"updatedAt"=:now
           WHERE "idStatus"=:idStatus`, { ...revived, now })
@@ -99,6 +109,7 @@ export class ManageOrderStatusesUseCase {
       }
       const row = { idStatus: randomUUID(), name, description: input.description?.trim() || null, color: hex(input.color),
         backgroundColor: hex(input.backgroundColor), state: CUSTOM_STATUS_STATE, priority, active: true }
+
       await tx.exec(`INSERT INTO ${tx.table('order_status_types')}
         ("idStatus","name","description","color","backgroundColor","state","priority","active","createdAt","updatedAt")
         VALUES (:idStatus,:name,:description,:color,:backgroundColor,:state,:priority,:active,:now,:now)`, { ...row, now })
@@ -112,12 +123,14 @@ export class ManageOrderStatusesUseCase {
       const current = await this.one(tx, input.idStatus)
       const system = this.isSystem(current.name)
       let name = current.name
+
       if (input.name !== undefined && input.name !== null && cleanName(input.name) !== current.name.trim().toUpperCase()) {
         if (system || statusCategory(current.state) === 'FINANCIAL') {
           throw new WorkflowError('WORKFLOW_SYSTEM_STATUS', `${current.name} es un estado del sistema: su nombre no se cambia.`)
         }
         name = cleanName(input.name)
         const rows = await this.all(tx)
+
         this.assertUniqueName(rows, name, current.idStatus)
         // Inactive rows count too: "name" is unique in the table, so the UPDATE would fail opaquely.
         if (this.removedNamed(rows, name)) {
@@ -128,6 +141,7 @@ export class ManageOrderStatusesUseCase {
         description: input.description !== undefined ? (input.description?.trim() || null) : current.description,
         color: input.color !== undefined ? hex(input.color) : current.color,
         backgroundColor: input.backgroundColor !== undefined ? hex(input.backgroundColor) : current.backgroundColor }
+
       await tx.exec(`UPDATE ${tx.table('order_status_types')} SET "name"=:name,"description"=:description,"color"=:color,
         "backgroundColor"=:backgroundColor,"updatedAt"=:now WHERE "idStatus"=:idStatus`, { ...next, now: new Date() })
 
@@ -142,6 +156,7 @@ export class ManageOrderStatusesUseCase {
       // or the status is already inactive when the move reads it.
       await tx.exec(`UPDATE ${tx.table('order_status_types')} SET "updatedAt"="updatedAt" WHERE "idStatus"=:id`, { id: idStatus })
       const current = await this.one(tx, idStatus)
+
       if (this.isSystem(current.name) || statusCategory(current.state) === 'FINANCIAL') {
         throw new WorkflowError('WORKFLOW_SYSTEM_STATUS', `${current.name} es un estado del sistema y no se puede eliminar.`)
       }
@@ -173,8 +188,10 @@ export class ManageOrderStatusesUseCase {
   async reorder (items: ReadonlyArray<{ idStatus: string; priority: number }>): Promise<StatusRow[]> {
     return this.transaction(async tx => {
       const rows = await this.all(tx)
+
       for (const item of items) {
         const row = rows.find(r => r.idStatus === item.idStatus)
+
         if (!row) throw new WorkflowError('WORKFLOW_UNKNOWN_STATUS', 'Un estado del orden no existe.')
         if (statusCategory(row.state) === 'FINANCIAL') continue
         if (!Number.isSafeInteger(item.priority) || item.priority < 0) throw new WorkflowError('WORKFLOW_INVALID_INPUT', 'Prioridad inválida.')

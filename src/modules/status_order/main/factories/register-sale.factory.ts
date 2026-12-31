@@ -1,41 +1,48 @@
-import { SequelizeRecipeRepository } from '@modules/recipes/infrastructure/recipe.repository'
-import { recordSaleDemand } from '@modules/stock/infrastructure/reservations/reservation-sql'
-import { SaleCosting } from '@modules/inventory_valuation/application/sale-costing'
-import { bogotaDate } from '@modules/third_parties/domain/third-party'
-import type { Transaction } from 'sequelize'
-
-import { AuthorizeSalePaymentUseCase } from '@modules/cash_management/application/use-cases/session-payment-policy.use-cases'
+import type { PubSub } from 'graphql-subscriptions'
 import type { Actor } from '@modules/cash_management/application/use-cases/cash-operations'
+import { AuthorizeSalePaymentUseCase } from '@modules/cash_management/application/use-cases/session-payment-policy.use-cases'
+import { CashError } from '@modules/cash_management/domain/services/cash-money'
 import { SequelizeCashRepository } from '@modules/cash_management/infrastructure/repositories/sequelize-cash.repository'
 import { SequelizeFinancialMethodReader } from '@modules/cash_management/infrastructure/repositories/sequelize-financial-method.reader'
 import { SequelizeSessionPaymentPolicyRepository } from '@modules/cash_management/infrastructure/repositories/sequelize-session-payment-policy.repository'
 import { ClientServicesTenantFactory } from '@modules/clients/main/factories/roles-services.factory'
 import { validateQuote } from '@modules/delivery/infrastructure/validators/delivery.validator'
+import { DeliveryServicesTenantFactory } from '@modules/delivery/main/factories/delivery-services.factory'
 import { scheduleFiscal } from '@modules/electronic_invoicing/infrastructure/fiscal-schedule'
 import { recordFiscalIntent } from '@modules/electronic_invoicing/infrastructure/repositories/record-intent'
-import { DeliveryServicesTenantFactory } from '@modules/delivery/main/factories/delivery-services.factory'
+import { SaleCosting } from '@modules/inventory_valuation/application/sale-costing'
 import { ExtraStockServicesTenantFactory } from '@modules/product_extra/infrastructure/inventory/extra-stock.factory'
+import { SequelizeRecipeRepository } from '@modules/recipes/infrastructure/recipe.repository'
 import { StatusOrderTypesServicesTenantFactory } from '@modules/status_order_types/main/factories/status_order_types.factory'
+import { recordSaleDemand } from '@modules/stock/infrastructure/reservations/reservation-sql'
 import { StockServicesTenantFactory } from '@modules/stock/main/factories/stock.factory'
 import { StoreServicesPublic } from '@modules/store/infrastructure/services'
-import { models } from '@shared/infrastructure/db/sequelize/orm/models'
 import { resolveLineTax } from '@modules/taxes/domain/resolve-line-tax'
 import { loadTaxProfile } from '@modules/taxes/infrastructure/load-tax-profile'
-import { getTenantName } from '@shared/utils/tenant.utils'
+import { withSalesHistory } from '@modules/taxes/infrastructure/sales-history'
+import { bogotaDate } from '@modules/third_parties/domain/third-party'
+import { WalletError } from '@modules/wallet_payments/domain/wallet-payment'
+import { assertNotWalletSale } from '@modules/wallet_payments/infrastructure/sale-gate'
 import { StatusTypeOrder } from '@shared/constants/statusTypeOrder'
+import { models } from '@shared/infrastructure/db/sequelize/orm/models'
 import connect from '@shared/infrastructure/db/sequelize/sequelize.connect'
-import type { PubSub } from 'graphql-subscriptions'
+import { getTenantName } from '@shared/utils/tenant.utils'
+import type { Transaction } from 'sequelize'
 
-import type { RegisterSaleCommand, RegisterSaleDeps, SalePaymentPort, TableSaleEvent, TableSessionSettlement } from '../../application/register-sale/register-sale.ports'
-import { RegisterSaleUseCase, saleFailure } from '../../application/register-sale/register-sale.usecase'
 import { isTenantSchemaOutdated, TENANT_SCHEMA_OUTDATED } from '../../../../shared/infrastructure/db/sequelize/migrations/tenant-runner'
+import type {
+ RegisterSaleCommand, RegisterSaleDeps, SalePaymentPort, TableSaleEvent, TableSessionSettlement
+} from '../../application/register-sale/register-sale.ports'
+import {
+ RegisterSaleUseCase, SaleAbort, saleFailure
+} from '../../application/register-sale/register-sale.usecase'
 import { SalePaymentRegistration } from '../../application/sale-payment-registration'
-import { StatusOrderServicesTenantFactory } from '../../infrastructure/services'
-import { SequelizeSalePricingRepository } from '../../infrastructure/repositories/sequelize-sale-pricing.repository'
-import { shoppingCartItemSchema, statusOrderSchema } from '../../infrastructure/validators'
 import { SALE_DISCOUNT_FORBIDDEN, SaleValidationError } from '../../application/sale-pricing-policy'
 import { loadMaxDiscountPercent } from '../../infrastructure/max-discount-percent.reader'
 import { SaleHistoryWriter } from '../../infrastructure/persistence/sale-history.writer'
+import { SequelizeSalePricingRepository } from '../../infrastructure/repositories/sequelize-sale-pricing.repository'
+import { StatusOrderServicesTenantFactory } from '../../infrastructure/services'
+import { shoppingCartItemSchema, statusOrderSchema } from '../../infrastructure/validators'
 
 type Details = Array<{ message: string; path: Array<string | number>; type: string; context?: unknown }>
 const toDetails = (details: Details) => details.map(({ message, path, type, context }) => ({ message, path, type, context }))
@@ -64,6 +71,10 @@ export function RegisterSaleFactory (options: {
   /** Completes the charged POS waitlist order inside the sale transaction. */
   pendingSales?: () => NonNullable<RegisterSaleDeps['pendingSales']>
   pubsub?: PubSub
+  /** Pago ya verificado por el proveedor: se aplica en la transacción de la venta. Sin esto, un medio verificado se rechaza. */
+  verifiedPayment?: { /** Medio con evidencia; los demás de la venta pasan la misma compuerta que en caja. */ payId: string, /** Antes de descontar inventario: la reserva del cobro no compite con su propia venta. */ consume?: (transaction: Transaction) => Promise<void>, applied: (sale: { saleId: string }, transaction: Transaction) => Promise<void> }
+  /** Ensayo: ejecuta el registro completo y lo revierte. Avisa si llegó al final sin rechazos. */
+  rehearsal?: { passed: () => void }
   /**
    * Corrección de una venta: la versión nueva se registra dentro de la transacción de quien llama. Los avisos salen
    * cuando ESA transacción se confirma; si se revierte, no queda nada.
@@ -82,12 +93,12 @@ export function RegisterSaleFactory (options: {
       where: { pId }, transaction, raw: true,
       attributes: ['pName', 'pCode', 'ProPrice', 'carProId', 'ProBarCode', 'itemType', 'vat', 'taxCode', 'priceIncludesTax']
     })
+
     return product as never
   })
   const extraStock = ExtraStockServicesTenantFactory(idStore, options.pubsub as never)
   const parentStock = StockServicesTenantFactory(idStore, options.pubsub as never)
   const delivery = DeliveryServicesTenantFactory(idStore)
-
   const deps: RegisterSaleDeps = {
     storeId: idStore,
     financialEnabled: options.financialEnabled,
@@ -101,11 +112,35 @@ export function RegisterSaleFactory (options: {
       const registration = new SalePaymentRegistration(cashRepository, actor, options.command, authorizer) as unknown as SalePaymentPort
 
       // Dentro de otra transacción no hay reintento que buscar: la corrección ya es idempotente por su propio registro.
+      // El medio con QR verificado lo rechaza la corrección misma (`planContent`): solo ella sabe si hay una diferencia por cobrar.
       return options.within
         ? { findVerifiedReplay: async () => null, prepare: tx => registration.prepare(tx), record: (...args) => registration.record(...args) }
-        : registration
+        : {
+            findVerifiedReplay: () => registration.findVerifiedReplay(),
+            prepare: async tx => {
+              await assertNotWalletSale(idStore, options.command, asTx(tx), options.verifiedPayment?.payId ?? null).catch(error => { throw error instanceof WalletError ? new CashError(error.code, error.message) : error })
+
+              const prepared = await registration.prepare(tx)
+
+              await options.verifiedPayment?.consume?.(asTx(tx))
+
+              return prepared
+            },
+            record: async (prepared, saleId, ...rest) => {
+              await registration.record(prepared, saleId, ...rest)
+              await options.verifiedPayment?.applied({ saleId }, asTx((prepared as unknown as { tx: { transaction: unknown } }).tx.transaction))
+            }
+          }
     },
-    runInTransaction: async work => options.within ? await work(options.within.transaction) : await db.transaction(tx => work(tx)),
+    runInTransaction: async work => options.within
+      ? await work(options.within.transaction)
+      : await db.transaction(async tx => {
+        const result = await work(tx)
+
+        if (options.rehearsal) { options.rehearsal.passed(); throw new SaleAbort(saleFailure('SALE_REHEARSAL')) }
+
+        return result
+      }),
     ...(options.within ? { soldLine: options.within.soldLine } : {}),
     storeExists: async () => Boolean(await StoreServicesPublic.findById.execute(idStore)),
     // D-12: sin leer el tope no se aplica un descuento sin permiso (rechazo definitivo, nada escrito).
@@ -123,6 +158,7 @@ export function RegisterSaleFactory (options: {
       clientDeleted: async (cliId, tx) => {
         const transaction = asTx(tx)
         const row = await models.Client.schema(getTenantName(idStore)).findOne({ where: { cliId, idStore }, attributes: ['clState'], transaction, lock: transaction.LOCK.UPDATE })
+
         return Number(row?.clState ?? 1) === -1
       }
     },
@@ -139,6 +175,7 @@ export function RegisterSaleFactory (options: {
           attributes: ['opExPid', 'code', 'OptionalProName', 'numbersOptionalOnly', 'numbersOptionalMin', 'required'],
           transaction: asTx(tx)
         })
+
         if (groups.length === 0) return []
         // Una lista sin opciones activas no puede exigir selección.
         const withOptions = new Set((await models.ProductSubOptionalExtra.schema(tenant).findAll({
@@ -146,6 +183,7 @@ export function RegisterSaleFactory (options: {
           attributes: ['exCodeOptionExtra'],
           transaction: asTx(tx)
         })).map(sub => sub.exCodeOptionExtra))
+
         return groups
           .filter(group => withOptions.has(group.code))
           .map(group => {
@@ -153,12 +191,13 @@ export function RegisterSaleFactory (options: {
             // required=1 con mínimo 0 es un dato antiguo: equivale a mínimo 1.
             const legacyMin = Number(group.required) === 1 ? 1 : 0
             const min = Math.min(max, Math.max(legacyMin, Number(group.numbersOptionalMin ?? legacyMin)))
+
             return { opExPid: String(group.opExPid), code: String(group.code), name: group.OptionalProName, min, max }
           })
       }
     },
     taxes: {
-      loadProfile: (at) => loadTaxProfile(idStore, undefined, at),
+      loadProfile: async (at) => await withSalesHistory(idStore, await loadTaxProfile(idStore, undefined, at)),
       resolveLineTax,
       recordLineTaxes: (lines, tx) => history.recordLineTaxes(lines, asTx(tx)),
       recordSaleTaxLines: (input, tx) => history.recordSaleTaxLines(input, asTx(tx))
@@ -190,6 +229,7 @@ export function RegisterSaleFactory (options: {
         const row = await models.Table.schema(getTenantName(idStore)).findOne({
           where: { tableId }, attributes: ['tableId', 'tableName', 'section', 'tableState'], transaction: asTx(tx), raw: true
         }) as { tableId: string; tableName: string; section: string | null; tableState: number } | null
+
         // tableState only activates/deactivates a table (0 = deactivated); occupancy comes from sessions.
         if (!row || Number(row.tableState) === 0) return null
 
@@ -230,10 +270,11 @@ export function RegisterSaleFactory (options: {
     ...(options.publishTableSale ? { publishTableSale: options.publishTableSale } : {}),
     ...(options.notifySale ? { notifySale: options.notifySale } : {})
   }
-
   const useCase = new RegisterSaleUseCase(deps)
   // N30 (lote 5): tenant con migraciones fallidas → rechazo claro, no "column does not exist" a mitad de la venta.
   const execute = useCase.execute.bind(useCase)
+
   useCase.execute = async (command, actor) => isTenantSchemaOutdated(idStore) ? saleFailure(TENANT_SCHEMA_OUTDATED) : await execute(command, actor)
+
   return useCase
 }

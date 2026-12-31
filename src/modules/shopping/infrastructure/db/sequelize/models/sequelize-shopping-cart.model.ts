@@ -1,3 +1,4 @@
+import { PRODUCT_MODEL_SOLD, SequelizeProductSold } from '@modules/products/infrastructure/db/sequelize/models/sequelize-product-sold.model'
 import {
   BOOLEAN,
   DataTypes,
@@ -10,7 +11,6 @@ import {
 } from 'sequelize'
 
 import connect from '../../../../../../shared/infrastructure/db/sequelize/sequelize.connect'
-import { PRODUCT_MODEL_SOLD, SequelizeProductSold } from '@modules/products/infrastructure/db/sequelize/models/sequelize-product-sold.model'
 // import { ASSOCIATION_PRODUCTS_NAME } from '@modules/products/infrastructure/db/sequelize/models/sequelize-product.model'
 
 const sequelize = connect()
@@ -64,22 +64,35 @@ export class SequelizeShoppingOrderModel
   extends Model<IStatusOrderStoreAttributes, IStatusOrderStoreCreationAttributes>
   implements IStatusOrderStoreAttributes {
   shoppingCartId?: string
+
   id?: string
+
   idUser?: string
-  priceProduct!: number  // ← operador !
+
+  priceProduct!: number // ← operador !
+
   pId!: string
+
   idStore?: string
+
   shoppingCartRefCode!: string
+
   discountCartProduct?: string
+
   comments?: string
+
   refCodePid?: string
+
   cantProducts?: number
+
   free?: boolean
+
   sState: StateShoppingCart.ACTIVE = StateShoppingCart.ACTIVE
+
   declare readonly createdAt: Date
+
   declare readonly updatedAt: Date
 }
-
 
 export const columnsShoppingCart = {
   shoppingCartId: {
@@ -105,7 +118,7 @@ export const columnsShoppingCart = {
     allowNull: false,
     references: {
       model: PRODUCT_MODEL_SOLD,
-      key: 'pId',
+      key: 'pId'
     }
   },
   idStore: {

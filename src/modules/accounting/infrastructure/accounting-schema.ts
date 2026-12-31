@@ -1,6 +1,10 @@
-import type { TransactionPort } from '../../cash_management/domain/repositories/cash.repository'
 import { removeTenantPrefix } from '@shared/utils/tenant.utils'
-import { BASE_CONCEPTS, DEFAULT_ACCOUNTS, DEFAULT_MAPPINGS, PURCHASE_CONCEPTS, VALUATION_CONCEPTS, normalSide, type Concept } from '../domain/chart'
+
+import type { TransactionPort } from '../../cash_management/domain/repositories/cash.repository'
+import {
+ BASE_CONCEPTS, type Concept,
+DEFAULT_ACCOUNTS, DEFAULT_MAPPINGS, normalSide, PURCHASE_CONCEPTS, VALUATION_CONCEPTS
+} from '../domain/chart'
 import { AccountingError } from '../domain/journal'
 
 export type Dialect = 'sqlite' | 'postgres'
@@ -22,6 +26,7 @@ export function accountingDDL (d: Dialect, schema: string, t: (name: string) => 
   const entries = t('journal_entries')
   const lines = t('journal_entry_lines')
   const counters = t('accounting_counters')
+
   return [
     `CREATE TABLE IF NOT EXISTS ${accounts} (
       "id" VARCHAR(36) PRIMARY KEY NOT NULL, "idStore" VARCHAR(36) NOT NULL,
@@ -80,6 +85,7 @@ export function accountingLookupIndexes (d: Dialect, schema: string, t: (name: s
   const idx = (name: string) => q(d === 'sqlite' ? `${schema}.${name}` : name)
   const entries = t('journal_entries')
   const lines = t('journal_entry_lines')
+
   return [
     `CREATE INDEX IF NOT EXISTS ${idx('journal_entries_date')} ON ${entries}("idStore","accountingDate","number")`,
     `CREATE INDEX IF NOT EXISTS ${idx('journal_lines_account')} ON ${lines}("accountId","entryId")`,
@@ -96,6 +102,7 @@ function immutability (d: Dialect, schema: string, entries: string, lines: strin
     const trigger = (table: string, name: string, op: 'UPDATE' | 'DELETE') =>
       `CREATE TRIGGER IF NOT EXISTS ${q(`${schema}.${name}`)} BEFORE ${op} ON ${table}
        BEGIN SELECT RAISE(ABORT, 'JOURNAL_IMMUTABLE'); END`
+
     return [
       trigger(entries, 'journal_entries_no_update', 'UPDATE'),
       trigger(entries, 'journal_entries_no_delete', 'DELETE'),
@@ -104,6 +111,7 @@ function immutability (d: Dialect, schema: string, entries: string, lines: strin
     ]
   }
   const fn = `${q(schema)}."journal_immutable"`
+
   return [
     `CREATE OR REPLACE FUNCTION ${fn}() RETURNS trigger AS $$
      BEGIN RAISE EXCEPTION 'JOURNAL_IMMUTABLE'; END $$ LANGUAGE plpgsql`,
@@ -118,7 +126,9 @@ function immutability (d: Dialect, schema: string, entries: string, lines: strin
 function freeCode (preferred: string, taken: ReadonlySet<string>): string {
   const candidates = [preferred, `${preferred}95`, ...Array.from({ length: 99 }, (_, i) => `${preferred}${String(i + 1).padStart(2, '0')}`)]
   const code = candidates.find(candidate => !taken.has(candidate))
+
   if (!code) throw new AccountingError('ACCOUNTING_CODE_UNAVAILABLE', `No hay un código libre para la cuenta ${preferred}`)
+
   return code
 }
 
@@ -132,11 +142,13 @@ async function seed (tx: TransactionPort, schema: string, newId: () => string): 
   const taken = new Set(existing.map(row => String(row.code)))
   const keyed = new Set(existing.map(row => row.systemKey).filter(Boolean))
   const missingKeys: string[] = []
+
   for (const account of DEFAULT_ACCOUNTS) {
     if (keyed.has(account.key)) continue
     // H9: si el código ya lo usa otra cuenta del comercio (sin esta systemKey), la cuenta del sistema
     // toma un subcódigo libre; si no, su concepto quedaría sin mapeo y el seed se repetiría sin fin.
     const code = freeCode(account.code, taken)
+
     await tx.exec(
       `INSERT INTO ${accounts} ("id","idStore","code","name","type","normalSide","systemKey","active","createdAt","updatedAt")
        SELECT :id,:store,:code,:name,:type,:side,:key,TRUE,:at,:at
@@ -153,11 +165,13 @@ async function seed (tx: TransactionPort, schema: string, newId: () => string): 
   if (missingKeys.length > 0) {
     const restored = await tx.query<{ systemKey: string }>(
       `SELECT "systemKey" FROM ${accounts} WHERE "idStore"=:store AND "systemKey" IN (:missingKeys)`, { store, missingKeys })
+
     if (restored.length !== missingKeys.length) {
       throw new AccountingError('ACCOUNTING_ACCOUNT_SEED_CONFLICT', 'No se pudo completar el plan contable de la tienda')
     }
   }
   const mappings = tx.table('accounting_mappings')
+
   for (const concept of BASE_CONCEPTS) {
     await tx.exec(
       `INSERT INTO ${mappings} ("idStore","concept","accountId","updatedAt")
@@ -169,6 +183,7 @@ async function seed (tx: TransactionPort, schema: string, newId: () => string): 
     )
   }
   const counters = tx.table('accounting_counters')
+
   await tx.exec(
     `INSERT INTO ${counters} ("idStore","nextNumber") SELECT :store,1
      WHERE NOT EXISTS (SELECT 1 FROM ${counters} WHERE "idStore"=:store)
@@ -192,6 +207,7 @@ async function seedOwnedMappings (tx: TransactionPort, store: string, concepts: 
   const mappings = tx.table('accounting_mappings')
   const changes = tx.table('accounting_mapping_changes')
   const at = new Date().toISOString()
+
   for (const concept of concepts) {
     await tx.exec(
       `INSERT INTO ${mappings} ("idStore","concept","accountId","updatedAt")
@@ -209,12 +225,13 @@ async function seedOwnedMappings (tx: TransactionPort, store: string, concepts: 
 async function tablesExist (tx: TransactionPort, d: Dialect, schema: string): Promise<boolean> {
   const rows = d === 'sqlite'
     ? await tx.query<{ n: number }>(
-      `SELECT COUNT(*) AS "n" FROM sqlite_master WHERE type='table' AND name IN (:a,:b,:c)`,
+      'SELECT COUNT(*) AS "n" FROM sqlite_master WHERE type=\'table\' AND name IN (:a,:b,:c)',
       { a: `${schema}.journal_entry_lines`, b: `${schema}.accounting_mappings`, c: `${schema}.accounting_mapping_changes` })
     : await tx.query<{ n: number }>(
       `SELECT COUNT(*) AS "n" FROM information_schema.tables
        WHERE table_schema=:schema AND table_name IN ('journal_entry_lines','accounting_mappings','accounting_mapping_changes')`,
       { schema })
+
   // Tenants anteriores a R7.10 no tienen la bitácora: todo el DDL es idempotente y se vuelve a aplicar.
   return Number(rows[0]?.n ?? 0) === 3
 }
@@ -227,6 +244,7 @@ async function tablesExist (tx: TransactionPort, d: Dialect, schema: string): Pr
  */
 export async function ensureAccountingSchema (tx: TransactionPort, d: Dialect, schema: string, newId: () => string, options: { seedValuation?: boolean } = {}): Promise<void> {
   const createTables = !(await tablesExist(tx, d, schema))
+
   if (createTables) {
     for (const sql of accountingDDL(d, schema, tx.table)) await tx.exec(sql)
   }
@@ -234,12 +252,14 @@ export async function ensureAccountingSchema (tx: TransactionPort, d: Dialect, s
   const mapped = await tx.query<{ n: number }>(
     `SELECT COUNT(*) AS "n" FROM ${tx.table('accounting_mappings')} WHERE "idStore"=:store AND "concept" IN (:concepts)`,
     { store, concepts: [...BASE_CONCEPTS] })
+
   if (Number(mapped[0]?.n ?? 0) < BASE_CONCEPTS.length) await seed(tx, schema, newId)
   if (createTables && options.seedValuation !== false) await seedValuationMappings(tx, store)
   // Compras (roadmap 07 F1): también en comercios existentes. One indexed count when already seeded.
   const purchases = await tx.query<{ n: number }>(
     `SELECT COUNT(*) AS "n" FROM ${tx.table('accounting_mappings')} WHERE "idStore"=:store AND "concept" IN (:concepts)`,
     { store, concepts: [...PURCHASE_CONCEPTS] })
+
   if (Number(purchases[0]?.n ?? 0) < PURCHASE_CONCEPTS.length) {
     await seed(tx, schema, newId)
     await seedOwnedMappings(tx, store, PURCHASE_CONCEPTS)

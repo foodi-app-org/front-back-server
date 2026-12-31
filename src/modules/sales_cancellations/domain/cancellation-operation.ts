@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
+
 import { CancellationError, mandatoryText } from './cancellation.policy'
-import type { CancelSaleInput, CancellationDisposition } from './cancellation.types'
+import type { CancellationDisposition,CancelSaleInput } from './cancellation.types'
 
 export type CancellationOperationKind = 'PAID_REFUND' | 'UNPAID_ORDER' | 'MANUAL_REVIEW'
 export type CancellationOperationPhase = 'PREPARED' | 'PENDING_EXTERNAL' | 'RECORDED_CASH' |
@@ -33,13 +34,16 @@ export const CANCELLATION_PHASES = Object.keys(CANCELLATION_TRANSITIONS) as Canc
 function reaches(from: CancellationOperationPhase, to: CancellationOperationPhase): boolean {
   const seen = new Set<CancellationOperationPhase>()
   const queue: CancellationOperationPhase[] = [from]
+
   while (queue.length) {
     const phase = queue.shift()!
+
     if (phase === to) return true
     if (seen.has(phase)) continue
     seen.add(phase)
     queue.push(...CANCELLATION_TRANSITIONS[phase])
   }
+
   return false
 }
 
@@ -52,6 +56,7 @@ function reaches(from: CancellationOperationPhase, to: CancellationOperationPhas
 export function decideTransition(current: CancellationOperationPhase, to: CancellationOperationPhase): 'APPLY' | 'ALREADY' | 'CONFLICT' {
   if (current === to) return 'ALREADY'
   if (CANCELLATION_TRANSITIONS[current].includes(to)) return 'APPLY'
+
   return reaches(to, current) ? 'ALREADY' : 'CONFLICT'
 }
 
@@ -60,6 +65,7 @@ export function fiscalStatusAfter(phase: CancellationOperationPhase, current: Ca
   if (current === 'CREDIT_NOTE_ISSUED' || current === 'CREDIT_NOTE_PENDING') return current
   if (phase === 'RECORDED_CASH' || phase === 'PROVIDER_VERIFIED') return 'CREDIT_NOTE_PENDING'
   if (phase === 'WITHDRAWN' || phase === 'ORDER_REJECTED') return 'NOT_REQUIRED'
+
   return current
 }
 export const CREDIT_NOTE_REQUIRED_EVENT = 'SALE_CANCELLATION_CREDIT_NOTE_REQUIRED'
@@ -104,12 +110,14 @@ export function canonicalLineDispositions(items: CancelSaleInput['lineDispositio
     disposition: i.disposition
   }))
   const ids = new Set<string>()
+
   for (const item of out) {
     if (!['RESTOCK', 'DAMAGED', 'NO_STOCK'].includes(item.disposition) || ids.has(item.shoppingCartId)) {
       throw new CancellationError('CANCELLATION_LINES_DUPLICATED_OR_INVALID', 'Las líneas deben ser únicas y tener disposición válida')
     }
     ids.add(item.shoppingCartId)
   }
+
   return out.sort((a,b) => a.shoppingCartId.localeCompare(b.shoppingCartId))
 }
 /** Immutable digest of the complete user request and actor; replay must be byte-equivalent after canonicalization. */
@@ -129,7 +137,14 @@ export function requestFingerprint(input: CancelSaleInput, actorId: string): str
 /** Phase an operation reaches once its refund exists, derived from the refund and the collected payment kind. */
 export function phaseAfterRefund(refundStatus: string, paymentKind: string | null | undefined): CancellationOperationPhase {
   if (refundStatus === 'COMPLETED') return paymentKind === 'CASH' ? 'RECORDED_CASH' : 'OPERATOR_CONFIRMED'
+
   return refundStatus === 'PENDING_EXTERNAL' ? 'PENDING_EXTERNAL' : 'WITHDRAWN'
+}
+
+/** Medio que decide el cierre: si algo volvió por un medio electrónico, falta que el proveedor lo acredite. */
+export function refundedKind(refund: { legs?: ReadonlyArray<{ paymentKind: string }> }, payments: ReadonlyArray<{ kind: string, direction: string, status: string }>): string | undefined {
+  return refund.legs?.length ? refund.legs.find(leg => leg.paymentKind !== 'CASH')?.paymentKind ?? 'CASH'
+    : payments.find(payment => payment.direction === 'COLLECTION' && payment.status === 'CONFIRMED')?.kind
 }
 
 /** Phases in which a paid cancellation may be stuck between "operation prepared" and "refund linked". */

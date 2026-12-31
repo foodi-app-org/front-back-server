@@ -29,6 +29,10 @@ type SalesIndicators {
   netSalesAmountMinor: String!
   refundAmountMinor: String!
   refundCount: Int!
+  "Sales whose content was corrected in the period: they count once, with their final value."
+  correctedSalesCount: Int!
+  "Effect of those corrections on the sales (final value minus replaced value), already inside the gross amount."
+  correctionsAmountMinor: String!
   grossSalesCount: Int!
   "Concluded sales of the period that are not fully refunded at the cut-off."
   effectiveSalesCount: Int!
@@ -92,6 +96,6 @@ type FinancialActivityItem {
 }
 
 extend type Query {
-  "Latest refunds and cancellations of the store (requires cash audit permission). Optionally restricted to one sale (its financial history)."
+  "Latest refunds and cancellations of the store (requires cash audit permission). Optionally restricted to one sale (its financial history). The internal refund of a content correction is not a customer refund: it is listed only in the history of its sale."
   getFinancialActivity(limit: Int, saleReference: String): [FinancialActivityItem!]!
 }

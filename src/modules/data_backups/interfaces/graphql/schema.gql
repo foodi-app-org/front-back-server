@@ -1,0 +1,62 @@
+"What the owner should be told about the backups; the most serious one wins."
+enum DataBackupAlert {
+  NONE
+  "The drive of the live database is running out of space: when full, sales cannot be saved."
+  LOW_SPACE
+  "The last copy on the main computer failed."
+  FAILED
+  "More than 48 hours without a verified copy."
+  STALE
+  "The second folder could not be updated, or is more than 48 hours behind."
+  EXTERNAL_FAILED
+  "There is no copy outside the main computer."
+  NO_EXTERNAL
+  "The second folder is up to date but on the same disk as the data."
+  SAME_DISK
+}
+
+"Second copy, in the folder chosen by the owner (USB drive or synchronised folder)."
+type DataBackupExternalFolder {
+  "Only when asked from the main computer."
+  path: String
+  "The folder is on the same disk as the data."
+  sameDisk: Boolean!
+  configuredAt: DateTime!
+  "Who chose the folder; null when the account no longer exists."
+  configuredBy: String
+  lastVerifiedAt: DateTime
+  lastAttemptAt: DateTime
+  "Customer-facing reason; null when the last attempt worked or there was none."
+  lastError: String
+}
+
+type DataBackupStatus {
+  "False when the data is not a local file (hosted database)."
+  supported: Boolean!
+  "The request comes from the main computer: the only one that may change the folder or start a copy."
+  isMainComputer: Boolean!
+  running: Boolean!
+  alert: DataBackupAlert!
+  "Newest verified copy that still exists."
+  lastVerifiedAt: DateTime
+  lastVerifiedBytes: Float
+  lastAttemptAt: DateTime
+  lastError: String
+  copies: Int!
+  "Free space on the drive of the live database; null when it cannot be read."
+  freeBytes: Float
+  "Only when asked from the main computer."
+  localFolder: String
+  external: DataBackupExternalFolder
+}
+
+type Query {
+  dataBackupStatus: DataBackupStatus!
+}
+
+type Mutation {
+  "Starts a copy now; follow `running` in dataBackupStatus."
+  startDataBackup: DataBackupStatus!
+  setDataBackupFolder(path: String!): DataBackupStatus!
+  removeDataBackupFolder: DataBackupStatus!
+}

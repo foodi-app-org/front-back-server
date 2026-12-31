@@ -1,10 +1,9 @@
 import {
-  ConfigurationRepository
-} from '../../domain/repositories/app-configuration.repository'
-
-import {
   ConfigurationReadContext
 } from '../../domain/entities/app-configuration.entity'
+import {
+  ConfigurationRepository
+} from '../../domain/repositories/app-configuration.repository'
 
 export class GetResolvedConfigurationUseCase {
   constructor(

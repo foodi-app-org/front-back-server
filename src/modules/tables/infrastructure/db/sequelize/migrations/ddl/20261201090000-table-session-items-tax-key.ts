@@ -9,10 +9,8 @@ import { DataTypes, type QueryInterface } from 'sequelize'
  */
 const TABLE = 'table_session_items'
 const COLUMN = 'taxKey'
-
 const missingTable = (error: unknown): boolean =>
   /no description found|no such table|does not exist|unknown table|no table/i.test(error instanceof Error ? error.message : String(error))
-
 const describe = async (qi: QueryInterface, table: { tableName: string, schema: string }): Promise<Record<string, unknown> | null> => {
   try {
     return await qi.describeTable(table)
@@ -26,6 +24,7 @@ export async function up (qi: QueryInterface, schemaName: string): Promise<void>
   if (schemaName === 'public') return
   const table = { tableName: TABLE, schema: schemaName }
   const columns = await describe(qi, table)
+
   if (columns && !(COLUMN in columns)) await qi.addColumn(table, COLUMN, { type: DataTypes.STRING(64), allowNull: true })
 }
 
@@ -33,5 +32,6 @@ export async function down (qi: QueryInterface, schemaName: string): Promise<voi
   if (schemaName === 'public') return
   const table = { tableName: TABLE, schema: schemaName }
   const columns = await describe(qi, table)
+
   if (columns && COLUMN in columns) await qi.removeColumn(table, COLUMN)
 }

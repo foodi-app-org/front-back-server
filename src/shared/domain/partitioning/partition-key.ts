@@ -35,9 +35,9 @@ const assertKey = (key: string): string => {
 
   return key
 }
-
 const local = (instant: Date, zone: string): DateTime => {
   const value = DateTime.fromJSDate(instant, { zone })
+
   if (!value.isValid) throw new PartitionKeyError('Instante o zona horaria inválidos para calcular la partición')
 
   return value
@@ -46,6 +46,7 @@ const local = (instant: Date, zone: string): DateTime => {
 export function partitionKeyOf (instant: Date, granularity: PartitionGranularity, zone: string = BUSINESS_ZONE): string {
   if (granularity === 'NONE') return ALL_PARTITION
   const { year, month } = local(instant, zone)
+
   if (granularity === 'YEAR') return String(year)
   if (granularity === 'SEMESTER') return `${year}H${month <= 6 ? 1 : 2}`
 
@@ -67,6 +68,7 @@ export function partitionRange (key: string, zone: string = BUSINESS_ZONE): { st
 /** The key of the period right after `key` (same granularity). */
 export function nextPartitionKey (key: string, zone: string = BUSINESS_ZONE): string {
   const { end } = partitionRange(key, zone)
+
   if (!end) throw new PartitionKeyError('La partición única no tiene siguiente')
   const granularity: PartitionGranularity = key.length === 4 ? 'YEAR' : key[4] === 'H' ? 'SEMESTER' : 'QUARTER'
 

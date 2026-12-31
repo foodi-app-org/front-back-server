@@ -34,8 +34,10 @@ export const normalizeProductSearchTerm = (raw: unknown): string =>
 /** Decide la estrategia para un término; `null` cuando no hay búsqueda. */
 export const planProductSearch = (raw: unknown): ProductSearchPlan | null => {
   const term = normalizeProductSearchTerm(raw)
+
   if (!term) return null
   const length = [...term].length
   const kind: ProductSearchKind = length >= TRIGRAM_MIN_LENGTH && !LIKE_WILDCARDS.test(term) ? 'partial' : 'short'
+
   return { kind, term }
 }

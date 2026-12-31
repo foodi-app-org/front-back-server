@@ -1,10 +1,10 @@
-
 import { createHash } from 'node:crypto'
+
 import type { QueryInterface } from 'sequelize'
 
 import {
-  MODEL_SALE_REFUNDS,
   MODEL_SALE_REFUND_ITEMS,
+  MODEL_SALE_REFUNDS,
   SaleRefundColumns,
   SaleRefundItemColumns
 } from '../../models/sequelize-sale-refunds.model'
@@ -34,12 +34,10 @@ export async function up(
     tableName: MODEL_SALE_REFUNDS,
     schema: schemaName
   }
-
   const items = {
     tableName: MODEL_SALE_REFUND_ITEMS,
     schema: schemaName
   }
-
   const prefix = tenantIndexPrefix(schemaName)
 
   await queryInterface.sequelize.transaction(

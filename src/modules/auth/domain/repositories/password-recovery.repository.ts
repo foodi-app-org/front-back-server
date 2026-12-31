@@ -1,5 +1,5 @@
 /** Relation of an account with a store, through a phone registered there. */
-export type RecoveryRelation = 'OWNER' | 'ACTIVE' | 'INVITED' | 'SUSPENDED' | 'REVOKED'
+export type RecoveryRelation = 'ACTIVE' | 'INVITED' | 'SUSPENDED' | 'REVOKED'
 
 export interface RecoveryCandidate {
   idStore: string
@@ -9,14 +9,18 @@ export interface RecoveryCandidate {
   relation: RecoveryRelation
 }
 
+/** The only definition of "this number can recover this account": used to send the code and again to accept it. */
+export const recoverableWith = (candidates: RecoveryCandidate[], phone: string): RecoveryCandidate[] =>
+  candidates.filter(candidate => candidate.phone === phone && candidate.relation === 'ACTIVE')
+
 export type RecoverySendOutcome = 'SENT' | 'NO_SENDER' | 'RATE_LIMITED' | 'FAILED'
 
 /**
- * Where a person's registered WhatsApp numbers live (owner profile/store,
- * employee rows per tenant) and which store can send the code.
+ * Where a person's registered WhatsApp numbers live (employee rows
+ * per tenant) and which store can send the code.
  */
 export interface RecoveryDirectoryPort {
-  /** Every store relation of the account that has a phone registered. */
+  /** Every employee relation with a phone registered. None when the account owns a store. */
   candidates (input: { userId: string, email: string }): Promise<RecoveryCandidate[]>
   /**
    * Sends `text` from the store's own WhatsApp. `NO_SENDER` when it is not
@@ -56,6 +60,16 @@ export interface RecoveryChallengeRepository {
   reserveAttempt (id: string, max: number): Promise<number | null>
   /** Closes the challenge (max attempts reached). */
   lock (id: string, now: Date): Promise<void>
-  /** Atomic: true only for the first caller while unconsumed and unexpired. */
-  consume (id: string, now: Date): Promise<boolean>
+  /**
+   * In ONE transaction: consumes the challenge (only the first caller, while
+   * unexpired), checks that its number can still recover the account and
+   * issues the reset token. A store changing the number or the employee's
+   * state at that moment goes entirely before or after.
+   * False, and no token, when any of them does not hold.
+   */
+  redeem (input: {
+    challenge: Pick<RecoveryChallengeRecord, 'id' | 'userId' | 'idStore' | 'phone'>
+    now: Date
+    reset: { tokenHash: string, expiresAt: Date, requestIp: string | null, provesEmail: boolean }
+  }): Promise<boolean>
 }

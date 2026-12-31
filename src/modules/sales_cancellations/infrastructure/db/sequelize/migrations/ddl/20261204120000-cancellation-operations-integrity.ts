@@ -1,12 +1,15 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { DataTypes, QueryTypes, type QueryInterface, type Sequelize } from 'sequelize'
+import {
+ DataTypes, type QueryInterface, QueryTypes, type Sequelize
+} from 'sequelize'
 
-import { ensureUniqueIndex, type UniqueIndexSpec } from '../../../../../../../shared/infrastructure/db/sequelize/migrations/unique-index'
 import { isExpectedDdlConflict } from '../../../../../../../shared/infrastructure/db/sequelize/migrations/lock-retry'
+import { ensureUniqueIndex, type UniqueIndexSpec } from '../../../../../../../shared/infrastructure/db/sequelize/migrations/unique-index'
 import { LogDanger } from '../../../../../../../shared/utils/logger.utils'
 
 const OPERATIONS = 'sale_cancellation_operations'
 const EVENTS = 'sale_cancellation_events'
+
 export const ACTIVE_CANCELLATION_INDEX = 'uq_sale_cancellation_active_sale'
 
 /** Columnas de evidencia: conciliación con el proveedor y nota crédito. */
@@ -31,7 +34,6 @@ export const MIGRATION_FINAL_PHASES = ['RECORDED_CASH', 'PROVIDER_VERIFIED', 'OR
 export const MIGRATION_KINDS = ['PAID_REFUND', 'UNPAID_ORDER', 'MANUAL_REVIEW'] as const
 export const MIGRATION_FISCAL_STATUSES = ['NOT_EVALUATED', 'NOT_REQUIRED', 'CREDIT_NOTE_PENDING', 'CREDIT_NOTE_ISSUED'] as const
 const CREDIT_NOTE_REQUIRED_EVENT = 'SALE_CANCELLATION_CREDIT_NOTE_REQUIRED'
-
 const list = (values: readonly string[]): string => values.map(v => `'${v}'`).join(',')
 
 /**
@@ -44,6 +46,7 @@ export const activeCancellationUniqueSpec = (db: Sequelize, schema: string): Uni
   const sqlite = db.getDialect() === 'sqlite'
   const table = sqlite ? `"${schema}.${OPERATIONS}"` : `"${schema}"."${OPERATIONS}"`
   const sqliteName = `${schema}.${ACTIVE_CANCELLATION_INDEX}`
+
   return {
     schema,
     table: OPERATIONS,
@@ -59,18 +62,21 @@ export const activeCancellationUniqueSpec = (db: Sequelize, schema: string): Uni
 
 async function tableExists (qi: QueryInterface, schema: string, table: string): Promise<boolean> {
   if (qi.sequelize.getDialect() === 'sqlite') {
-    const rows = await qi.sequelize.query<{ name: string }>(`SELECT name FROM sqlite_master WHERE type='table' AND name=:name`,
+    const rows = await qi.sequelize.query<{ name: string }>('SELECT name FROM sqlite_master WHERE type=\'table\' AND name=:name',
       { replacements: { name: `${schema}.${table}` }, type: QueryTypes.SELECT })
+
     return rows.length > 0
   }
-  const rows = await qi.sequelize.query<{ n: string }>(`SELECT 1 AS n FROM information_schema.tables WHERE table_schema=:schema AND table_name=:table`,
+  const rows = await qi.sequelize.query<{ n: string }>('SELECT 1 AS n FROM information_schema.tables WHERE table_schema=:schema AND table_name=:table',
     { replacements: { schema, table }, type: QueryTypes.SELECT })
+
   return rows.length > 0
 }
 
 async function addMissingColumns (qi: QueryInterface, schema: string): Promise<void> {
   const target = { tableName: OPERATIONS, schema }
   const current = await qi.describeTable(target)
+
   for (const [name, spec] of Object.entries(COLUMNS)) {
     if (!(name in current)) await qi.addColumn(target, name, spec)
   }
@@ -82,12 +88,14 @@ async function backfillFiscal (qi: QueryInterface, schema: string): Promise<void
   const t = (name: string) => sqlite ? `"${schema}.${name}"` : `"${schema}"."${name}"`
   // Fuera de la transacción: en SQLite una consulta en otra conexión bloquearía la transacción abierta.
   const outbox = await tableExists(qi, schema, 'outbox_events')
+
   await qi.sequelize.transaction(async transaction => {
     const closed = await qi.sequelize.query<{ id: string; idStore: string; saleId: string; saleReference: string; refundId: string | null }>(
       `SELECT "id","idStore","saleId","saleReference","refundId" FROM ${t(OPERATIONS)}
        WHERE "phase" IN ('RECORDED_CASH','PROVIDER_VERIFIED') AND "fiscalStatus"='NOT_EVALUATED'`,
       { type: QueryTypes.SELECT, transaction })
     const at = new Date().toISOString()
+
     for (const row of closed) {
       await qi.sequelize.query(`UPDATE ${t(OPERATIONS)} SET "fiscalStatus"='CREDIT_NOTE_PENDING' WHERE "id"=:id AND "fiscalStatus"='NOT_EVALUATED'`,
         { replacements: { id: row.id }, transaction })
@@ -119,6 +127,7 @@ function sqliteGuards (schema: string): string[] {
   const name = (n: string) => `"${schema}.${n}"`
   const domain = `NEW."phase" NOT IN (${list(MIGRATION_PHASES)}) OR NEW."kind" NOT IN (${list(MIGRATION_KINDS)})
     OR NEW."fiscalStatus" NOT IN (${list(MIGRATION_FISCAL_STATUSES)})`
+
   return [
     `CREATE TRIGGER IF NOT EXISTS ${name('trg_sco_domain_insert')} BEFORE INSERT ON ${ops}
       WHEN ${domain} BEGIN SELECT RAISE(ABORT, 'CANCELLATION_DOMAIN_INVALID'); END`,
@@ -150,6 +159,7 @@ function postgresGuards (schema: string): Array<{ sql: string; validate?: string
       ALTER TABLE ${ops} ADD CONSTRAINT "${name}" CHECK (${expr}) NOT VALID; END IF; END $$`,
     validate: `ALTER TABLE ${ops} VALIDATE CONSTRAINT "${name}"`
   })
+
   return [
     check('ck_sco_phase', `"phase" IN (${list(MIGRATION_PHASES)})`),
     check('ck_sco_kind', `"kind" IN (${list(MIGRATION_KINDS)})`),
@@ -186,9 +196,10 @@ function postgresGuards (schema: string): Array<{ sql: string; validate?: string
 export async function cancellationGuardsMissing (db: Sequelize, schema: string): Promise<string[]> {
   if (!await tableExists(db.getQueryInterface(), schema, OPERATIONS)) return []
   if (db.getDialect() === 'sqlite') {
-    const rows = await db.query<{ name: string }>(`SELECT name FROM sqlite_master WHERE type='trigger' AND name LIKE :prefix`,
+    const rows = await db.query<{ name: string }>('SELECT name FROM sqlite_master WHERE type=\'trigger\' AND name LIKE :prefix',
       { replacements: { prefix: `${schema}.trg_sc%` }, type: QueryTypes.SELECT })
     const present = new Set(rows.map(r => r.name))
+
     return ['trg_sco_domain_insert', 'trg_sco_domain_update', 'trg_sco_final_phase', 'trg_sco_no_delete',
       'trg_sce_operation_fk', 'trg_sce_append_only_update', 'trg_sce_append_only_delete']
       .filter(n => !present.has(`${schema}.${n}`))
@@ -198,12 +209,14 @@ export async function cancellationGuardsMissing (db: Sequelize, schema: string):
       AND c.conname IN ('ck_sco_phase','ck_sco_kind','ck_sco_fiscal_status','fk_sce_operation')`,
   { replacements: { schema }, type: QueryTypes.SELECT })
   const valid = new Set(rows.filter(r => r.valid).map(r => r.name))
+
   return ['ck_sco_phase', 'ck_sco_kind', 'ck_sco_fiscal_status', 'fk_sce_operation'].filter(n => !valid.has(n))
 }
 
 export async function ensureCancellationGuards (db: Sequelize, schema: string): Promise<void> {
   if (db.getDialect() === 'sqlite') {
     for (const sql of sqliteGuards(schema)) await db.query(sql)
+
     return
   }
   for (const step of postgresGuards(schema)) {
@@ -242,6 +255,7 @@ export async function up (qi: QueryInterface, schema: string): Promise<void> {
     const outbox = { tableName: 'outbox_events', schema }
     const indexes = await qi.showIndex(outbox) as Array<{ name: string }>
     const name = `outbox_type_pending_${createHash('sha256').update(schema).digest('hex').slice(0, 12)}`
+
     if (!indexes.some(ix => ix.name === name || ix.name === `${schema}.${name}`)) {
       await qi.addIndex(outbox, ['type', 'publishedAt', 'createdAt'], { name })
     }

@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto'
-import { col, fn, Op, type Transaction, UniqueConstraintError, where as sqlWhere, type WhereOptions } from 'sequelize'
 
 import { SequelizeCashRepository } from '@modules/cash_management/infrastructure/repositories/sequelize-cash.repository'
 import connect from '@shared/infrastructure/db/sequelize/sequelize.connect'
 import { getTenantName } from '@shared/utils/tenant.utils'
+import { col, fn, Op, type Transaction, UniqueConstraintError, where as sqlWhere, type WhereOptions } from 'sequelize'
 
 import type { ImportReport } from '../../application/import-files'
 import type { ProcessingStore, RowMark } from '../../application/supplier-import.processor'

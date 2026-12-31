@@ -1,6 +1,5 @@
-import { DataTypes, Model } from 'sequelize'
-
 import connect from '@shared/infrastructure/db/sequelize/sequelize.connect'
+import { DataTypes, Model } from 'sequelize'
 
 const sequelize = connect()
 
@@ -9,34 +8,61 @@ type Minor = string | number
 /** Factura de proveedor: reconoce la deuda (2205) y el IVA; nunca mueve unidades (roadmap §44.3). */
 export class SequelizeSupplierInvoiceModel extends Model {
   declare id: string
+
   declare idStore: string
+
   declare number: number
+
   declare thirdPartyId: string
+
   declare docKind: string
+
   declare docPrefix: string
+
   declare docNumber: string
+
   /** Unicidad del documento del proveedor mientras está vigente; al anular se libera. */
   declare docKey: string
+
   declare cufe: string | null
+
   declare issueDate: string
+
   declare dueDate: string
+
   declare accountingDate: string
+
   declare status: string
+
   declare subtotalMinor: Minor
+
   declare taxMinor: Minor
+
   declare deductibleMinor: Minor
+
   declare nonRecoverableMinor: Minor
+
   declare totalMinor: Minor
+
   declare paidMinor: Minor
+
   /** Perfiles congelados (comprador y proveedor) a la fecha de emisión. */
   declare taxSnapshot: string
+
   declare notes: string | null
+
   declare idempotencyKey: string
+
   declare requestHash: string
+
   declare createdBy: string
+
   declare createdAt: Date
+
   declare voidedBy: string | null
+
   declare voidedAt: Date | null
+
   declare voidReason: string | null
 }
 
@@ -79,24 +105,43 @@ SequelizeSupplierInvoiceModel.init(supplierInvoiceColumns, {
 
 export class SequelizeSupplierInvoiceLineModel extends Model {
   declare id: string
+
   declare idStore: string
+
   declare invoiceId: string
+
   declare lineNo: number
+
   declare receiptLineId: string
+
   declare unitType: string
+
   declare unitId: string
+
   declare qty: number
+
   declare unitPriceMinor: Minor
+
   declare baseMinor: Minor
+
   declare taxCode: string | null
+
   declare destination: string
+
   declare taxMinor: Minor
+
   declare deductibleMinor: Minor
+
   declare nonRecoverableMinor: Minor
+
   declare deductReason: string
+
   declare provisionalMinor: Minor
+
   declare deltaInStockMinor: Minor
+
   declare deltaSoldMinor: Minor
+
   declare layerVersion: number
 }
 

@@ -1,8 +1,11 @@
-import { models } from '../db/sequelize/orm/models'
-import { getTenantName } from '../../utils/tenant.utils'
-import { SequelizeEmployeeModel, EmployeeStatus } from '../../../modules/employees/infrastructure/db/sequelize/models/sequelize-employee.model'
+import { EmployeeStatus,SequelizeEmployeeModel } from '../../../modules/employees/infrastructure/db/sequelize/models/sequelize-employee.model'
 import { SequelizeStoreMembershipModel } from '../../../modules/employees/infrastructure/db/sequelize/models/sequelize-store-membership.model'
-import { fullPermissions, normalizePermissionMap, type PermissionMap } from './permission-catalog'
+import { getTenantName } from '../../utils/tenant.utils'
+import { isMissingTable } from '../db/sequelize/missing-table'
+import { models } from '../db/sequelize/orm/models'
+import {
+ fullPermissions, normalizePermissionMap, type PermissionMap
+} from './permission-catalog'
 
 export const SUPERADMIN_ROLE = 'SUPERADMIN'
 
@@ -17,9 +20,7 @@ export interface StoreMembership {
   permissions: PermissionMap
 }
 
-export const isValidStoreId = (value: unknown): value is string => {
-  return typeof value === 'string' && STORE_ID_PATTERN.test(value) && !value.startsWith('tenant_')
-}
+export const isValidStoreId = (value: unknown): value is string => typeof value === 'string' && STORE_ID_PATTERN.test(value) && !value.startsWith('tenant_')
 
 /**
  * Resolves the effective membership of a user inside a store.
@@ -43,7 +44,6 @@ export const resolveMembership = async (
   if (!store) return null
 
   const tenant = getTenantName(idStore)
-
   let employee: SequelizeEmployeeModel | null = null
 
   try {
@@ -51,8 +51,9 @@ export const resolveMembership = async (
       where: { idUser: userId, idStore },
       order: [['updatedAt', 'DESC']]
     })
-  } catch {
-    // Tenant without employees table yet (pending migrations).
+  } catch (error) {
+    // Tenant without employees table yet (pending migrations). Any other failure is not "no access": it propagates.
+    if (!isMissingTable(error)) throw error
     employee = null
   }
 
@@ -144,13 +145,11 @@ export const listUserStores = async (userId: string): Promise<UserStoreAccess[]>
     where: { id: userId },
     raw: true
   }) as Array<{ idStore: string, storeName: string }>
-
   const indexed = await SequelizeStoreMembershipModel.schema('public').findAll({
     attributes: ['idStore'],
     where: { userId, status: EmployeeStatus.ACTIVE },
     raw: true
-  }).catch(() => []) as Array<{ idStore: string }>
-
+  }).catch((error: unknown) => { if (isMissingTable(error)) return []; throw error }) as Array<{ idStore: string }>
   const result = new Map<string, UserStoreAccess>()
 
   for (const store of owned) {
@@ -163,6 +162,7 @@ export const listUserStores = async (userId: string): Promise<UserStoreAccess[]>
     if (result.has(idStore) || !isValidStoreId(idStore)) continue
 
     const membership = await resolveMembership(userId, idStore)
+
     if (!membership) continue
 
     const store = await models.Store.schema('public').findOne({
@@ -202,11 +202,12 @@ export const accessStatusOf = async (
     where: { idUser: userId, idStore },
     order: [['updatedAt', 'DESC']],
     raw: true
-  }).catch(() => null) as { status: string, eState: number } | null
+  }).catch((error: unknown) => { if (isMissingTable(error)) return null; throw error }) as { status: string, eState: number } | null
 
   if (!employee) return 'NONE'
   if (Number(employee.eState) !== 1) return 'REVOKED'
 
   const status = employee.status as 'ACTIVE' | 'INVITED' | 'SUSPENDED' | 'REVOKED'
+
   return ['ACTIVE', 'INVITED', 'SUSPENDED', 'REVOKED'].includes(status) ? status : 'NONE'
 }

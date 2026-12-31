@@ -36,6 +36,7 @@ export class CreateClientUseCase {
       // El id del comercio está reservado al cliente predeterminado.
       if (!UUID.test(createKey) || createKey === input.idStore) return { success: false, message: 'Clave de alta no válida', code: 'VALIDATION', data: null }
       const repeated = await this.replay(input, createKey)
+
       if (repeated) return repeated
     }
     // Build entity with default handling for nullables
@@ -53,15 +54,16 @@ export class CreateClientUseCase {
       input.createdAt ?? new Date(),
       input.updatedAt ?? new Date()
     )
-
     // Persist in repository
     let created: Clients | null
+
     try {
       created = await this.clientsRepository.create(table)
     } catch (error) {
       if (!isUniqueViolation(error)) throw error
       // Dos envíos a la vez con la misma clave: el primero ganó. Si no es la clave, es el documento.
       const repeated = createKey != null ? await this.replay(input, createKey) : null
+
       return repeated ?? { success: false, message: 'Ya existe un cliente con ese documento', code: 'DUPLICATE_DOCUMENT', data: null }
     }
 
@@ -75,11 +77,13 @@ export class CreateClientUseCase {
   /** Alta ya registrada con esta clave; null si aún no existe. */
   private async replay(input: Clients, createKey: string): Promise<CreateClientResponse | null> {
     const existing = await this.clientsRepository.findAnyById(createKey)
+
     if (!existing) return null
     const same = existing.idStore === input.idStore && isSameProfile(existing, {
       clientName: input.clientName ?? null, clientLastName: input.clientLastName ?? null, clientAddress: input.clientAddress ?? null,
       clientNumber: input.clientNumber ?? null, ccClient: input.ccClient ?? null, gender: Number(input.gender ?? 0)
     })
+
     return same
       ? { success: true, message: 'El cliente ya estaba registrado', data: existing }
       : { success: false, message: 'Este registro ya se envió con otros datos. Revisa la lista de clientes antes de repetirlo.', code: 'CREATE_KEY_REUSED', data: null }

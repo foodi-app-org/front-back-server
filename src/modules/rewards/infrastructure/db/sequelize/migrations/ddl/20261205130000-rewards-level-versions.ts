@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+
 import { DataTypes, type QueryInterface } from 'sequelize'
 
 const tableFor = (schema: string) => ({ tableName: 'rewards_level_versions', schema })
@@ -7,6 +8,7 @@ export async function up(qi: QueryInterface, schema: string): Promise<void> {
   if (schema === 'public' || qi.sequelize.getDialect() !== 'sqlite') return
   const table = tableFor(schema)
   const prefix = createHash('sha256').update(schema).digest('hex').slice(0, 12)
+
   await qi.sequelize.transaction(async transaction => {
     await qi.createTable(table, {
       idStore: { type: DataTypes.STRING(36), allowNull: false, primaryKey: true },

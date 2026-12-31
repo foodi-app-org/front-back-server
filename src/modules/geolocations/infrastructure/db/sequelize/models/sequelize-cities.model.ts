@@ -1,17 +1,16 @@
 import {
+  BOOLEAN,
   DataTypes,
   INTEGER,
   Model,
   Optional,
   STRING,
-  UUIDV4,
-  BOOLEAN
+  UUIDV4
 } from 'sequelize'
 
 import connect from '../../../../../../shared/infrastructure/db/sequelize/sequelize.connect'
 
 const sequelize = connect()
-
 
 export const CITIES_MODEL = 'cities'
 
@@ -48,13 +47,21 @@ export class SequelizeCitiesModel
   extends Model<IStatusCitiesAttributes, IStatusCitiesCreationAttributes>
   implements IStatusCitiesAttributes {
   declare ctId: string
+
   declare dId: string
+
   declare cName: string
+
   declare cCalCod?: string
+
   declare code_ctId: string
+
   declare cState: StateCitiesEnum
+
   declare default?: boolean
+
   declare readonly createdAt: Date
+
   declare readonly updatedAt: Date
 }
 
@@ -66,7 +73,7 @@ export const columnsCities = {
   },
   dId: {
     type: STRING,
-    allowNull: false,
+    allowNull: false
     // describe the relationship with the department table
   },
   cName: {

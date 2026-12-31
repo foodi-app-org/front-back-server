@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+
 import { DataTypes, type QueryInterface } from 'sequelize'
 
 /**
@@ -15,20 +16,18 @@ import { DataTypes, type QueryInterface } from 'sequelize'
  */
 const RESERVATIONS = 'inventory_reservations'
 const OUTBOX = 'outbox_events'
-
 const missingTable = (error: unknown): boolean =>
   /no description found|no such table|does not exist|unknown table/i.test(error instanceof Error ? error.message : String(error))
-
 const exists = async (qi: QueryInterface, table: { schema: string; tableName: string }): Promise<boolean> => {
   try {
     await qi.describeTable(table)
+
     return true
   } catch (error) {
     if (missingTable(error)) return false
     throw error
   }
 }
-
 const prefix = (schemaName: string): string => `inv_${createHash('sha256').update(schemaName).digest('hex').slice(0, 12)}`
 
 export async function up (qi: QueryInterface, schemaName: string): Promise<void> {

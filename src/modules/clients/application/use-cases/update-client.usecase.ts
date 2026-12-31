@@ -1,11 +1,13 @@
 import {
-  Clients,
   CLIENT_STATUS,
-  ClientProfilePatch
+  ClientProfilePatch,
+  Clients
 } from '../../domain/entities/clients.entity'
 import { ClientsRepository } from '../../domain/repositories/clients.repository'
-import { ClientResult, fail, isUniqueViolation, ok } from './client-result'
-import { validateClientProfile, ClientProfileInput } from './client-profile.input'
+import { ClientProfileInput,validateClientProfile } from './client-profile.input'
+import {
+ ClientResult, fail, isUniqueViolation, ok
+} from './client-result'
 
 export interface UpdateClientInput extends ClientProfileInput {
   /** Versión conocida por el cliente (updatedAt). Si no coincide, hay conflicto de concurrencia. */
@@ -31,16 +33,19 @@ export class UpdateClientUseCase {
     if (!cliId) return fail('VALIDATION', 'Identificador de cliente requerido')
 
     const validation = validateClientProfile(input)
+
     if (!validation.valid) {
       return fail('VALIDATION', validation.errors[0] ?? 'Datos del cliente no válidos', validation.errors)
     }
 
     const expected = input.expectedUpdatedAt ? new Date(input.expectedUpdatedAt) : undefined
+
     if (expected && Number.isNaN(expected.getTime())) {
       return fail('VALIDATION', 'Versión del cliente no válida')
     }
 
     const current = await this.clientsRepository.findAnyById(cliId)
+
     if (!current || current.idStore !== idStore || current.clState === CLIENT_STATUS.DELETED) {
       return fail('NOT_FOUND', 'Cliente no encontrado')
     }
@@ -55,9 +60,11 @@ export class UpdateClientUseCase {
 
     try {
       const updated = await this.clientsRepository.updateProfile(cliId, idStore, validation.value, expected)
+
       if (!updated) {
         return fail('CONFLICT', 'El cliente fue modificado por otro usuario. Recarga los datos antes de guardar.')
       }
+
       return ok('Cliente actualizado con éxito', updated)
     } catch (error) {
       if (isUniqueViolation(error)) {

@@ -154,6 +154,8 @@ type Query {
   getReportJobStatus(jobId: ID!): ReportJobResponse!
   """Resolves the downloadable file name for a completed, owned job."""
   downloadReport(jobId: ID!): ReportDownloadResponse!
+  """Checks that the signed-in user may download this generated file (asked by the web server before serving it)."""
+  reportFile(fileName: String!): ReportDownloadResponse!
 }
 
 type Mutation {

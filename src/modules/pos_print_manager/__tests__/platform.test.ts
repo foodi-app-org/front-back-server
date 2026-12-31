@@ -1,10 +1,15 @@
 /** @jest-environment node */
 import { createServer } from 'node:net'
-import { run } from '../infrastructure/process'
-import { LIST_SCRIPT, POWERSHELL, psArgs, SEND_SCRIPT, WindowsDriver } from '../infrastructure/windows'
-import { CupsDriver } from '../infrastructure/drivers'
-import { bootstrapPrintManager, nativeDrivers, stopPrintManager } from '../main/bootstrap'
+
 import { defaultProfile } from '../domain/types'
+import { CupsDriver } from '../infrastructure/drivers'
+import { run } from '../infrastructure/process'
+import {
+ LIST_SCRIPT, POWERSHELL, psArgs, SEND_SCRIPT, WindowsDriver
+} from '../infrastructure/windows'
+import {
+ bootstrapPrintManager, nativeDrivers, stopPrintManager
+} from '../main/bootstrap'
 import { silent, tempDir } from './support'
 
 const posix = process.platform !== 'win32'
@@ -34,17 +39,20 @@ describe('WindowsDriver (mocked PowerShell)', () => {
     const calls: Array<{ cmd: string; args: string[]; input?: Buffer }> = []
     const runner = (async (cmd: string, args: string[], input?: Buffer) => {
       calls.push({ cmd, args, input })
-      return input ? '42' : JSON.stringify([{ Name: "Caja 'Principal' ñ", ShareName: 'CAJA', PrinterStatus: 3 }])
+
+      return input ? '42' : JSON.stringify([{ Name: 'Caja \'Principal\' ñ', ShareName: 'CAJA', PrinterStatus: 3 }])
     }) as typeof run
     const d = new WindowsDriver(defaultProfile, runner)
     const [device] = await d.list()
-    expect(device).toMatchObject({ name: "Caja 'Principal' ñ", aliases: ['CAJA'], transport: 'windows' })
+
+    expect(device).toMatchObject({ name: 'Caja \'Principal\' ñ', aliases: ['CAJA'], transport: 'windows' })
     expect(await d.submit(device, Buffer.from([27, 64]), 'job')).toEqual({ state: 'accepted', reference: '42' })
     expect(calls[0]).toMatchObject({ cmd: POWERSHELL, args: psArgs(LIST_SCRIPT) })
     expect(calls[1].args).toEqual(psArgs(SEND_SCRIPT))
     expect(calls[1].args.join(' ')).not.toContain('Principal')
-    expect(JSON.parse(calls[1].input!.toString('utf8'))).toEqual({ name: "Caja 'Principal' ñ", data: 'G0A=', title: 'POS-job' })
+    expect(JSON.parse(calls[1].input!.toString('utf8'))).toEqual({ name: 'Caja \'Principal\' ñ', data: 'G0A=', title: 'POS-job' })
     const script = Buffer.from(psArgs(SEND_SCRIPT)[4], 'base64').toString('utf16le')
+
     expect(script).toContain('pDatatype="RAW"')
     expect(script).toContain('WritePrinter')
   })
@@ -58,11 +66,17 @@ describe('bootstrap', () => {
     expect(nativeDrivers('aix')).toEqual([])
   })
   it('managed start is idempotent and non fatal; stop drains and is bounded', async () => {
-    const port = await new Promise<number>(r => { const s = createServer(); s.listen(0, '127.0.0.1', () => { const p = (s.address() as { port: number }).port; s.close(() => r(p)) }) })
+    const port = await new Promise<number>(r => { const s = createServer()
+
+ s.listen(0, '127.0.0.1', () => { const p = (s.address() as { port: number }).port
+
+ s.close(() => r(p)) }) })
     const saved = { ...process.env }
+
     Object.assign(process.env, { PRINT_MANAGER_PORT: String(port), PRINT_MANAGER_CONFIG_DIR: tempDir(), PRINT_MANAGER_QUEUES: '["__none__"]' })
     try {
       const [a, b] = await Promise.all([bootstrapPrintManager(silent), bootstrapPrintManager(silent)])
+
       expect(a).toBeDefined()
       expect(a).toBe(b)
       expect(a!.port).toBe(port)

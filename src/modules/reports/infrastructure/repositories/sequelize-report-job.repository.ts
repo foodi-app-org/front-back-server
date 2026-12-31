@@ -1,7 +1,7 @@
+import { Op } from 'sequelize'
 import { models } from '@shared/infrastructure/db'
 import { MigrationFolder } from '@shared/infrastructure/db/sequelize/migrations/umzug.config'
 import { removeTenantPrefix } from '@shared/utils/tenant.utils'
-import { Op } from 'sequelize'
 
 import {
   canTransition,
@@ -63,9 +63,9 @@ const safeParse = <T>(raw: string | null, fallback: T): T => {
     return fallback
   }
 }
-
 const toIso = (value: Date | string | null): string | null => {
   if (!value) return null
+
   return value instanceof Date ? value.toISOString() : new Date(value).toISOString()
 }
 
@@ -87,6 +87,7 @@ export class ReportStoreNotFoundError extends Error {
 
 export class SequelizeReportJobRepository {
   private readonly tenant: string
+
   private ensured = false
 
   constructor(tenant?: string) {
@@ -101,8 +102,10 @@ export class SequelizeReportJobRepository {
   private async ensureTable(): Promise<void> {
     if (this.ensured) return
     const sequelize = models.ReportJob.sequelize
+
     if (!sequelize) throw new Error('Sequelize instance is not available')
     const qi = sequelize.getQueryInterface()
+
     try {
       await qi.describeTable({ tableName: REPORT_JOB_MODEL, schema: this.tenant })
     } catch {
@@ -177,6 +180,7 @@ export class SequelizeReportJobRepository {
       attempts: 0,
       expiresAt: input.expiresAt
     })
+
     return this.toDomain(created.get({ plain: true }) as SequelizeReportRow)
   }
 
@@ -189,8 +193,26 @@ export class SequelizeReportJobRepository {
   async findById(id: string): Promise<ReportJob | null> {
     await this.ensureTable()
     const row = await models.ReportJob.schema(this.tenant).findByPk(id)
+
     if (!row) return null
+
     return this.toDomain(row.get({ plain: true }) as SequelizeReportRow)
+  }
+
+  /**
+   * Finds the completed job that produced a file.
+   *
+   * @param fileName - Stored file name.
+   * @returns The job or null when no completed job of this store owns the file.
+   */
+  async findByFileName(fileName: string): Promise<ReportJob | null> {
+    await this.ensureTable()
+    const row = await models.ReportJob.schema(this.tenant).findOne({
+      attributes: Object.keys(columnsReportJob),
+      where: { fileName, status: 'COMPLETED' }
+    })
+
+    return row ? this.toDomain(row.get({ plain: true }) as SequelizeReportRow) : null
   }
 
   /**
@@ -207,6 +229,7 @@ export class SequelizeReportJobRepository {
       order: [['createdAt', 'DESC']],
       limit
     })
+
     return rows.map((r) => this.toDomain(r.get({ plain: true }) as SequelizeReportRow))
   }
 
@@ -219,6 +242,7 @@ export class SequelizeReportJobRepository {
   async claimNextPending(jobId?: string): Promise<ReportJob | null> {
     await this.ensureTable()
     const sequelize = models.ReportJob.sequelize
+
     if (!sequelize) throw new Error('Sequelize instance is not available')
 
     return sequelize.transaction(async (transaction) => {
@@ -227,11 +251,13 @@ export class SequelizeReportJobRepository {
         order: [['createdAt', 'ASC']],
         transaction
       })
+
       if (!row) return null
       const patch = { status: 'PROCESSING', startedAt: new Date(), progress: 1, stage: 'Iniciando' }
       const [claimed] = await models.ReportJob.schema(this.tenant).update(patch, {
         where: { id: row.get('id'), status: 'PENDING' }, transaction
       })
+
       return claimed ? this.toDomain({ ...row.get({ plain: true }), ...patch } as SequelizeReportRow) : null
     })
   }
@@ -247,9 +273,11 @@ export class SequelizeReportJobRepository {
   async update(id: string, patch: UpdateReportJobInput, expectedStatus?: ReportJobStatus): Promise<ReportJob | null> {
     await this.ensureTable()
     const row = await models.ReportJob.schema(this.tenant).findByPk(id)
+
     if (!row) return null
 
     const current = row.get('status') as ReportJobStatus
+
     if (expectedStatus && current !== expectedStatus) return null
     if (patch.status) {
       if (current !== patch.status && !canTransition(current, patch.status)) {
@@ -258,9 +286,11 @@ export class SequelizeReportJobRepository {
     }
     if (expectedStatus) {
       const [updated] = await models.ReportJob.schema(this.tenant).update(patch, { where: { id, status: expectedStatus } })
+
       return updated ? this.findById(id) : null
     }
     await row.update(patch)
+
     return this.toDomain(row.get({ plain: true }) as SequelizeReportRow)
   }
 
@@ -276,6 +306,7 @@ export class SequelizeReportJobRepository {
       { status: 'PENDING', progress: 0, stage: 'Reencolado tras reinicio' },
       { where: { status: 'PROCESSING' } }
     )
+
     return count
   }
 
@@ -307,6 +338,7 @@ export class SequelizeReportJobRepository {
       { status: 'EXPIRED', fileName: null },
       { where }
     )
+
     return fileNames
   }
 }

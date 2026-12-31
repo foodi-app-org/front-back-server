@@ -1,10 +1,9 @@
 import { LogInfo, LogWarning } from '@shared/utils/logger.utils'
-
-import { warnMissingUniqueIndexes } from './unique-index-check'
 import { getTenantName } from '@shared/utils/tenant.utils'
 
 import { listStoreIds } from '../store-ids'
 import { createUmzugMigrator } from './umzug.config'
+import { warnMissingUniqueIndexes } from './unique-index-check'
 
 /**
  * Applies pending tenant migrations to EXISTING stores (until now they only
@@ -25,6 +24,7 @@ import { createUmzugMigrator } from './umzug.config'
  * nada y el responsable es el CLI (`npm run migration:tenants:run`) antes de desplegar.
  */
 const outdated = new Set<string>()
+
 export const isTenantSchemaOutdated = (idStore: string): boolean => outdated.has(String(idStore))
 export const outdatedTenants = (): string[] => [...outdated]
 export const TENANT_SCHEMA_OUTDATED = 'TENANT_SCHEMA_OUTDATED: el comercio está actualizando su base de datos; reintenta en unos minutos'
@@ -37,15 +37,19 @@ export async function runTenantMigrations (
   options: { ignoreBootFlag?: boolean, storeIds?: string[], migrate?: Migrate, retry?: boolean } = {}
 ): Promise<{ skipped: boolean, failed: string[] }> {
   const ids = options.storeIds ?? await listStoreIds()
+
   if (!options.ignoreBootFlag && process.env.RUN_TENANT_MIGRATIONS_ON_BOOT === 'false') {
     // N32: con el flag en false igual se avisa (solo lectura) de los UNIQUE críticos faltantes.
     for (const idStore of ids) await warnMissingUniqueIndexes(getTenantName(idStore))
+
     return { skipped: true, failed: [] }
   }
   const failed: string[] = []
+
   for (const idStore of ids) {
     try {
       const applied = await (options.migrate ?? migrateTenant)(idStore)
+
       if (applied.length) LogInfo(`[tenant-migrations] ${idStore}: ${applied.join(', ')}`)
       outdated.delete(String(idStore))
     } catch (error) {
@@ -57,6 +61,7 @@ export async function runTenantMigrations (
     await warnMissingUniqueIndexes(getTenantName(idStore))
   }
   if (failed.length > 0 && options.retry !== false) scheduleOutdatedRetry(options.migrate)
+
   return { skipped: false, failed }
 }
 
@@ -69,6 +74,7 @@ let retryAttempt = 0
 export function scheduleOutdatedRetry (migrate?: Migrate, baseMs: number = RETRY_BASE_MS): void {
   if (retryTimer !== null || outdated.size === 0) return
   const delay = Math.min(baseMs * 2 ** retryAttempt, RETRY_MAX_MS)
+
   retryTimer = setTimeout(() => {
     retryTimer = null
     retryAttempt++

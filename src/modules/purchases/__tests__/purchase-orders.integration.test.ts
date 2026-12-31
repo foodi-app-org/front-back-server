@@ -1,5 +1,6 @@
 /** @jest-environment node */
 import { bogotaDate } from '@modules/third_parties/domain/third-party'
+
 import { createTenantSandbox } from '../../cash_management/__tests__/support/tenant-sandbox'
 import { setupPurchaseSandbox } from './purchase-sandbox'
 
@@ -22,6 +23,7 @@ describe('Órdenes de compra y producto-proveedor — integración', () => {
     const db = sandbox.db.connect()
     const entries = db.getQueryInterface().queryGenerator.quoteTable({ schema: sandbox.db.tenant, tableName: 'journal_entries' })
     const [row] = await db.query(`SELECT COUNT(*) AS "n" FROM ${entries}`, { type: 'SELECT' })
+
     return Number(row.n)
   }
 
@@ -30,8 +32,10 @@ describe('Órdenes de compra y producto-proveedor — integración', () => {
     const created = await parties().Mutation.createThirdParty(null, {
       input: { kind: 'JURIDICA', docType: 'NIT', docNumber: '800197268', name: 'Distribuidora Andina', isSupplier: true, isCustomer: false }
     }, context())
+
     supplierId = created.thirdParty.id
     const product = (name: string) => sandbox.db.models.Product.schema(sandbox.db.tenant).create({ pName: name, pCode: name, ProPrice: 10000, pState: 1, idStore: STORE, manageStock: true, stock: 5 })
+
     productId = String((await product('Arroz')).get('pId'))
     otherProductId = String((await product('Aceite')).get('pId'))
   })
@@ -43,11 +47,14 @@ describe('Órdenes de compra y producto-proveedor — integración', () => {
       { unitType: 'PRODUCT', unitId: otherProductId, qty: 3, unitPrice: '33.33', taxCode: 'IVA_19' }
     ] }
     const first = await purchases().Mutation.createPurchaseOrder(null, { idempotencyKey: 'po-key-0001', input }, context())
+
     expect(first).toMatchObject({ success: true, order: { number: 1, status: 'DRAFT', subtotal: '60099.99', tax: '11419.00', total: '71518.99' } })
     expect(first.order.lines.map((line: { unitName: string }) => line.unitName)).toEqual(['Arroz', 'Aceite'])
     const retry = await purchases().Mutation.createPurchaseOrder(null, { idempotencyKey: 'po-key-0001', input }, context())
+
     expect(retry.order.id).toBe(first.order.id)
     const conflict = await purchases().Mutation.createPurchaseOrder(null, { idempotencyKey: 'po-key-0001', input: { ...input, notes: 'otra' } }, context())
+
     expect(conflict).toMatchObject({ success: false, code: 'PURCHASE_IDEMPOTENCY_CONFLICT' })
   })
 
@@ -55,6 +62,7 @@ describe('Órdenes de compra y producto-proveedor — integración', () => {
     const { items: [order] } = await purchases().Query.purchaseOrders(null, {}, context())
     const stockBefore = await stockOf(productId)
     const journalBefore = await journalCount()
+
     expect(await purchases().Mutation.approvePurchaseOrder(null, { id: order.id }, context())).toMatchObject({ success: true, order: { status: 'APPROVED', approvedBy: actor.id } })
     expect(await stockOf(productId)).toBe(stockBefore)
     expect(await journalCount()).toBe(journalBefore)
@@ -67,9 +75,11 @@ describe('Órdenes de compra y producto-proveedor — integración', () => {
 
   it('rechaza proveedor archivado, producto inexistente; el consecutivo sigue', async () => {
     const line = { unitType: 'PRODUCT', unitId: productId, qty: 1, unitPrice: '100' }
+
     expect(await purchases().Mutation.createPurchaseOrder(null, { idempotencyKey: 'po-key-0002', input: { thirdPartyId: supplierId, lines: [{ ...line, unitId: 'nope' }] } }, context()))
       .toMatchObject({ success: false, code: 'PURCHASE_UNIT_NOT_FOUND' })
     const ok = await purchases().Mutation.createPurchaseOrder(null, { idempotencyKey: 'po-key-0003', input: { thirdPartyId: supplierId, lines: [line] } }, context())
+
     expect(ok.order.number).toBe(2)
     await parties().Mutation.archiveThirdParty(null, { id: supplierId, confirmPending: true }, context())
     expect(await purchases().Mutation.approvePurchaseOrder(null, { id: ok.order.id }, context())).toMatchObject({ success: false, code: 'PURCHASE_SUPPLIER_INACTIVE' })
@@ -84,21 +94,25 @@ describe('Órdenes de compra y producto-proveedor — integración', () => {
     const thirdPartyId = thirdParty.id
     const list = async (args: Record<string, unknown>) => purchases().Query.purchaseOrders(null, { thirdPartyId, ...args }, context())
     const summary = async (args: Record<string, unknown>) => purchases().Query.purchaseOrderSummary(null, args, context())
+
     expect(await summary({ thirdPartyId })).toMatchObject({ success: true, summary: { total: 0, overdue: 0 } })
     const rows = require('../infrastructure/db/sequelize/models/sequelize-purchase-order.models').SequelizePurchaseOrderModel.schema(sandbox.db.tenant)
     const states = ['DRAFT', 'APPROVED', 'APPROVED', 'APPROVED', 'PARTIALLY_RECEIVED', 'RECEIVED', 'CLOSED', 'CANCELLED']
     const numbers: number[] = []
+
     for (const [index, status] of states.entries()) {
       const expectedDate = index === 2 ? today : index === 3 ? null : '2020-01-01'
       const { order } = await purchases().Mutation.createPurchaseOrder(null, {
         idempotencyKey: `summary-order-${index}`,
         input: { thirdPartyId, expectedDate, lines: [{ unitType: 'PRODUCT', unitId: productId, qty: 1, unitPrice: '100' }] }
       }, context())
+
       // Esta prueba solo prepara cabeceras. Las transiciones reales se prueban en las suites de recepción.
       await rows.update({ status }, { where: { id: order.id } })
       numbers.push(order.number)
     }
     const expected = { asOf: today, total: 8, draft: 1, approved: 3, partiallyReceived: 1, received: 1, closed: 1, cancelled: 1, overdue: 2 }
+
     expect((await summary({ thirdPartyId })).summary).toEqual(expected)
     expect((await summary({ search: 'almacen PIÑA' })).summary).toEqual(expected)
     expect((await summary({ search: '100%' })).summary).toEqual(expected)
@@ -114,16 +128,22 @@ describe('Órdenes de compra y producto-proveedor — integración', () => {
 
   it('producto-proveedor: factor entero, un preferido por unidad', async () => {
     const input = { thirdPartyId: supplierId, unitType: 'PRODUCT', unitId: productId, purchaseUnit: 'Bulto x 25', conversionFactor: 25, preferred: true }
+
     expect(await purchases().Mutation.upsertSupplierProduct(null, { input: { ...input, conversionFactor: 2.5 } }, context())).toMatchObject({ success: false, code: 'PURCHASE_CONVERSION_INVALID' })
     const saved = await purchases().Mutation.upsertSupplierProduct(null, { input }, context())
+
     expect(saved).toMatchObject({ success: true, supplierProduct: { unitName: 'Arroz', supplierName: 'Distribuidora Andina', conversionFactor: 25, preferred: true, lastCost: null } })
     const again = await purchases().Mutation.upsertSupplierProduct(null, { input: { ...input, supplierSku: 'AR-25' } }, context())
+
     expect(again.supplierProduct.id).toBe(saved.supplierProduct.id)
     const byUnit = await purchases().Query.supplierProducts(null, { unitType: 'PRODUCT', unitId: productId }, context())
+
     expect(byUnit.items).toHaveLength(1)
     const byUnits = await purchases().Query.supplierProducts(null, { unitType: 'PRODUCT', unitIds: [productId, otherProductId] }, context())
+
     expect(byUnits.items.map((row: { unitId: string }) => row.unitId)).toEqual([productId])
     const archived = String((await sandbox.db.models.Product.schema(sandbox.db.tenant).create({ pName: 'Archivado', pCode: 'ARCH', ProPrice: 1000, pState: -1, idStore: STORE, manageStock: true, stock: 0 })).get('pId'))
+
     expect(await purchases().Mutation.upsertSupplierProduct(null, { input: { thirdPartyId: supplierId, unitType: 'PRODUCT', unitId: archived } }, context()))
       .toMatchObject({ success: false, code: 'PURCHASE_UNIT_NOT_FOUND' })
     expect(await purchases().Mutation.removeSupplierProduct(null, { id: saved.supplierProduct.id }, context())).toMatchObject({ success: true })
@@ -131,11 +151,14 @@ describe('Órdenes de compra y producto-proveedor — integración', () => {
 
   it('dos proveedores concurrentes no quedan preferidos para la misma unidad', async () => {
     const other = await parties().Mutation.createThirdParty(null, { input: { kind: 'JURIDICA', docType: 'NIT', docNumber: '900123456', name: 'Segundo proveedor', isSupplier: true, isCustomer: false }, profile: { vatResponsible: true } }, context())
+
     expect(other.success).toBe(true)
     const input = { unitType: 'PRODUCT', unitId: productId, preferred: true }
     const results = await Promise.all([supplierId, other.thirdParty.id].map(thirdPartyId => purchases().Mutation.upsertSupplierProduct(null, { input: { ...input, thirdPartyId } }, context())))
+
     expect(results.every(row => row.success)).toBe(true)
     const linked = await purchases().Query.supplierProducts(null, { unitType: 'PRODUCT', unitId: productId }, context())
+
     expect(linked.items.filter((row: { preferred: boolean }) => row.preferred)).toHaveLength(1)
   })
 
@@ -145,6 +168,7 @@ describe('Órdenes de compra y producto-proveedor — integración', () => {
       pName: index < 26 ? 'Harina blanca' : 'Harina integral',
       pCode: `HAR-${index}`, ProBarCode: `7000100${index}`, pState: 1, idStore: STORE, stock: 0
     }))
+
     await products.bulkCreate([
       ...fixtures,
       { ...fixtures[0], pName: 'Harina archivada', pCode: 'HAR-ARCHIVED', ProBarCode: '8001', pState: -1 },
@@ -155,12 +179,15 @@ describe('Órdenes de compra y producto-proveedor — integración', () => {
     const find = (args: { search: string, mode?: 'NAME' | 'CODE', after?: string }) =>
       purchases().Query.supplierProductCandidates(null, { thirdPartyId: supplierId, ...args }, context())
     const first = await find({ search: '  haRi  ' })
+
     expect(first).toMatchObject({ success: true, nextCursor: expect.any(String) })
     expect(first.items).toHaveLength(25)
     const second = await find({ search: 'hari', after: first.nextCursor })
+
     expect(second.items).toHaveLength(2)
     expect(second.nextCursor).toBeNull()
     const ids = [...first.items, ...second.items].map(item => item.id)
+
     expect(new Set(ids).size).toBe(27)
     expect((await find({ search: 'har%' })).items).toEqual([])
     expect((await find({ search: 'ña' })).items).toEqual([expect.objectContaining({ name: 'Ñame' })])
@@ -182,6 +209,7 @@ describe('Órdenes de compra y producto-proveedor — integración', () => {
   it('explora el catálogo sin texto, filtra por categoría y busca por nombre o código en un solo campo', async () => {
     const products = sandbox.db.models.Product.schema(sandbox.db.tenant)
     const category = String((await sandbox.db.models.CategoryProduct.schema(sandbox.db.tenant).create({ idStore: STORE, pName: 'Lácteos' })).get('carProId'))
+
     await products.bulkCreate([
       { pName: 'Zumo lácteo', pCode: 'ZUM-1', ProBarCode: '9900001', pState: 1, idStore: STORE, stock: 0, carProId: category, ProImage: 'zumo.webp' },
       { pName: 'Zumo de mora', pCode: 'ZUM-2', ProBarCode: '9900002', pState: 1, idStore: STORE, stock: 0 },
@@ -192,14 +220,17 @@ describe('Órdenes de compra y producto-proveedor — integración', () => {
     // Sin texto: páginas alfabéticas completas del catálogo activo, sin repetir entre páginas.
     const seen: string[] = []
     let after: string | undefined
+
     do {
       const page = await find({ search: '', after })
+
       expect(page.success).toBe(true)
       seen.push(...page.items.map((item: { id: string }) => item.id))
       after = page.nextCursor ?? undefined
     } while (after)
     expect(new Set(seen).size).toBe(seen.length)
     const active = await products.count({ where: { idStore: STORE, pState: 1 } })
+
     expect(seen).toHaveLength(active)
     // Categoría: solo activos de esa categoría, con nombre e imagen.
     expect((await find({ search: '', categoryId: category })).items).toEqual([
@@ -219,11 +250,14 @@ describe('Órdenes de compra y producto-proveedor — integración', () => {
       { pName: 'Yogur', pCode: 'YOG-9', ProBarCode: '9920002', pState: 1, idStore: STORE, stock: 0, carProId: category }
     ])
     const anyFirst = await find({ search: 'kiw', mode: 'ANY' })
+
     expect(anyFirst.items).toHaveLength(25)
     expect(anyFirst.items.slice(0, 2).map((item: { name: string }) => item.name)).toEqual(['Agua', 'Kiwi dorado'])
     const anySecond = await find({ search: 'kiw', mode: 'ANY', after: anyFirst.nextCursor })
+
     expect(anySecond.nextCursor).toBeNull()
     const anyNames = [...anyFirst.items, ...anySecond.items].map((item: { name: string }) => item.name)
+
     expect(anyNames).toHaveLength(28)
     expect(new Set(anyNames).size).toBe(28)
     expect(anyNames.filter(name => name === 'Kiwi dorado')).toHaveLength(1)
@@ -237,8 +271,10 @@ describe('Órdenes de compra y producto-proveedor — integración', () => {
     const dupNames: string[] = []
     let dupAfter: string | undefined
     let dupPages = 0
+
     do {
       const page = await find({ search: 'dup-777', mode: 'ANY', after: dupAfter })
+
       expect(page.success).toBe(true)
       dupNames.push(...page.items.map((item: { name: string }) => item.name))
       dupAfter = page.nextCursor ?? undefined
@@ -265,6 +301,7 @@ describe('Órdenes de compra y producto-proveedor — integración', () => {
       purchases().Mutation.upsertSupplierProduct(null, { input: { ...input, supplierSku: 'ACE-6', conversionFactor: 6, preferred: true } }, context()),
       purchases().Mutation.upsertSupplierProduct(null, { input: { ...input, supplierSku: 'ACE-6', conversionFactor: 6, preferred: true } }, context())
     ])
+
     expect([first, retry].filter(result => result.success)).toHaveLength(1)
     expect([first, retry].filter(result => !result.success)).toEqual([expect.objectContaining({ code: 'SUPPLIER_PRODUCT_ALREADY_LINKED' })])
     expect(await purchases().Mutation.upsertSupplierProduct(null, { input: { ...input, conversionFactor: 1, preferred: false } }, context()))
@@ -280,6 +317,7 @@ describe('Órdenes de compra y producto-proveedor — integración', () => {
     const { readFileSync } = await import('node:fs')
     const { join } = await import('node:path')
     const { parse } = await import('graphql')
+
     expect(() => parse(readFileSync(join(__dirname, '../interfaces/graphql/purchases.gql'), 'utf8'))).not.toThrow()
   })
 
@@ -288,6 +326,7 @@ describe('Órdenes de compra y producto-proveedor — integración', () => {
     const make = async (pName: string, pCode: string) => String((await products.create({ pName, pCode, ProPrice: 1000, pState: 1, idStore: STORE, manageStock: true, stock: 0 })).get('pId'))
     const base = (await purchases().Query.supplierProducts(null, { thirdPartyId: supplierId }, context())).total as number
     const ids = [await make('Panela redonda', 'PAN-R'), await make('Panela cuadrada', 'PAN-C'), await make('Pan_tajado', 'PAN-T')]
+
     for (const [index, unitId] of ids.entries()) {
       expect(await purchases().Mutation.upsertSupplierProduct(null, { input: { thirdPartyId: supplierId, unitType: 'PRODUCT', unitId, supplierSku: `PN-${index + 1}`, purchaseUnit: index === 0 ? 'Bulto' : 'Caja', createOnly: true } }, context()))
         .toMatchObject({ success: true })
@@ -295,15 +334,18 @@ describe('Órdenes de compra y producto-proveedor — integración', () => {
     const list = (args: Record<string, unknown>) => purchases().Query.supplierProducts(null, { thirdPartyId: supplierId, ...args }, context())
     const all = await list({})
     const total = base + 3
+
     expect(all).toMatchObject({ success: true, total })
     expect(all.items).toHaveLength(total)
     const first = await list({ limit: total - 1, offset: 0 })
     const second = await list({ limit: total - 1, offset: total - 1 })
+
     expect(first).toMatchObject({ success: true, total })
     expect(first.items).toHaveLength(total - 1)
     expect(second.items).toHaveLength(1)
     expect(new Set([...first.items, ...second.items].map((row: { id: string }) => row.id)).size).toBe(total)
     const names = async (search: string) => (await list({ search, limit: 25 })).items.map((row: { unitName: string }) => row.unitName).sort()
+
     expect(await names(' PANELA ')).toEqual(['Panela cuadrada', 'Panela redonda'])
     expect(await list({ search: 'panela', limit: 1 })).toMatchObject({ total: 2 })
     expect(await names('pn-2')).toEqual(['Panela cuadrada'])
@@ -319,6 +361,7 @@ describe('Órdenes de compra y producto-proveedor — integración', () => {
     expect(await purchases().Mutation.upsertSupplierProduct(null, { input: { thirdPartyId: supplierId, unitType: 'PRODUCT', unitId: ids[0], supplierSku: 'PN-1B', preferred: false } }, context()))
       .toMatchObject({ success: true, supplierProduct: { supplierSku: 'PN-1B', preferred: false } })
     const inactive = await make('Inactivo sin vínculo', 'INA-1')
+
     await products.update({ pState: 0 }, { where: { pId: inactive } })
     expect(await purchases().Mutation.upsertSupplierProduct(null, { input: { thirdPartyId: supplierId, unitType: 'PRODUCT', unitId: inactive } }, context()))
       .toMatchObject({ success: false, code: 'PURCHASE_UNIT_NOT_FOUND' })
@@ -326,12 +369,14 @@ describe('Órdenes de compra y producto-proveedor — integración', () => {
 
   it('rechaza caracteres de control en la búsqueda y en el cursor con un error de negocio', async () => {
     const cursorOf = (name: string, id: string) => Buffer.from(JSON.stringify([name, id])).toString('base64url')
+
     for (const search of ['ab\u0000cd', 'ab\u0007cd', 'ab\u007fcd']) {
       expect(await purchases().Query.supplierProducts(null, { thirdPartyId: supplierId, search }, context()))
         .toMatchObject({ success: false, code: 'SUPPLIER_PRODUCT_FILTER_INVALID', items: [], total: 0 })
     }
     const find = (args: { search: string, mode?: 'NAME' | 'CODE', after?: string }) =>
       purchases().Query.supplierProductCandidates(null, { thirdPartyId: supplierId, ...args }, context())
+
     for (const args of [{ search: 'ha\u0000ri' }, { search: 'ha\u001fri' }, { search: 'HAR\u0000-1', mode: 'CODE' as const }]) {
       expect(await find(args)).toMatchObject({ success: false, code: 'PURCHASE_PRODUCT_SEARCH_INVALID', items: [] })
     }
@@ -346,14 +391,17 @@ describe('Órdenes de compra y producto-proveedor — integración', () => {
     const products = sandbox.db.models.Product.schema(sandbox.db.tenant)
     const link = async (pName: string, pCode: string, supplierSku: string, purchaseUnit: string) => {
       const unitId = String((await products.create({ pName, pCode, ProPrice: 1000, pState: 1, idStore: STORE, manageStock: true, stock: 0 })).get('pId'))
+
       expect(await purchases().Mutation.upsertSupplierProduct(null, { input: { thirdPartyId: supplierId, unitType: 'PRODUCT', unitId, supplierSku, purchaseUnit, createOnly: true } }, context()))
         .toMatchObject({ success: true })
     }
+
     await link('JABÓN REY', 'JAB-1', 'CÓD-77', 'GALÓN')
     await link('Piña dulce', 'PIN-1', 'FR-1', 'Unidad')
     await link('Pina colada 100%', 'PIN-2', 'FR-2', 'Unidad')
     const names = async (search: string) => (await purchases().Query.supplierProducts(null, { thirdPartyId: supplierId, search, limit: 25 }, context()))
       .items.map((row: { unitName: string }) => row.unitName).sort()
+
     for (const search of ['jabon', 'jabón', 'JABÓN', 'JABON', 'bón re', 'cod-77', 'CÓD-77', 'galon', 'Galón']) {
       expect(await names(search)).toEqual(['JABÓN REY'])
     }
@@ -370,10 +418,12 @@ describe('Órdenes de compra y producto-proveedor — integración', () => {
   it('el catálogo no incluye vínculos de otro comercio guardados en el mismo esquema', async () => {
     const links = require('../infrastructure/db/sequelize/models/sequelize-purchase-order.models').SequelizeSupplierProductModel.schema(sandbox.db.tenant)
     const before = await purchases().Query.supplierProducts(null, { thirdPartyId: supplierId }, context())
+
     await links.create({ id: 'foreign-link', idStore: 'other-store', thirdPartyId: supplierId, unitType: 'PRODUCT', unitId: 'foreign-unit', supplierSku: 'FOREIGN-1', conversionFactor: 1, preferred: false })
     expect(await links.count({ where: { id: 'foreign-link' } })).toBe(1)
     for (const args of [{}, { search: 'foreign-1' }, { unitType: 'PRODUCT', unitId: 'foreign-unit' }, { unitType: 'PRODUCT', unitIds: ['foreign-unit'] }]) {
       const result = await purchases().Query.supplierProducts(null, { thirdPartyId: supplierId, ...args }, context())
+
       expect(result.success).toBe(true)
       expect(result.items.map((row: { id: string }) => row.id)).not.toContain('foreign-link')
       expect(result.total).toBe(result.items.length)
@@ -386,16 +436,21 @@ describe('Órdenes de compra y producto-proveedor — integración', () => {
     const links = require('../infrastructure/db/sequelize/models/sequelize-purchase-order.models').SequelizeSupplierProductModel.schema(sandbox.db.tenant)
     const products = sandbox.db.models.Product.schema(sandbox.db.tenant)
     const unitIds: string[] = []
+
     for (const index of [1, 2, 3]) unitIds.push(String((await products.create({ pName: `Empate ${index}`, pCode: `TIE-${index}`, ProPrice: 1000, pState: 1, idStore: STORE, manageStock: true, stock: 0 })).get('pId')))
     // El id crece en sentido contrario a la unidad y al orden de inserción: solo el desempate por id da a, b, c.
     const [high, middle, low] = [...unitIds].sort().reverse()
     const row = (id: string, unitId: string) => ({ id, idStore: STORE, thirdPartyId: supplierId, unitType: 'PRODUCT', unitId, conversionFactor: 1, preferred: false })
+
     for (const values of [row('tie-c', low), row('tie-a', high), row('tie-b', middle)]) await links.create(values)
     const same = new Date('2026-01-15T10:00:00.000Z')
+
     await links.update({ preferred: false, updatedAt: same }, { where: { id: ['tie-a', 'tie-b', 'tie-c'] }, silent: true })
     const seen: string[] = []
+
     for (const offset of [0, 1, 2]) {
       const page = await purchases().Query.supplierProducts(null, { thirdPartyId: supplierId, unitType: 'PRODUCT', unitIds, limit: 1, offset }, context())
+
       expect(page).toMatchObject({ success: true, total: 3 })
       expect(page.items).toHaveLength(1)
       expect(page.items[0]).toMatchObject({ preferred: false, updatedAt: same.toISOString() })
@@ -411,11 +466,13 @@ describe('Órdenes de compra y producto-proveedor — integración', () => {
     }, context())
     const own = await purchases().Query.supplierProducts(null, { thirdPartyId: supplierId }, context())
     const result = await purchases().Query.supplierProductCounts(null, { thirdPartyIds: [supplierId, other.thirdParty.id, supplierId, ''] }, context())
+
     expect(result.success).toBe(true)
     // 'foreign-link' (otro comercio, mismo esquema) existe desde la prueba de aislamiento y no cuenta.
     expect(result.items).toEqual([{ thirdPartyId: supplierId, total: own.total }, { thirdPartyId: other.thirdParty.id, total: 0 }])
     expect((await purchases().Query.supplierProductCounts(null, { thirdPartyIds: [] }, context()))).toMatchObject({ success: true, items: [] })
     const tooMany = Array.from({ length: 201 }, (_, index) => `id-${index}`)
+
     expect(await purchases().Query.supplierProductCounts(null, { thirdPartyIds: tooMany }, context())).toMatchObject({ success: false, code: 'SUPPLIER_PRODUCT_FILTER_INVALID' })
   })
 })

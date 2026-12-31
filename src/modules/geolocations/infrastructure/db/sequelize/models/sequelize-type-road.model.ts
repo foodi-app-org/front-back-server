@@ -1,4 +1,6 @@
-import { DataTypes, INTEGER, Model, Optional, STRING, UUIDV4 } from 'sequelize'
+import {
+ DataTypes, INTEGER, Model, Optional, STRING, UUIDV4
+} from 'sequelize'
 
 import connect from '../../../../../../shared/infrastructure/db/sequelize/sequelize.connect'
 
@@ -25,9 +27,13 @@ export class SequelizeTypeRoadModel
   extends Model<ITypeRoadAttributes, ITypeRoadCreationAttributes>
   implements ITypeRoadAttributes {
   declare rId: string
+
   declare rName: string
+
   declare rState: StateTypeRoadEnum
+
   declare rDatCre: Date
+
   declare rDatMod: Date
 }
 

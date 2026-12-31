@@ -1,11 +1,12 @@
 import { QueryInterface } from 'sequelize'
+
+import { ECONOMIC_ACTIVITY_MODEL } from '../../../models/sequelize-economic-activity.model'
 import {
   columnsStoreEconomicActivity,
   columnsStoreLegalProfile,
   STORE_ECONOMIC_ACTIVITY_MODEL,
   STORE_LEGAL_PROFILE_MODEL
 } from '../../../models/sequelize-store-legal-profile.model'
-import { ECONOMIC_ACTIVITY_MODEL } from '../../../models/sequelize-economic-activity.model'
 
 /**
  * Creates `store_legal_profiles` (1:1 with stores) and

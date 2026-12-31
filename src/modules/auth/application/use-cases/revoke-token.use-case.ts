@@ -1,6 +1,5 @@
 import { RefreshTokenRepository } from '../../domain/repositories/refresh-token.repository'
 import { JwtTokenService } from '../../infrastructure/services/jwt-token.service'
-
 import { hashRefreshToken } from './refresh-token.use-case'
 
 /**
@@ -24,6 +23,7 @@ export class RevokeTokenUseCase {
 
     if (stored) {
       await this.refreshTokenRepository.revokeFamily(stored.familyId, 'logout')
+
       return
     }
 

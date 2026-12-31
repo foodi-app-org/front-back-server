@@ -34,8 +34,10 @@ export function nitCheckDigit (nit: string): string {
   if (!/^\d{1,15}$/.test(nit)) fail('THIRD_PARTY_DOCUMENT_INVALID', 'El NIT solo admite números')
   const weights = [3, 7, 13, 17, 19, 23, 29, 37, 41, 43, 47, 53, 59, 67, 71]
   let sum = 0
+
   for (let i = 0; i < nit.length; i++) sum += Number(nit[nit.length - 1 - i]) * weights[i]
   const residue = sum % 11
+
   return String(residue > 1 ? 11 - residue : residue)
 }
 
@@ -83,8 +85,10 @@ export interface ThirdPartyData extends Omit<ThirdPartyInput, 'dv'> {
 
 const optional = (value: string | null | undefined, max: number, field: string): string | null => {
   const text = (value ?? '').trim()
+
   if (!text) return null
   if (text.length > max) fail('THIRD_PARTY_FIELD_TOO_LONG', `${field}: máximo ${max} caracteres`)
+
   return text
 }
 
@@ -96,6 +100,7 @@ export function validateThirdParty (input: ThirdPartyInput, splitDigit = true): 
   // La misma regla que la importación: guardado con el dígito pegado, el proveedor del Excel no lo encontraría y se duplicaría.
   const joined = splitDigit && input.docType === 'NIT' ? splitJoinedNit(written) : null
   const docNumber = joined?.base ?? written
+
   if (NUMERIC_DOCUMENTS.has(input.docType)) {
     if (!/^\d{3,15}$/.test(docNumber)) fail('THIRD_PARTY_DOCUMENT_INVALID', 'El número de documento solo admite de 3 a 15 dígitos')
   } else if (!/^[A-Z0-9-]{3,20}$/.test(docNumber)) {
@@ -105,6 +110,7 @@ export function validateThirdParty (input: ThirdPartyInput, splitDigit = true): 
     fail('THIRD_PARTY_KIND_INVALID', 'Una persona jurídica se identifica con NIT')
   }
   let dv: string | null = null
+
   if (input.docType === 'NIT') {
     dv = nitCheckDigit(docNumber)
     const given = (input.dv ?? '').trim()
@@ -112,18 +118,24 @@ export function validateThirdParty (input: ThirdPartyInput, splitDigit = true): 
     if (given && given !== dv && !(joined && given === nitCheckDigit(written))) fail('THIRD_PARTY_DV_INVALID', `El dígito de verificación no corresponde al NIT (es ${dv})`)
   }
   const name = (input.name ?? '').trim()
+
   if (name.length < 2 || name.length > 200) fail('THIRD_PARTY_NAME_INVALID', 'El nombre o razón social debe tener entre 2 y 200 caracteres')
   const email = optional(input.email, 160, 'Correo')
+
   if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) fail('THIRD_PARTY_EMAIL_INVALID', 'El correo no es válido')
   const phone = optional(input.phone, 30, 'Teléfono')
+
   if (phone && !/^\+?[\d\s()-]{5,30}$/.test(phone)) fail('THIRD_PARTY_PHONE_INVALID', 'El teléfono no es válido')
   const municipalityCode = optional(input.municipalityCode, 5, 'Municipio')
+
   if (municipalityCode && !/^\d{5}$/.test(municipalityCode)) fail('THIRD_PARTY_MUNICIPALITY_INVALID', 'El código de municipio (DIVIPOLA) tiene 5 dígitos')
   const paymentTermDays = input.paymentTermDays ?? 0
+
   if (!Number.isInteger(paymentTermDays) || paymentTermDays < 0 || paymentTermDays > 365) {
     fail('THIRD_PARTY_TERM_INVALID', 'El plazo de pago va de 0 a 365 días')
   }
   if (!input.isSupplier && !input.isCustomer) fail('THIRD_PARTY_ROLE_REQUIRED', 'Marca al menos un rol: proveedor o cliente')
+
   return {
     kind: input.kind,
     docType: input.docType,
@@ -173,15 +185,18 @@ const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/
 export function isIsoDate (value: string): boolean {
   if (!ISO_DATE.test(value)) return false
   const date = new Date(`${value}T00:00:00Z`)
+
   return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value
 }
 
 export function validateTaxProfile (input: TaxProfileInput): TaxProfileInput {
   if (!isIsoDate(input.validFrom)) fail('THIRD_PARTY_PROFILE_DATE_INVALID', 'La vigencia debe ser una fecha AAAA-MM-DD')
   const reason = (input.reason ?? '').trim()
+
   if (!reason || reason.length > 300) fail('THIRD_PARTY_PROFILE_REASON_REQUIRED', 'Indica el motivo (máximo 300 caracteres)')
   // El régimen SIMPLE excluye a los grandes contribuyentes (art. 906 ET). [VALIDAR CONTADOR]
   if (input.simpleRegime && input.largeTaxpayer) fail('THIRD_PARTY_PROFILE_CONFLICT', 'Un gran contribuyente no puede estar en el régimen SIMPLE')
+
   return {
     vatResponsible: Boolean(input.vatResponsible),
     incResponsible: Boolean(input.incResponsible),
@@ -196,8 +211,10 @@ export function validateTaxProfile (input: TaxProfileInput): TaxProfileInput {
 
 /** Hasta cuántos años por delante se acepta una vigencia: un 2062 digitado por 2026 congelaría el perfil del tercero. */
 const MAX_PROFILE_YEARS_AHEAD = 1
+
 export function assertProfileDateReasonable (validFrom: string, today: string): void {
   const limit = `${Number(today.slice(0, 4)) + MAX_PROFILE_YEARS_AHEAD}-12-31`
+
   if (validFrom > limit) fail('THIRD_PARTY_PROFILE_DATE_TOO_FAR', `Revisa el año: la vigencia puede empezar como máximo el ${limit}`)
 }
 
@@ -211,7 +228,9 @@ export function correctionReason (reason: string, previous: Pick<TaxProfileVersi
   const flags = FLAG_LABELS.map(([key, label]) => `${label} ${previous[key] ? 'sí' : 'no'}`).join(', ')
   const trace = ` [Antes: desde ${previous.validFrom}, ${flags}, por ${previous.actorId}]`
   const room = MAX_REASON - trace.length
+
   if (reason.length > room) fail('THIRD_PARTY_PROFILE_REASON_REQUIRED', `Para corregir, el motivo admite máximo ${room} caracteres`)
+
   return `${reason}${trace}`
 }
 
@@ -226,6 +245,7 @@ export function bogotaDate (at: Date = new Date()): string {
   // y los asientos contables exigen YYYY-MM-DD (ACCOUNTING_INVALID_DATE).
   const parts = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Bogota', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(at)
   const get = (type: Intl.DateTimeFormatPartTypes): string => parts.find(part => part.type === type)?.value ?? ''
+
   return `${get('year').padStart(4, '0')}-${get('month')}-${get('day')}`
 }
 
@@ -273,9 +293,11 @@ export function validateThirdPartySearch (filter: ThirdPartySearch): ThirdPartyS
     fail('THIRD_PARTY_FILTER_INVALID', 'Revisa los filtros y el orden de la consulta')
   }
   const search = (filter.search ?? '').trim().normalize('NFC').replace(/\s+/g, ' ')
+
   if (search.length > 200 || /[\u0000-\u001F\u007F]/.test(search)) {
     fail('THIRD_PARTY_FILTER_INVALID', 'Busca con un máximo de 200 caracteres de texto')
   }
+
   return { ...filter, search }
 }
 

@@ -1,5 +1,7 @@
 import type { FloorLayout } from '../domain/floor-layout'
-import type { TableEventType, TableSession, TableSessionItem, SessionExtra } from '../domain/table-session'
+import type {
+ SessionExtra,TableEventType, TableSession, TableSessionItem
+} from '../domain/table-session'
 
 /** A store table as the floor needs it (catalog data). */
 export interface FloorTableRow {
@@ -48,6 +50,8 @@ export interface SessionTx {
   lockClient(clientId: string): Promise<boolean>
   lockSession(sessionId: string): Promise<TableSession | null>
   findSession(sessionId: string): Promise<TableSession | null>
+  /** The customer is paying this tab with a store QR: it must not change until the charge ends. */
+  isBeingCharged(sessionId: string): Promise<boolean>
   findActiveByTable(tableId: string): Promise<TableSession | null>
   listActiveSessions(): Promise<TableSession[]>
   /** Closed tabs, newest first. With `handler`, only the ones that person handles (handlesTab rule, in SQL so LIMIT applies after it). */

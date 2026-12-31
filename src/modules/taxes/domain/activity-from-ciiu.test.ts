@@ -1,4 +1,6 @@
-import { activityFromCiiu, defaultItemType, isItemType } from './activity-from-ciiu'
+import {
+ activityFromCiiu, defaultItemType, isItemType
+} from './activity-from-ciiu'
 
 describe('activityFromCiiu', () => {
   it('división 56 → RESTAURANT_INC', () => {

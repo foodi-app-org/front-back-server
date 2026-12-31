@@ -1,24 +1,18 @@
-
 import { clearLowStockThresholdCache, STORE_SETTINGS_COMPONENT } from '@modules/products/infrastructure/low-stock-threshold.reader'
 import { requirePermission } from '@shared/infrastructure/authorization/authorize'
+import { GraphQLContext } from '@shared/types/context'
 import { GraphQLResolveInfo } from 'graphql'
 
-
 import { ContextValidator } from '../../../../../shared/utils/context-validator'
-
 import {
   ConfigurationScope
 } from '../../../domain/entities/app-configuration.entity'
-
 import {
   ConfigurationEventSource
 } from '../../../domain/entities/configuration-event.entity'
-
 import {
   AppConfigurationServicesTenantFactory
 } from '../../../main/factories/app-configuration-services.factory'
-import { GraphQLContext } from '@shared/types/context'
-
 
 type ContextWithIdentity = GraphQLContext & {
   user?: {
@@ -35,7 +29,6 @@ export const getAuthenticatedUserId = (
   context: GraphQLContext
 ): string => {
   const authenticated = context as ContextWithIdentity
-
   const userId = authenticated.User?.id
 
   if (!userId) {
@@ -91,7 +84,6 @@ const assertCanManageAppConfiguration = (
     'No tienes permisos para modificar las configuraciones globales'
   )
 }
-
 /**
  * STORE-scoped configuration changes the whole store: owner (SUPERADMIN) only.
  * USER scope is the caller's own preferences (owner resolved from the session),
@@ -115,7 +107,6 @@ const assertCanWriteScope = (
     }
   }
 }
-
 /**
  * Resolves owner exclusively from the authenticated context.
  */
@@ -144,11 +135,11 @@ const resolveOwner = (
       throw new Error('Scope de configuración no válido')
   }
 }
-
 const getServices = (
   context: GraphQLContext
 ) => {
   const validator = new ContextValidator(context)
+
   validator.validateUserSession()
 
   return AppConfigurationServicesTenantFactory(
@@ -213,7 +204,6 @@ export const appConfigurationResolvers = {
     ) => {
       try {
         const services = getServices(context)
-
         const userId = getAuthenticatedUserId(context)
         const storeId = context.restaurant ?? ''
 
@@ -270,9 +260,7 @@ export const appConfigurationResolvers = {
         assertCanWriteScope(input.scope, context)
 
         const ownerId = resolveOwner(input.scope, context)
-
         const actorId = getAuthenticatedUserId(context)
-
         const data = await services.upsert.execute({
           ...input,
           ownerId,
@@ -309,7 +297,6 @@ export const appConfigurationResolvers = {
       try {
         const services = getServices(context)
         const actorId = getAuthenticatedUserId(context)
-
         const inputs = args.inputs.map((input) => {
           assertCanWriteScope(input.scope, context)
 
@@ -320,7 +307,6 @@ export const appConfigurationResolvers = {
             source: ConfigurationEventSource.USER
           }
         })
-
         const data = await services.upsertMany.execute(inputs)
 
         for (const input of inputs) {

@@ -6,9 +6,11 @@ export class GetSalesReconciliationUseCase {
     private readonly repository: ReconciliationRepository,
     private readonly timezoneOf: () => Promise<string> = async () => 'America/Bogota'
   ) {}
+
   async execute(from: string, to: string, channel = 1) {
     if (channel !== 1) throw new Error('INVALID_CHANNEL')
     const range = dateRange(from, to, await this.timezoneOf())
+
     return makeReport(await this.repository.load(range, channel), range, channel)
   }
 }

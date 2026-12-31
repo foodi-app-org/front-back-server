@@ -1,28 +1,31 @@
-import { createHash, createHmac, randomBytes, randomInt, timingSafeEqual } from 'node:crypto'
+import {
+ createHash, createHmac, randomBytes, randomInt, timingSafeEqual
+} from 'node:crypto'
 
 import { Op } from 'sequelize'
+import { BRAND_NAME } from '@shared/constants/brand'
 
-import type { CreateTemporarySessionUseCase, RevokeTemporarySessionUseCase } from '../../auth/application/use-cases/temporary-session.use-case'
+import { resolveMembership, type StoreMembership } from '../../../shared/infrastructure/authorization/access-resolver'
+import { models } from '../../../shared/infrastructure/db/sequelize/orm/models'
+import type { EmailSenderPort } from '../../../shared/infrastructure/mail/email-sender.port'
+import type { AccessEventsPort } from '../../../shared/infrastructure/realtime/access-events'
+import { getTenantName } from '../../../shared/utils/tenant.utils'
 import { hashResetToken } from '../../auth/application/use-cases/password-reset.use-case'
+import type { CreateTemporarySessionUseCase, RevokeTemporarySessionUseCase } from '../../auth/application/use-cases/temporary-session.use-case'
+import { maskPhone, normalizeRecoveryPhone } from '../../auth/application/use-cases/whatsapp-password-recovery.use-case'
 import type { SecurityAuditPort } from '../../auth/domain/ports/security-audit.port'
 import type { AccountRepository } from '../../auth/domain/repositories/account.repository'
 import type { PasswordResetRepository } from '../../auth/domain/repositories/password-reset.repository'
 import type { TemporarySessionRepository } from '../../auth/domain/repositories/temporary-session.repository'
 import type { UserSecurityRepository } from '../../auth/domain/repositories/user-security.repository'
-import { models } from '../../../shared/infrastructure/db/sequelize/orm/models'
-import { resolveMembership, type StoreMembership } from '../../../shared/infrastructure/authorization/access-resolver'
-import type { AccessEventsPort } from '../../../shared/infrastructure/realtime/access-events'
-import type { EmailSenderPort } from '../../../shared/infrastructure/mail/email-sender.port'
-import { getTenantName } from '../../../shared/utils/tenant.utils'
 import { EmployeeError } from '../domain/errors/employee.error'
+import { EmployeeStatus, SequelizeEmployeeModel } from '../infrastructure/db/sequelize/models/sequelize-employee.model'
 import {
   AccessCodeStatus,
   SequelizeEmployeeAccessCodeModel
 } from '../infrastructure/db/sequelize/models/sequelize-employee-access.model'
-import { EmployeeStatus, SequelizeEmployeeModel } from '../infrastructure/db/sequelize/models/sequelize-employee.model'
 import type { EmployeesService } from './employees.service'
-import { maskPhone, normalizeRecoveryPhone } from '../../auth/application/use-cases/whatsapp-password-recovery.use-case'
-import { BRAND_NAME } from '@shared/constants/brand'
+import type { PasswordAttempts } from './invitation-acceptance.service'
 
 /* ------------------------------------------------------------------ */
 /* Policy                                                              */
@@ -40,23 +43,23 @@ export const PASSWORD_SETUP_MINUTES = 15
 const TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/
 const CLAIM_PATTERN = TOKEN_PATTERN
 const OTP_PATTERN = /^\d{6}$/
-
 const sha256 = (value: string): string => createHash('sha256').update(value).digest('hex')
-
 const otpKey = (): string => process.env.OTP_SECRET || process.env.JWT_SECRET || 'dev-only-otp-secret'
 const otpHash = (codeId: string, code: string): string =>
   createHmac('sha256', otpKey()).update(`${codeId}:${code}`).digest('hex')
-
 const sameHash = (a: string, b: string): boolean => {
   const left = Buffer.from(a, 'hex')
   const right = Buffer.from(b, 'hex')
+
   return left.length === right.length && timingSafeEqual(left, right)
 }
 
 export const maskEmail = (email: string): string => {
   const [user, domain] = email.split('@')
+
   if (!user || !domain) return '***'
   const visible = user.length <= 2 ? user[0] : `${user[0]}${user[1]}`
+
   return `${visible}${'*'.repeat(Math.max(3, user.length - visible.length))}@${domain}`
 }
 
@@ -104,21 +107,24 @@ const settleExpiry = async (row: CodeRow, now: Date, audit: SecurityAuditPort): 
   if (row.status !== AccessCodeStatus.GENERATED) return row.status
 
   const challengeOpen = row.claimHash && row.challengeExpiresAt && new Date(row.challengeExpiresAt) > now
+
   if (new Date(row.expiresAt) > now || challengeOpen) return row.status
 
   const [changed] = await codes().update(
     { status: AccessCodeStatus.EXPIRED },
     { where: { id: row.id, status: AccessCodeStatus.GENERATED } }
   )
+
   if (changed === 1) {
     await audit.record({ type: 'EMPLOYEE_QR_EXPIRED', userId: row.userId, idStore: row.idStore, metadata: { codeId: row.id, eId: row.eId } })
   }
   row.status = AccessCodeStatus.EXPIRED
+
   return AccessCodeStatus.EXPIRED
 }
-
 const storeName = async (idStore: string): Promise<string> => {
   const store = await models.Store.schema('public').findOne({ attributes: ['storeName'], where: { idStore }, raw: true }) as { storeName?: string } | null
+
   return store?.storeName ?? ''
 }
 
@@ -128,6 +134,7 @@ const storeName = async (idStore: string): Promise<string> => {
 
 abstract class AdminUseCase {
   protected readonly now: () => Date
+
   constructor (protected readonly deps: AdminDeps) {
     this.now = deps.now ?? (() => new Date())
   }
@@ -137,7 +144,9 @@ abstract class AdminUseCase {
     const row = typeof codeId === 'string' && codeId.length <= 36
       ? await codes().findOne({ where: { id: codeId, idStore: this.deps.access.idStore } })
       : null
+
     if (!row) throw new EmployeeError('ACCESS_CODE_INVALID', 'El acceso temporal no existe.')
+
     return row
   }
 
@@ -145,6 +154,7 @@ abstract class AdminUseCase {
     const status = await settleExpiry(row, this.now(), this.deps.audit)
     const session = row.sessionId ? await this.deps.sessions.findById(row.sessionId) : null
     const sessionActive = Boolean(session && !session.revokedAt && session.expiresAt > this.now())
+
     return {
       codeId: row.id,
       status,
@@ -169,19 +179,20 @@ export class GenerateEmployeeAccessQRUseCase extends AdminUseCase {
     }
 
     const membership = await resolveMembership(employee.idUser, access.idStore)
+
     if (!membership || membership.isOwner || membership.eId !== employee.eId) {
       throw new EmployeeError('EMPLOYEE_NOT_ACTIVE', 'El empleado no tiene un rol activo en este comercio.')
     }
 
     const now = this.now()
     const ttlSeconds = this.deps.ttlSeconds ?? ACCESS_QR_TTL_SECONDS
-
     // Regenerating invalidates every previous pending code of the employee.
     const previous = await codes().findAll({
       attributes: ['id'],
       where: { idStore: access.idStore, eId: employee.eId, status: AccessCodeStatus.GENERATED },
       raw: true
     }) as Array<{ id: string }>
+
     if (previous.length > 0) {
       await codes().update(
         { status: AccessCodeStatus.REVOKED, revokedAt: now },
@@ -240,6 +251,7 @@ export class RevokeEmployeeAccessQRUseCase extends AdminUseCase {
         { status: AccessCodeStatus.REVOKED, revokedAt: now },
         { where: { id: row.id, status: row.status } }
       )
+
       if (changed === 1) {
         await audit.record({ type: 'EMPLOYEE_QR_REVOKED', userId: row.userId, actorId: access.userId, idStore: access.idStore, metadata: { codeId: row.id, reason: 'MANUAL' } })
       }
@@ -250,11 +262,13 @@ export class RevokeEmployeeAccessQRUseCase extends AdminUseCase {
       { sourceId: row.id },
       { reason: 'qr_revoked', actorId: access.userId, userId: row.userId, idStore: access.idStore }
     )
+
     for (const sessionId of revoked) {
       await this.deps.events?.publish({ userId: row.userId, idStore: access.idStore, kind: 'REVOKED', reason: 'SESSION_REVOKED', sessionId })
     }
 
     await row.reload()
+
     return await this.view(row)
   }
 }
@@ -300,6 +314,8 @@ interface RedemptionDeps {
   accounts: AccountRepository
   security: UserSecurityRepository
   hasher: { compare (plain: string, hash: string): Promise<boolean> }
+  /** Password attempts of the account, shared with the login: a new QR does not give new guesses. */
+  attempts?: PasswordAttempts
   mailer: EmailSenderPort
   audit: SecurityAuditPort
   createSession: CreateTemporarySessionUseCase
@@ -336,12 +352,11 @@ const admitDevice = async (device: AccessDevicePort | undefined, idStore: string
     throw error
   }
 }
-
 const INVALID = (): EmployeeError => new EmployeeError('ACCESS_CODE_INVALID', 'El código QR no es válido.')
-
 const statusError = (status: AccessCodeStatus): EmployeeError => {
   if (status === AccessCodeStatus.REDEEMED) return new EmployeeError('ACCESS_CODE_USED', 'Este código QR ya fue utilizado. Pide uno nuevo.')
   if (status === AccessCodeStatus.REVOKED) return new EmployeeError('ACCESS_CODE_REVOKED', 'Este código QR fue revocado.')
+
   return new EmployeeError('ACCESS_CODE_EXPIRED', 'Este código QR venció. Pide uno nuevo.')
 }
 
@@ -358,6 +373,7 @@ export class RedeemEmployeeAccessQRUseCase {
 
   private async findByToken (token: unknown): Promise<CodeRow | null> {
     if (typeof token !== 'string' || !TOKEN_PATTERN.test(token)) return null
+
     return await codes().findOne({ where: { tokenHash: sha256(token) } })
   }
 
@@ -367,10 +383,12 @@ export class RedeemEmployeeAccessQRUseCase {
       status: 'INVALID', storeName: '', roleName: '', employeeName: '', expiresAt: null,
       sessionMatches: false, sessionMismatch: false, methods: { session: false, password: false, emailCode: false, whatsappCode: false }, maskedEmail: null, maskedPhone: null, claimed: false, devicePairingRequired: false
     }
+
     if (!row) return empty
 
     const status = await settleExpiry(row, this.now(), this.deps.audit)
     const account = await this.deps.accounts.findById(row.userId)
+
     if (!account) return empty
 
     const state = await this.deps.security.get(row.userId)
@@ -408,23 +426,28 @@ export class RedeemEmployeeAccessQRUseCase {
    */
   async startChallenge (token: unknown, claim?: unknown, ip?: string | null, channel: ChallengeChannel = 'EMAIL', device?: AccessDevicePort): Promise<{ claim: string, destination: string, expiresAt: Date, channel: ChallengeChannel }> {
     const row = await this.findByToken(token)
+
     if (!row) throw INVALID()
 
     const now = this.now()
     const status = await settleExpiry(row, now, this.deps.audit)
+
     if (status !== AccessCodeStatus.GENERATED) throw statusError(status)
     // No identity code is sent to a device the store would not admit.
     await admitDevice(device, row.idStore)
 
     const account = await this.deps.accounts.findById(row.userId)
     const state = await this.deps.security.get(row.userId)
+
     if (!account) throw INVALID()
 
     let phone: string | null = null
+
     if (channel === 'WHATSAPP') {
       const employee = this.deps.whatsapp
         ? await SequelizeEmployeeModel.schema(getTenantName(row.idStore)).findOne({ attributes: ['ePhone'], where: { eId: row.eId }, raw: true }) as { ePhone?: string | null } | null
         : null
+
       phone = normalizeRecoveryPhone(employee?.ePhone)
       if (!phone) {
         throw new EmployeeError('CHALLENGE_UNAVAILABLE', 'No hay un WhatsApp registrado para ti en este comercio. Ingresa con tu contraseña o pide al administrador que lo actualice.')
@@ -434,6 +457,7 @@ export class RedeemEmployeeAccessQRUseCase {
     }
 
     const resend = typeof claim === 'string' && CLAIM_PATTERN.test(claim) && row.claimHash && sameHash(row.claimHash, sha256(claim))
+
     if (row.claimHash && !resend) {
       throw new EmployeeError('ACCESS_CODE_IN_USE', 'Este código ya se está usando en otro dispositivo.')
     }
@@ -443,7 +467,6 @@ export class RedeemEmployeeAccessQRUseCase {
     const nextClaim = resend ? String(claim) : randomBytes(32).toString('base64url')
     const code = String(randomInt(0, 1_000_000)).padStart(6, '0')
     const challengeExpiresAt = new Date(now.getTime() + CHALLENGE_MINUTES * 60_000)
-
     const [changed] = await codes().update(
       { claimHash: sha256(nextClaim), challengeHash: otpHash(row.id, code), challengeExpiresAt, challengeChannel: channel },
       {
@@ -452,6 +475,7 @@ export class RedeemEmployeeAccessQRUseCase {
           : { id: row.id, status: AccessCodeStatus.GENERATED, claimHash: null, expiresAt: { [Op.gt]: now } }
       }
     )
+
     if (changed !== 1) throw new EmployeeError('ACCESS_CODE_IN_USE', 'Este código ya se está usando en otro dispositivo.')
 
     // Release the claim so the employee can retry (or use another method).
@@ -459,10 +483,11 @@ export class RedeemEmployeeAccessQRUseCase {
       if (!resend) await codes().update({ claimHash: null, challengeHash: null, challengeExpiresAt: null, challengeChannel: null }, { where: { id: row.id } })
       throw new EmployeeError('CHALLENGE_UNAVAILABLE', message)
     }
-
     const name = await storeName(row.idStore)
+
     if (phone) {
       const outcome = await this.deps.whatsapp!.send(row.idStore, phone, accessCodeText(name, code)).catch(() => 'FAILED' as const)
+
       if (outcome === 'NO_SENDER') await release(`${name} no tiene su WhatsApp conectado. Ingresa con tu contraseña o pide al administrador que lo conecte.`)
       if (outcome === 'RATE_LIMITED') await release('El WhatsApp del comercio alcanzó su límite de envíos por ahora. Intenta en una hora o pide otro método.')
       if (outcome === 'FAILED') await release('No pudimos enviarte el código por WhatsApp. Inténtalo de nuevo o usa otro método.')
@@ -479,6 +504,7 @@ export class RedeemEmployeeAccessQRUseCase {
     }
 
     await this.deps.audit.record({ type: 'EMPLOYEE_QR_CHALLENGE_SENT', userId: row.userId, idStore: row.idStore, ip, metadata: { codeId: row.id, resend: Boolean(resend), channel } })
+
     return {
       claim: nextClaim,
       destination: phone ? maskPhone(phone) : maskEmail(account.email),
@@ -489,6 +515,7 @@ export class RedeemEmployeeAccessQRUseCase {
 
   async execute (token: unknown, proof: AccessProof, context: { sessionUserId: string | null, ip?: string | null, device?: AccessDevicePort }): Promise<RedeemResult> {
     const row = await this.findByToken(token)
+
     if (!row) throw INVALID()
 
     const now = this.now()
@@ -507,13 +534,13 @@ export class RedeemEmployeeAccessQRUseCase {
       })
       throw error
     }
-
     const status = await settleExpiry(row, now, this.deps.audit)
+
     if (status !== AccessCodeStatus.GENERATED) throw statusError(status)
     // Before the identity proof: an unpaired device spends no attempts and consumes nothing.
     const pairedDeviceId = await admitDevice(context.device, row.idStore)
-
     const account = await this.deps.accounts.findById(row.userId)
+
     if (!account) throw INVALID()
     const state = await this.deps.security.get(row.userId)
 
@@ -521,6 +548,7 @@ export class RedeemEmployeeAccessQRUseCase {
 
     if (proof.method === 'EMAIL_CODE') {
       const claimOk = typeof proof.claim === 'string' && CLAIM_PATTERN.test(proof.claim) && row.claimHash && sameHash(row.claimHash, sha256(proof.claim))
+
       if (!claimOk) return await fail('CLAIM', new EmployeeError('ACCESS_CODE_IN_USE', 'Este código se está verificando en otro dispositivo.'))
       if (!row.challengeExpiresAt || new Date(row.challengeExpiresAt) <= now) {
         return await fail('CHALLENGE_EXPIRED', new EmployeeError('ACCESS_CODE_EXPIRED', 'El código de verificación venció. Solicita otro.'))
@@ -528,8 +556,10 @@ export class RedeemEmployeeAccessQRUseCase {
       if (row.challengeAttempts >= MAX_CHALLENGE_ATTEMPTS) return await fail('ATTEMPTS', statusError(AccessCodeStatus.REVOKED))
 
       const valid = typeof proof.code === 'string' && OTP_PATTERN.test(proof.code) && row.challengeHash && sameHash(row.challengeHash, otpHash(row.id, proof.code))
+
       if (!valid) {
         const attempts = row.challengeAttempts + 1
+
         await codes().update(
           attempts >= MAX_CHALLENGE_ATTEMPTS
             ? { challengeAttempts: attempts, status: AccessCodeStatus.REVOKED, revokedAt: now }
@@ -537,6 +567,7 @@ export class RedeemEmployeeAccessQRUseCase {
           { where: { id: row.id, status: AccessCodeStatus.GENERATED } }
         )
         const left = MAX_CHALLENGE_ATTEMPTS - attempts
+
         return await fail('WRONG_CODE', new EmployeeError(
           'IDENTITY_NOT_VERIFIED',
           left > 0 ? `Código incorrecto. Te quedan ${left} intento${left === 1 ? '' : 's'}.` : 'Demasiados intentos. Pide un QR nuevo.'
@@ -550,10 +581,16 @@ export class RedeemEmployeeAccessQRUseCase {
           return await fail('IDENTITY_MISMATCH', new EmployeeError('IDENTITY_MISMATCH', 'La sesión activa no corresponde al empleado de este código.'))
         }
       } else if (proof.method === 'PASSWORD') {
-        const ok = Boolean(state.passwordSetAt) &&
+        const comparable = Boolean(state.passwordSetAt) &&
           typeof proof.password === 'string' && proof.password.length > 0 && proof.password.length <= 128 &&
-          Boolean(account.password) &&
-          await this.deps.hasher.compare(proof.password, String(account.password))
+          Boolean(account.password)
+
+        if (comparable && this.deps.attempts && !(await this.deps.attempts.reserve(account.email))) {
+          return await fail('ATTEMPTS', new EmployeeError('RATE_LIMITED', 'Demasiados intentos con la contraseña de esta cuenta. Espera unos minutos o usa otra forma de confirmar.'))
+        }
+        const ok = comparable && await this.deps.hasher.compare(proof.password, String(account.password))
+
+        if (ok) await this.deps.attempts?.clear(account.email).catch(() => undefined)
         if (!ok) return await fail('WRONG_PASSWORD', new EmployeeError('IDENTITY_NOT_VERIFIED', 'Contraseña incorrecta.'))
       } else {
         throw INVALID()
@@ -563,8 +600,10 @@ export class RedeemEmployeeAccessQRUseCase {
     /* ---------------- tenant membership (backend source of truth) -------- */
 
     const membership = await resolveMembership(row.userId, row.idStore)
+
     if (!membership || membership.isOwner || membership.eId !== row.eId) {
       await codes().update({ status: AccessCodeStatus.REVOKED, revokedAt: now }, { where: { id: row.id, status: AccessCodeStatus.GENERATED } })
+
       return await fail('NOT_MEMBER', new EmployeeError('EMPLOYEE_NOT_ACTIVE', 'Tu acceso a este comercio no está activo.'))
     }
 
@@ -574,6 +613,7 @@ export class RedeemEmployeeAccessQRUseCase {
       { status: AccessCodeStatus.REDEEMED, redeemedAt: now, challengeHash: null },
       { where: { id: row.id, status: AccessCodeStatus.GENERATED } }
     )
+
     if (consumed !== 1) throw statusError(AccessCodeStatus.REDEEMED)
 
     const { session, token: accessToken } = await this.deps.createSession.execute({
@@ -587,6 +627,7 @@ export class RedeemEmployeeAccessQRUseCase {
       actorId: row.createdBy,
       ip: context.ip ?? null
     })
+
     await codes().update({ sessionId: session.id }, { where: { id: row.id } })
     // Revoking the device ends this session. Supplementary: a failure must not undo the access.
     await context.device?.linkTemporarySession(pairedDeviceId, session.id).catch(() => undefined)
@@ -603,6 +644,7 @@ export class RedeemEmployeeAccessQRUseCase {
     // Only a code delivered by e-mail proves the e-mail: then the first
     // password can be created now. A WhatsApp code proves the number only.
     let passwordSetupToken: string | null = null
+
     if (channel === 'EMAIL' && !state.passwordSetAt) {
       passwordSetupToken = randomBytes(32).toString('base64url')
       await this.deps.resets.issue({
@@ -614,6 +656,7 @@ export class RedeemEmployeeAccessQRUseCase {
     }
 
     const name = await storeName(row.idStore)
+
     // The notice goes by e-mail; with a WhatsApp code the e-mail is unproven.
     if (channel !== 'WHATSAPP') {
       this.deps.mailer.send({
@@ -641,23 +684,19 @@ export class RedeemEmployeeAccessQRUseCase {
 
 const escapeHtml = (value: string): string => value
   .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;')
-
 const layout = (body: string): string => `<!doctype html>
 <html lang="es"><body style="margin:0;padding:24px;background:#f5f5f5;font-family:Arial,sans-serif;color:#282828">
   <table role="presentation" width="100%" style="max-width:520px;margin:0 auto;background:#ffffff;border-radius:8px;padding:32px"><tr><td>${body}</td></tr></table>
 </body></html>`
-
 /** WhatsApp text for the QR identity code (no product name). */
 const accessCodeText = (store: string, code: string): string =>
   `Tu código para ingresar a ${store} es *${code}*. Vence en ${CHALLENGE_MINUTES} minutos. ` +
   'Si no estás intentando ingresar, ignora este mensaje y no lo compartas con nadie.'
-
 const challengeEmail = (name: string, code: string, store: string): string => layout(`
   <h1 style="font-size:20px;margin:0 0 16px">Hola ${escapeHtml(name)}</h1>
   <p style="font-size:15px;line-height:1.5;margin:0 0 16px">Tu código para ingresar a <strong>${escapeHtml(store)}</strong> con acceso temporal es:</p>
   <p style="font-size:32px;letter-spacing:8px;font-weight:bold;margin:16px 0">${code}</p>
   <p style="font-size:13px;color:#717171;line-height:1.5;margin:0">Vence en ${CHALLENGE_MINUTES} minutos. Si no estás intentando ingresar, ignora este correo y avisa al administrador.</p>`)
-
 const sessionNoticeEmail = (name: string, store: string, expiresAt: Date): string => layout(`
   <h1 style="font-size:20px;margin:0 0 16px">Hola ${escapeHtml(name)}</h1>
   <p style="font-size:15px;line-height:1.5;margin:0">Se inició una sesión temporal con tu cuenta en <strong>${escapeHtml(store)}</strong>. Termina el ${escapeHtml(expiresAt.toLocaleString('es-CO', { timeZone: 'America/Bogota' }))}. Si no fuiste tú, cambia tu contraseña y avisa al administrador.</p>`)

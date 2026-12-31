@@ -1,13 +1,15 @@
 /** @jest-environment node */
-import { defaultProfile } from '../domain/types'
-import { identify } from '../domain/model-profiles'
 import { resolveProfile } from '../application/profiles'
-import { classifyPrinter, cupsDevice, cupsState, normalizeCupsReasons, parseCupsDefault, parseCupsNames, parseLpoptions, parseWindowsPrinters } from '../infrastructure/discovery'
+import { identify } from '../domain/model-profiles'
+import { defaultProfile } from '../domain/types'
+import {
+ classifyPrinter, cupsDevice, cupsState, normalizeCupsReasons, parseCupsDefault, parseCupsNames, parseLpoptions, parseWindowsPrinters
+} from '../infrastructure/discovery'
 import { CupsDriver } from '../infrastructure/drivers'
 import { run } from '../infrastructure/process'
 
 // Real macOS output (Spanish UI). lpstat ignores LC_ALL=C there; lpoptions is key=value in any language.
-const LPOPTIONS = "copies=1 device-uri=usb://Xprinter/USB%20Printer%20Port?serial=A630D1656002 printer-info='Xprinter USB Printer Port' printer-is-shared=false printer-location='Mac mini' printer-make-and-model='Generic PostScript Printer' printer-state=3 printer-state-reasons=none"
+const LPOPTIONS = 'copies=1 device-uri=usb://Xprinter/USB%20Printer%20Port?serial=A630D1656002 printer-info=\'Xprinter USB Printer Port\' printer-is-shared=false printer-location=\'Mac mini\' printer-make-and-model=\'Generic PostScript Printer\' printer-state=3 printer-state-reasons=none'
 const DEFAULTS = {
   es: 'destino por omisión del sistema: Xprinter_USB_Printer_Port',
   en: 'system default destination: Xprinter_USB_Printer_Port',
@@ -22,7 +24,8 @@ describe('CUPS discovery is locale independent', () => {
   it('handles no default, names and quoted options', () => {
     expect(parseCupsDefault(DEFAULTS.none)).toBeUndefined()
     expect(parseCupsNames('Xprinter_USB_Printer_Port\nCocina\n\n')).toEqual(['Xprinter_USB_Printer_Port', 'Cocina'])
-    const o = parseLpoptions(LPOPTIONS + ` printer-info="Caja \\"1\\""`)
+    const o = parseLpoptions(LPOPTIONS + ' printer-info="Caja \\"1\\""')
+
     expect(o['printer-make-and-model']).toBe('Generic PostScript Printer')
     expect(o['printer-info']).toBe('Caja "1"')
   })
@@ -35,14 +38,17 @@ describe('CUPS discovery is locale independent', () => {
       if (args[0] === '-d') return DEFAULTS.es
       if (args[0] === '-W') return 'Xprinter_USB_Printer_Port-39 operador 6144\nOtra-Cola-9 operador 6144\nXprinter_USB_Printer_Port-40 operador 6144\n'
       if (cmd.endsWith('lpoptions')) return LPOPTIONS
+
       return 'la solicitud es Xprinter_USB_Printer_Port-12 (1 archivo(s))'
     }) as typeof run
     const driver = new CupsDriver(defaultProfile, runner)
     const [device] = await driver.list()
+
     expect(device).toMatchObject({ name: 'Xprinter_USB_Printer_Port', transport: 'cups', isDefault: true, state: 'ready', reasons: [], pendingJobs: 2 })
     expect(identify(device).protocol).toBe('escpos')
     await driver.submit(device, Buffer.from([27, 64]), 'job-1')
     const lp = calls.at(-1)!
+
     expect(lp.args).toEqual(['-d', 'Xprinter_USB_Printer_Port', '-o', 'raw', '-t', 'POS-job-1', '--', '-'])
     expect(lp.input).toEqual(Buffer.from([27, 64]))
   })
@@ -51,6 +57,7 @@ describe('CUPS discovery is locale independent', () => {
     expect(await new CupsDriver(defaultProfile, (async () => '') as typeof run).list()).toEqual([])
     const renamed = new CupsDriver(defaultProfile, (async (_c: string, args: string[]) => args[0] === '-e' ? 'Caja_Principal\n' : args[0] === '-d' ? DEFAULTS.en : LPOPTIONS) as typeof run)
     const [d] = await renamed.list()
+
     expect(d.name).toBe('Caja_Principal')
     expect(d.isDefault).toBe(false)
   })
@@ -71,6 +78,7 @@ describe('Windows discovery', () => {
       { Name: 'Microsoft Print to PDF', PrinterStatus: 3 }, { Name: '' }, null
     ])
     const [pos, pdf] = parseWindowsPrinters(out, defaultProfile)
+
     expect(pos).toMatchObject({ name: 'POS-80C (copia 1)', aliases: ['POS80'], isDefault: true, state: 'ready', reasons: ['paper-out'] })
     expect(pos.description).toContain('USB001')
     expect(classifyPrinter(pdf)).toBe('non-receipt')
@@ -91,6 +99,7 @@ describe('Protocol registry', () => {
 describe('Profile resolution', () => {
   it('documented model wins over estimation; provenance is kept', () => {
     const r = resolveProfile({ name: 'EPSON TM-T88V' })
+
     expect(r.profile).toMatchObject({ widthDots: 512, cutFeed: 4 })
     expect(r.provenance).toMatchObject({ widthDots: 'documented', cutFeed: 'documented' })
     expect(r.model).toBe('epson-tm-t88')
@@ -98,11 +107,13 @@ describe('Profile resolution', () => {
   it('generic names: conservative 58 mm estimate, 80 mm only from naming', () => {
     expect(resolveProfile({ name: 'Xprinter_USB_Printer_Port' })).toMatchObject({ profile: { widthDots: 384 }, provenance: { widthDots: 'default' } })
     const r = resolveProfile({ name: 'POS-80' })
+
     expect(r.profile.widthDots).toBe(576)
     expect(r.provenance.widthDots).toBe('estimated')
   })
   it('precedence: configured > env device > env global > documented', () => {
     const r = resolveProfile({ name: 'EPSON TM-T20III' }, { envGlobal: { widthDots: 384, cutFeed: 2 }, envDevice: { cutFeed: 5 }, configured: { widthDots: 512 } })
+
     expect(r.profile).toMatchObject({ widthDots: 512, cutFeed: 5 })
     expect(r.provenance).toMatchObject({ widthDots: 'configured', cutFeed: 'env' })
   })
@@ -112,6 +123,7 @@ describe('Profile resolution', () => {
   })
   it('custom models from config.json are checked first', () => {
     const r = resolveProfile({ name: 'Mi Impresora Rara' }, { models: [{ id: 'rara', match: 'rara', protocol: 'escpos', source: 'documented', profile: { widthDots: 576, qr: 'raster' } }] })
+
     expect(r).toMatchObject({ model: 'rara', protocol: 'escpos', profile: { widthDots: 576, qr: 'raster' } })
   })
 })
@@ -119,6 +131,7 @@ describe('Profile resolution', () => {
 describe('transient (Bonjour) destinations', () => {
   it('flags a DNS-SD copy of a shared printer and not a local USB queue', () => {
     const profile = defaultProfile
+
     expect(cupsDevice('Copia', { 'device-uri': 'ipp://Xprinter%20USB%20Printer%20Port%20%40%20Mac%20mini._ipp._tcp.local./cups' }, profile).transient).toBe(true)
     expect(cupsDevice('Local', { 'device-uri': 'usb://Xprinter/USB%20Printer%20Port?serial=1' }, profile).transient).toBeUndefined()
   })

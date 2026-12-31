@@ -15,6 +15,7 @@ it('los resolvers reales, envueltos como en server.ts, rechazan una mutación ce
   const writeBlock = jest.spyOn(LicensingServices.license, 'writeBlock').mockResolvedValue('Sin plan')
   const { Mutation } = applyAuthorization(resolvers as unknown as Record<string, unknown>) as unknown as
     { Mutation: Record<string, (...args: unknown[]) => Promise<unknown>> }
+
   await expect(Mutation.updateStoreLegalProfile(null, {}, { User: { id: 'u1' }, restaurant: 's1' }, null))
     .rejects.toMatchObject({ message: 'Sin plan', extensions: { code: 'LICENSE_REQUIRED' } })
   expect(writeBlock).toHaveBeenCalledWith('s1', 'updateStoreLegalProfile')

@@ -8,6 +8,7 @@ import { createTenantSandbox } from '../../cash_management/__tests__/support/ten
 const STORE = 'product-edit-it'
 const sandbox = createTenantSandbox(STORE, { id: 'owner-1' })
 const mockUpdated = jest.fn()
+
 jest.mock('@modules/stock/infrastructure/outbox/inventory-outbox.relay', () => ({
   ...jest.requireActual('@modules/stock/infrastructure/outbox/inventory-outbox.relay'),
   publishCatalogUpdated: (...args: unknown[]) => mockUpdated(...args)
@@ -42,6 +43,7 @@ describe('Productos: edición concurrente, validación y estado — integración
   beforeEach(async () => {
     mockUpdated.mockClear()
     const { models: orm, tenant } = sandbox.db
+
     for (const name of ['stock_history', 'inventory_reservations', 'products_extras', 'product_availables', 'product_models', 'category_products', 'tags_products']) await query(`DELETE FROM ${table(name)}`)
     await orm.CategoryProduct.schema(tenant).create({ carProId: 'cat-1', pName: 'Bebidas', idStore: STORE, pState: 1 } as never)
     await orm.CategoryProduct.schema(tenant).create({ carProId: 'cat-2', pName: 'Panes', idStore: STORE, pState: 1 } as never)
@@ -49,6 +51,7 @@ describe('Productos: edición concurrente, validación y estado — integración
     const create = async (pId: string, values: Record<string, unknown> = {}) => await orm.Product.schema(tenant).create({
       pId, idStore: STORE, pName: pId, pCode: `SKU-${pId.toUpperCase()}`, pState: 1, sTateLogistic: 1, ProPrice: 1000, stock: 10, manageStock: true, minStock: 2, maxStock: 20, ProDescription: 'vieja', ProBarCode: `77${pId}`, ...values
     } as never)
+
     await create('cafe')
     await create('pan')
   })
@@ -77,6 +80,7 @@ describe('Productos: edición concurrente, validación y estado — integración
 
     it('repetir el mismo envío deja lo mismo y responde bien', async () => {
       const input = { pId: 'cafe', ProPrice: 1500, expected: { ProPrice: 1000 } }
+
       expect(await edit(input)).toMatchObject({ success: true })
       expect(await edit(input)).toMatchObject({ success: true })
       expect(await product('cafe')).toMatchObject({ ProPrice: 1500 })
@@ -84,6 +88,7 @@ describe('Productos: edición concurrente, validación y estado — integración
 
     it('dos ediciones simultáneas del mismo precio: una guarda y la otra se rechaza', async () => {
       const results = await Promise.all([1500, 1700].map(async ProPrice => await edit({ pId: 'cafe', ProPrice, expected: { ProPrice: 1000 } })))
+
       expect(results.map(result => result.success).sort()).toEqual([false, true])
       expect((await product('cafe')).ProPrice).toBe(results[0].success ? 1500 : 1700)
     })
@@ -108,6 +113,7 @@ describe('Productos: edición concurrente, validación y estado — integración
     ])('editar con %j se rechaza y no cambia nada', async (values, message) => {
       const before = await product('cafe')
       const result = await edit({ pId: 'cafe', ...values })
+
       expect(result.success).toBe(false)
       expect(result.message).toMatch(message)
       expect(await product('cafe')).toEqual(before)
@@ -129,14 +135,17 @@ describe('Productos: edición concurrente, validación y estado — integración
     ])('crear con %j no deja producto', async input => {
       expect(await resolvers.updateProductFoods({}, { input }, owner)).toMatchObject({ success: false })
       const rows = await resolvers.updateMultipleProducts({}, { input: [input] }, owner) as unknown as Array<{ success: boolean }>
+
       expect(rows.map(row => row.success)).toEqual([false])
       expect(await query(`SELECT "pId" FROM ${table('product_models')} ORDER BY "pId"`)).toEqual([{ pId: 'cafe' }, { pId: 'pan' }])
     })
 
     it('crear con datos correctos guarda los límites y la entrada inicial', async () => {
       const result = await resolvers.updateProductFoods({}, { input: { pName: ' Té ', ProPrice: 2500, carProId: 'cat-1', stock: 4, minStock: 1, maxStock: 9 } }, owner)
+
       expect(result.success).toBe(true)
       const pId = String(result.data?.pId)
+
       expect(await product(pId)).toMatchObject({ pName: 'Té', ProPrice: 2500, minStock: 1, maxStock: 9, stock: 4, pState: 1 })
       expect(await query(`SELECT "delta","type" FROM ${table('stock_history')} WHERE "pId"=:pId`, { pId })).toEqual([{ delta: 4, type: 'RESTOCK' }])
     })
@@ -154,6 +163,7 @@ describe('Productos: edición concurrente, validación y estado — integración
     it.each(routes)('%s: exige inventory.approve; con el permiso cambia el estado y conserva la existencia', async (_name, run, state) => {
       await reserve('cafe')
       const denied = await run(editor)
+
       expect(denied.success).toBe(false)
       expect(denied.message).toMatch(/2 unidades comprometidas.*Se necesita autorización/)
       expect(await product('cafe')).toMatchObject({ pState: 1, stock: 10 })
@@ -171,6 +181,7 @@ describe('Productos: edición concurrente, validación y estado — integración
 
     it('quien solo crea productos no desactiva uno existente', async () => {
       const result = await resolvers.updateProductFoods({}, { input: { pId: 'cafe' } }, context({ products: ['create'] }))
+
       expect(result).toMatchObject({ success: false, message: 'No tienes permiso para desactivar productos.' })
       expect(await product('cafe')).toMatchObject({ pState: 1 })
     })
@@ -215,8 +226,10 @@ describe('Productos: edición concurrente, validación y estado — integración
 
   it('dos personas cambian el estado a la vez: queda uno de los dos y la existencia intacta', async () => {
     const answers = await Promise.all([0, -1].map(async pState => await resolvers.updateStatusProduct({}, { pId: 'cafe', pState }, owner)))
+
     expect(answers.map(answer => answer.success)).toEqual([true, true])
     const row = await product('cafe')
+
     expect([0, -1]).toContain(row.pState)
     expect(row.stock).toBe(10)
     expect(await query(`SELECT "id" FROM ${table('stock_history')}`)).toEqual([])
@@ -232,6 +245,7 @@ describe('Productos: edición concurrente, validación y estado — integración
 
     it('crea cada fila con su precio y existencia; repetir el envío no duplica; se desactivan una por una', async () => {
       const expected = [{ pName: 'Jugo', ProPrice: 4000, stock: 0, pState: 1 }, { pName: 'Té', ProPrice: 2500, stock: 3, pState: 1 }]
+
       expect((await many(rows)).map(row => row.success)).toEqual([true, true])
       expect(await saved()).toEqual(expected)
       expect((await many(rows)).map(row => row.success)).toEqual([true, true])
@@ -243,6 +257,7 @@ describe('Productos: edición concurrente, validación y estado — integración
 
     it('si otra persona ya usó un código, solo falla esa fila', async () => {
       const answers = await many([{ ...rows[0], pCode: 'SKU-PAN' }, rows[1]])
+
       expect(answers.map(row => row.success)).toEqual([false, true])
       expect(answers[0].message).toMatch(/SKU/)
       expect((await saved()).map(row => row.pName)).toEqual(['Jugo'])
@@ -252,6 +267,7 @@ describe('Productos: edición concurrente, validación y estado — integración
   describe('registerTagToProduct', () => {
     const tag = async (tgId: string, pId = 'cafe') => await resolvers.registerTagToProduct({}, { pId, tgId }, owner)
     const saved = async () => (await query<{ tgId: string | null }>(`SELECT "tgId" FROM ${table('product_models')} WHERE "pId"='cafe'`))[0].tgId
+
     beforeEach(async () => {
       for (const tgId of ['t-1', 't-2']) await sandbox.db.models.TagProduct.schema(sandbox.db.tenant).create({ tgId, nameTag: tgId, idStore: STORE, state: 1 } as never)
     })
@@ -281,12 +297,14 @@ describe('Productos: edición concurrente, validación y estado — integración
     const replace = async (input: Day[]) => await available.updateAvailableProduct({}, { pId: 'cafe', input }, at)
     const week = async () => (await query<{ dayAvailable: number, startDate: string, endDate: string }>(`SELECT "dayAvailable","startDate","endDate" FROM ${table('product_availables')} WHERE "pId"='cafe' ORDER BY "dayAvailable"`))
       .map(row => `${row.dayAvailable} ${row.startDate}-${row.endDate}`)
+
     beforeAll(async () => {
       ({ productAvailableResolvers: { Mutation: available } } = await import('../interfaces/graphql/resolvers/products-available.resolver') as unknown as { productAvailableResolvers: { Mutation: typeof available } })
     })
 
     it('registrar guarda los días; repetir no los duplica y un día ya registrado toma el horario nuevo', async () => {
       const input = [day(1), day(2)]
+
       expect(await register(input)).toMatchObject({ success: true })
       expect(await register(input)).toMatchObject({ success: true })
       expect(await week()).toEqual(['1 08:00-12:00', '2 08:00-12:00'])
@@ -296,6 +314,7 @@ describe('Productos: edición concurrente, validación y estado — integración
 
     it('dos envíos simultáneos dejan un horario por día', async () => {
       const answers = await Promise.all([register([day(1), day(2)]), register([day(1), day(2)])])
+
       expect(answers.map(answer => answer.success)).toEqual([true, true])
       expect(await week()).toEqual(['1 08:00-12:00', '2 08:00-12:00'])
     })
@@ -317,6 +336,7 @@ describe('Productos: edición concurrente, validación y estado — integración
 
     it('actualizar reemplaza la semana, repetir no cambia nada, se puede volver atrás y vaciar', async () => {
       const first = [day(1), day(2)]
+
       await register(first)
       for (let attempt = 0; attempt < 2; attempt += 1) {
         expect(await replace([day(2, '09:00', '10:00'), day(5)])).toMatchObject({ success: true })
@@ -337,6 +357,7 @@ describe('Productos: edición concurrente, validación y estado — integración
     it('dos personas actualizan a la vez: queda completa la semana de una de las dos, sin mezclarlas', async () => {
       await register([day(1)])
       const answers = await Promise.all([replace([day(2), day(3)]), replace([day(4), day(5)])])
+
       expect(answers.some(answer => answer.success)).toBe(true)
       expect([['2 08:00-12:00', '3 08:00-12:00'], ['4 08:00-12:00', '5 08:00-12:00']]).toContainEqual(await week())
     })

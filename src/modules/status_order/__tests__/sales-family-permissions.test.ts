@@ -12,6 +12,7 @@ const ROLES: Record<string, PermissionMap> = {
   supervisor: { orders: ['read', 'create', 'update', 'cancel'], tables: ['read', 'create', 'update', 'approve', 'cancel'], refunds: ['read', 'create', 'cancel', 'approve'], clients: ['read', 'create', 'update', 'delete'], settings: ['read', 'update'] } as PermissionMap,
   reader: { orders: ['read'], tables: ['read'], refunds: ['read'], clients: ['read'] } as PermissionMap
 }
+
 jest.mock('@shared/infrastructure/authorization/access-resolver', () => ({
   ...jest.requireActual('@shared/infrastructure/authorization/access-resolver'),
   getMembership: jest.fn(async (_context: unknown, userId: string, idStore: string) => ROLES[userId] && idStore === 'store-perm'
@@ -44,13 +45,16 @@ const EXPECTED: Array<[string, string, string, string]> = [
 describe('Permisos de la familia de ventas', () => {
   const executed = jest.fn()
   const wrapped = applyAuthorization({
-    Mutation: Object.fromEntries(EXPECTED.map(([name]) => [name, async () => { executed(name); return A }]))
+    Mutation: Object.fromEntries(EXPECTED.map(([name]) => [name, async () => { executed(name)
+
+ return A }]))
   } as never) as unknown as { Mutation: Record<string, (...args: unknown[]) => Promise<string>> }
 
   it.each(EXPECTED)('%s: mesero %s, supervisor %s, solo lectura %s', async (operation, ...expected) => {
     executed.mockClear()
     const outcome = await Promise.all(['waiter', 'supervisor', 'reader'].map(id =>
       wrapped.Mutation[operation](null, {}, { User: { id }, restaurant: STORE }, {}).catch((error: { extensions?: { code?: string } }) => error.extensions?.code)))
+
     expect(outcome).toEqual(expected)
     expect(executed).toHaveBeenCalledTimes(expected.filter(x => x === A).length)
   })

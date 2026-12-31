@@ -23,7 +23,6 @@ export const up = async (queryInterface: QueryInterface, schemaName: string): Pr
   const publicTable = (name: string) => postgres ? `"public"."${name}"` : `"public.${name}"`
   const idStore = removeTenantPrefix(schemaName)
   const now = new Date()
-
   // 1. SUPERADMIN gets the whole catalog
   const [superadmin] = await sequelize.query<{ idRole: string; permissions: unknown }>(
     `SELECT "idRole", "permissions" FROM ${table(ROLE_MODEL)} WHERE "name" = 'SUPERADMIN' LIMIT 1`,
@@ -49,6 +48,7 @@ export const up = async (queryInterface: QueryInterface, schemaName: string): Pr
       `SELECT "id" FROM ${publicTable('stores')} WHERE "idStore" = :idStore LIMIT 1`,
       { type: QueryTypes.SELECT, replacements: { idStore } }
     )
+
     ownerId = store?.id ?? null
   } catch {
     ownerId = null
@@ -67,6 +67,7 @@ export const up = async (queryInterface: QueryInterface, schemaName: string): Pr
       { idRole: superadmin.idRole, status: EmployeeStatus.ACTIVE, eState: 1, updatedAt: sequelize.literal('CURRENT_TIMESTAMP') },
       { eId: membership.eId }
     )
+
     return
   }
 
@@ -78,6 +79,7 @@ export const up = async (queryInterface: QueryInterface, schemaName: string): Pr
       `SELECT "email" FROM ${publicTable('users')} WHERE "id" = :ownerId LIMIT 1`,
       { type: QueryTypes.SELECT, replacements: { ownerId } }
     )
+
     if (owner?.email) ownerEmail = owner.email
   } catch {
     // Keep the placeholder.

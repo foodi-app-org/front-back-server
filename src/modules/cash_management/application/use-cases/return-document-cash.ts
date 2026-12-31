@@ -1,7 +1,9 @@
-import type { TransactionPort } from '../../domain/repositories/cash.repository'
 import type { CashMovement } from '../../domain/entities/cash.entity'
+import type { TransactionPort } from '../../domain/repositories/cash.repository'
 import { requireRule } from '../../domain/services/cash-money'
-import { find, lockSession, postMovement, type Actor } from './cash-operations'
+import {
+ type Actor,find, lockSession, postMovement
+} from './cash-operations'
 
 /**
  * Movimiento inverso de uno de caja: el de un documento anulado (pago a proveedor, gasto) o uno escrito a mano que se
@@ -15,8 +17,10 @@ export async function returnDocumentCash (tx: TransactionPort, actor: Actor, inp
   direction?: 'IN' | 'OUT'
 }, hash: string): Promise<CashMovement | null> {
   const original = await lockSession(tx, actor.storeId, input.originalSessionId)
+
   if (await find<CashMovement>(tx, 'cash_movements', actor.storeId, 'originalMovementId', input.movementId)) return null
   let session = original
+
   if (original.status === 'CLOSED') {
     requireRule(input.returnSessionId, 'CASH_RETURN_SESSION_REQUIRED', 'La caja de donde salió el efectivo ya se cerró. Abre tu caja e indica que el dinero entra en ella')
     session = await lockSession(tx, actor.storeId, String(input.returnSessionId))
@@ -24,6 +28,7 @@ export async function returnDocumentCash (tx: TransactionPort, actor: Actor, inp
     requireRule(!input.returnSessionId || input.returnSessionId === original.id, 'CASH_RETURN_SESSION_OPEN', 'La caja de donde salió el efectivo no se ha cerrado: el dinero vuelve a esa misma caja')
   }
   requireRule(session.openedBy === actor.id, 'SESSION_OPERATOR_MISMATCH', 'Solo quien abrió la caja puede reingresar el efectivo')
+
   return await postMovement(tx, session, actor, {
     type: 'REVERSAL', direction: input.direction ?? 'IN', amountMinor: input.amountMinor, reason: input.reason.slice(0, 1000), reference: input.reference?.slice(0, 200) ?? null,
     originalMovementId: input.movementId, idempotencyKey: input.idempotencyKey.slice(0, 100)

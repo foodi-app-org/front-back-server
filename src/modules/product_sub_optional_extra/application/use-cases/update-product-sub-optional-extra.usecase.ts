@@ -20,7 +20,7 @@ export interface UseCaseResponse<T = any> {
  */
 export class UpdateProductSubOptionalUseCase {
   constructor(
-    private readonly repo: IProductSubOptionalExtraRepo,
+    private readonly repo: IProductSubOptionalExtraRepo
   ) {}
 
   async execute(
@@ -29,6 +29,7 @@ export class UpdateProductSubOptionalUseCase {
   ): Promise<UseCaseResponse<ProductSubOptionalExtra>> {
     try {
       const { opSubExPid } = input
+
       if (!opSubExPid) {
         return {
           success: false,
@@ -41,6 +42,7 @@ export class UpdateProductSubOptionalUseCase {
       // se busca primero por exCode y, si no existe, por la clave primaria. El flag no
       // es fiable para decidir el campo; sin esto la edición fallaba en silencio.
       const current = await this.repo.findByCode(opSubExPid) ?? await this.repo.finByopSubExPid(opSubExPid)
+
       if (!current) {
         return {
           success: false,
@@ -48,15 +50,16 @@ export class UpdateProductSubOptionalUseCase {
           data: null
         }
       }
-    
 
       // Renombrar no puede dejar dos opciones iguales en la misma lista.
       if (input.OptionalSubProName !== undefined) {
         const name = String(input.OptionalSubProName).trim().replace(/\s+/g, ' ')
+
         if (name.length < 2) {
           return { success: false, message: 'El nombre de la opción debe tener al menos 2 caracteres.', data: null }
         }
         const siblings = await this.repo.getAllByExtraCode(String(current.exCodeOptionExtra ?? '')) ?? []
+
         if (findDuplicateOption(siblings, name, String(current.opSubExPid ?? current.exCode ?? ''))) {
           return { success: false, message: `«${name}» ya está en esta lista.`, data: null }
         }
@@ -85,6 +88,7 @@ export class UpdateProductSubOptionalUseCase {
       }
     } catch (err) {
       console.log(err)
+
       return {
         success: false,
         message: err instanceof Error ? err.message : 'Unexpected error',

@@ -11,6 +11,7 @@ const UNIQUE_INDEX = 'pending_schema_drops_tenant_unique'
 export const up = async (qi: QueryInterface, schemaName = 'public'): Promise<void> => {
   const table = { tableName: PENDING_SCHEMA_DROPS_TABLE, schema: schemaName }
   let exists = true
+
   try {
     await qi.describeTable(table)
   } catch {
@@ -28,6 +29,7 @@ export const up = async (qi: QueryInterface, schemaName = 'public'): Promise<voi
     })
   }
   const indexes = await qi.showIndex(table) as Array<{ name?: string }>
+
   if (!indexes.some(index => index?.name === UNIQUE_INDEX)) {
     await qi.addIndex(table, ['tenantName'], { unique: true, name: UNIQUE_INDEX })
   }

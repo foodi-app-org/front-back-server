@@ -4,9 +4,12 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-import { assertIsolatedDataPath, assertIsolatedPostgres, DbIsolationError, isInside, shouldLoadDotenv } from '../db-isolation'
+import {
+ assertIsolatedDataPath, assertIsolatedPostgres, DbIsolationError, isInside, shouldLoadDotenv
+} from '../db-isolation'
 
 const repo = path.resolve(__dirname, '../../../../../..')
+
 jest.setTimeout(120_000)
 
 /** Proceso hijo limpio: solo las variables indicadas (sin el .env ni el entorno del desarrollador). */
@@ -35,9 +38,10 @@ describe('aislamiento de la base en pruebas y benchmarks', () => {
   it('ruta señuelo fuera del directorio autorizado: el proceso falla antes de crear el directorio o abrir SQLite', () => {
     const allowed = fs.mkdtempSync(path.join(os.tmpdir(), 'pos-allowed-'))
     const decoy = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'pos-decoy-')), 'datos-del-comercio')
-    const result = child(`require('./src/shared/infrastructure/db/sequelize/sequelize.connect').default()`, {
+    const result = child('require(\'./src/shared/infrastructure/db/sequelize/sequelize.connect\').default()', {
       POS_SKIP_DOTENV: 'true', POS_DB_ISOLATION_ROOT: allowed, DIALECT_DB: 'sqlite', PATH_EXTERNAL_OS: path.relative(os.homedir(), decoy)
     })
+
     expect(result.status).not.toBe(0)
     expect(result.stderr).toContain('Aislamiento')
     expect(fs.existsSync(decoy)).toBe(false)
@@ -47,9 +51,10 @@ describe('aislamiento de la base en pruebas y benchmarks', () => {
   it('control positivo: dentro del directorio autorizado la conexión abre su propia base', () => {
     const allowed = fs.mkdtempSync(path.join(os.tmpdir(), 'pos-allowed-'))
     const data = path.join(allowed, 'run')
-    const result = child(`const db=require('./src/shared/infrastructure/db/sequelize/sequelize.connect').default();db.query('SELECT 1').then(()=>db.close()).then(()=>process.exit(0),e=>{console.error(e);process.exit(3)})`, {
+    const result = child('const db=require(\'./src/shared/infrastructure/db/sequelize/sequelize.connect\').default();db.query(\'SELECT 1\').then(()=>db.close()).then(()=>process.exit(0),e=>{console.error(e);process.exit(3)})', {
       POS_SKIP_DOTENV: 'true', POS_DB_ISOLATION_ROOT: allowed, DIALECT_DB: 'sqlite', PATH_EXTERNAL_OS: path.relative(os.homedir(), data)
     })
+
     expect(result.stderr).not.toContain('Aislamiento')
     expect(result.status).toBe(0)
     expect(fs.existsSync(path.join(data, 'database.sqlite'))).toBe(true)

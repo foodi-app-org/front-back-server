@@ -30,6 +30,7 @@ describe('barcode.service - detectBarcodeFormat', () => {
   it('detecta EAN-13 válido (checksum correcto)', () => {
     // 2 + 11 aleatorios + checksum: generado por el propio servicio
     const code = generateEAN13Barcode()
+
     expect(detectBarcodeFormat(code)).toBe('EAN13')
   })
 
@@ -80,10 +81,12 @@ describe('barcode.service - generateEAN13Barcode', () => {
   it('genera 13 dígitos válidos con prefijo de uso interno 2', () => {
     for (let i = 0; i < 200; i++) {
       const code = generateEAN13Barcode()
+
       expect(code).toMatch(/^\d{13}$/)
       expect(code[0]).toBe('2')
       // checksum coherente
       const base = code.slice(0, 12)
+
       expect(String(calculateEAN13Checksum(base))).toBe(code[12])
     }
   })

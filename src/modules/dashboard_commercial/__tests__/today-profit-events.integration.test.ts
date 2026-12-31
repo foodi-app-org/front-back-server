@@ -56,7 +56,9 @@ describe('Ganancia de hoy: todos los eventos financieros', () => {
   let day = '2026-03-02'
   /** Empieza un día nuevo sin movimientos. */
   const newDay = (hour = '10:00') => {
-    const next = new Date(`${day}T12:00:00Z`); next.setUTCDate(next.getUTCDate() + 1)
+    const next = new Date(`${day}T12:00:00Z`)
+
+ next.setUTCDate(next.getUTCDate() + 1)
     day = next.toISOString().slice(0, 10)
     clock(hour)
   }
@@ -126,7 +128,9 @@ describe('Ganancia de hoy: todos los eventos financieros', () => {
   const prices: Record<string, number> = {}
   const sell = async (lines: Line[], due: number, extra: Record<string, unknown> = {}, cash = false) => {
     const ref = `TP-${++n}`
-    const tendered = Number(extra.tendered ?? due); delete extra.tendered
+    const tendered = Number(extra.tendered ?? due)
+
+ delete extra.tendered
     const merchandise = due - Number(extra.tip ?? 0) - Number(extra.valueDelivery ?? 0)
     const input = {
       input: lines.map((l, i) => ({ pId: ids[l.p], shoppingCartRefCode: `C-${ref}`, refCodePid: `R-${ref}-${i}`, cantProducts: l.qty, comments: '', dataOptional: [], ...(l.free ? { free: true } : {}),
@@ -221,7 +225,9 @@ describe('Ganancia de hoy: todos los eventos financieros', () => {
   it('10 efectivo con vueltas: cuenta la venta, no lo recibido', async () => { newDay(); await sell([{ p: 'Pan', qty: 2 }], 10000, { tendered: 50000 }, true); await expectToday({ sales: 10000, tax: 0, cost: 4000, profit: 6000 }) })
 
   it('11 devolución parcial el mismo día, con reingreso: baja venta, impuesto y costo', async () => {
-    newDay(); const { ref } = await sell([{ p: 'Camisa', qty: 3 }], 35700); clock('12:00')
+    newDay(); const { ref } = await sell([{ p: 'Camisa', qty: 3 }], 35700)
+
+ clock('12:00')
     await refund(ref, 1, 'RESTOCK'); await expectToday({ sales: 23800, tax: 3800, cost: 12000, profit: 8000 })
   })
 
@@ -238,7 +244,9 @@ describe('Ganancia de hoy: todos los eventos financieros', () => {
   })
 
   it('14 devolución hoy de una venta de ayer: resta hoy y no cambia ayer', async () => {
-    newDay(); const { ref } = await sell([{ p: 'Pan', qty: 2 }], 10000); await expectToday({ sales: 10000, tax: 0, cost: 4000, profit: 6000 })
+    newDay(); const { ref } = await sell([{ p: 'Pan', qty: 2 }], 10000)
+
+ await expectToday({ sales: 10000, tax: 0, cost: 4000, profit: 6000 })
     newDay(); await refund(ref, 1, 'RESTOCK'); await expectToday({ sales: -5000, tax: 0, cost: -2000, profit: -3000 })
     const yesterday = await lazy().dashboard.Query.getDashboardSalesTrend(null, { filter: { preset: 'day', referenceDate: new Date(Date.parse(`${day}T12:00:00Z`) - 86_400_000).toISOString().slice(0, 10) }, metrics: ['gross_profit'] }, context)
 
@@ -247,7 +255,9 @@ describe('Ganancia de hoy: todos los eventos financieros', () => {
 
   it('15 devolución por transferencia: no cuenta hasta confirmarla, y anulada no cuenta nunca', async () => {
     newDay(); const { ref } = await sell([{ p: 'Pan', qty: 3 }], 15000); const all = { sales: 15000, tax: 0, cost: 6000, profit: 9000 }
-    const rejected = await refund(ref, 1, 'RESTOCK', { confirm: false }); await expectToday(all)
+    const rejected = await refund(ref, 1, 'RESTOCK', { confirm: false })
+
+ await expectToday(all)
     await lazy().supervisor.cancel({ refundId: rejected.id, reason: 'Rechazada', idempotencyKey: `cancel-${rejected.id}` }); await expectToday(all)
     await refund(ref, 1, 'RESTOCK'); await expectToday({ sales: 10000, tax: 0, cost: 4000, profit: 6000 })
   })
@@ -296,15 +306,21 @@ describe('Ganancia de hoy: todos los eventos financieros', () => {
 
     await sell([{ p: 'Vino', qty: 4 }], 200000); await expectToday({ sales: 200000, tax: 0, cost: 80000, profit: 120000 })
     // Facturado a 23.000: 3.000 × 4 ya vendidas = 12.000 al costo de hoy; el resto ajusta el inventario.
-    const bill = await invoice(receipt, 10, '23000'); await expectToday({ sales: 200000, tax: 0, cost: 92000, profit: 108000 })
+    const bill = await invoice(receipt, 10, '23000')
+
+ await expectToday({ sales: 200000, tax: 0, cost: 92000, profit: 108000 })
     await sell([{ p: 'Vino', qty: 1 }], 50000); await expectToday({ sales: 250000, tax: 0, cost: 115000, profit: 135000 })
     expect(bill.id).toBeTruthy()
   })
 
   it('23 la factura llega más barata otro día: sube la ganancia del día de la factura', async () => {
-    newDay(); await newProduct('Queso', 30000, 'IVA_EXCLUIDO'); const receipt = await receive('Queso', 10, '10000'); await sell([{ p: 'Queso', qty: 10 }], 300000)
+    newDay(); await newProduct('Queso', 30000, 'IVA_EXCLUIDO'); const receipt = await receive('Queso', 10, '10000')
+
+ await sell([{ p: 'Queso', qty: 10 }], 300000)
     await expectToday({ sales: 300000, tax: 0, cost: 100000, profit: 200000 })
-    newDay(); const bill = await invoice(receipt, 10, '9000'); await expectToday({ sales: 0, tax: 0, cost: -10000, profit: 10000 })
+    newDay(); const bill = await invoice(receipt, 10, '9000')
+
+ await expectToday({ sales: 0, tax: 0, cost: -10000, profit: 10000 })
     newDay(); expect(await lazy().purchases.Mutation.voidSupplierInvoice(null, { id: bill.id, reason: 'Error de digitación' }, context)).toMatchObject({ success: true })
     await expectToday({ sales: 0, tax: 0, cost: 10000, profit: -10000 })
   })
@@ -316,7 +332,9 @@ describe('Ganancia de hoy: todos los eventos financieros', () => {
     // Quedan 10 a 9.000 y se devuelven las 10 compradas a 10.000: 10.000 menos de costo.
     expect(await lazy().purchases.Mutation.registerSupplierCreditNote(null, { idempotencyKey: 'tp-nc-24-key', input: { invoiceId: second.id, docNumber: 'NC-24', issueDate: day, reason: 'Devolución', lines: [{ invoiceLineId: second.lines[0].id, qty: 10 }] } }, context)).toMatchObject({ success: true })
     await expectToday({ sales: 200000, tax: 0, cost: 80000, profit: 120000 })
-    await newProduct('Sal', 5000, 'IVA_EXCLUIDO'); await receive('Sal', 5, '1000'); const receipt = await receive('Sal', 5, '2000'); await sell([{ p: 'Sal', qty: 5 }], 25000)
+    await newProduct('Sal', 5000, 'IVA_EXCLUIDO'); await receive('Sal', 5, '1000'); const receipt = await receive('Sal', 5, '2000')
+
+ await sell([{ p: 'Sal', qty: 5 }], 25000)
     await expectToday({ sales: 225000, tax: 0, cost: 87500, profit: 137500 })
     expect(await lazy().purchases.Mutation.returnGoodsToSupplier(null, { idempotencyKey: 'tp-ret-24-key', receiptLineId: receipt.lines[0].id, qty: 5, reason: 'Vencida' }, context)).toMatchObject({ success: true })
     await expectToday({ sales: 225000, tax: 0, cost: 85000, profit: 140000 })
@@ -324,7 +342,9 @@ describe('Ganancia de hoy: todos los eventos financieros', () => {
 
   it('25 gastos, pagos al proveedor y mermas no son costo de lo vendido', async () => {
     newDay(); await sell([{ p: 'Pan', qty: 1 }], 5000); const same = { sales: 5000, tax: 0, cost: 2000, profit: 3000 }
-    const bill = await buy('Pan', 10, '2000', 'IVA_EXCLUIDO'); await expectToday(same)
+    const bill = await buy('Pan', 10, '2000', 'IVA_EXCLUIDO')
+
+ await expectToday(same)
     expect(await lazy().purchases.Mutation.paySupplier(null, { idempotencyKey: 'tp-pay-25-key', input: { thirdPartyId: supplierId, method: 'BANK', amount: '20000', reference: 'B-25', applications: [{ invoiceId: bill.id, amount: '20000' }] } }, context)).toMatchObject({ success: true }); await expectToday(same)
     const [row] = await q(`SELECT "stock" FROM "${t()}.product_models" WHERE "pId"=:id`, { id: ids.Pan })
 
@@ -345,8 +365,12 @@ describe('Ganancia de hoy: todos los eventos financieros', () => {
   })
 
   it('29 existencias sin costo: la venta anulada el mismo día no deja nada pendiente; devuelta otro día, sí', async () => {
-    newDay(); const row = await sandbox.db.models.Product.schema(t()).create({ pName: 'Viejo', pCode: 'Viejo', ProPrice: 6000, pState: 1, idStore: STORE, manageStock: true, stock: 20, taxCode: 'IVA_EXCLUIDO', priceIncludesTax: true }); ids.Viejo = String(row.get('pId'))
-    await sell([{ p: 'Pan', qty: 1 }], 5000); const first = await sell([{ p: 'Viejo', qty: 1 }], 6000); await expectToday({ sales: 11000, tax: 0, cost: null, profit: null })
+    newDay(); const row = await sandbox.db.models.Product.schema(t()).create({ pName: 'Viejo', pCode: 'Viejo', ProPrice: 6000, pState: 1, idStore: STORE, manageStock: true, stock: 20, taxCode: 'IVA_EXCLUIDO', priceIncludesTax: true })
+
+ ids.Viejo = String(row.get('pId'))
+    await sell([{ p: 'Pan', qty: 1 }], 5000); const first = await sell([{ p: 'Viejo', qty: 1 }], 6000)
+
+ await expectToday({ sales: 11000, tax: 0, cost: null, profit: null })
     await refund(first.ref, 1, 'RESTOCK'); await expectToday({ sales: 5000, tax: 0, cost: 2000, profit: 3000 }, 0, false)
     const second = await sell([{ p: 'Viejo', qty: 1 }], 6000)
 
@@ -361,20 +385,26 @@ describe('Ganancia de hoy: todos los eventos financieros', () => {
   })
 
   it('42 venta sin costo anulada: el neto se conoce, pero el costo bruto y la cobertura siguen avisando', async () => {
-    newDay(); await sell([{ p: 'Pan', qty: 1 }], 5000); const { ref } = await sell([{ p: 'Viejo', qty: 1 }], 6000); await refund(ref, 1, 'RESTOCK')
+    newDay(); await sell([{ p: 'Pan', qty: 1 }], 5000); const { ref } = await sell([{ p: 'Viejo', qty: 1 }], 6000)
+
+ await refund(ref, 1, 'RESTOCK')
     const trend = await lazy().dashboard.Query.getDashboardSalesTrend(null, { filter: { preset: 'day' }, metrics: ['gross_profit', 'cogs', 'cost_recovered_by_refunds', 'net_cogs', 'net_cogs_known'] }, context)
 
     expect(trend.metrics.map((m: { value: number | null }) => m.value)).toEqual([3000, null, null, 2000, 2000]); expect(trend.coverage).toMatchObject({ soldUnits: 2, unknownCostUnits: 1 })
   })
 
   it('43 registrar el costo después de vender no inventa el de lo ya vendido', async () => {
-    newDay(); const row = await sandbox.db.models.Product.schema(t()).create({ pName: 'Tarde', pCode: 'Tarde', ProPrice: 6000, pState: 1, idStore: STORE, manageStock: true, stock: 10, taxCode: 'IVA_EXCLUIDO', priceIncludesTax: true }); ids.Tarde = String(row.get('pId'))
+    newDay(); const row = await sandbox.db.models.Product.schema(t()).create({ pName: 'Tarde', pCode: 'Tarde', ProPrice: 6000, pState: 1, idStore: STORE, manageStock: true, stock: 10, taxCode: 'IVA_EXCLUIDO', priceIncludesTax: true })
+
+ ids.Tarde = String(row.get('pId'))
     await sell([{ p: 'Tarde', qty: 2 }], 12000); expect(await lazy().purchases.Mutation.openInventoryValuation(null, { idempotencyKey: 'tp-open-43-key', lines: [{ unitType: 'PRODUCT', unitId: ids.Tarde, unitCost: '2500' }] }, context)).toMatchObject({ success: true })
     await expectToday({ sales: 12000, tax: 0, cost: null, profit: null }); newDay(); await sell([{ p: 'Tarde', qty: 1 }], 6000); await expectToday({ sales: 6000, tax: 0, cost: 2500, profit: 3500 })
   })
 
   it('44 cobrar una venta en espera da la misma ganancia que venderla directo', async () => {
-    newDay(); const id = '00000000-0000-4000-8000-000000000044'; await newProduct('Agua', 5000, 'IVA_EXCLUIDO'); await buy('Agua', 10, '2000', 'IVA_EXCLUIDO')
+    newDay(); const id = '00000000-0000-4000-8000-000000000044'
+
+ await newProduct('Agua', 5000, 'IVA_EXCLUIDO'); await buy('Agua', 10, '2000', 'IVA_EXCLUIDO')
     await lazy().pending.save({ id, ticket: 'E-44', itemCount: 1, total: '10000', itemsSummary: 'Agua', snapshot: JSON.stringify({ values: {}, products: [{ pId: ids.Agua, pName: 'Agua', ProQuantity: 2, ProPrice: 5000, dataExtra: [] }] }) }, actor.id)
     await expectToday({ sales: 0, tax: 0, cost: 0, profit: 0 })
     await lazy().pending.claim(id, actor.id); await sell([{ p: 'Agua', qty: 2 }], 10000, { pendingSaleId: id }); await expectToday({ sales: 10000, tax: 0, cost: 4000, profit: 6000 })
@@ -408,8 +438,12 @@ describe('Ganancia de hoy: todos los eventos financieros', () => {
   it('48 devolver o cancelar una venta con domicilio: el domicilio se conserva y sigue contando', async () => {
     newDay(); const own = (await q(`SELECT "id","revision" FROM "${t()}.delivery_methods" WHERE "code"='PROPIO'`))[0]
     const send = async () => await sell([{ p: 'Pan', qty: 2 }], 14000, { valueDelivery: 4000, delivery: { methodId: own.id, customerFee: '4000.00', expectedRevision: Number(own.revision) }, expectedCheckoutTotal: '14000.00' }, true)
-    const first = await send(); await refund(first.ref, 1, 'RESTOCK', { cash: true }); await expectToday({ sales: 5000, tax: 0, cost: 2000, profit: 7000 }, 4000)
-    const second = await send(); await lazy().cancellations.request({ saleReference: second.ref, reason: 'Desiste', idempotencyKey: `can-${second.ref}`, disposition: 'RESTOCK', cashSessionId: sessionId, lineDispositions: [], retainedChargesMinor: '400000' })
+    const first = await send()
+
+ await refund(first.ref, 1, 'RESTOCK', { cash: true }); await expectToday({ sales: 5000, tax: 0, cost: 2000, profit: 7000 }, 4000)
+    const second = await send()
+
+ await lazy().cancellations.request({ saleReference: second.ref, reason: 'Desiste', idempotencyKey: `can-${second.ref}`, disposition: 'RESTOCK', cashSessionId: sessionId, lineDispositions: [], retainedChargesMinor: '400000' })
     await expectToday({ sales: 5000, tax: 0, cost: 2000, profit: 11000 }, 8000)
   })
 
@@ -422,7 +456,9 @@ describe('Ganancia de hoy: todos los eventos financieros', () => {
     const repo = new (require('../../cash_management/infrastructure/repositories/sequelize-cash.repository').SequelizeCashRepository)(STORE)
 
     await repo.transaction(async (tx: unknown) => await updateAccountingMapping(tx, STORE, actor.id, { concept: 'DELIVERY_REVENUE', accountId: 'acc-dom-2', reason: 'Cambio de cuenta' }))
-    await send(); const { pl } = await expectToday({ sales: 10000, tax: 0, cost: 4000, profit: 14000 }, 8000); expect(pl.operatingRevenue).toBe('18000.00')
+    await send(); const { pl } = await expectToday({ sales: 10000, tax: 0, cost: 4000, profit: 14000 }, 8000)
+
+ expect(pl.operatingRevenue).toBe('18000.00')
   })
 
   it('50 el domicilio cae en la hora en que se cobró, y varias ventas de la misma hora se suman', async () => {
@@ -446,8 +482,12 @@ describe('Ganancia de hoy: todos los eventos financieros', () => {
     await paid(); expect(await totals()).toEqual([5000, 10000]); clock('15:10')
     await sell([{ p: 'Pan', qty: 1 }], 5000, { delivery: { methodId: free.id, customerFee: '0.00', providerCost: '3000.00', expectedRevision: Number(free.revision) }, expectedCheckoutTotal: '5000.00' }); expect(await totals()).toEqual([8000, 13000])
     await sell([{ p: 'Pan', qty: 1 }], 5000, { delivery: { methodId: direct.id, customerFee: '6000.00', providerName: 'Moto', expectedRevision: Number(direct.revision) }, expectedCheckoutTotal: '5000.00' }); expect(await totals()).toEqual([8000, 16000])
-    const moved = ((await read()).points as Array<{ bucket: string, metrics: Array<{ value: number | null }> }>).filter(p => (p.metrics[0].value ?? 0) !== 0).map(p => [p.bucket.slice(11, 13), p.metrics[0].value]); expect(moved).toEqual([['09', 5000], ['15', 3000]])
-    const last = await paid(); await sandbox.db.connect().query(`UPDATE "${t()}.sale_deliveries" SET "deliveryStatus"='CANCELLED' WHERE "saleReference"=:ref`, { replacements: { ref: last.ref } })
+    const moved = ((await read()).points as Array<{ bucket: string, metrics: Array<{ value: number | null }> }>).filter(p => (p.metrics[0].value ?? 0) !== 0).map(p => [p.bucket.slice(11, 13), p.metrics[0].value])
+
+ expect(moved).toEqual([['09', 5000], ['15', 3000]])
+    const last = await paid()
+
+ await sandbox.db.connect().query(`UPDATE "${t()}.sale_deliveries" SET "deliveryStatus"='CANCELLED' WHERE "saleReference"=:ref`, { replacements: { ref: last.ref } })
     expect(await totals()).toEqual([8000, 26000]); newDay(); expect(await totals()).toEqual([0, 0])
   })
 
@@ -458,13 +498,19 @@ describe('Ganancia de hoy: todos los eventos financieros', () => {
     const cancel = async (ref: string, kept: string) => await lazy().cancellations.request({ saleReference: ref, reason: 'Desiste', idempotencyKey: `can-${ref}`, disposition: 'RESTOCK', cashSessionId: sessionId, lineDispositions: [], ...(kept === '0' ? {} : { retainedChargesMinor: kept }) })
     const read = async () => (await lazy().dashboard.Query.getDashboardSalesTrend(null, { filter: { preset: 'day' }, metrics: ['courier_cost', 'couriers_without_cost', 'gross_profit'] }, context)).metrics.map((m: { value: number }) => m.value)
 
-    newDay(); const a = await send(external, 7000, '5000.00'); await updateStatus.execute(a.ref, 'PENDING', 'DISPATCHED', actor.id); expect(await read()).toEqual([5000, 0, 10000])
+    newDay(); const a = await send(external, 7000, '5000.00')
+
+ await updateStatus.execute(a.ref, 'PENDING', 'DISPATCHED', actor.id); expect(await read()).toEqual([5000, 0, 10000])
     await updateStatus.execute(a.ref, 'DISPATCHED', 'DELIVERED', actor.id); expect(await read()).toEqual([5000, 0, 10000])
-    const b = await send(external, 7000, '900.00'); await updateStatus.execute(b.ref, 'PENDING', 'CANCELLED', actor.id); expect((await read())[0]).toBe(5000)
+    const b = await send(external, 7000, '900.00')
+
+ await updateStatus.execute(b.ref, 'PENDING', 'CANCELLED', actor.id); expect((await read())[0]).toBe(5000)
     // Gratis y cancelada sin salir: no hay a quién pagarle. Cobrada y cancelada: el domicilio se conserva, y su costo.
     newDay(); await cancel((await send(free, 0, '3000.00', true)).ref, '0'); expect(await read()).toEqual([0, 0, 0])
     await cancel((await send(external, 7000, '5000.00', true)).ref, '700000'); expect(await read()).toEqual([5000, 0, 7000])
-    const left = await send(free, 0, '3000.00', true); await updateStatus.execute(left.ref, 'PENDING', 'DISPATCHED', actor.id); await cancel(left.ref, '0'); expect(await read()).toEqual([8000, 0, 7000])
+    const left = await send(free, 0, '3000.00', true)
+
+ await updateStatus.execute(left.ref, 'PENDING', 'DISPATCHED', actor.id); await cancel(left.ref, '0'); expect(await read()).toEqual([8000, 0, 7000])
     // Un externo sin costo indicado se avisa; a un empleado propio puede no pagársele por viaje.
     newDay(); await send(external, 7000, null); await send(own, 4000, null); expect(await read()).toEqual([0, 1, 17000])
   })
@@ -474,13 +520,17 @@ describe('Ganancia de hoy: todos los eventos financieros', () => {
     const send = async (cost: string) => await sell([{ p: 'Pan', qty: 1 }], 12000, { valueDelivery: 7000, delivery: { methodId: external.id, customerFee: '7000.00', providerCost: cost, providerName: 'Moto', expectedRevision: Number(external.revision) }, expectedCheckoutTotal: '12000.00' })
     const read = async (from: string) => (await lazy().dashboard.Query.getDashboardSalesTrend(null, { filter: { preset: 'custom', from, to: from }, metrics: ['courier_cost'] }, context)).metrics[0].value
 
-    newDay('23:59'); const first = day; jest.setSystemTime(new Date(`${day}T23:59:59.999-05:00`)); await send('5000.00')
+    newDay('23:59'); const first = day
+
+ jest.setSystemTime(new Date(`${day}T23:59:59.999-05:00`)); await send('5000.00')
     newDay('00:00'); await send('1000.00'); expect([await read(first), await read(day)]).toEqual([5000, 1000])
   })
 
   it('54 redondeo del efectivo, al vender y al devolver: va aparte, no mueve la ganancia', async () => {
     newDay(); const pay = (cashRounding: string, cash: number, key: string) => ({ discount: { type: 'AMOUNT', value: 30 }, change: 0, paymentInput: { methodId: cashId, amountApplied: '4970.00', cashTendered: cash.toFixed(2), expectedChange: '0.00', cashRounding, idempotencyKey: key, confirmed: true } })
-    const down = await sell([{ p: 'Pan', qty: 1 }], 4970, pay('DOWN', 4950, 'red-1'), true); await expectToday({ sales: 4970, tax: 0, cost: 2000, profit: 2970 })
+    const down = await sell([{ p: 'Pan', qty: 1 }], 4970, pay('DOWN', 4950, 'red-1'), true)
+
+ await expectToday({ sales: 4970, tax: 0, cost: 2000, profit: 2970 })
     await sell([{ p: 'Pan', qty: 1 }], 4970, pay('UP', 5000, 'red-2'), true); await expectToday({ sales: 9940, tax: 0, cost: 4000, profit: 5940 })
     await refund(down.ref, 1, 'RESTOCK', { cash: true }); await expectToday({ sales: 4970, tax: 0, cost: 2000, profit: 2970 })
   })
@@ -488,7 +538,9 @@ describe('Ganancia de hoy: todos los eventos financieros', () => {
   it('55 vender y devolver lo producido usa su costo de producción', async () => {
     newDay(); await newProduct('Hecho', 5000, 'IVA_EXCLUIDO')
     expect((await lazy().inventory.Mutation.registerInventoryEntry(null, { input: { idempotencyKey: 'prod-hecho', unitId: ids.Hecho, origin: 'PRODUCTION', units: 5, note: 'Cocina', unitCost: '1500' } }, context)).success).toBe(true); await expectToday({ sales: 0, tax: 0, cost: 0, profit: 0 })
-    const sale = await sell([{ p: 'Hecho', qty: 2 }], 10000); await expectToday({ sales: 10000, tax: 0, cost: 3000, profit: 7000 })
+    const sale = await sell([{ p: 'Hecho', qty: 2 }], 10000)
+
+ await expectToday({ sales: 10000, tax: 0, cost: 3000, profit: 7000 })
     await refund(sale.ref, 1, 'RESTOCK'); await expectToday({ sales: 5000, tax: 0, cost: 1500, profit: 3500 })
   })
 
@@ -507,20 +559,28 @@ describe('Ganancia de hoy: todos los eventos financieros', () => {
 
   it('28 bolsa plástica gravada y regalada: su impuesto lo asume el comercio, no baja lo vendido', async () => {
     newDay(); await sell([{ p: 'Pan', qty: 1 }, { p: 'Bolsa', qty: 2, free: true }], 5000)
-    const { trend } = await expectToday({ sales: 5000, tax: 0, cost: null, profit: null }); expect(trend.coverage.unknownCostUnits).toBe(2)
+    const { trend } = await expectToday({ sales: 5000, tax: 0, cost: null, profit: null })
+
+ expect(trend.coverage.unknownCostUnits).toBe(2)
   })
 
   it('30 devolver un plato con receta: baja la venta y la comida preparada no recupera costo', async () => {
-    newDay(); const { ref } = await sell([{ p: 'Bandeja', qty: 2 }], 40000); await refund(ref, 1, 'NO_STOCK'); await expectToday({ sales: 20000, tax: 0, cost: 6000, profit: 14000 })
+    newDay(); const { ref } = await sell([{ p: 'Bandeja', qty: 2 }], 40000)
+
+ await refund(ref, 1, 'NO_STOCK'); await expectToday({ sales: 20000, tax: 0, cost: 6000, profit: 14000 })
   })
 
   it('31 devolver un producto con complemento: vuelven el precio y el costo de los dos', async () => {
-    newDay(); const { ref } = await sell([{ p: 'Pan', qty: 2, extras: 2 }], 12000); await refund(ref, 1, 'RESTOCK'); await expectToday({ sales: 6000, tax: 0, cost: 2400, profit: 3600 })
+    newDay(); const { ref } = await sell([{ p: 'Pan', qty: 2, extras: 2 }], 12000)
+
+ await refund(ref, 1, 'RESTOCK'); await expectToday({ sales: 6000, tax: 0, cost: 2400, profit: 3600 })
   })
 
   it('32 IVA que se suma al precio: lo cobrado lo incluye, la ganancia no', async () => {
     newDay(); await newProduct('Lámpara', 10000, 'IVA_19'); await sandbox.db.models.Product.schema(t()).update({ priceIncludesTax: false }, { where: { pId: ids['Lámpara'] } }); await buy('Lámpara', 5, '4000', 'IVA_19')
-    const { ref } = await sell([{ p: 'Lámpara', qty: 2 }], 23800); await expectToday({ sales: 23800, tax: 3800, cost: 8000, profit: 12000 })
+    const { ref } = await sell([{ p: 'Lámpara', qty: 2 }], 23800)
+
+ await expectToday({ sales: 23800, tax: 3800, cost: 8000, profit: 12000 })
     await refund(ref, 1, 'RESTOCK'); await expectToday({ sales: 11900, tax: 1900, cost: 4000, profit: 6000 })
   })
 
@@ -539,7 +599,9 @@ describe('Ganancia de hoy: todos los eventos financieros', () => {
     await expectToday({ sales: 0, tax: 0, cost: 0, profit: 0 })
   })
 
-  it('35 devolver una venta con propina: la propina no se toca', async () => { newDay(); const { ref } = await sell([{ p: 'Pan', qty: 2 }], 11000, { tip: 1000 }); await refund(ref, 1, 'RESTOCK'); await expectToday({ sales: 5000, tax: 0, cost: 2000, profit: 3000 }) })
+  it('35 devolver una venta con propina: la propina no se toca', async () => { newDay(); const { ref } = await sell([{ p: 'Pan', qty: 2 }], 11000, { tip: 1000 })
+
+ await refund(ref, 1, 'RESTOCK'); await expectToday({ sales: 5000, tax: 0, cost: 2000, profit: 3000 }) })
 
   it('36 entrar inventario (conteo o producción) no es ganancia ni costo de lo vendido', async () => {
     newDay(); await sell([{ p: 'Pan', qty: 1 }], 5000)
@@ -557,7 +619,9 @@ describe('Ganancia de hoy: todos los eventos financieros', () => {
   })
 
   it('38 el ajuste del proveedor cae en la hora en que se registró y se muestra aparte', async () => {
-    newDay('08:00'); await newProduct('Miel', 20000, 'IVA_EXCLUIDO'); const receipt = await receive('Miel', 2, '5000'); await sell([{ p: 'Miel', qty: 2 }], 40000); clock('16:30'); await invoice(receipt, 2, '6000')
+    newDay('08:00'); await newProduct('Miel', 20000, 'IVA_EXCLUIDO'); const receipt = await receive('Miel', 2, '5000')
+
+ await sell([{ p: 'Miel', qty: 2 }], 40000); clock('16:30'); await invoice(receipt, 2, '6000')
     const trend = await lazy().dashboard.Query.getDashboardSalesTrend(null, { filter: { preset: 'day', granularity: 'hour' }, metrics: ['purchase_cost_adjustments', 'gross_profit'] }, context)
     const moved = (trend.points as Array<{ bucket: string, metrics: Array<{ id: string, value: number | null }> }>).filter(p => (p.metrics[0].value ?? 0) !== 0).map(p => [p.bucket.slice(11, 13), p.metrics[0].value])
 

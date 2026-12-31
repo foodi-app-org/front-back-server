@@ -1,11 +1,11 @@
 import {
+  BOOLEAN,
   DataTypes,
   INTEGER,
   Model,
   Optional,
   STRING,
-  UUIDV4,
-  BOOLEAN
+  UUIDV4
 } from 'sequelize'
 
 import connect from '../../../../../../shared/infrastructure/db/sequelize/sequelize.connect'
@@ -44,14 +44,20 @@ export type IStatusOrderStoreCreationAttributes =
  */
 export class SequelizeCountriesModel
   extends Model<IStatusOrderStoreAttributes, IStatusOrderStoreCreationAttributes>
-  implements IStatusOrderStoreAttributes 
+  implements IStatusOrderStoreAttributes
 {
   declare cId: string
+
   declare cName: string
+
   declare cCalCod?: string
+
   declare cState: StateCountriesEnum
+
   declare default?: boolean
+
   declare readonly createdAt: Date
+
   declare readonly updatedAt: Date
 }
 

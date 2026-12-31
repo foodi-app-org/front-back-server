@@ -13,9 +13,9 @@ describe('buildClientSearchCondition en SQLite', () => {
     clientNumber: DataTypes.STRING,
     email: DataTypes.STRING
   }, { freezeTableName: true, timestamps: false })
-
   const search = async (term: string): Promise<string[]> => {
     const rows = await Client.findAll({ where: buildClientSearchCondition(term, 'sqlite'), raw: true, order: [['cliId', 'ASC']] })
+
     return rows.map(row => String((row as unknown as { cliId: string }).cliId))
   }
 
@@ -47,6 +47,6 @@ describe('buildClientSearchCondition en SQLite', () => {
     expect(await search('luis')).toEqual(['b'])
     expect(await search('%')).toEqual(['c'])
     expect(await search('_')).toEqual(['c'])
-    expect(await search("' OR 1=1 --")).toEqual([])
+    expect(await search('\' OR 1=1 --')).toEqual([])
   })
 })

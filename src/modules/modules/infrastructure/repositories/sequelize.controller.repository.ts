@@ -1,8 +1,8 @@
 import { Transaction } from 'sequelize'
 
-import connect from '../../../../shared/infrastructure/db/sequelize/sequelize.connect'
 import { MigrationFolder } from '../../../../shared/infrastructure/db/sequelize/migrations/umzug.config'
 import { models } from '../../../../shared/infrastructure/db/sequelize/orm/models'
+import connect from '../../../../shared/infrastructure/db/sequelize/sequelize.connect'
 import { Module } from '../../domain/entities/modules.entity'
 import { ModuleOrderItem, ModuleRepository } from '../../domain/repositories/module.repository'
 
@@ -20,6 +20,7 @@ export class SequelizeModuleOrderRepository implements ModuleRepository {
         createdAt: new Date(),
         updatedAt: new Date()
       }, { transaction })
+
       return created
     } catch (e) {
       if (e instanceof Error) {
@@ -28,6 +29,7 @@ export class SequelizeModuleOrderRepository implements ModuleRepository {
       throw new Error(String(e))
     }
   }
+
   async getAll(): Promise<Module[]> {
     try {
       // Order by the user-defined priority so a saved reorder survives reloads.
@@ -40,6 +42,7 @@ export class SequelizeModuleOrderRepository implements ModuleRepository {
           ['mName', 'ASC']
         ]
       })
+
       return modules
     } catch (e) {
       if (e instanceof Error) {
@@ -70,7 +73,6 @@ export class SequelizeModuleOrderRepository implements ModuleRepository {
 
         return items.map((item) => item.mId)
       })
-
       // Return the affected modules with their freshly persisted priorities.
       const modules = await models.Module.schema(this.tenant).findAll({
         where: { mId: updatedIds }

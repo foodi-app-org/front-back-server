@@ -75,6 +75,7 @@ interface RefreshTokenPayload {
  */
 export const refreshReuseGraceSeconds = (env: NodeJS.ProcessEnv = process.env): number => {
   const value = Number(env.REFRESH_REUSE_GRACE_SECONDS)
+
   return Number.isFinite(value) && value >= 0 && value <= 120 ? Math.floor(value) : 30
 }
 
@@ -100,6 +101,7 @@ export class RefreshTokenUseCase {
     if (!stored.replacedByHash) return false
     // The replacement may not be persisted yet when two refreshes race.
     const child = await this.refreshTokenRepository.findByHash(stored.replacedByHash)
+
     return !child || !child.revokedAt || child.revokedReason === 'rotated'
   }
 
@@ -110,10 +112,12 @@ export class RefreshTokenUseCase {
 
     // 1. Cryptographic verification (signature + type + exp).
     let payload: RefreshTokenPayload
+
     try {
       payload = this.tokenService.verifyRefresh<RefreshTokenPayload>(rawToken)
     } catch (err) {
       const message = err instanceof Error ? err.message : ''
+
       if (message.includes('expired')) {
         throw new RefreshTokenError('EXPIRED', 'Refresh token expired')
       }
@@ -121,6 +125,7 @@ export class RefreshTokenUseCase {
     }
 
     const userId = String(payload.sub ?? '')
+
     if (!userId) {
       throw new RefreshTokenError('INVALID', 'Refresh token missing subject')
     }
@@ -137,6 +142,7 @@ export class RefreshTokenUseCase {
     //    presented again. This strongly suggests theft -> kill the family.
     const now = new Date()
     let benignReplay = false
+
     if (stored.isRevoked()) {
       benignReplay = await this.isBenignReplay(stored, now)
       if (!benignReplay) {
@@ -151,6 +157,7 @@ export class RefreshTokenUseCase {
     // 5. Rotate within the same family, preserving the absolute cap.
     // Password change / account link invalidated every session of the user.
     const authVersion = await currentAuthVersion(userId)
+
     if (tokenAuthVersion(payload) !== authVersion) {
       await this.refreshTokenRepository.revokeFamily(stored.familyId, 'auth_version')
       throw new RefreshTokenError('REVOKED', 'Session revoked')
@@ -158,7 +165,6 @@ export class RefreshTokenUseCase {
 
     const familyId = stored.familyId
     const absoluteExpiresAt = stored.absoluteExpiresAt
-
     // Both tokens MUST carry the auth version: without `av` they belong to
     // version 0, so for any user whose version was bumped (password reset,
     // Google link…) the new access token was rejected right away and the next
@@ -172,9 +178,9 @@ export class RefreshTokenUseCase {
     const accessToken = this.tokenService.generate(claims)
     const newRefreshToken = this.tokenService.generateRefreshToken({ ...claims, familyId })
     const newRefreshHash = hashRefreshToken(newRefreshToken)
-
     const refreshExpiresInSeconds = this.tokenService.getRefreshExpiresInSeconds()
     let slidingExpiresAt = new Date(now.getTime() + refreshExpiresInSeconds * 1000)
+
     // Never let the sliding window exceed the absolute session cap.
     if (slidingExpiresAt.getTime() > absoluteExpiresAt.getTime()) {
       slidingExpiresAt = absoluteExpiresAt
@@ -186,9 +192,11 @@ export class RefreshTokenUseCase {
     // A benign replay was already consumed: it only gets a sibling token.
     if (!benignReplay) {
       const consumed = await this.refreshTokenRepository.consume(tokenHash, 'rotated', newRefreshHash)
+
       if (!consumed) {
         // Lost a race against a concurrent refresh of the same token.
         const current = await this.refreshTokenRepository.findByHash(tokenHash)
+
         if (!current || !(await this.isBenignReplay(current, now))) {
           await this.refreshTokenRepository.revokeFamily(familyId, 'reuse')
           throw new RefreshTokenError('REUSED', 'Refresh token reuse detected')
@@ -245,7 +253,6 @@ export const issueRefreshTokenForLogin = async (params: {
     userAgent,
     absoluteLifetimeSeconds = 60 * 60 * 24 * 30
   } = params
-
   const authVersion = params.authVersion ?? await currentAuthVersion(userId)
   const familyId = randomUUID()
   const refreshToken = tokenService.generateRefreshToken({

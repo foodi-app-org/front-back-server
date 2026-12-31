@@ -4,6 +4,7 @@ import { MUTATION_POLICIES } from '@shared/infrastructure/authorization/operatio
 
 const STORE = 'store-catalog'
 const mockMember = { permissions: {} as Record<string, string[]> }
+
 jest.mock('@shared/infrastructure/authorization/access-resolver', () => ({
   ...jest.requireActual('@shared/infrastructure/authorization/access-resolver'),
   // Solo trabaja en `store-catalog`.

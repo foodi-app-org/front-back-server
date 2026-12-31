@@ -1,5 +1,7 @@
-import { allowedTargets, assertWorkflowTransition, EMPTY_WORKFLOW, statusCategory, validateWorkflow, WorkflowError } from '../workflow'
 import { buildBoardColumns } from '../../../status_order/domain/services/order-board-policy'
+import {
+ allowedTargets, assertWorkflowTransition, EMPTY_WORKFLOW, statusCategory, validateWorkflow, WorkflowError
+} from '../workflow'
 
 const S = {
   espera: { idStatus: 'e', name: 'ESPERA', state: 0 },
@@ -9,7 +11,9 @@ const S = {
   rechazada: { idStatus: 'r', name: 'RECHAZADA', state: 5 }
 }
 const all = Object.values(S)
-const code = (fn: () => void) => { try { fn(); return null } catch (e) { return (e as WorkflowError).code } }
+const code = (fn: () => void) => { try { fn()
+
+ return null } catch (e) { return (e as WorkflowError).code } }
 
 describe('order workflow (dominio)', () => {
   it('clasifica CONCLUIDA y RECHAZADA como financieros', () => {
@@ -58,11 +62,13 @@ describe('order workflow (dominio)', () => {
     const rows = all.map((s, i) => ({ ...s, priority: i }))
     const columns = buildBoardColumns(rows, wf)
     const byId = Object.fromEntries(columns.map(c => [c.id, c]))
+
     expect(byId.c).toMatchObject({ category: 'FINANCIAL', locked: false, allowedTargets: null })
     expect(byId.k).toMatchObject({ category: 'INTERNAL', locked: true, itemsDraggable: true, allowedTargets: [] })
     expect(byId.e).toMatchObject({ category: 'INTERNAL', locked: false, itemsDraggable: true, allowedTargets: ['p'] })
     expect(byId.REFUNDED).toMatchObject({ category: 'FINANCIAL' })
     const firstFinancial = columns.findIndex(c => c.category === 'FINANCIAL')
+
     expect(columns.slice(firstFinancial).every(c => c.category === 'FINANCIAL')).toBe(true)
   })
 })

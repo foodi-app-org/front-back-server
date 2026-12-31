@@ -2,7 +2,6 @@ import { QueryInterface } from 'sequelize'
 
 import { columnsDashboardComponents, DASHBOARD_COMPONENTS } from '../../models/sequelize-dashboard-components.model'
 
-
 /**
  * Creates the `dashboard components` table in the provided schema.
  *

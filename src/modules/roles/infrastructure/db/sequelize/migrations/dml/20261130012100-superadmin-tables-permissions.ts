@@ -14,8 +14,10 @@ export const up = async (queryInterface: QueryInterface, schemaName: string): Pr
   const table = sequelize.getDialect() === 'postgres' ? `"${schemaName}"."${ROLE_MODEL}"` : `"${schemaName}.${ROLE_MODEL}"`
   const [superadmin] = await sequelize.query<{ idRole: string; permissions: unknown }>(
     `SELECT "idRole", "permissions" FROM ${table} WHERE "name" = 'SUPERADMIN' LIMIT 1`, { type: QueryTypes.SELECT })
+
   if (!superadmin) return
   const merged = { ...normalizePermissionMap(superadmin.permissions), ...fullPermissions() }
+
   await queryInterface.bulkUpdate(
     { tableName: ROLE_MODEL, schema: schemaName },
     { permissions: JSON.stringify(merged), updatedAt: sequelize.literal('CURRENT_TIMESTAMP') },

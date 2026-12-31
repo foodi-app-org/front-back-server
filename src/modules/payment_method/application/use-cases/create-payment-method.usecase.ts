@@ -28,7 +28,7 @@ export class CreateModuleUseCase {
    * @returns The newly created Module
    */
   async execute(input: CreateModuleDTO): Promise<Module> {
-   
+
     // Create new entity
     const module = new Module({
       ...input,

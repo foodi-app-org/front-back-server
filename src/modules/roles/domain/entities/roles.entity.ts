@@ -34,9 +34,7 @@ export type RolePermissions = Record<string, PermissionAction[]>
 /**
  * Determines whether a role is a SUPERADMIN.
  */
-export const isSuperAdminRole = (name: string): boolean => {
-  return name.trim().toUpperCase() === SUPERADMIN_ROLE
-}
+export const isSuperAdminRole = (name: string): boolean => name.trim().toUpperCase() === SUPERADMIN_ROLE
 
 /**
  * Role entity that represents the business object.

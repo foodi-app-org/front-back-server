@@ -7,7 +7,6 @@ export interface UseCaseResponse<T = any> {
   errors?: { message: string; path?: string }[]
 }
 
-
 /**
  * Use case for creating or updating optional product extras
  */

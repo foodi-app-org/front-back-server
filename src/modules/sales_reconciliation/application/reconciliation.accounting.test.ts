@@ -1,6 +1,9 @@
 import { minor } from 'exact-cart-totals'
-import { saleCollectionEntry, type PaymentFacts } from '../../accounting/domain/posting-rules'
-import { inspectSale, summarize, type SaleSnapshot } from './reconciliation'
+
+import { type PaymentFacts,saleCollectionEntry } from '../../accounting/domain/posting-rules'
+import {
+ inspectSale, type SaleSnapshot,summarize
+} from './reconciliation'
 
 /**
  * Cruce conciliación ↔ libro diario: la conciliación y el asiento de la venta leen el mismo desglose
@@ -27,11 +30,13 @@ const sides = (concept: string, lines: ReturnType<typeof saleCollectionEntry>['l
 describe('conciliación de cobros ↔ asiento de la venta', () => {
   it('IVA excluido $10.000 + 19 %: lo cobrado que concilia es lo que se debita, y el ingreso es la base', () => {
     const row = inspectSale(sale())
+
     expect(row.status).toBe('MATCHED')
     const payable = minor(row.recorded.payable!)
     const entry = saleCollectionEntry(payment(payable), row.settlement!, { engineVersion: 1, lines: [{ taxCode: 'IVA_19', taxMinor: minor('1900.00') }] })
     const debits = entry.lines.reduce((sum, line) => sum + line.debitMinor, 0n)
     const credits = entry.lines.reduce((sum, line) => sum + line.creditMinor, 0n)
+
     expect(debits).toBe(payable)
     expect(credits).toBe(payable)
     expect(sides('SALES_REVENUE', entry.lines).credit).toBe(minor('10000.00'))
@@ -40,15 +45,18 @@ describe('conciliación de cobros ↔ asiento de la venta', () => {
 
   it('con propina: el total cobrado concilia y la propina va a la cuenta por pagar al personal, no al ingreso', () => {
     const row = inspectSale(sale({ tip: '2000.00' }))
+
     expect(row.status).toBe('MATCHED')
     expect(row.recorded.payable).toBe('13900.00')
     const entry = saleCollectionEntry(payment(minor(row.recorded.payable!)), row.settlement!, { engineVersion: 1, lines: [{ taxCode: 'IVA_19', taxMinor: minor('1900.00') }] })
+
     expect(sides('TIPS_PAYABLE', entry.lines).credit).toBe(minor('2000.00'))
     expect(sides('SALES_REVENUE', entry.lines).credit).toBe(minor('10000.00'))
   })
 
   it('un cobro que no coincide con lo conciliado no se asienta', () => {
     const row = inspectSale(sale())
+
     expect(() => saleCollectionEntry(payment(minor('11000.00')), row.settlement!, { engineVersion: 1, lines: [{ taxCode: 'IVA_19', taxMinor: minor('1900.00') }] }))
       .toThrow(expect.objectContaining({ code: 'ACCOUNTING_SETTLEMENT_MISMATCH' }))
   })
@@ -56,6 +64,7 @@ describe('conciliación de cobros ↔ asiento de la venta', () => {
   it('el resumen suma exactamente las ventas (sin pérdida de centavos)', () => {
     const rows = [inspectSale(sale()), inspectSale(sale({ stPId: 'sale-2', pCodeRef: 'REF-2', tip: '0.50' }))]
     const summary = summarize(rows)
+
     expect(summary.recordedPayable).toBe('23800.50')
     expect(summary.recordedTip).toBe('0.50')
     expect(summary.delta).toBe('0.00')

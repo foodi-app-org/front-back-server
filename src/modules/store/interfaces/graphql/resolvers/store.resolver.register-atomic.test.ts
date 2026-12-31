@@ -3,6 +3,7 @@ const createStore = jest.fn()
 const deleteStore = jest.fn()
 const validateLegal = jest.fn()
 const saveLegal = jest.fn()
+
 jest.mock('../../../infrastructure/services', () => ({ StoreServicesPublic: { create: { execute: createStore }, delete: { execute: deleteStore } } }))
 jest.mock('../../../../merchant_legal/infrastructure/services', () => ({
   MerchantLegalServices: { saveStoreLegalProfile: { validate: validateLegal, execute: saveLegal } }
@@ -27,6 +28,7 @@ describe('newRegisterStore: alta de tienda + perfil legal', () => {
   it('si el perfil legal falla, elimina la tienda creada y responde STORE_LEGAL_SAVE_FAILED', async () => {
     saveLegal.mockRejectedValue(new Error('db down'))
     const result = await register({}, args, context)
+
     expect(deleteStore).toHaveBeenCalledWith('st-1', 'owner-1')
     expect(result).toMatchObject({ success: false, code: 'STORE_LEGAL_SAVE_FAILED', compensation: 'ROLLED_BACK', idStore: '' })
   })
@@ -35,6 +37,7 @@ describe('newRegisterStore: alta de tienda + perfil legal', () => {
     saveLegal.mockRejectedValue(new Error('db down'))
     deleteStore.mockResolvedValue({ success: false, message: 'Solo el propietario puede eliminar el comercio.' })
     const result = await register({}, args, context)
+
     expect(result).toMatchObject({ success: false, code: 'STORE_LEGAL_SAVE_FAILED', compensation: 'FAILED', idStore: 'st-1' })
     expect(result.message).not.toMatch(/se revirtió/)
   })
@@ -43,6 +46,7 @@ describe('newRegisterStore: alta de tienda + perfil legal', () => {
     saveLegal.mockRejectedValue(new Error('db down'))
     deleteStore.mockRejectedValue(new Error('boom'))
     const result = await register({}, args, context)
+
     expect(result).toMatchObject({ compensation: 'FAILED', idStore: 'st-1' })
     expect(result.message).not.toContain('boom')
   })
@@ -51,12 +55,14 @@ describe('newRegisterStore: alta de tienda + perfil legal', () => {
     saveLegal.mockRejectedValue(new Error('db down'))
     deleteStore.mockResolvedValue({ success: true, schemaDropPending: true, message: 'Comercio eliminado.' })
     const result = await register({}, args, context)
+
     expect(result).toMatchObject({ compensation: 'ROLLED_BACK', idStore: '' })
   })
 
   it('si el perfil legal se guarda, no compensa', async () => {
     saveLegal.mockResolvedValue({})
     const result = await register({}, args, context)
+
     expect(deleteStore).not.toHaveBeenCalled()
     expect(result).toMatchObject({ success: true, idStore: 'st-1' })
   })

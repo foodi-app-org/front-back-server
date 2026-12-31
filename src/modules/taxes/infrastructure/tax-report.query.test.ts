@@ -4,11 +4,11 @@
  * `"tenant.tabla"` que report-data.integration.test.ts) + autorización.
  */
 import { up as freezeTaxFamily } from '@modules/status_order/infrastructure/db/sequelize/migrations/ddl/20261201165000-freeze-tax-family'
+import { getMembership } from '@shared/infrastructure/authorization/access-resolver'
+import { enforcePolicy, requirePermission } from '@shared/infrastructure/authorization/authorize'
+import { QUERY_POLICIES } from '@shared/infrastructure/authorization/operation-policies'
 import { Sequelize } from 'sequelize'
 
-import { enforcePolicy, requirePermission } from '@shared/infrastructure/authorization/authorize'
-import { getMembership } from '@shared/infrastructure/authorization/access-resolver'
-import { QUERY_POLICIES } from '@shared/infrastructure/authorization/operation-policies'
 import { buildTaxReport, taxReportDays } from '../domain/tax-report'
 import { queryTaxReport, taxReportRange } from './tax-report.query'
 
@@ -23,7 +23,6 @@ const TABLES = {
   SALE_REFUNDS_MODEL: 'sale_refunds', SALE_REFUND_ITEMS_MODEL: 'sale_refund_items'
 }
 let db: Sequelize
-
 const stored = (iso: string) => `${iso.replace('T', ' ').replace('Z', '')} +00:00`
 
 beforeAll(async () => {
@@ -42,6 +41,7 @@ beforeAll(async () => {
     ['S4', 'annulled', '2026-11-15T15:00:00.000Z'],
     ['S5', 'concluded', '2026-11-12T15:00:00.000Z']
   ]
+
   for (const [id, status, at] of sales) {
     await db.query(`INSERT INTO "${T}.orders_statuses" VALUES (?, ?, ?)`, { replacements: [id, status, stored(at)] })
   }
@@ -53,6 +53,7 @@ beforeAll(async () => {
     ['L5', 'store1', 'S4', 'IVA_19', 19, 50000, 9500],
     ['L6', 'other', 'S5', 'IVA_19', 19, 7000, 1330]
   ]
+
   for (const [id, store, sale, code, rate, base, tax] of lines) {
     await db.query(`INSERT INTO "${T}.sale_tax_lines" VALUES (?, ?, ?, 'REF', ?, 'PERCENT', ?, ?, ?, 1, '2026-11-10')`,
       { replacements: [id, store, sale, code, rate, base, tax] })
@@ -70,6 +71,7 @@ beforeAll(async () => {
     ['R4', 'store1', 'CANCELLED', 1, '2026-11-20T15:00:00.000Z', 200000, 38000],
     ['R5', 'store1', 'COMPLETED', null, '2026-11-20T15:00:00.000Z', 300000, 57000]
   ]
+
   for (const [id, store, status, version, at, base, tax] of refunds) {
     await db.query(`INSERT INTO "${T}.sale_refunds" VALUES (?, ?, 'S1', ?, ?, ?)`, { replacements: [id, store, status, version, at] })
     await db.query(`INSERT INTO "${T}.sale_refund_items" VALUES (?, ?, ?, 'IVA_19', 19, ?, ?)`, { replacements: [`I${id}`, store, id, base, tax] })
@@ -83,6 +85,7 @@ afterAll(async () => { await db.close() })
 describe('TAX-2.7 reporte fiscal (SQL real)', () => {
   it('2 tarifas; resta devoluciones efectivas del rango; excluye fuera de rango, anuladas/canceladas, sin versión y otra tienda', async () => {
     const report = await queryTaxReport(db, T, 'store1', '2026-11-01', '2026-11-30', TABLES)
+
     expect(report.rows).toEqual([
       { taxCode: 'INC_8', label: 'Impuesto al consumo 8%', family: 'INC', kind: 'PERCENT', rate: 8, salesBase: 5000, salesTax: 400, refundBase: 0, refundTax: 0, netBase: 5000, netTax: 400, saleCount: 1 },
       { taxCode: 'IVA_19', label: 'IVA 19%', family: 'IVA', kind: 'PERCENT', rate: 19, salesBase: 30000, salesTax: 5700, refundBase: 3333.33, refundTax: 633.33, netBase: 26666.67, netTax: 5066.67, saleCount: 2 }
@@ -93,6 +96,7 @@ describe('TAX-2.7 reporte fiscal (SQL real)', () => {
 
   it('devolución en otro mes cuenta en su periodo aunque la venta no esté en él', async () => {
     const report = await queryTaxReport(db, T, 'store1', '2026-12-01', '2026-12-31', TABLES)
+
     expect(report.rows).toEqual([expect.objectContaining({ taxCode: 'IVA_19', salesBase: 1000, refundBase: 1000, netBase: 0, netTax: 0 })])
   })
 
@@ -112,6 +116,7 @@ describe('TAX-2.7 reporte fiscal (SQL real)', () => {
       sales: [{ taxCode: 'IVA_19', taxKind: 'PERCENT', rate: '19.0000', base: '10000.10', tax: '1900.02', saleCount: '3' }],
       refunds: [{ taxCode: 'IVA_19', taxKind: 'PERCENT', rate: 19, base: 1000.05, tax: 190.01 }]
     })
+
     expect(report.rows[0]).toMatchObject({ salesBase: 10000.1, refundBase: 1000.05, netBase: 9000.05, netTax: 1710.01, saleCount: 3 })
     expect(report.refundsIncluded).toBe(true)
   })
@@ -129,6 +134,7 @@ describe('TAX-2.7 autorización', () => {
 
   it('sin finance.read: FORBIDDEN; con finance.read: permitido', async () => {
     const mocked = getMembership as jest.MockedFunction<typeof getMembership>
+
     mocked.mockResolvedValueOnce(membership({ orders: ['read'], reports: ['read'] }) as never)
     await expect(enforcePolicy(QUERY_POLICIES.taxReport, context())).rejects.toMatchObject({ extensions: { code: 'FORBIDDEN' } })
     mocked.mockResolvedValueOnce(membership({ finance: ['read'] }) as never)

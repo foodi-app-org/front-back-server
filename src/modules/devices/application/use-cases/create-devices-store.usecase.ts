@@ -39,6 +39,7 @@ export class CreateDeviceUseCase {
     // One row per browser fingerprint and user: signing in again refreshes it instead of
     // duplicating it, and two users on the same browser keep their own row.
     const existing = await this.deviceRepository.findByDeviceAndUser(input.deviceId, input.userId ?? null)
+
     if (existing) return await this.refresh(existing, input)
 
     try {
@@ -47,7 +48,9 @@ export class CreateDeviceUseCase {
       if (!(e instanceof DeviceAlreadyExistsError)) throw e
       // A concurrent sign-in inserted the row first (unique index): refresh that one.
       const winner = await this.deviceRepository.findByDeviceAndUser(input.deviceId, input.userId ?? null)
+
       if (!winner) throw e
+
       return await this.refresh(winner, input)
     }
   }
@@ -65,7 +68,9 @@ export class CreateDeviceUseCase {
       ip: input.ip,
       isBot: input.isBot
     }
+
     await this.deviceRepository.markSeen(existing.dId, patch)
+
     return Object.assign(existing, patch, { updatedAt: new Date() })
   }
 

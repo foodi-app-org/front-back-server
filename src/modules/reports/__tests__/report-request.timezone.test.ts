@@ -1,6 +1,7 @@
 /** @jest-environment node */
 const mockCreate = jest.fn(async (job: Record<string, unknown>) => ({ id: 'job-1', ...job }))
 const mockTimezone = jest.fn()
+
 jest.mock('../infrastructure/repositories/sequelize-report-job.repository', () => ({
   SequelizeReportJobRepository: jest.fn(() => ({ create: mockCreate, update: jest.fn(async () => null) }))
 }))
@@ -14,8 +15,9 @@ jest.mock('@modules/app_configurations/infrastructure/store-timezone.reader', ()
   loadStoreTimezoneSetting: (...args: unknown[]) => mockTimezone(...args)
 }))
 
-import { ReportRequestService } from '../application/report-request.service'
 import { fullPermissions } from '@shared/infrastructure/authorization/permission-catalog'
+
+import { ReportRequestService } from '../application/report-request.service'
 
 /** D8: la zona del reporte es la regional del comercio; sin configurar, la del cliente o Bogotá. */
 describe('ReportRequestService: zona horaria', () => {

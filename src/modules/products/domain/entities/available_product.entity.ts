@@ -9,13 +9,21 @@ export enum StateProductAvailable {
  */
 export class AvailableProduct {
   availableProductId?: string
+
   idStore: string
+
   pId: string
+
   dayAvailable: number
+
   startDate: string
+
   endDate: string
+
   state: StateProductAvailable
+
   createdAt?: Date
+
   updatedAt?: Date
 
   constructor(props: IAvailableProduct) {

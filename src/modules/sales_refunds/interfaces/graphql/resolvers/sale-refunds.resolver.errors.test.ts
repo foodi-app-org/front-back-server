@@ -22,6 +22,7 @@ describe('asGraphql: mapeo de errores de devoluciones', () => {
     ['SQLITE_BUSY', dbError('SequelizeTimeoutError', 'SQLITE_BUSY', 'SQLITE_BUSY: database is locked')]
   ])('%s → REFUND_RETRYABLE sin SQL', async (_label, error) => {
     const mapped = await fail(error) as { message: string; extensions: { code: string } }
+
     expect(mapped.extensions.code).toBe('REFUND_RETRYABLE')
     expect(mapped.message).not.toMatch(/SQLITE|constraint|deadlock|serialize|sale_refunds/i)
   })
@@ -32,12 +33,14 @@ describe('asGraphql: mapeo de errores de devoluciones', () => {
   const pgRaw = (column: string) => Object.assign(dbError('SequelizeDatabaseError', '23505', 'duplicate key value violates unique constraint'),
     { parent: { code: '23505', message: 'duplicate key value violates unique constraint', constraint: `sale_refunds_${column}_key` } })
   const sqliteUnique = (column: string) => dbError('SequelizeUniqueConstraintError', 'SQLITE_CONSTRAINT', `SQLITE_CONSTRAINT: UNIQUE constraint failed: sale_refunds.${column}`)
+
   it.each([
     ['PostgreSQL (fields)', pgUnique('externalReference')],
     ['PostgreSQL (solo constraint)', pgRaw('externalReference')],
     ['SQLite', sqliteUnique('externalReference')]
   ])('UNIQUE de externalReference %s → REFUND_EXTERNAL_REFERENCE_DUPLICATE sin SQL', async (_label, error) => {
     const mapped = await fail(error) as { message: string; extensions: { code: string } }
+
     expect(mapped).toMatchObject({ message: 'Ese comprobante externo ya está registrado en otra devolución',
       extensions: { code: 'REFUND_EXTERNAL_REFERENCE_DUPLICATE' } })
   })
@@ -45,6 +48,7 @@ describe('asGraphql: mapeo de errores de devoluciones', () => {
     [`${column} PostgreSQL (fields)`, pgUnique(column)], [`${column} PostgreSQL (solo constraint)`, pgRaw(column)], [`${column} SQLite`, sqliteUnique(column)]
   ]))('UNIQUE de %s → REFUND_IDEMPOTENCY_CONFLICT definitivo sin SQL', async (_label, error) => {
     const mapped = await fail(error) as { message: string; extensions: { code: string } }
+
     expect(mapped.extensions.code).toBe('REFUND_IDEMPOTENCY_CONFLICT')
     expect(mapped.message).not.toMatch(/SQLITE|constraint|sale_refunds|duplicate/i)
   })
@@ -71,8 +75,10 @@ describe('asGraphql: mapeo de errores de devoluciones', () => {
   })
   it('una FK u otro error no se oculta como reintentable', async () => {
     const fk = dbError('SequelizeForeignKeyConstraintError', 'SQLITE_CONSTRAINT', 'SQLITE_CONSTRAINT: FOREIGN KEY constraint failed')
+
     expect(await fail(fk)).toBe(fk)
     const other = new Error('boom')
+
     expect(await fail(other)).toBe(other)
   })
 })

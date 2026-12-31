@@ -1,5 +1,5 @@
-import { storeReceiptLayout } from '@modules/pos_print_core/infrastructure/adapters/helpers/store-receipt-layout'
 import { EscposNetworkPrinterAdapter } from '@modules/pos_print_core/infrastructure/adapters/escpos-usb-printer.adapter'
+import { storeReceiptLayout } from '@modules/pos_print_core/infrastructure/adapters/helpers/store-receipt-layout'
 import { loadReceiptSettings } from '@modules/pos_print_core/infrastructure/receipt-settings.reader'
 import { StoreServicesTenantFactory } from '@modules/store/main/factories/store-services.factory'
 
@@ -17,6 +17,7 @@ export async function printTableTicket (storeId: string, document: ReturnType<ty
   const settings = await loadReceiptSettings(storeId)
   const layout = await storeReceiptLayout(storeId, settings)
   const kitchen = document.totals === null
+
   return printer.print({ ...document, date: new Date(), store, client: null }, {
     ...layout,
     copies: kitchen ? 1 : layout.copies,

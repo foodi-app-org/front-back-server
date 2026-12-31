@@ -13,6 +13,7 @@ export const CategoryStoreServicesPublic = {
 
 export const CategoryStoreServicesTenantFactory = (tenant: string) => {
     const categoryStoreRepository = new SequelizeCategoryStoreRepository(getTenantName(tenant))
+
     return {
         create: new CreateCategoryStoreUseCase(categoryStoreRepository),
         findById: new FindByIdCategoryStoreByIdUseCase(categoryStoreRepository)

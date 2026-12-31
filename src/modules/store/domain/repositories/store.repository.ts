@@ -56,7 +56,6 @@ export interface StoreRepository {
    */
   updateDailyGoal(id: string, dailyGoal: number): Promise<Store | null>;
 
-
   update(id: string, updateData: Partial<Store>): Promise<Store | null>;
 
   /**

@@ -9,14 +9,15 @@ const TOTAL_PRODUCTS = Math.max(0, Math.trunc(Number(process.env.SEED_PRODUCTS_C
 // Keep each INSERT bounded; a zero size produces an empty bulkInsert (and an
 // infinite loop) instead of advancing through the seed data.
 const CHUNK_SIZE = 500
-
 /**
  * Generate fake products for seeding
  */
 const generateProducts = (count: number) => {
   const products: any[] = []
+
   for (let i = 0; i < count; i++) {
     const id = uuidv4()
+
     products.push({
       pId: id,
       idStore: uuidv4(),
@@ -62,6 +63,7 @@ const generateProducts = (count: number) => {
       updatedAt: new Date()
     })
   }
+
   return products
 }
 
@@ -77,6 +79,7 @@ export const up = async (queryInterface, schemaName) => {
     const products = generateProducts(
       Math.min(CHUNK_SIZE, TOTAL_PRODUCTS - inserted)
     )
+
     await queryInterface.bulkInsert(
       { tableName: PRODUCT_MODEL, schema: schemaName },
       products
@@ -84,7 +87,6 @@ export const up = async (queryInterface, schemaName) => {
     console.log(`Inserted ${inserted + products.length}/${TOTAL_PRODUCTS}`)
   }
 }
-
 
 /**
  * Remove seeded products

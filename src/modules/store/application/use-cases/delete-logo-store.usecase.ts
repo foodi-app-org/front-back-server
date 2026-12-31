@@ -46,7 +46,7 @@ export class DeleteLogoUseCase {
       if (!storeData.Image) {
         return { success: false, message: 'Store logo does not exist' }
       }
-      const logoPath = path.join(userDataPath, storeData.Image)
+      const logoPath = path.join(userDataPath, path.basename(storeData.Image))
 
       // Delete file if exists
       if (fs.existsSync(logoPath)) {
@@ -59,6 +59,7 @@ export class DeleteLogoUseCase {
 
       // Remove logo reference from DB
       const updated = await this.storeRepository.update(String(storeData.idStore), { Image: '' })
+
       if (!updated) {
         return { success: false, message: 'Could not update store logo information' }
       }

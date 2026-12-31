@@ -11,8 +11,8 @@ import { STORE_MEMBERSHIP_TABLE, storeMembershipColumns } from '../../../models/
 export const up = async (queryInterface: QueryInterface, schemaName = 'public'): Promise<void> => {
   const sequelize = queryInterface.sequelize
   const table = { tableName: STORE_MEMBERSHIP_TABLE, schema: schemaName }
-
   let exists = true
+
   try {
     await queryInterface.describeTable(table)
   } catch {

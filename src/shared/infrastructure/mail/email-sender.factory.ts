@@ -1,7 +1,8 @@
+import { BRAND_NAME } from '@shared/constants/brand'
+
 import type { EmailSenderPort } from './email-sender.port'
 import { LegacyEmailSender } from './legacy-email.sender'
 import { type SmtpConfig, SmtpEmailSender } from './smtp-email.sender'
-import { BRAND_NAME } from '@shared/constants/brand'
 
 /** Known SMTP relays: only credentials (and sender) are needed for them. */
 const PRESETS: Record<string, { host: string, port: number, secure: boolean, user?: string }> = {
@@ -20,17 +21,20 @@ type Env = Record<string, string | undefined>
  */
 export const resolveSmtpConfig = (env: Env = process.env): SmtpConfig | null => {
   const provider = (env.MAIL_PROVIDER ?? '').trim().toLowerCase()
+
   if (provider === 'legacy') return null
 
   const preset = PRESETS[provider]
   const host = env.SMTP_HOST?.trim() || preset?.host
   const pass = env.SMTP_PASS?.trim()
   const user = env.SMTP_USER?.trim() || preset?.user
+
   if (!host || !pass || !user) return null
 
   const port = Number(env.SMTP_PORT ?? preset?.port ?? 587)
   const secure = env.SMTP_SECURE !== undefined ? env.SMTP_SECURE === 'true' : (preset?.secure ?? port === 465)
   const from = env.MAIL_FROM?.trim() || (user.includes('@') ? `${BRAND_NAME} <${user}>` : '')
+
   if (!from) return null
 
   return { host, port, secure, user, pass, from }
@@ -44,11 +48,13 @@ let shared: EmailSenderPort | null = null
 
 export const createEmailSender = (env: Env = process.env): EmailSenderPort => {
   const smtp = resolveSmtpConfig(env)
+
   return smtp ? new SmtpEmailSender(smtp) : new LegacyEmailSender()
 }
 
 /** Process-wide sender (invitations, password resets, security notices). */
 export const getEmailSender = (): EmailSenderPort => {
   shared ??= createEmailSender()
+
   return shared
 }

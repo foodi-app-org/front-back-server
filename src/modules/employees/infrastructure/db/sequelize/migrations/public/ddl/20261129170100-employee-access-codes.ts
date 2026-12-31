@@ -9,11 +9,13 @@ import {
 export const up = async (queryInterface: QueryInterface, schemaName = 'public'): Promise<void> => {
   try {
     await queryInterface.describeTable({ tableName: EMPLOYEE_ACCESS_CODE_TABLE, schema: schemaName })
+
     return
   } catch {
     // missing: create below
   }
   const table = { tableName: EMPLOYEE_ACCESS_CODE_TABLE, schema: schemaName }
+
   await queryInterface.createTable(table, employeeAccessCodeColumns)
   await queryInterface.addIndex(table, ['idStore', 'eId', 'status'], { name: 'employee_access_codes_employee_idx' })
 }

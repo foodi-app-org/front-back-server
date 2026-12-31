@@ -11,10 +11,12 @@ import { storeLegalProfilesExists } from '../../store-legal-profiles-table'
  */
 export const up = async (qi: QueryInterface, schemaName: string): Promise<void> => {
   const profiles = { tableName: STORE_LEGAL_PROFILE_MODEL, schema: schemaName }
+
   // Solo se salta si la tabla no existe: la crea 20261129190100 con las columnas del modelo (ya incluyen esta).
   // Cualquier otro error se propaga: la migración no debe quedar registrada sin la columna.
   if (!await storeLegalProfilesExists(qi, schemaName)) return
   const columns = await qi.describeTable(profiles) as Record<string, unknown>
+
   if (!('incResponsible' in columns)) {
     await qi.addColumn(profiles, 'incResponsible', { type: BOOLEAN, allowNull: true })
   }

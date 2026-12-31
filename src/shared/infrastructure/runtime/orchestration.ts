@@ -30,21 +30,26 @@ export const isOrchestrated = (env: NodeJS.ProcessEnv = process.env): boolean =>
 /** Undefined keeps Node's default (all interfaces), the historical behaviour. */
 export const bindHost = (env: NodeJS.ProcessEnv = process.env): string | undefined => {
   const host = env.POS_BIND_HOST?.trim()
+
   return host ? host : undefined
 }
 
 /** `PORT` may be 0 (OS-assigned). Invalid values fall back to the configured default. */
 export const listenPort = (fallback: number, env: NodeJS.ProcessEnv = process.env): number => {
   const raw = env.PORT?.trim()
+
   if (raw === undefined || raw === '') return fallback
   const port = Number(raw)
+
   return Number.isInteger(port) && port >= 0 && port <= 65535 ? port : fallback
 }
 
 const normalizeOrigin = (value: string): string | null => {
   try {
     const url = new URL(value.trim())
+
     if (url.protocol !== 'http:' && url.protocol !== 'https:') return null
+
     return url.origin
   } catch {
     return null
@@ -62,6 +67,7 @@ export const publicOrigin = (env: NodeJS.ProcessEnv = process.env): string | nul
     try {
       const state = JSON.parse(readFileSync(env.POS_SERVICES_FILE, 'utf8'))
       const lan = state.instance === env.POS_INSTANCE_ID ? state.services?.lan : undefined
+
       if (lan?.status === 'ready' && typeof lan.host === 'string' && isIPv4(lan.host) &&
           Number.isInteger(lan.port) && lan.port > 0 && lan.port < 65536) {
         return `http://${lan.host}:${lan.port}`
@@ -70,6 +76,7 @@ export const publicOrigin = (env: NodeJS.ProcessEnv = process.env): string | nul
       // Keep local links available while the registry is being created.
     }
   }
+
   return env.POS_PUBLIC_ORIGIN ? normalizeOrigin(env.POS_PUBLIC_ORIGIN) : null
 }
 
@@ -96,8 +103,10 @@ export const formatDbLockedLine = (payload: DbLockedPayload): string =>
 /** Tells the launcher which live server holds the SQLite file, so it can offer to stop it. */
 export const announceDbLocked = (payload: DbLockedPayload, env: NodeJS.ProcessEnv = process.env): Promise<void> => {
   if (!isOrchestrated(env)) return Promise.resolve()
+
   return new Promise((resolve) => {
     const timer = setTimeout(resolve, 1000)
+
     process.stderr.write(formatDbLockedLine(payload), () => {
       clearTimeout(timer)
       resolve()
@@ -108,13 +117,21 @@ export const announceDbLocked = (payload: DbLockedPayload, env: NodeJS.ProcessEn
 export interface RuntimeHealth {
   service: 'backend'
   status: 'ok'
+  /** 'failed': a migration did not finish at startup, so part of the app may not work. */
+  schema: 'ok' | 'failed'
   /** Opaque id given by the launcher; lets it recognise its own instance. */
   instance: string | null
 }
 
+let schemaFailed = false
+
+/** A startup migration failed: the server keeps running and health reports it. */
+export const reportSchemaFailure = (): void => { schemaFailed = true }
+
 export const runtimeHealth = (env: NodeJS.ProcessEnv = process.env): RuntimeHealth => ({
   service: 'backend',
   status: 'ok',
+  schema: schemaFailed ? 'failed' : 'ok',
   instance: env.POS_INSTANCE_ID ?? null
 })
 
@@ -134,10 +151,12 @@ export const watchParent = (
     fired = true
     onParentGone()
   }
+
   stdin.on('end', fire)
   stdin.on('close', fire)
   stdin.on('error', fire)
   stdin.resume()
+
   return true
 }
 
@@ -172,11 +191,13 @@ export const createShutdown = ({ cleanup, stop, exit, timeoutMs = SHUTDOWN_TIMEO
     exited = true
     exit()
   }
+
   return () => {
     if (started) return
     started = true
     cleanup()
     const bound = setTimeout(() => { onTimeout?.(); leave() }, timeoutMs)
+
     if (typeof bound.unref === 'function') bound.unref()
     void stop()
       .catch(() => undefined)

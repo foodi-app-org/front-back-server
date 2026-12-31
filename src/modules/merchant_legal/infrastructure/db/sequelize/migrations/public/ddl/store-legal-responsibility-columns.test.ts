@@ -18,7 +18,8 @@ const migrations = [
 
 describe.each(migrations)('migración store_legal_profiles.%s', (column, up) => {
   let db: Sequelize
-  const columns = async () => (await db.query(`SELECT name FROM pragma_table_info('public.store_legal_profiles')`) as [Array<{ name: string }>, unknown])[0].map(row => row.name)
+  const columns = async () => (await db.query('SELECT name FROM pragma_table_info(\'public.store_legal_profiles\')') as [Array<{ name: string }>, unknown])[0].map(row => row.name)
+
   beforeEach(() => { db = new Sequelize({ dialect: 'sqlite', storage: ':memory:', logging: false }) })
   afterEach(async () => { await db.close() })
 
@@ -35,6 +36,7 @@ describe.each(migrations)('migración store_legal_profiles.%s', (column, up) => 
     await up(db.getQueryInterface(), 'public')
     expect(await columns()).toEqual(['idStore', 'taxRegime', column])
     const [rows] = await db.query(`SELECT * FROM ${TABLE}`)
+
     expect(rows).toEqual([{ idStore: 's1', taxRegime: 'RESPONSABLE_IVA', [column]: null }])
   })
 
@@ -42,6 +44,7 @@ describe.each(migrations)('migración store_legal_profiles.%s', (column, up) => 
     await db.query(`CREATE TABLE ${TABLE} ("idStore" TEXT, "${column}" TINYINT(1))`)
     const qi = db.getQueryInterface()
     const addColumn = jest.spyOn(qi, 'addColumn')
+
     await up(qi, 'public')
     expect(addColumn).not.toHaveBeenCalled()
   })
@@ -50,6 +53,7 @@ describe.each(migrations)('migración store_legal_profiles.%s', (column, up) => 
     const addColumn = jest.fn(async () => undefined)
     const failing = (query: () => Promise<unknown>, describeTable: () => Promise<unknown>) =>
       ({ sequelize: { getDialect: () => 'postgres', query }, describeTable, addColumn }) as unknown as QueryInterface
+
     await expect(up(failing(async () => { throw new Error('lock timeout') }, async () => ({})), 'public')).rejects.toThrow('lock timeout')
     await expect(up(failing(async () => [{ n: 1 }], async () => { throw new Error('permission denied') }), 'public')).rejects.toThrow('permission denied')
     expect(addColumn).not.toHaveBeenCalled()

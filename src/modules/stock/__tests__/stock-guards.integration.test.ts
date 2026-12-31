@@ -40,6 +40,7 @@ describe('Inventario: existencia esperada, autor y cifras — integración SQLit
     const { blockedStock, reservedStock, availableStock } = stock().ManagedUnit
     const request = context()
     const read = async (field: typeof blockedStock, kind: string) => await field({ id: 'cafe', kind, stock: 10 }, {}, request)
+
     expect([await read(reservedStock, 'PRODUCT'), await read(blockedStock, 'PRODUCT'), await read(availableStock, 'PRODUCT')]).toEqual([5, 3, 5])
     expect(await read(blockedStock, 'EXTRA')).toBe(0)
   })
@@ -65,6 +66,7 @@ describe('Inventario: existencia esperada, autor y cifras — integración SQLit
 
   it.each([{ units: 0 }, { units: -3 }, { units: 1.5 }, { units: 2, unitCost: '-1' }])('entrada inválida %p no cambia la existencia', async input => {
     const answer = await inventory().Mutation.registerInventoryEntry(null, { input: { idempotencyKey: 'entry-invalid-01', unitId: 'cafe', origin: 'PRODUCTION', unitCost: null, ...input } }, context())
+
     expect(answer).toMatchObject({ success: false })
     expect(await onHand()).toBe(10)
     expect(await kardex()).toEqual([])
@@ -88,8 +90,10 @@ describe('Inventario: existencia esperada, autor y cifras — integración SQLit
     let lotId: string
     const hold = async (input: Record<string, unknown>, who = access()) => await inventory().Mutation.holdInventoryLot(null, { input: { lotId, reason: 'Golpeado', ...input } }, context(who))
     const blocked = async () => Number((await query<{ blockedQty: number }>(`SELECT "blockedQty" FROM ${table('inventory_lots')} WHERE "id"=:lotId`, { lotId }))[0].blockedQty)
+
     beforeEach(async () => {
       const entry = await inventory().Mutation.registerInventoryEntry(null, { input: { idempotencyKey: `entry-${Date.now()}-${Math.random()}`, unitId: 'cafe', origin: 'PRODUCTION', units: 5, unitCost: null } }, context())
+
       expect(entry).toMatchObject({ success: true, message: expect.any(String) })
       lotId = (await query<{ id: string }>(`SELECT "id" FROM ${table('inventory_lots')} WHERE "unitId"='cafe' AND "origin"='PRODUCTION'`))[0].id
     })
@@ -116,6 +120,7 @@ describe('Inventario: existencia esperada, autor y cifras — integración SQLit
     const parent = { pId: 'cafe', stock: 10, manageStock: true }
     const fields = inventory().ProductFood
     const shared = context()
+
     expect([await fields.reservedStock(parent, {}, shared), await fields.blockedStock(parent, {}, shared), await fields.availableStock(parent, {}, shared)]).toEqual([5, 3, 5])
   })
 
@@ -126,6 +131,7 @@ describe('Inventario: existencia esperada, autor y cifras — integración SQLit
     await movement('m3', -4, 'DECREMENT', '2026-03-10 16:00:00.000 +00:00')
     await movement('m4', 1, 'RELEASE', '2026-03-11 14:00:00.000 +00:00')
     const days = await stock().Query.getStockMovementsByDay({}, {}, context())
+
     expect(days).toEqual([
       { date: '2026-03-10', total_in: 5, total_refund: 2, total_out: 4, total_adjustment: 0 },
       { date: '2026-03-11', total_in: 0, total_refund: 1, total_out: 0, total_adjustment: 0 }
@@ -135,6 +141,7 @@ describe('Inventario: existencia esperada, autor y cifras — integración SQLit
   it('entrada de más: se corrige con un ajuste y quedan los dos movimientos', async () => {
     await restock({ stock: 15, expectedStock: 10 })
     const fixed = await inventory().Mutation.adjustInventoryStock(null, { input: { unitType: 'PRODUCT', unitId: 'cafe', targetStock: 10, expectedStock: 15, reason: 'Se registró de más' } }, context())
+
     expect(fixed).toMatchObject({ success: true })
     expect(await onHand()).toBe(10)
     expect((await kardex()).map(row => [row.delta, row.actorId])).toEqual([[5, actor.id], [-5, actor.id]])
@@ -144,7 +151,7 @@ describe('Inventario: existencia esperada, autor y cifras — integración SQLit
     const release = async (input: Record<string, unknown>) => await inventory().Mutation.releaseAnomalousCommitments(null, { input: { unitType: 'PRODUCT', unitId: 'cafe', dryRun: false, ...input } }, context())
     const held = async () => await query(`SELECT "status","releasedQty" FROM ${table('inventory_reservations')}`)
 
-    it.each(['', 'x'.repeat(65), "cafe' OR 1=1"])('con un producto no válido (%s) no libera nada', async unitId => {
+    it.each(['', 'x'.repeat(65), 'cafe\' OR 1=1'])('con un producto no válido (%s) no libera nada', async unitId => {
       await reserve('huerfana', 'TABLE_SESSION_ITEM', 3)
       expect(await release({ unitId })).toMatchObject({ success: false, code: 'INVALID_UNIT' })
       expect(await held()).toEqual([{ status: 'ACTIVE', releasedQty: 0 }])
@@ -153,6 +160,7 @@ describe('Inventario: existencia esperada, autor y cifras — integración SQLit
     it('dos personas a la vez: se liberan una sola vez', async () => {
       await reserve('huerfana', 'TABLE_SESSION_ITEM', 3)
       const answers = await Promise.all([release({}), release({})])
+
       expect(answers.map(answer => answer.released).sort()).toEqual([0, 3])
       expect(await held()).toEqual([{ status: 'RELEASED', releasedQty: 3 }])
       expect(await kardex()).toEqual([{ delta: 0, type: 'ADJUST', actorId: actor.id }])
@@ -161,9 +169,11 @@ describe('Inventario: existencia esperada, autor y cifras — integración SQLit
 
   it('desactivar conservando la existencia y restaurar por el catálogo: vuelve con las mismas unidades', async () => {
     const state = async () => (await query(`SELECT "pState","stock" FROM ${table('product_models')} WHERE "pId"='cafe'`))[0]
+
     expect(await inventory().Mutation.disableProductWithInventory(null, { input: { pId: 'cafe', inventory: 'KEEP' } }, context())).toMatchObject({ success: true })
     expect(await state()).toEqual({ pState: 0, stock: 10 })
     const { productResolvers } = require('../../products/interfaces/graphql/resolvers/products.resolver')
+
     expect(await productResolvers.Mutation.updateStatusProduct({}, { pId: 'cafe', pState: 1 }, context())).toMatchObject({ success: true })
     expect(await state()).toEqual({ pState: 1, stock: 10 })
     expect(await kardex()).toEqual([])

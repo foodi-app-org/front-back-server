@@ -25,6 +25,7 @@ export function tableTicket (input: {
 }) {
   const active = input.items.filter(item => item.status === 'ACTIVE' &&
     (input.kind === 'PRE_BILL' || item.orderNumber === input.orderNumber))
+
   if (active.length === 0) {
     failSession('TABLE_SESSION_EMPTY', input.kind === 'PRE_BILL' ? 'La cuenta no tiene productos' : 'El pedido no existe o no tiene productos')
   }
@@ -73,7 +74,7 @@ export function tableTicket (input: {
       title: 'PRECUENTA',
       referenceLabel: 'Cuenta',
       pCodeRef: input.session.sessionId.slice(0, 8).toUpperCase(),
-      lines: [...lines, 'Documento no válido como factura']
+      lines
     }
   }
 }

@@ -39,6 +39,7 @@ export function receiptQuantities (status: string, lines: ReadonlyArray<{ qty: n
     returnedUnits: sum.returnedUnits + line.qtyReturned,
     pendingUnits: sum.pendingUnits + linePending(line)
   }), { units: 0, invoicedUnits: 0, returnedUnits: 0, pendingUnits: 0 })
+
   return status === 'POSTED' ? totals : { ...totals, pendingUnits: 0 }
 }
 
@@ -46,7 +47,9 @@ export function receiptBillingStatus (status: string, quantities: ReceiptQuantit
   if (status !== 'POSTED') return 'NOT_APPLICABLE'
   if (quantities.pendingUnits === 0) {
     if (quantities.invoicedUnits > 0) return 'INVOICED'
+
     return quantities.returnedUnits > 0 ? 'RETURNED' : 'NOT_APPLICABLE'
   }
+
   return quantities.invoicedUnits > 0 ? 'PARTIALLY_INVOICED' : 'NOT_INVOICED'
 }

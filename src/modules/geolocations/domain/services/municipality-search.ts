@@ -27,6 +27,7 @@ export const MUNICIPALITY_SEARCH_MAX_LIMIT = 30
 /** "66.001" → "66001". Devuelve null si no son exactamente 5 dígitos. */
 export function divipolaOf (cityCode: string | null | undefined): string | null {
   const digits = String(cityCode ?? '').replace(/\D/g, '')
+
   return /^\d{5}$/.test(digits) ? digits : null
 }
 
@@ -49,13 +50,17 @@ export function buildMunicipalityIndex (cities: MunicipalityCatalogRow[], depart
   const departmentByCode = new Map(departments.map(row => [String(row.code ?? '').padStart(2, '0'), row.name]))
   const seen = new Set<string>()
   const index: IndexedMunicipality[] = []
+
   for (const city of cities) {
     const code = divipolaOf(city.cityCode)
+
     if (!code || seen.has(code)) continue
     seen.add(code)
     const department = departmentByCode.get(code.slice(0, 2)) ?? ''
+
     index.push({ code, name: city.name, department, key: normalizePlace(`${city.name} ${department}`) })
   }
+
   return index.sort((a, b) => a.name.localeCompare(b.name, 'es'))
 }
 
@@ -66,18 +71,23 @@ export function buildMunicipalityIndex (cities: MunicipalityCatalogRow[], depart
 export function searchMunicipalities (index: IndexedMunicipality[], search: string, limit = MUNICIPALITY_SEARCH_DEFAULT_LIMIT): Municipality[] {
   const size = Math.min(Math.max(Math.trunc(limit) || MUNICIPALITY_SEARCH_DEFAULT_LIMIT, 1), MUNICIPALITY_SEARCH_MAX_LIMIT)
   const query = normalizePlace(search)
+
   if (!query) return []
   const digits = search.replace(/\D/g, '')
   const words = query.split(' ')
   const starts: Municipality[] = []
   const contains: Municipality[] = []
+
   for (const row of index) {
     const byCode = digits.length >= 2 && digits === query.replace(/\s/g, '') && row.code.startsWith(digits)
+
     if (!byCode && !words.every(word => row.key.includes(word))) continue
     const item = { code: row.code, name: row.name, department: row.department }
+
     if (byCode || row.key.startsWith(query)) starts.push(item)
     else contains.push(item)
     if (starts.length >= size) break
   }
+
   return [...starts, ...contains].slice(0, size)
 }

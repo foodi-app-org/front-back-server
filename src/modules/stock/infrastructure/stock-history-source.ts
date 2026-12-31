@@ -1,4 +1,6 @@
-import { QueryTypes, type Sequelize, type Transaction } from 'sequelize'
+import {
+ QueryTypes, type Sequelize, type Transaction
+} from 'sequelize'
 
 import { stockSourceColumns, type StockSourceDocument } from '../domain/types'
 
@@ -11,7 +13,6 @@ export interface StockHistoryProbe {
 }
 
 const SOURCE_COLUMNS = ['sourceDocType', 'sourceDocId'] as const
-
 /** Tablas de comercio que ya tienen las columnas consultadas. Solo se recuerda el resultado positivo. */
 const withColumns = new Set<string>()
 
@@ -23,13 +24,16 @@ const withColumns = new Set<string>()
  */
 export async function tableHasColumns (probe: StockHistoryProbe, table: string, columns: readonly string[]): Promise<boolean> {
   const key = `${probe.dialect}:${probe.schema}:${table}:${columns.join(',')}`
+
   if (withColumns.has(key)) return true
   const rows = probe.dialect === 'postgres'
     ? await probe.query<{ name: string }>('SELECT column_name AS name FROM information_schema.columns WHERE table_schema = :schema AND table_name = :table', { schema: probe.schema, table })
     : await probe.query<{ name: string }>('SELECT name FROM pragma_table_info(:physical)', { physical: `${probe.schema}.${table}` })
   const names = new Set(rows.map(row => row.name))
   const present = columns.every(column => names.has(column))
+
   if (present) withColumns.add(key)
+
   return present
 }
 
@@ -48,6 +52,7 @@ export async function stockHistorySourceRow (
   source: StockSourceDocument | null | undefined
 ): Promise<Partial<ReturnType<typeof stockSourceColumns>>> {
   if (!source) return {}
+
   return await stockHistoryHasSource(probe) ? stockSourceColumns(source) : {}
 }
 

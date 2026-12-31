@@ -1,5 +1,4 @@
 import type { Transaction } from 'sequelize'
-
 import { postEntry } from '@modules/accounting/application/ledger'
 import { inventoryWriteOffEntry, refundCostEntry, refundCostSourceId, saleCostEntry } from '@modules/accounting/domain/purchase-posting-rules'
 import type { TransactionPort } from '@modules/cash_management/domain/repositories/cash.repository'
@@ -9,11 +8,13 @@ import { sequelizeStockHistoryProbe, tableHasColumns } from '@modules/stock/infr
 import connect from '@shared/infrastructure/db/sequelize/sequelize.connect'
 import { getTenantName } from '@shared/utils/tenant.utils'
 
-import { averageCost, divHalfUp, ValuationError } from '../domain/valuation'
+import {
+ averageCost, divHalfUp, ValuationError
+} from '../domain/valuation'
 import { createSaleCostStore } from '../infrastructure/persistence/create-sale-cost-store'
 import { InventoryValuation, type UnitRef } from './inventory-valuation'
-import { KEPT_BY_ORIGINAL } from './sale-cost-store'
 import type { SaleCostStore } from './sale-cost-store'
+import { KEPT_BY_ORIGINAL } from './sale-cost-store'
 
 type Row = Record<string, unknown>
 
@@ -33,7 +34,9 @@ async function valuationReady (schema: string, transaction: Transaction, store: 
  */
 export class SaleCosting {
   private readonly schema: string
+
   private readonly store: SaleCostStore
+
   private readonly now: () => Date
 
   /** `store` and `now` are injectable (contract tests, a return confirmed at another instant); by default the adapter of the engine and the wall clock. */
@@ -54,10 +57,12 @@ export class SaleCosting {
     const row = unit.unitType === 'PRODUCT'
       ? await SequelizeProductModel.schema(this.schema).findOne({ attributes: ['stock', 'manageStock', 'carProId'], where: { pId: unit.unitId }, raw: true, transaction: this.transaction }) as unknown as Row | null
       : await SequelizeProductExtra.schema(this.schema).findOne({ attributes: ['stock', 'manageStock', 'pId'], where: { exPid: unit.unitId }, raw: true, transaction: this.transaction }) as unknown as Row | null
+
     if (!row) return null
     const managed = row.manageStock === null || row.manageStock === undefined ? true : [true, 1, '1', 'true'].includes(row.manageStock as never)
     // El complemento se vende dentro de la línea de su producto: su costo va a la categoría del dueño.
     const categoryId = unit.unitType === 'EXTRA' ? (row.pId == null ? null : await this.categoryOf(String(row.pId))) : row.carProId == null ? null : String(row.carProId)
+
     return { stock: Number(row.stock ?? 0), managed, categoryId }
   }
 
@@ -69,6 +74,7 @@ export class SaleCosting {
   async issue (unit: UnitRef, qty: number, saleRef: string, recipe?: { productId: string, recipeId: string }, frozen?: { qty: number, costMinor: bigint, keptByOriginal?: boolean }): Promise<void> {
     if (!Number.isInteger(qty) || qty <= 0 || !await valuationReady(this.schema, this.transaction, this.store)) return
     const row = await this.stockRow(unit)
+
     if (!row) return
     let costMinor: bigint | null = null
     let costSource = 'UNKNOWN'
@@ -102,6 +108,7 @@ export class SaleCosting {
     const rows = await this.store.settle({ saleRef: input.saleRef, saleId: input.saleId })
     const total = rows.reduce((sum, row) => sum + (row.costMinor ?? 0n), 0n)
     const draft = saleCostEntry({ saleRef: input.saleRef, saleId: input.saleId, accountingDate: input.accountingDate, createdBy: input.actorId, costMinor: total })
+
     if (draft) await postEntry(port, this.storeId, draft)
   }
 
@@ -113,6 +120,7 @@ export class SaleCosting {
   async restore (port: TransactionPort, input: { saleId: string, unit: UnitRef, qty: number, docRef: string, actorId: string, accountingDate: string }): Promise<void> {
     if (!Number.isInteger(input.qty) || input.qty <= 0 || !await valuationReady(this.schema, this.transaction, this.store)) return
     const row = await this.stockRow(input.unit)
+
     if (!row || !row.managed) return
     const sold = await this.store.linesOf(input.saleId, input.unit)
     const sales = sold.filter(line => line.kind === 'SALE')
@@ -120,6 +128,7 @@ export class SaleCosting {
     const soldQty = sales.reduce((sum, line) => sum + Number(line.qty), 0)
     const returnedQty = returns.reduce((sum, line) => sum + Number(line.qty), 0)
     const remainingQty = soldQty - returnedQty
+
     // El llamador ya bloqueó y aumentó el stock en esta transacción. Fallar aquí revierte todo el reintegro.
     // Sin snapshot (venta anterior a F11), el límite sigue a cargo del módulo de devoluciones.
     if (sales.length > 0 && input.qty > remainingQty) {
@@ -131,6 +140,7 @@ export class SaleCosting {
     const known = sales.length > 0 && sales.every(line => line.costMinor !== null && line.costSource !== KEPT_BY_ORIGINAL) && soldQty > 0
     let costMinor: bigint | null = null
     const average = averageCost(layer)
+
     // Sin costo congelado y con la capa vacía no hay costo que devolver: nunca se inventa uno en cero.
     if (layer.valueMinor !== null && (known || average !== null)) {
       if (known) {
@@ -140,6 +150,7 @@ export class SaleCosting {
         const unvaluedQty = returns.filter(line => line.costMinor === null).reduce((sum, line) => sum + Number(line.qty), 0)
         const unvaluedCost = divHalfUp(soldCost * BigInt(unvaluedQty), BigInt(soldQty))
         const remainingCost = soldCost - returnedCost - unvaluedCost
+
         if (remainingCost < 0n) {
           throw new ValuationError('VALUATION_RETURN_COST_EXCEEDED', 'El costo ya reintegrado supera el costo congelado de la venta')
         }
@@ -158,6 +169,7 @@ export class SaleCosting {
       costSource: costMinor === null ? 'UNKNOWN' : 'VALUED', recognizedAtMs: this.now().getTime()
     })
     const draft = costMinor === null ? null : refundCostEntry({ sourceId: refundCostSourceId(input.docRef, input.unit.unitId), saleId: input.saleId, accountingDate: input.accountingDate, createdBy: input.actorId, costMinor })
+
     if (draft) await postEntry(port, this.storeId, draft)
   }
 
@@ -166,10 +178,13 @@ export class SaleCosting {
     if (!Number.isInteger(input.qty) || input.qty <= 0 || !await valuationReady(this.schema, this.transaction, this.store)) return null
     const valuation = new InventoryValuation(this.storeId, this.transaction)
     const layer = await valuation.lock(input.unit, input.stockAfter + input.qty)
+
     if (layer.qtyOnHand < input.qty) return null
     const { costMinor } = await valuation.issue(layer, input.qty)
     const draft = costMinor === null ? null : inventoryWriteOffEntry({ adjustmentId: input.adjustmentId, accountingDate: input.accountingDate, createdBy: input.actorId, costMinor, reason: input.reason })
+
     if (draft) await postEntry(port, this.storeId, draft)
+
     return costMinor
   }
 }

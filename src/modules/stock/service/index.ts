@@ -1,10 +1,11 @@
 // File: service/StockService.ts
-import { StockEventType, StockServiceOptions } from '../domain/types'
-import { Transaction } from 'sequelize'
-import { IProductRepository } from '../domain/ports/IProductRepository'
-import { IEventPublisher } from '../domain/ports/IEventPublisher'
-import { InsufficientStockError, StockValidationError } from '../domain/errors/errors'
 import { SocketEvents } from '@shared/constants/socket-events'
+import { Transaction } from 'sequelize'
+
+import { InsufficientStockError, StockValidationError } from '../domain/errors/errors'
+import { IEventPublisher } from '../domain/ports/IEventPublisher'
+import { IProductRepository } from '../domain/ports/IProductRepository'
+import { StockEventType, StockServiceOptions } from '../domain/types'
 
 /**
  * StockService use-cases (mini-hexagon application service).
@@ -20,7 +21,9 @@ import { SocketEvents } from '@shared/constants/socket-events'
  */
 export class StockService {
   private readonly repo: IProductRepository
+
   private readonly publisher: IEventPublisher
+
   private readonly defaultConfig: Required<Pick<StockServiceOptions, 'allowNegativeStock' | 'reservationTTL' | 'stockThresholdAlert'>>
 
   constructor(opts: {
@@ -63,25 +66,29 @@ export class StockService {
     if (!Number.isFinite(quantity) || quantity <= 0) throw new StockValidationError('quantity must be a positive number')
 
     const cfg = { ...this.defaultConfig, ...(_options ?? {}) }
-
     // Fetch row FOR UPDATE when transaction provided (pessimistic lock)
     const row = await this.repo.findByIdForUpdate(pId, transaction)
+
     if (!row) throw new StockValidationError(`Product not found pId=${pId}`)
 
     const manageStock = Boolean(row.manageStock ?? true)
     const currentStock = Number(row.stock ?? 0)
+
     if (!manageStock) {
       // Bypass decrement when stock is not managed
       await this.repo.createStockHistory({ pId, delta: 0, type: StockEventType.RESERVE, meta: { bypassed: true } }, transaction)
+
       return { pId, reserved: 0, remaining: currentStock }
     }
 
     const available = currentStock
+
     if (!cfg.allowNegativeStock && quantity > available) {
       throw new InsufficientStockError(pId, quantity, available)
     }
 
     const newStock = currentStock - quantity
+
     await this.repo.updateStock(pId, newStock, currentStock, transaction)
     await this.repo.createStockHistory({ pId, delta: -quantity, type: StockEventType.RESERVE, meta: { requested: quantity } }, transaction)
 
@@ -110,14 +117,16 @@ export class StockService {
     if (!Number.isFinite(quantity) || quantity <= 0) throw new StockValidationError('quantity must be a positive number')
 
     const cfg = { ...this.defaultConfig, ..._options }
-
     const row = await this.repo.findByIdForUpdate(pId, transaction)
+
     if (!row) throw new StockValidationError(`Product not found pId=${pId}`)
 
     const manageStock = Boolean(row.manageStock ?? true)
     const currentStock = Number(row.stock ?? 0)
+
     if (!manageStock) {
       await this.repo.createStockHistory({ pId, delta: 0, type: StockEventType.DECREMENT, meta: { bypassed: true }, source: cfg.source }, transaction)
+
       return { pId, decremented: 0, remaining: currentStock }
     }
 
@@ -128,11 +137,13 @@ export class StockService {
     // other tabs may exceed the stock, and each tab still charges what it reserved while units last.
     const own = this.repo.takeConsumedUnits?.(pId, quantity, transaction) ?? 0
     const available = Math.max(0, currentStock - reserved, Math.min(own, currentStock))
+
     if (!cfg.allowNegativeStock && quantity > available) {
       throw new InsufficientStockError(pId, quantity, available, { onHand: currentStock, reserved, blocked: await this.repo.blockedQuantity?.(pId, transaction) ?? 0 })
     }
 
     const newStock = currentStock - quantity
+
     await this.repo.updateStock(pId, newStock, currentStock, transaction)
     await this.repo.createStockHistory({ pId, delta: -quantity, type: StockEventType.DECREMENT, meta: { requested: quantity }, source: cfg.source }, transaction)
     await this.repo.recordAvailabilityChange?.(pId, idStore, transaction)
@@ -141,9 +152,9 @@ export class StockService {
       if (transaction) transaction.afterCommit(() => { void this.publisher.publish(event, payload) })
       else void this.publisher.publish(event, payload)
     }
+
     emit(SocketEvents.STOCK_UPDATED_BY_ID, { [SocketEvents.STOCK_UPDATED_BY_ID]: { pId, newStock: newStock, idStore } })
     emit(SocketEvents.ALL_STOCK_UPDATED, { [SocketEvents.ALL_STOCK_UPDATED]: { pId, newStock: newStock, idStore } })
-
 
     if (newStock <= cfg.stockThresholdAlert) {
       // await this.publisher.publish('stock.threshold', { pId, remaining: newStock })
@@ -191,19 +202,24 @@ export class StockService {
     if (!Number.isFinite(quantity) || quantity <= 0) throw new StockValidationError('quantity must be a positive number')
 
     const row = await this.repo.findByIdForUpdate(pId, transaction)
+
     if (!row) throw new StockValidationError(`Product not found pId=${pId}`)
 
     const manageStock = Boolean(row.manageStock ?? true)
     const currentStock = Number(row.stock ?? 0)
+
     if (!manageStock) {
       await this.repo.createStockHistory({ pId, delta: 0, type: StockEventType.RELEASE, meta: { bypassed: true } }, transaction)
+
       return { pId, released: 0, remaining: currentStock }
     }
 
     const newStock = currentStock + quantity
+
     await this.repo.updateStock(pId, newStock, currentStock, transaction)
     await this.repo.createStockHistory({ pId, delta: quantity, type: StockEventType.RELEASE, meta: { releasedBy: 'releaseReservation' } }, transaction)
     this.afterCommit(transaction, 'stock.released', { pId, quantity, remaining: newStock })
+
     return { pId, released: quantity, remaining: newStock }
   }
 
@@ -220,16 +236,19 @@ export class StockService {
     if (!Number.isFinite(quantity) || quantity <= 0) throw new StockValidationError('quantity must be a positive number')
 
     const row = await this.repo.findByIdForUpdate(pId, transaction)
+
     if (!row) throw new StockValidationError(`Product not found pId=${pId}`)
 
     const currentStock = Number(row.stock ?? 0)
     const newStock = currentStock + quantity
+
     await this.repo.updateStock(pId, newStock, currentStock, transaction)
     await this.repo.createStockHistory({ pId, delta: quantity, type: StockEventType.RESTOCK, meta: { by: 'manual', ...(_options?.actorId ? { actorId: _options.actorId } : {}) } }, transaction)
     // More units on hand ⇒ availability changed for every device (outbox, same transaction).
     await this.repo.recordAvailabilityChange?.(pId, undefined, transaction)
     // R5: un restock revertido nunca se anuncia (mismo patrón que decrementStock).
     this.afterCommit(transaction, 'stock.restock', { pId, quantity, remaining: newStock })
+
     return { pId, restocked: quantity, remaining: newStock }
   }
 
@@ -238,6 +257,7 @@ export class StockService {
    */
   getStock = async (pId: string): Promise<number | null> => {
     if (!pId) throw new StockValidationError('pId is required')
+
     return await this.repo.getStock(pId)
   }
 }

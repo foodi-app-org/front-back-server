@@ -1,10 +1,13 @@
-import { colombiaCivilDate, isTaxCode, rateAt, TAX_CATALOG, TAX_CODES } from './tax-catalog'
+import {
+ colombiaCivilDate, isTaxCode, rateAt, TAX_CATALOG, TAX_CODES
+} from './tax-catalog'
 
 describe('catálogo fiscal', () => {
   it('cada categoría es coherente (familia, tipo, código DIAN, tasas)', () => {
     expect(TAX_CODES).toEqual(['IVA_19', 'IVA_5', 'IVA_EXENTO', 'IVA_EXCLUIDO', 'INC_8', 'NO_GRAVADO', 'INC_BOLSA'])
     for (const code of TAX_CODES) {
       const c = TAX_CATALOG[code]
+
       expect(c.code).toBe(code)
       expect(c.rates.length).toBeGreaterThan(0)
       if (c.family === 'NONE') expect(c.dianCode).toBeNull()
@@ -75,6 +78,7 @@ describe('C6 (R4.10): avisos de tarifas por vencer o por renovar', () => {
   describe('con un catálogo de prueba', () => {
     const original = TAX_CATALOG.INC_BOLSA.rates
     const setRates = (rates: unknown) => { (TAX_CATALOG.INC_BOLSA as { rates: unknown }).rates = rates }
+
     afterEach(() => { setRates(original) })
 
     it('con la tarifa del año siguiente ya cargada no hay aviso', () => {

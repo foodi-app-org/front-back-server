@@ -8,6 +8,7 @@ export class SetUsesRecipesUseCase {
     if (!actorId) throw new Error('No fue posible identificar al usuario autenticado')
     if (typeof value !== 'boolean') throw new Error('La respuesta debe ser sí o no')
     await this.writer.setUsesRecipes(idStore, actorId, value)
+
     return { success: true, message: value ? 'Recetas activadas' : 'Recetas desactivadas' }
   }
 }

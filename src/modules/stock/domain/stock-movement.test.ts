@@ -1,4 +1,4 @@
-import { describeStockMovement } from './stock-movement'
+import { aggregateMovementsByMonth,describeStockMovement } from './stock-movement'
 
 const row = (type: string, delta: number, meta: unknown = null) => ({ id: 'm1', type, delta, meta, createdAt: new Date('2026-11-30T10:00:00Z') })
 
@@ -17,8 +17,6 @@ describe('describeStockMovement', () => {
   })
 })
 
-import { aggregateMovementsByMonth } from './stock-movement'
-
 describe('aggregateMovementsByMonth', () => {
   const m = (kind: 'ENTRY' | 'SALE' | 'REFUND' | 'ADJUST', delta: number, createdAt: string) => ({ id: createdAt + kind, kind, label: kind, delta, reason: null, createdAt })
 
@@ -31,6 +29,7 @@ describe('aggregateMovementsByMonth', () => {
       m('ENTRY', 5, '2027-01-01T02:00:00.000Z'), // 31 dic 2026 en Bogotá
       m('ENTRY', 9, '2025-12-31T12:00:00.000Z') // otro año
     ], 2026, 'America/Bogota')
+
     expect(months).toHaveLength(12)
     expect(months[11]).toEqual({ month: 12, entries: 25, sales: 3, refunds: 3, adjustments: -13, net: 12 })
     expect(months[0].net).toBe(0)

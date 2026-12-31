@@ -5,6 +5,7 @@
  * comprobante de WhatsApp. Puro: sin I/O.
  */
 import { toFiniteNumber as num } from '@shared/utils/money-format'
+
 import { receiptTaxLabel } from './receipt-totals'
 
 export interface ReceiptLineTax { code: string; kind: string; rate: number; amount: number; included: boolean }
@@ -52,9 +53,9 @@ export interface ResolvedReceiptLine {
 }
 
 const flagged = (value: unknown): boolean => value === true || value === 1 || value === '1'
-
 const chargedTax = (tax: ReceiptLineTax | null | undefined, courtesyPerUnit: boolean): { label: string, amount: number } | null => {
   if (!tax || tax.included || courtesyPerUnit || !(num(tax.amount) > 0)) return null
+
   return { label: receiptTaxLabel({ taxCode: tax.code, taxKind: tax.kind, rate: tax.rate }), amount: num(tax.amount) }
 }
 
@@ -77,14 +78,17 @@ export const resolveReceiptLine = (shop: any, detail?: ReceiptLineDetail): Resol
   const taxes: Array<{ label: string, amount: number }> = []
   // The engine charges the per-unit tax of a courtesy to the merchant: it is not part of the line.
   const lineTax = chargedTax(detail?.tax, free && detail?.tax?.kind === 'PER_UNIT')
+
   if (lineTax) taxes.push(lineTax)
   // Extras taxed apart: the engine always charges their excluded tax (never borne by the merchant) into netTotal.
   for (const extra of detail?.extras ?? []) {
     const extraTax = chargedTax(extra?.tax, false)
+
     if (extraTax) taxes.push(extraTax)
   }
   const net = detail?.netTotal !== undefined && detail.netTotal !== null ? num(detail.netTotal) : null
   const note = typeof shop?.comments === 'string' ? shop.comments.trim() : ''
+
   return {
     name: String(product?.pName ?? 'Producto'),
     sku,
@@ -102,6 +106,7 @@ export const resolveReceiptLine = (shop: any, detail?: ReceiptLineDetail): Resol
     })),
     extras: extras.map((extra, i) => {
       const extraQuantity = num(detail?.extras?.[i]?.quantity ?? extra?.quantity, 1)
+
       return {
         name: String(extra?.extraName ?? 'Extra'),
         quantity: extraQuantity,

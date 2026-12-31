@@ -36,6 +36,7 @@ describe('Ventas concurrentes — integración SQLite', () => {
       closingTolerance: '0.00', blindCountRequired: false, active: true
     })
     const methods = await cash.financialMethodReader.findAll(STORE)
+
     cashMethodId = methods.find((x: { financialKind: string }) => x.financialKind === 'CASH').payId
     sessionId = (await cash.operations.open({
       registerId: register.id, details: [{ denominationMinor: '5000000', quantity: 2 }],
@@ -45,6 +46,7 @@ describe('Ventas concurrentes — integración SQLite', () => {
       const row = await sandbox.db.models.Product.schema(sandbox.db.tenant).create({
         pName: `Producto ${key}`, pCode: `P-${key}`, ProPrice: product[key].price, pState: 1, idStore: STORE, manageStock: true, stock: 50
       })
+
       product[key].id = String(row.get('pId'))
     }
   })
@@ -71,6 +73,7 @@ describe('Ventas concurrentes — integración SQLite', () => {
     const before = { a: await stock('A'), b: await stock('B'), cash: await balance() }
     const results = await Promise.all(Array.from({ length: SALES }, (_, i) =>
       sell(`X-${i}`, i % 2 === 0 ? ['A', 'B'] : ['B', 'A'])))
+
     expect(results.map(r => [r.success, r.message])).toEqual(Array.from({ length: SALES }, () => [true, expect.any(String)]))
     expect(await stock('A')).toBe(before.a - SALES)
     expect(await stock('B')).toBe(before.b - SALES)
@@ -79,6 +82,7 @@ describe('Ventas concurrentes — integración SQLite', () => {
 
   it('R2.02: dos cajeros cobran la misma orden en espera a la vez → una venta; la otra se rechaza sin crear venta', async () => {
     const { PendingSalesFactory } = require('../../pending_sales/main/factories/pending-sales.factory')
+
     await PendingSalesFactory(STORE).save({
       id: 'order_dup_0001', ticket: 'ESP-D1', itemCount: 1, total: '10000',
       snapshot: JSON.stringify({ products: [{ pId: product.A.id, pName: 'Producto A', ProQuantity: 1, ProPrice: 10000 }], values: {} })
@@ -88,18 +92,23 @@ describe('Ventas concurrentes — integración SQLite', () => {
       sell('PEND-1', ['A'], { pendingSaleId: 'order_dup_0001' }),
       sell('PEND-2', ['A'], { pendingSaleId: 'order_dup_0001' })
     ])
+
     expect(results.filter(r => r.success)).toHaveLength(1)
     const rejected = results.find(r => !r.success)
+
     expect(rejected).toMatchObject({ success: false, errors: [expect.objectContaining({ path: ['pendingSaleId'], type: 'pendingSale.ALREADY_CHARGED' })] })
     const winner = results[0].success ? 'PEND-1' : 'PEND-2'
+
     // El POS recibe la referencia de la venta que sí cobró la orden.
     expect(rejected.errors[0].context).toMatchObject({ key: 'saleReference', label: winner })
     expect(rejected.message).toContain(winner)
     const loser = winner === 'PEND-1' ? 'PEND-2' : 'PEND-1'
+
     expect(await (require('./support/seed-sale') as typeof import('./support/seed-sale')).saleIndexRows(STORE, '"pCodeRef" = :loser', { loser })).toHaveLength(0)
     expect(await stock('A')).toBe(before.a - 1)
     expect(await balance()).toBe(before.cash + BigInt(10000 * 100))
     const [order] = await PendingSalesFactory(STORE).list({ statuses: ['COMPLETED'] })
+
     expect(order).toMatchObject({ id: 'order_dup_0001', saleReference: winner })
     // Un tercer cobro posterior, y uno sobre una orden inexistente, también se rechazan.
     expect(await sell('PEND-3', ['A'], { pendingSaleId: 'order_dup_0001' })).toMatchObject({ success: false, errors: [expect.objectContaining({ type: 'pendingSale.ALREADY_CHARGED' })] })
@@ -114,17 +123,20 @@ describe('Ventas concurrentes — integración SQLite', () => {
       snapshot: JSON.stringify({ products: keys.map(k => ({ pId: product[k].id, pName: `Producto ${k}`, ProQuantity: 1, ProPrice: product[k].price })), values: {} })
     })
     const service = PendingSalesFactory(STORE)
+
     await service.save(cart(['A']), cashier.id)
     const read = await service.claim('order_old_0001', cashier.id)
     // La misma cajera, en otro equipo, agrega B y guarda.
     const updated = await service.save({ ...cart(['A', 'B']), expectedVersion: read.version }, cashier.id)
     const before = { a: await stock('A'), b: await stock('B'), cash: await balance() }
+
     expect(await sell('OLD-1', ['A'], { pendingSaleId: 'order_old_0001', expectedPendingSaleVersion: read.version }))
       .toMatchObject({ success: false, errors: [expect.objectContaining({ path: ['pendingSaleId'], type: 'pendingSale.CONFLICT' })] })
     expect({ a: await stock('A'), b: await stock('B'), cash: await balance() }).toEqual(before)
     expect((await service.list()).find((o: { id: string }) => o.id === 'order_old_0001')).toEqual(updated)
     // Con la versión vigente se cobra completa; el reintento de esa venta no vuelve a cobrar.
     const charge = () => sell('OLD-2', ['A', 'B'], { pendingSaleId: 'order_old_0001', expectedPendingSaleVersion: updated.version })
+
     expect(await charge()).toMatchObject({ success: true })
     expect(await charge()).toMatchObject({ success: true, message: 'Sale already registered' })
     expect({ a: await stock('A'), b: await stock('B'), cash: await balance() }).toEqual({ a: before.a - 1, b: before.b - 1, cash: before.cash + BigInt(14000 * 100) })
@@ -132,6 +144,7 @@ describe('Ventas concurrentes — integración SQLite', () => {
 
   it('un cliente anterior que no envía la versión sigue cobrando la orden', async () => {
     const { PendingSalesFactory } = require('../../pending_sales/main/factories/pending-sales.factory')
+
     await PendingSalesFactory(STORE).save({ id: 'order_old_0002', ticket: 'ESP-V8', itemCount: 1, total: '4000',
       snapshot: JSON.stringify({ products: [{ pId: product.B.id, pName: 'Producto B', ProQuantity: 1, ProPrice: 4000 }], values: {} }) }, cashier.id)
     expect(await sell('OLD-3', ['B'], { pendingSaleId: 'order_old_0002' })).toMatchObject({ success: true })
@@ -141,6 +154,7 @@ describe('Ventas concurrentes — integración SQLite', () => {
     const publish = jest.fn(async (..._args: unknown[]) => undefined)
     const args = { idStore: 'otro-comercio', pdpId: 'x', totalProductsPrice: 1, unidProducts: 1 }
     const created = await lazy().orders.Mutation.createOrder(null, args, { ...context, pubsub: { publish } })
+
     expect(created.idStore).toBe(STORE)
     expect(publish.mock.calls).toEqual([['newStoreOrder', { newStoreOrder: expect.objectContaining({ idStore: STORE }) }]])
     await expect(lazy().orders.Mutation.createOrder(null, args, { pubsub: { publish } })).rejects.toThrow()
@@ -156,22 +170,32 @@ describe('Ventas concurrentes — integración SQLite', () => {
     const { sequelizeSqlPort } = require('@shared/infrastructure/persistence/partitioning')
     const repository = new SequelizeClientsRepository(sandbox.db.tenant)
     const salesOf = async (cliId: string): Promise<number> => await repository.countSalesReferencing(cliId)
+
     expect((await partitionRouter.forRange(sequelizeSqlPort(STORE), 'sale', null, null)).length).toBeGreaterThan(0)
     const seen = new Set<string>()
+
     for (const [i, first] of ['sale', 'delete', 'sale-midway'].entries()) {
       const cliId = `eeeeeeee-0000-4000-8000-00000000000${i}`
+
       await clients.create({ cliId, idStore: STORE, clientName: `Cliente ${i}`, clState: 1 })
       const sale = () => sell(`CLI-${i}`, ['A'], { id: cliId })
       // «midway»: la venta entra justo después de que el borrado leyó al cliente y antes de que escriba.
       let midway: Promise<{ success: boolean }> | null = null
       const racing = Object.create(repository)
-      racing.findAnyById = async (id: string) => { const found = await repository.findAnyById(id); if (first === 'sale-midway') midway = Promise.resolve(await sale()); return found }
+
+      racing.findAnyById = async (id: string) => { const found = await repository.findAnyById(id)
+
+ if (first === 'sale-midway') midway = Promise.resolve(await sale())
+
+ return found }
       const remove = () => new DeleteClientUseCase(racing).execute(STORE, cliId)
       const [a, b] = first === 'sale' ? await Promise.all([sale(), remove()]) : first === 'delete' ? (await Promise.all([remove(), sale()])).reverse() : [null, await remove()]
       const sold = (a ?? await midway) as { success: boolean, errors?: unknown }
       const removed = b as { success: boolean, code?: string }
+
       expect([sold.success, removed.success].filter(Boolean)).toHaveLength(1)
       const state = Number((await clients.findOne({ where: { cliId } })).get('clState'))
+
       expect([await salesOf(cliId), state]).toEqual(sold.success ? [1, 1] : [0, -1])
       if (sold.success) expect(removed.code).toBe('HAS_HISTORY')
       seen.add(sold.success ? 'sold' : 'removed')
@@ -180,14 +204,17 @@ describe('Ventas concurrentes — integración SQLite', () => {
 
     // Eliminado: la venta se rechaza sin cobrar y dice qué hacer; reactivarlo en paralelo no lo revive.
     const cliId = 'eeeeeeee-0000-4000-8000-000000000009'
+
     await clients.create({ cliId, idStore: STORE, clientName: 'Fuera', clState: 0 })
     // Desactivado sí se puede cobrar (una cuenta que ya lo tenía).
     expect(await sell('CLI-7', ['A'], { id: cliId })).toMatchObject({ success: true })
     await clients.update({ clState: -1 }, { where: { cliId } })
     const before = { stock: await stock('A'), cash: await balance() }
+
     expect(await sell('CLI-9', ['A'], { id: cliId })).toMatchObject({ success: false, message: expect.stringContaining('fue eliminado'), errors: [expect.objectContaining({ type: 'client.deleted' })] })
     expect({ stock: await stock('A'), cash: await balance() }).toEqual(before)
     const stale = Object.create(repository)
+
     stale.findAnyById = async (id: string) => Object.assign(await repository.findAnyById(id), { clState: 0 })
     expect(await new SetClientStatusUseCase(stale).execute(STORE, cliId, 1)).toMatchObject({ success: false, code: 'NOT_FOUND' })
     expect(Number((await clients.findOne({ where: { cliId } })).get('clState'))).toBe(-1)
@@ -197,6 +224,7 @@ describe('Ventas concurrentes — integración SQLite', () => {
     const before = { a: await stock('A'), cash: await balance() }
     const [first, second] = await Promise.all([sell('DUP-1', ['A']), sell('DUP-1', ['A'])])
     const ok = [first, second].filter(r => r.success)
+
     expect(ok.length).toBeGreaterThanOrEqual(1)
     // Whatever the second attempt answers, it never adds a second charge.
     expect(await stock('A')).toBe(before.a - 1)

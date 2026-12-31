@@ -2,6 +2,7 @@
 const mockCompute = jest.fn()
 const mockProduct = jest.fn()
 const mockLayer = jest.fn()
+
 jest.mock('./profitability-reader', () => ({
   ...jest.requireActual('./profitability-reader'),
   computeProfitability: (...args: unknown[]) => mockCompute(...args)

@@ -1,3 +1,4 @@
+import { PRODUCT_OPTIONAL_EXTRA_MODEL } from '@modules/product_optional_extra/infrastructure/db/sequelize/models/sequelize-product-optional-extra.model'
 import {
   DataTypes,
   INTEGER,
@@ -8,7 +9,6 @@ import {
 } from 'sequelize'
 
 import connect from '../../../../../../shared/infrastructure/db/sequelize/sequelize.connect'
-import { PRODUCT_OPTIONAL_EXTRA_MODEL } from '@modules/product_optional_extra/infrastructure/db/sequelize/models/sequelize-product-optional-extra.model'
 
 const sequelize = connect()
 
@@ -57,15 +57,25 @@ export class SequelizeProductSubOptionalExtra
   extends Model<IProductOptionalExtraAttributes, IProductOptionalExtraCreationAttributes>
   implements IProductOptionalExtraAttributes {
   opSubExPid?: string
+
   declare pId: string
+
   declare idStore: string
+
   declare opExPid?: string
+
   declare OptionalSubProName: string
+
   declare exCodeOptionExtra: string
+
   declare exCode: string
+
   declare state: StateProductSubOptionalExtra
+
   declare required: number
+
   declare createdAt?: Date
+
   declare updatedAt?: Date
 }
 
@@ -104,7 +114,7 @@ export const columnsProductSubOptionalExtra = {
     type: STRING,
     allowNull: false
   },
-  exCode: { 
+  exCode: {
     type: STRING, // relation with module product_optional_extra
     allowNull: false
   },

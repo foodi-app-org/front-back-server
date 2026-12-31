@@ -44,6 +44,7 @@ const quoteIfNeeded = (str: string): string => {
   if (/[",\n\r]/.test(str)) {
     return `"${str.replace(/"/g, '""')}"`
   }
+
   return str
 }
 
@@ -69,10 +70,12 @@ export class CsvExportService {
     }
 
     const header = table.columns.map((c) => escapeCsvField(c.label)).join(',')
+
     lines.push(header)
 
     for (const row of table.rows) {
       const cells = table.columns.map((c) => escapeCsvField(row[c.key] ?? ''))
+
       lines.push(cells.join(','))
     }
 

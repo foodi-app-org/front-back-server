@@ -1,5 +1,6 @@
 /** @jest-environment node */
 const print = jest.fn()
+
 jest.mock('@modules/pos_print_core/infrastructure/adapters/escpos-usb-printer.adapter', () => ({
   EscposNetworkPrinterAdapter: jest.fn().mockImplementation(() => ({ print }))
 }))

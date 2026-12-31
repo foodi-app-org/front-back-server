@@ -1,22 +1,17 @@
-
-import type {
-  SessionPaymentPolicyRepository
-} from '../../domain/repositories/session-payment-policy.repository'
-
 import type {
   CashRepository,
   TransactionPort
 } from '../../domain/repositories/cash.repository'
-
 import type {
-  SessionPaymentPolicy
-} from '../../domain/session-payment-policy.ts'
-
+  SessionPaymentPolicyRepository
+} from '../../domain/repositories/session-payment-policy.repository'
 import {
   id,
   requireRule
 } from '../../domain/services/cash-money'
-
+import type {
+  SessionPaymentPolicy
+} from '../../domain/session-payment-policy.ts'
 import {
   SequelizeCashRepository
 } from './sequelize-cash.repository'
@@ -32,7 +27,6 @@ interface SessionRow {
 }
 
 const MAX_METHODS = 50
-
 /**
  * Devuelve una lista validada desde la base de datos.
  *
@@ -198,7 +192,6 @@ export class SequelizeSessionPaymentPolicyRepository
           storeId
         }
       )
-
       const row = rows[0]
 
       if (!row) {
@@ -243,7 +236,6 @@ export class SequelizeSessionPaymentPolicyRepository
     )
 
     const sessionId = id(policy.sessionId)
-
     const methodIds = policy.methodIds.map(
       methodId => id(methodId)
     )

@@ -1,25 +1,22 @@
 import { GraphQLError } from 'graphql'
-import { enforceFeatureGate } from './feature-gates'
-import { enforceLicenseGate } from './license-gate'
 
-import type { GraphQLContext } from '../../types/context'
 import {
   TEMPORARY_SESSION_ACCOUNT_ALLOWLIST,
   TEMPORARY_SESSION_DENYLIST
 } from '../../../modules/auth/infrastructure/services/temporary-session.guard'
-
+import type { GraphQLContext } from '../../types/context'
 import {
   getMembership,
   isValidStoreId,
   type StoreMembership
 } from './access-resolver'
-
+import { enforceFeatureGate } from './feature-gates'
+import { enforceLicenseGate } from './license-gate'
 import {
   MUTATION_POLICIES,
-  QUERY_POLICIES,
-  type OperationPolicy
+  type OperationPolicy,
+  QUERY_POLICIES
 } from './operation-policies'
-
 import {
   hasPermission,
   type PermissionAction
@@ -56,7 +53,6 @@ const fail = (
       : { code }
   })
 }
-
 /**
  * Retrieves the store identifier sent by the client.
  *
@@ -124,14 +120,17 @@ const assertDeviceAdmitted = async (context: GraphQLContext, idStore: string, is
     import('../../../modules/device_pairing/domain/device-pairing')
   ])
   const origin = deviceOriginOf(context.req)
+
   try {
     await devicePairing().assertAllowed(idStore, origin)
     // Who is working in which store from this browser (device list); memory only.
     const userId = context?.User?.id
+
     if (userId) {
       devicePairing().notePresence(origin, String(userId), idStore)
       // An employee switching into this store from another one of the same account: tell the store.
       const previous = devicePairing().rememberStore(origin, String(userId), idStore)
+
       if (previous !== undefined && previous !== idStore) {
         void announceEmployeeEntry({ idStore, isOwner, user: { id: String(userId) }, origin, via: 'SWITCH' })
       }
@@ -333,13 +332,11 @@ export const enforcePolicy = async (
    * ===================================================== */
 
   const allowed = policy.anyOf.some(
-    ([view, action]) => {
-      return hasPermission(
+    ([view, action]) => hasPermission(
         access.permissions,
         view,
         action
       )
-    }
   )
 
   if (!allowed) {
@@ -378,8 +375,7 @@ const wrapField = (
   policy: OperationPolicy | undefined,
   name = '',
   isMutation = false
-): Resolver => {
-  return async (
+): Resolver => async (
     parent,
     args,
     context,
@@ -403,8 +399,6 @@ const wrapField = (
       info
     )
   }
-}
-
 /**
  * Applies authorization to all resolver functions
  * belonging to a GraphQL root object.
@@ -451,8 +445,7 @@ export const applyAuthorization = <
   T extends Record<string, unknown>
 >(
   resolvers: T
-): T => {
-  return {
+): T => ({
     ...resolvers,
 
     Query: wrapRoot(
@@ -465,5 +458,4 @@ export const applyAuthorization = <
       MUTATION_POLICIES,
       true
     )
-  }
-}
+  })

@@ -19,9 +19,12 @@ export class SyncedSalesFactsRepository implements RewardsProgressFacts {
     const installations = await tx.query<{ coverageFrom: string | null; watermark: string | null }>(`
       SELECT "coverageFrom","watermark" FROM ${tx.table('rewards_sync_installations')}
       WHERE "idStore"=:store AND "status"='ACTIVE'`, { store: this.storeId })
+
     if (!installations.length) throw new Error('REWARDS_SYNC_NO_INSTALLATION')
     const complete = installations.every(i => i.coverageFrom && i.watermark && i.coverageFrom <= range.startAt && i.watermark >= range.endAt)
+
     if (!complete) throw new Error('REWARDS_SYNC_INCOMPLETE')
+
     return this.cohortUnchecked(range, tx)
   }
 
@@ -30,6 +33,7 @@ export class SyncedSalesFactsRepository implements RewardsProgressFacts {
     const rows = await tx.query<{ factsJson: string }>(`SELECT "factsJson" FROM ${tx.table('rewards_synced_sales')}
       WHERE "idStore"=:store AND "saleCreatedAt" >= :startAt AND "saleCreatedAt" < :endAt ORDER BY "saleCreatedAt","saleId"`,
     { store: this.storeId, ...range })
+
     return rows.map(r => payloadFacts(JSON.parse(r.factsJson) as SalePayload))
   }
 }
@@ -41,6 +45,7 @@ export class SyncedSalesFactsRepository implements RewardsProgressFacts {
  */
 export class RewardsFactsSource implements RewardsProgressFacts {
   private readonly local: SequelizeSalesFactsRepository
+
   private readonly synced: SyncedSalesFactsRepository
 
   constructor(private readonly storeId: string, repository: CashRepository, private readonly central: boolean = isCentralRewardsAvailable()) {
@@ -52,6 +57,7 @@ export class RewardsFactsSource implements RewardsProgressFacts {
     if (!this.central) return this.local.cohort(range, tx)
     const [row] = await tx.query<{ linked: number }>(`SELECT COUNT(*) AS "linked" FROM ${tx.table('rewards_sync_installations')}
       WHERE "idStore"=:store`, { store: this.storeId })
+
     return Number(row?.linked ?? 0) > 0 ? this.synced.cohort(range, tx) : this.local.cohort(range, tx)
   }
 }

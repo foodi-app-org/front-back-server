@@ -3,7 +3,6 @@ import { DataTypes, type QueryInterface } from 'sequelize'
 import { NOTIFICATION_OPTOUTS_TABLE } from '../../models/sequelize-order-notification.models'
 
 const COLUMN = 'optedOut'
-
 /** Null si la tabla no existe. (`tableExists` de Sequelize no reconoce el prefijo del comercio en SQLite.) */
 const columnsOf = async (qi: QueryInterface, table: { tableName: string, schema: string }): Promise<Record<string, unknown> | null> => {
   try {

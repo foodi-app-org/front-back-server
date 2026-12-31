@@ -1,7 +1,9 @@
-import type { CancellationOperation } from '../../domain/cancellation-operation'
-import { phaseAfterRefund, RECOVERABLE_PHASES } from '../../domain/cancellation-operation'
 import { assertCancellation, mandatoryText } from '../../domain/cancellation.policy'
 import type { CancellationRefund } from '../../domain/cancellation.types'
+import type { CancellationOperation } from '../../domain/cancellation-operation'
+import {
+ phaseAfterRefund, RECOVERABLE_PHASES, refundedKind
+} from '../../domain/cancellation-operation'
 import type { CancellationReadRepository } from '../../domain/repositories/cancellation.repository'
 import type { CancellationOperationRepository } from '../../domain/repositories/cancellation-operation.repository'
 import type { CancellationRefundGateway } from '../../domain/repositories/refund-gateway'
@@ -39,9 +41,11 @@ export class RecoverSaleCancellationUseCase {
     const before = new Date(now.getTime() - staleAfterMs).toISOString()
     const stale = await this.operations.stalePrepared(before, SWEEP_BATCH)
     const result: CancellationSweepResult = { inspected: stale.length, linked: 0, flagged: 0, failed: 0 }
+
     for (const op of stale) {
       try {
         const refund = await this.refundOf(op)
+
         if (refund) {
           await this.link(op, refund, 'Recuperación automática: reembolso existente enlazado')
           result.linked++
@@ -65,6 +69,7 @@ export class RecoverSaleCancellationUseCase {
     const operationId = mandatoryText(input.operationId, 'Operación', 100)
     const reason = mandatoryText(input.reason, 'Motivo', 970)
     const op = await this.operations.byId(operationId)
+
     assertCancellation(op !== null, 'CANCELLATION_NOT_FOUND', 'Operación no encontrada')
     // Manual review: nothing was ever charged back or restocked by it; closing it frees the sale.
     if (op!.kind === 'MANUAL_REVIEW') {
@@ -76,6 +81,7 @@ export class RecoverSaleCancellationUseCase {
       'CANCELLATION_NOT_RECOVERABLE', 'La cancelación no está atascada')
 
     const existing = await this.refundOf(op!)
+
     if (existing) {
       await this.link(op!, existing, 'Recuperada por supervisor: ' + reason)
 
@@ -86,6 +92,7 @@ export class RecoverSaleCancellationUseCase {
     }
     // The refund was committed while we were checking: link it, never discard money that moved.
     const late = await this.refundOf(op!)
+
     assertCancellation(late !== null, 'CANCELLATION_RECOVERY_CONFLICT', 'Estado del reembolso inconsistente; reintenta')
     await this.link(op!, late!, 'Recuperada por supervisor: ' + reason)
 
@@ -95,6 +102,7 @@ export class RecoverSaleCancellationUseCase {
   private async refundOf (op: CancellationOperation): Promise<CancellationRefund | null> {
     assertCancellation(Boolean(op.refundKey), 'CANCELLATION_REFUND_KEY_MISSING', 'Falta identidad interna del reembolso')
     const refund = await this.refunds.findByKey(op.refundKey!)
+
     if (!refund) return null
     // Identity is checked against the ORIGINAL requester, not the supervisor resolving it.
     assertCancellation(refund.idempotencyKey === op.refundKey && refund.saleId === op.saleId &&
@@ -106,7 +114,8 @@ export class RecoverSaleCancellationUseCase {
 
   private async link (op: CancellationOperation, refund: CancellationRefund, reason: string): Promise<void> {
     const snapshot = await this.sales.inspectSale(op.saleReference)
-    const paymentKind = snapshot.payments.find(p => p.direction === 'COLLECTION' && p.status === 'CONFIRMED')?.kind
+    const paymentKind = refundedKind(refund, snapshot.payments)
+
     await this.operations.attachRefund(op.id, refund.id, phaseAfterRefund(refund.status, paymentKind), this.actor.id)
     console.info('[sales_cancellations] operation recovered', { operationId: op.id, refundId: refund.id, reason })
   }

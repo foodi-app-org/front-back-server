@@ -11,8 +11,8 @@ import { createTenantSandbox } from '../../cash_management/__tests__/support/ten
 const STORE = 'store-refund-tax-schema-it'
 const cashier = { id: 'cashier-1', storeId: STORE }
 const sandbox = createTenantSandbox(STORE, cashier)
-
 const profile = { taxEnabled: false, activity: null, activitySource: null, primaryActivity: null, regime: null, defaultTaxCode: null, pricesIncludeTax: true, deliveryTaxable: true }
+
 jest.mock('@modules/taxes/infrastructure/load-tax-profile', () => ({ loadTaxProfile: jest.fn(async () => ({ ...profile })) }))
 
 jest.setTimeout(120_000)
@@ -35,7 +35,6 @@ describe('Reparto fiscal de la devolución según el esquema del comercio (SQLit
   let sessionId: string
   let cashMethodId: string
   let productId: string
-
   const db = () => sandbox.db.connect()
   const table = (name: string) => db().getDialect() === 'postgres' ? `"${sandbox.db.tenant}"."${name}"` : `"${sandbox.db.tenant}.${name}"`
   const itemColumns = async () => Object.keys(await db().getQueryInterface().describeTable({ tableName: 'sale_refund_items', schema: sandbox.db.tenant }))
@@ -50,6 +49,7 @@ describe('Reparto fiscal de la devolución según el esquema del comercio (SQLit
       closingTolerance: '0.00', blindCountRequired: false, active: true
     })
     const methods = await cash.financialMethodReader.findAll(STORE)
+
     cashMethodId = methods.find((x: { financialKind: string }) => x.financialKind === 'CASH').payId
     sessionId = (await cash.operations.open({
       registerId: register.id, details: [{ denominationMinor: '5000000', quantity: 2 }],
@@ -59,6 +59,7 @@ describe('Reparto fiscal de la devolución según el esquema del comercio (SQLit
       pName: 'Almuerzo', pCode: 'ALM-1', ProPrice: PRICE, pState: 1, idStore: STORE, manageStock: false, stock: 0,
       taxCode: 'IVA_19', priceIncludesTax: true
     })
+
     productId = String(product.get('pId'))
     // Estado previo a la migración 20261130150000, antes de la primera lectura de devoluciones.
     for (const column of TAX) await db().query(`ALTER TABLE ${table('sale_refund_items')} DROP COLUMN "${column}"`)
@@ -67,6 +68,7 @@ describe('Reparto fiscal de la devolución según el esquema del comercio (SQLit
 
   const sell = async (ref: string, quantity: number) => {
     const total = (PRICE * quantity).toFixed(2)
+
     return await lazy().orders.Mutation.registerSalesStore(null, {
       input: [{ pId: productId, shoppingCartRefCode: `CART-${ref}`, refCodePid: `REF-${ref}`, cantProducts: quantity, comments: '', dataExtra: [], dataOptional: [] }],
       pCodeRef: ref, shoppingCartRefCode: `CART-${ref}`, payId: cashMethodId, cashSessionId: sessionId,
@@ -84,6 +86,7 @@ describe('Reparto fiscal de la devolución según el esquema del comercio (SQLit
     // Devolución registrada antes de la migración (crearla hoy exige las columnas): se inserta tal como quedó entonces.
     const sale = await one(`SELECT "saleId" AS "stPId" FROM ${table('sale_index')} WHERE "pCodeRef"=:ref`, { ref: 'T-1' })
     const payment = await one(`SELECT "id" FROM ${table('sale_payments')} WHERE "saleId"=:saleId AND "direction"='COLLECTION'`, { saleId: sale.stPId })
+
     await db().query(`INSERT INTO ${table('sale_refunds')}
       ("id","idStore","saleId","originalPaymentId","saleReference","cashSessionId","status","scope","amountMinor","reason","requestedBy","requestedAt","idempotencyKey","requestHash")
       VALUES ('refund-old',:store,:saleId,:paymentId,'T-1',:sessionId,'CANCELLED','SELECTED',:amount,'Sobró',:actor,:at,'old-key','hash')`,
@@ -92,6 +95,7 @@ describe('Reparto fiscal de la devolución según el esquema del comercio (SQLit
       VALUES ('item-old',:store,'refund-old',:line,1,:amount,'NO_STOCK')`, { replacements: { store: STORE, line: line.shoppingCartId, amount: PRICE * 100 } })
 
     const listed = await lazy().refunds.list('T-1')
+
     expect(listed).toHaveLength(1)
     expect(listed[0].items).toHaveLength(1)
     expect(listed[0].items[0]).toMatchObject({ id: 'item-old', quantity: 1, amountMinor: String(PRICE * 100) })
@@ -110,11 +114,14 @@ describe('Reparto fiscal de la devolución según el esquema del comercio (SQLit
     const line = (await lazy().refunds.preview('T-2')).lines[0]
     const refund = await lazy().refunds.request({ saleReference: 'T-2', scope: 'SELECTED', cashSessionId: sessionId,
       items: [{ shoppingCartId: line.shoppingCartId, quantity: 1, disposition: 'NO_STOCK' }], reason: 'Sobró', idempotencyKey: 't2-a' })
+
     expect(refund.status).toBe('COMPLETED')
 
     const listed = await lazy().refunds.list('T-2')
+
     expect(listed).toHaveLength(1)
     const [item] = listed[0].items
+
     // IVA 19 % incluido en 11.900: base 10.000 + impuesto 1.900, en centavos.
     expect([item.taxCode, Number(item.taxRate), item.taxBaseMinor, item.taxAmountMinor, item.amountMinor]).toEqual(['IVA_19', 19, '1000000', '190000', '1190000'])
     expect(BigInt(item.taxBaseMinor) + BigInt(item.taxAmountMinor)).toBe(BigInt(item.amountMinor))

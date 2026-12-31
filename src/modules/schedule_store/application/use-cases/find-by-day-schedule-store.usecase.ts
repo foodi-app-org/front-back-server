@@ -1,4 +1,3 @@
-
 import { ScheduleStore } from '../../domain/entities/schedule_store.entity'
 import { ScheduleStoreRepository } from '../../domain/repositories/schedule_store.repository'
 
@@ -12,6 +11,7 @@ export class CreateScheduleStoreUseCase {
 
   async execute(day: number): Promise<ScheduleStore | null> {
     const created = await this.scheduleRepository.findByDay(day)
+
     return created
   }
 }

@@ -1,11 +1,13 @@
 import { randomUUID } from 'node:crypto'
-import type { CashRepository, TransactionPort } from '../../../cash_management/domain/repositories/cash.repository'
-import { ORDER_STATE_CONCLUDED, ORDER_STATE_REJECTED, type SaleFacts } from '../../../sales/domain/sale-settlement'
 
+import type { CashRepository, TransactionPort } from '../../../cash_management/domain/repositories/cash.repository'
+import {
+ ORDER_STATE_CONCLUDED, ORDER_STATE_REJECTED, type SaleFacts
+} from '../../../sales/domain/sale-settlement'
 import { bogotaMonthKey, rewardsMonth } from '../../domain/monthly-period'
 import {
   payloadHash, saleEventType, saleIdempotencyKey, salePayload,
-  SYNC_MAX_BATCH, SYNC_SCHEMA_VERSION, type SaleSyncEvent, type SyncAckStatus
+type SaleSyncEvent, SYNC_MAX_BATCH, SYNC_SCHEMA_VERSION, type SyncAckStatus
 } from '../../domain/sync-events'
 
 export interface SyncFactsReader {
@@ -34,6 +36,7 @@ const RELEVANT = new Set([ORDER_STATE_CONCLUDED, ORDER_STATE_REJECTED])
 const minIso = (a: string, b: string): string => (a < b ? a : b)
 const previousMonthStart = (now: Date): string => {
   const current = rewardsMonth(bogotaMonthKey(now)).periodStart
+
   return rewardsMonth(bogotaMonthKey(new Date(Date.parse(current) - 1))).periodStart
 }
 
@@ -45,7 +48,9 @@ const previousMonthStart = (now: Date): string => {
  */
 export class RewardsSyncOutbox {
   private readonly clock: () => Date
+
   private readonly overlapMs: number
+
   private readonly settleMs: number
 
   constructor(
@@ -67,6 +72,7 @@ export class RewardsSyncOutbox {
   private async cursor(tx: TransactionPort): Promise<Cursor | null> {
     const [row] = await tx.query<Cursor>(`SELECT "coverageFrom","backfillThrough","capturedThrough"
       FROM ${tx.table('rewards_sync_cursor')} WHERE "idStore"=:store`, { store: this.store })
+
     return row ?? null
   }
 
@@ -76,17 +82,21 @@ export class RewardsSyncOutbox {
     const refunds = await tx.query<{ id: string }>(`SELECT DISTINCT r."saleId" AS "id" FROM ${tx.table('sale_refunds')} r
       WHERE r."idStore"=:store AND (r."requestedAt" >= :since OR r."confirmedAt" >= :since OR r."cancelledAt" >= :since)`,
     { store: this.store, since })
+
     return [...new Set([...orders, ...refunds].map(r => String(r.id)))]
   }
 
   private async capturedHashes(tx: TransactionPort, ids: string[]): Promise<Map<string, string>> {
     const map = new Map<string, string>()
+
     for (let i = 0; i < ids.length; i += 500) {
       const rows = await tx.query<{ saleId: string; factsHash: string }>(`SELECT "saleId","factsHash"
         FROM ${tx.table('rewards_sync_sale_state')} WHERE "idStore"=:store AND "saleId" IN (:ids)`,
       { store: this.store, ids: ids.slice(i, i + 500) })
+
       for (const row of rows) map.set(row.saleId, row.factsHash)
     }
+
     return map
   }
 
@@ -102,22 +112,25 @@ export class RewardsSyncOutbox {
     const startedAt = this.clock()
     const now = startedAt.toISOString()
     const defaultCoverage = this.options.coverageFrom ?? previousMonthStart(startedAt)
-
     // Phase 1 (read only): find sales whose facts differ from the captured hash.
     const plan = await this.read(async tx => {
       const cursor = await this.cursor(tx) ?? { coverageFrom: defaultCoverage, backfillThrough: defaultCoverage, capturedThrough: null }
       const rollingStart = minIso(now, cursor.coverageFrom > previousMonthStart(startedAt) ? cursor.coverageFrom : previousMonthStart(startedAt))
       const ranges: Array<{ startAt: string; endAt: string }> = [{ startAt: rollingStart, endAt: now }]
       let backfillThrough = cursor.backfillThrough
+
       if (backfillThrough < rollingStart) {
         const next = rewardsMonth(bogotaMonthKey(new Date(backfillThrough))).endAt
+
         backfillThrough = minIso(next, rollingStart)
         ranges.push({ startAt: cursor.backfillThrough, endAt: backfillThrough })
       }
       const sales = new Map<string, SaleFacts>()
+
       for (const range of ranges) for (const f of await this.facts.cohort(range, tx)) sales.set(f.saleId, f)
       const since = new Date(Date.parse(cursor.capturedThrough ?? cursor.coverageFrom) - this.overlapMs).toISOString()
       const changed = (await this.changedSaleIds(tx, since)).filter(id => !sales.has(id))
+
       for (let i = 0; i < changed.length; i += 500) {
         for (const f of await this.facts.bySaleIds(changed.slice(i, i + 500), tx)) sales.set(f.saleId, f)
       }
@@ -125,17 +138,19 @@ export class RewardsSyncOutbox {
       const hashes = await this.capturedHashes(tx, relevant.map(f => f.saleId))
       const candidates = relevant.filter(f => hashes.get(f.saleId) !== payloadHash(salePayload(f))).map(f => f.saleId)
       const caughtUp = backfillThrough >= rollingStart
+
       return { cursor, backfillThrough, candidates, caughtUp }
     })
-
     // Phase 2 (write): lock, re-read candidates, append to the outbox and advance the cursor atomically.
     const capturedThrough = new Date(startedAt.getTime() - this.settleMs).toISOString()
+
     return this.repository.transaction(async tx => {
       await tx.exec(`INSERT INTO ${tx.table('rewards_sync_cursor')} ("idStore","coverageFrom","backfillThrough","capturedThrough","updatedAt")
         VALUES (:store,:coverageFrom,:coverageFrom,NULL,:now)
         ON CONFLICT ("idStore") DO UPDATE SET "updatedAt"=EXCLUDED."updatedAt"`,
       { store: this.store, coverageFrom: plan.cursor.coverageFrom, now })
       const current = await this.cursor(tx)
+
       if (!current || current.backfillThrough !== plan.cursor.backfillThrough || current.capturedThrough !== plan.cursor.capturedThrough) {
         return 0 // Another pass advanced the cursor in between; the next pass starts from its state.
       }
@@ -145,9 +160,11 @@ export class RewardsSyncOutbox {
         FROM ${tx.table('rewards_sync_sale_state')} WHERE "idStore"=:store`, { store: this.store })
       let seq = Number(last ?? 0)
       let appended = 0
+
       for (const facts of fresh.sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.saleId.localeCompare(b.saleId))) {
         const payload = salePayload(facts)
         const hash = payloadHash(payload)
+
         if (hashes.get(facts.saleId) === hash) continue
         seq += 1
         const timestamps = [facts.createdAt, ...facts.refunds.flatMap(r => [r.requestedAt, r.confirmedAt, r.cancelledAt ?? null])]
@@ -158,6 +175,7 @@ export class RewardsSyncOutbox {
           occurredAt: timestamps.filter((t): t is string => Boolean(t)).sort().at(-1) ?? facts.createdAt,
           recordedAt: now, idempotencyKey: saleIdempotencyKey(this.options.installationId, facts.saleId, seq), payload
         }
+
         await tx.exec(`INSERT INTO ${tx.table('rewards_sync_outbox')}
           ("idStore","seq","eventId","saleId","envelope","createdAt","attempts","nextAttemptAt")
           VALUES (:store,:seq,:eventId,:saleId,:envelope,:now,0,:now)`,
@@ -173,6 +191,7 @@ export class RewardsSyncOutbox {
         store: this.store, now, backfillThrough: plan.backfillThrough,
         capturedThrough: plan.caughtUp ? capturedThrough : current.capturedThrough
       })
+
       return appended
     })
   }
@@ -183,10 +202,12 @@ export class RewardsSyncOutbox {
    */
   async pending(limit: number = SYNC_MAX_BATCH): Promise<PendingBatch> {
     const now = this.clock().toISOString()
+
     return this.read(async tx => {
       const rows = await tx.query<{ envelope: string; nextAttemptAt: string }>(`SELECT "envelope","nextAttemptAt"
         FROM ${tx.table('rewards_sync_outbox')} WHERE "idStore"=:store AND "ackedAt" IS NULL
         ORDER BY "seq" LIMIT :limit`, { store: this.store, limit: limit + 1 })
+
       if (rows.length && rows[0].nextAttemptAt > now) return { events: [], watermark: null }
       const events = rows.slice(0, limit).map(r => JSON.parse(r.envelope) as SaleSyncEvent)
       const cursor = await this.cursor(tx)
@@ -194,6 +215,7 @@ export class RewardsSyncOutbox {
       const watermark = drained && cursor?.capturedThrough
         ? { coverageFrom: cursor.coverageFrom, capturedThrough: cursor.capturedThrough }
         : null
+
       return { events, watermark }
     })
   }
@@ -201,16 +223,20 @@ export class RewardsSyncOutbox {
   /** Marks acknowledged events. Unknown ids are ignored; unacknowledged events stay pending. */
   async acknowledge(acks: SyncAck[]): Promise<number> {
     const now = this.clock().toISOString()
+
     return this.repository.transaction(async tx => {
       let count = 0
+
       for (const ack of acks) {
         const rows = await tx.query(`SELECT "seq" FROM ${tx.table('rewards_sync_outbox')}
           WHERE "idStore"=:store AND "eventId"=:eventId AND "ackedAt" IS NULL`, { store: this.store, eventId: ack.eventId })
+
         if (!rows.length) continue
         await tx.exec(`UPDATE ${tx.table('rewards_sync_outbox')} SET "ackedAt"=:now,"ackStatus"=:status,"lastError"=NULL
           WHERE "idStore"=:store AND "eventId"=:eventId`, { store: this.store, eventId: ack.eventId, status: ack.status, now })
         count += 1
       }
+
       return count
     })
   }
@@ -219,6 +245,7 @@ export class RewardsSyncOutbox {
   async failed(events: SaleSyncEvent[], code: string): Promise<void> {
     if (!events.length) return
     const now = this.clock()
+
     await this.repository.transaction(async tx => {
       for (const event of events) {
         await tx.exec(`UPDATE ${tx.table('rewards_sync_outbox')}
@@ -236,6 +263,7 @@ export class RewardsSyncOutbox {
           SUM(CASE WHEN "ackedAt" IS NULL THEN 1 ELSE 0 END) AS "pending",
           SUM(CASE WHEN "ackStatus"='QUARANTINED' THEN 1 ELSE 0 END) AS "quarantined"
         FROM ${tx.table('rewards_sync_outbox')} WHERE "idStore"=:store`, { store: this.store })
+
       return { pending: Number(row?.pending ?? 0), quarantined: Number(row?.quarantined ?? 0), capturedThrough: (await this.cursor(tx))?.capturedThrough ?? null }
     })
   }

@@ -37,13 +37,13 @@ export class CreateProductOptionalUseCase {
           data: []
         }
       }
-      
-      const results: ProductExtra[] = []
 
+      const results: ProductExtra[] = []
       const replayed: string[] = []
 
       for (const item of input) {
         const saved = item.createKey ? await this.repo.findById(item.createKey, transaction) : null
+
         if (saved) {
           if (String(saved.pId) !== String(item.pId)) throw new Error('No fue posible crear el complemento. Recarga la página e intenta de nuevo.')
           // La misma alta con otros datos: la primera ya se guardó y dar por buena la segunda perdería el cambio.
@@ -68,6 +68,7 @@ export class CreateProductOptionalUseCase {
           previousStock: item.previousStock
         })
         const updated = await this.repo.create(entity, transaction)
+
         if (updated) {
           results.push(updated)
         }

@@ -2,7 +2,6 @@ import { QueryInterface } from 'sequelize'
 
 import { columnsAvailableProduct, PRODUCT_AVAILABLE } from '../../models/sequelize-available-product.model'
 
-
 /**
  * Creates the `product_availables` table in the provided schema.
  *

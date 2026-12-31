@@ -1,6 +1,5 @@
-import { DataTypes, Model } from 'sequelize'
-
 import connect from '@shared/infrastructure/db/sequelize/sequelize.connect'
+import { DataTypes, Model } from 'sequelize'
 
 const sequelize = connect()
 
@@ -9,21 +8,37 @@ type Minor = string | number
 /** Recepción de mercancía: el único documento de compras que mueve unidades (roadmap §44.3). */
 export class SequelizeGoodsReceiptModel extends Model {
   declare id: string
+
   declare idStore: string
+
   declare number: number
+
   declare thirdPartyId: string
+
   declare purchaseOrderId: string | null
+
   declare status: string
+
   declare receivedAt: Date
+
   declare accountingDate: string
+
   declare notes: string | null
+
   declare costMinor: Minor
+
   declare idempotencyKey: string
+
   declare requestHash: string
+
   declare createdBy: string
+
   declare reversedBy: string | null
+
   declare reversedAt: Date | null
+
   declare reverseReason: string | null
+
   declare createdAt: Date
 }
 
@@ -53,20 +68,34 @@ SequelizeGoodsReceiptModel.init(goodsReceiptColumns, {
 
 export class SequelizeGoodsReceiptLineModel extends Model {
   declare id: string
+
   declare idStore: string
+
   declare receiptId: string
+
   declare lineNo: number
+
   declare purchaseOrderLineId: string | null
+
   declare unitType: string
+
   declare unitId: string
+
   declare qty: number
+
   declare unitCostMinor: Minor
+
   declare costMinor: Minor
+
   declare qtyInvoiced: number
+
   declare qtyReturned: number
+
   /** Versión de la capa de valoración tras esta entrada: el reverso exige que nada la haya movido después. */
   declare layerVersion: number
+
   declare lotCode: string | null
+
   declare expiresAt: string | null
 }
 
@@ -95,12 +124,19 @@ SequelizeGoodsReceiptLineModel.init(goodsReceiptLineColumns, {
 /** Apertura valorada (D-P13): documento idempotente que da valor a existencias sin costo. */
 export class SequelizeInventoryOpeningModel extends Model {
   declare id: string
+
   declare idStore: string
+
   declare idempotencyKey: string
+
   declare requestHash: string
+
   declare valueMinor: Minor
+
   declare units: number
+
   declare createdBy: string
+
   declare createdAt: Date
 }
 

@@ -2,6 +2,7 @@
 import { saleTaxSummaryLoader } from './sale-tax-summary'
 
 const query = jest.fn()
+
 jest.mock('@shared/infrastructure/persistence/partitioning', () => ({
   sequelizeSqlPort: jest.fn(() => ({ query, exec: jest.fn(), table: (name: string) => `"tenant_store1.${name}"` }))
 }))

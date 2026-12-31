@@ -11,16 +11,17 @@ import {
   RefreshTokenRepository
 } from '../../domain/repositories/refresh-token.repository'
 import { JwtTokenService } from '../../infrastructure/services/jwt-token.service'
-import { RevokeTokenUseCase } from './revoke-token.use-case'
 import {
   hashRefreshToken,
   issueRefreshTokenForLogin,
   RefreshTokenError,
   RefreshTokenUseCase
 } from './refresh-token.use-case'
+import { RevokeTokenUseCase } from './revoke-token.use-case'
 
 // The auth version lives in the database; the unit test controls it.
 let mockAuthVersion = 0
+
 jest.mock('../../infrastructure/services/auth-version.service', () => ({
   currentAuthVersion: async () => mockAuthVersion,
   tokenAuthVersion: (claims: { av?: unknown }) => Number(claims?.av ?? 0)
@@ -61,17 +62,21 @@ class InMemoryRefreshTokenRepository implements RefreshTokenRepository {
       lastUsedAt: null as Date | null,
       userAgent: input.userAgent ?? null
     }
+
     this.rows.push(row)
+
     return new RefreshTokenEntity(row)
   }
 
   async findByHash(tokenHash: string): Promise<RefreshTokenEntity | null> {
     const row = this.rows.find((r) => r.tokenHash === tokenHash)
+
     return row ? new RefreshTokenEntity(row) : null
   }
 
   async revokeAllForUser(userId: string, reason: RevokeReason): Promise<number> {
     let affected = 0
+
     for (const row of this.rows) {
       if (row.userId === userId && !row.revokedAt) {
         row.revokedAt = new Date()
@@ -79,20 +84,24 @@ class InMemoryRefreshTokenRepository implements RefreshTokenRepository {
         affected++
       }
     }
+
     return affected
   }
 
   async consume(tokenHash: string, reason: RevokeReason, replacedByHash?: string | null): Promise<boolean> {
     const row = this.rows.find((r) => r.tokenHash === tokenHash && !r.revokedAt)
+
     if (!row) return false
     row.revokedAt = new Date()
     row.revokedReason = reason
     row.replacedByHash = replacedByHash ?? null
+
     return true
   }
 
   async revoke(tokenHash: string, reason: RevokeReason, replacedByHash?: string | null): Promise<void> {
     const row = this.rows.find((r) => r.tokenHash === tokenHash && !r.revokedAt)
+
     if (row) {
       row.revokedAt = new Date()
       row.revokedReason = reason
@@ -111,13 +120,13 @@ class InMemoryRefreshTokenRepository implements RefreshTokenRepository {
 
   async touch(tokenHash: string, when: Date): Promise<void> {
     const row = this.rows.find((r) => r.tokenHash === tokenHash)
+
     if (row) { row.lastUsedAt = when }
   }
 }
 
 describe('RefreshTokenUseCase', () => {
   const USER = { id: 'user-1', email: 'u@test.com', name: 'U' }
-
   let repo: InMemoryRefreshTokenRepository
   let tokenService: JwtTokenService
   let useCase: RefreshTokenUseCase
@@ -140,6 +149,7 @@ describe('RefreshTokenUseCase', () => {
       email: USER.email,
       name: USER.name
     })
+
     return refreshToken
   }
 
@@ -149,13 +159,13 @@ describe('RefreshTokenUseCase', () => {
 
   it('rejects an access token presented as refresh (INVALID)', async () => {
     const accessToken = tokenService.generate(USER)
+
     await expect(useCase.execute(accessToken)).rejects.toBeInstanceOf(RefreshTokenError)
     await expect(useCase.execute(accessToken)).rejects.toMatchObject({ code: 'INVALID' })
   })
 
   it('successfully rotates a valid refresh token and returns a new pair', async () => {
     const refreshToken = await login()
-
     const result = await useCase.execute(refreshToken)
 
     expect(result.accessToken).toEqual(expect.any(String))
@@ -165,11 +175,13 @@ describe('RefreshTokenUseCase', () => {
 
     // Old token revoked as 'rotated', pointing to the new hash.
     const oldRow = repo.rows.find((r) => r.tokenHash === hashRefreshToken(refreshToken))
+
     expect(oldRow?.revokedReason).toBe('rotated')
     expect(oldRow?.replacedByHash).toBe(hashRefreshToken(result.refreshToken))
 
     // New token is active and shares the family.
     const newRow = repo.rows.find((r) => r.tokenHash === hashRefreshToken(result.refreshToken))
+
     expect(newRow?.revokedAt).toBeNull()
     expect(newRow?.familyId).toBe(oldRow?.familyId)
   })
@@ -177,7 +189,6 @@ describe('RefreshTokenUseCase', () => {
   it('detects reuse of an already-rotated token and revokes the whole family (REUSED)', async () => {
     const refreshToken = await login()
     const familyId = repo.rows[0].familyId
-
     // First rotation succeeds.
     const rotated = await useCase.execute(refreshToken)
 
@@ -188,14 +199,17 @@ describe('RefreshTokenUseCase', () => {
 
     // Entire family revoked, including the freshly issued token.
     const familyRows = repo.rows.filter((r) => r.familyId === familyId)
+
     expect(familyRows.every((r) => r.revokedAt !== null)).toBe(true)
     const newRow = repo.rows.find((r) => r.tokenHash === hashRefreshToken(rotated.refreshToken))
+
     expect(newRow?.revokedAt).not.toBeNull()
   })
 
   it('rejects an unknown (never issued) token as INVALID', async () => {
     // Valid signature but no stored record.
     const strayToken = tokenService.generateRefreshToken({ ...USER, familyId: 'ghost' })
+
     await expect(useCase.execute(strayToken)).rejects.toMatchObject({ code: 'INVALID' })
   })
 
@@ -205,6 +219,7 @@ describe('RefreshTokenUseCase', () => {
     const shortLived = new JwtTokenService()
     const useCaseShort = new RefreshTokenUseCase(repo, shortLived)
     const expiredRefresh = shortLived.generateRefreshToken({ ...USER, familyId: 'fam-exp' })
+
     // Persist it so the lookup would succeed if signature passed.
     await repo.create({
       userId: USER.id,
@@ -226,6 +241,7 @@ describe('RefreshTokenUseCase', () => {
       const first = await useCase.execute(refreshToken)
       const second = await useCase.execute(first.refreshToken)
       const third = await useCase.execute(second.refreshToken)
+
       expect(tokenService.verify<{ av?: number }>(third.accessToken).av).toBe(2)
       expect(tokenService.verifyRefresh<{ av?: number }>(third.refreshToken).av).toBe(2)
     } finally {
@@ -245,6 +261,7 @@ describe('RefreshTokenUseCase', () => {
 
   it('the grace window never revives a family ended by logout', async () => {
     const refreshToken = await login()
+
     await useCase.execute(refreshToken)
     await repo.revokeFamily(repo.rows[0].familyId, 'logout')
     await expect(useCase.execute(refreshToken)).rejects.toMatchObject({ code: 'REUSED' })
@@ -253,6 +270,7 @@ describe('RefreshTokenUseCase', () => {
   it('without grace (0 s) any replay is reuse', async () => {
     const strict = new RefreshTokenUseCase(repo, tokenService, { reuseGraceSeconds: 0 })
     const refreshToken = await login()
+
     await strict.execute(refreshToken)
     repo.rows[0].revokedAt = new Date(Date.now() - 1)
     await expect(strict.execute(refreshToken)).rejects.toMatchObject({ code: 'REUSED' })
@@ -260,14 +278,12 @@ describe('RefreshTokenUseCase', () => {
 
   it('supports concurrent refresh calls (single rotation wins, others fail as reuse)', async () => {
     const refreshToken = await login()
-
     // Fire several concurrent rotations of the SAME token.
     const results = await Promise.allSettled([
       useCase.execute(refreshToken),
       useCase.execute(refreshToken),
       useCase.execute(refreshToken)
     ])
-
     const fulfilled = results.filter((r) => r.status === 'fulfilled')
     const rejected = results.filter((r) => r.status === 'rejected')
 
@@ -280,7 +296,6 @@ describe('RefreshTokenUseCase', () => {
 
 describe('RevokeTokenUseCase (logout)', () => {
   const USER = { id: 'user-2', email: 'l@test.com', name: 'L' }
-
   let repo: InMemoryRefreshTokenRepository
   let tokenService: JwtTokenService
   let revoke: RevokeTokenUseCase
@@ -307,6 +322,7 @@ describe('RevokeTokenUseCase (logout)', () => {
     await revoke.execute(refreshToken)
 
     const familyRows = repo.rows.filter((r) => r.familyId === familyId)
+
     expect(familyRows.every((r) => r.revokedReason === 'logout')).toBe(true)
   })
 
@@ -324,8 +340,8 @@ describe('RevokeTokenUseCase (logout)', () => {
       name: USER.name,
       authVersion: 0
     })
-
     const useCase = new RefreshTokenUseCase(repo, tokenService)
+
     mockAuthVersion = 1
     try {
       await expect(useCase.execute(refreshToken)).rejects.toMatchObject({ code: 'REVOKED' })
@@ -339,6 +355,7 @@ describe('RevokeTokenUseCase (logout)', () => {
     const { refreshToken } = await issueRefreshTokenForLogin({
       refreshTokenRepository: repo, tokenService, userId: USER.id, email: USER.email, name: USER.name, authVersion: 0
     })
+
     expect(() => tokenService.verify(refreshToken)).toThrow()
   })
 })

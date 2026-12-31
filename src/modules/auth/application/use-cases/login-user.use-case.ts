@@ -4,10 +4,10 @@
  */
 
 import { User } from '../../../user'
-import type { UserSecurityRepository } from '../../domain/repositories/user-security.repository'
 import { UserRepository } from '../../../user/domain/repositories/user.repository'
 import { Encrypter } from '../../domain/interfaces/encrypter.interface'
 import { TokenGenerator } from '../../domain/interfaces/token-generator.interface'
+import type { UserSecurityRepository } from '../../domain/repositories/user-security.repository'
 
 /**
  * LoginUserUseCase handles the user authentication logic.
@@ -36,16 +36,19 @@ export class LoginUserUseCase {
       }
 
       const user = await this.userRepository.findByEmail(email)
+
       if (!user) {
         throw new Error('Invalid credentials.')
       }
       const isPasswordValid = await this.encrypter.compare(password, user.password)
+
       if (!isPasswordValid) {
         throw new Error('Invalid credentials.')
       }
       // Legacy Google accounts store a hash of their Google id as password:
       // it was never chosen by the user and must not open a session.
       const state = this.security ? await this.security.get(String(user.id)) : null
+
       if (state && !state.passwordSetAt) {
         throw new Error('Invalid credentials.')
       }
@@ -62,6 +65,7 @@ export class LoginUserUseCase {
         ? (user as unknown as { get: (options: { plain: true }) => User }).get({ plain: true })
         : user
       const { password: _, ...userWithoutPassword } = plain
+
       return {
         token,
         user: userWithoutPassword
@@ -69,6 +73,7 @@ export class LoginUserUseCase {
     }
     catch (e) {
       const message = e instanceof Error ? e.message : 'Unexpected error'
+
       throw new Error(`[UserModule] ${message}`)
     }
   }

@@ -18,8 +18,10 @@ export function zoneOffsetMs (ms: number, timeZone: string): number {
 export function zonedWallToUtcMs (year: number, monthIndex: number, day: number, timeZone: string): number {
   const wall = Date.UTC(year, monthIndex, day)
   let guess = wall - zoneOffsetMs(wall, timeZone)
+
   for (let i = 0; i < 3; i++) {
     const next = wall - zoneOffsetMs(guess, timeZone)
+
     if (next === guess) break
     guess = next
   }

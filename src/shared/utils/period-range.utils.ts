@@ -34,7 +34,6 @@ export interface UtcRange {
 export const DEFAULT_TIMEZONE = 'America/Bogota'
 
 const MS_PER_DAY = 24 * 60 * 60 * 1000
-
 /** Longest range (in days) each explicit granularity may cover. */
 const MAX_DAYS_PER_GRANULARITY: Record<TrendGranularity, number> = {
   hour: 7,
@@ -51,6 +50,7 @@ const MAX_DAYS_PER_GRANULARITY: Record<TrendGranularity, number> = {
  */
 export const isValidTimezone = (timezone: string): boolean => {
   if (typeof timezone !== 'string' || timezone.trim() === '') return false
+
   return DateTime.local().setZone(timezone).isValid
 }
 
@@ -72,6 +72,7 @@ const toLocalStartOfDay = (value: string | Date, timezone: string): DateTime => 
   // Prefer the date part to avoid the browser/UTC midnight interpretation trap.
   const dateOnly = raw.slice(0, 10)
   const parsed = DateTime.fromISO(dateOnly, { zone: timezone })
+
   return parsed.isValid ? parsed.startOf('day') : DateTime.invalid('unparseable-date')
 }
 
@@ -202,6 +203,7 @@ export const getPreviousPeriodRange = (range: UtcRange, timezone?: string): UtcR
     const localEnd = end.setZone(timezone)
     const wholeMonths = localStart.equals(localStart.startOf('month')) && localEnd.equals(localEnd.startOf('month'))
     const months = Math.round(localEnd.diff(localStart, 'months').months)
+
     if (wholeMonths && months >= 1) {
       return {
         startAt: localStart.minus({ months }).toUTC().toISO() as string,
@@ -241,11 +243,12 @@ export const resolveGranularity = (
   if (days <= 1) return 'hour'
   if (days <= 45) return 'day'
   if (days <= 180) return 'week'
+
   return 'month'
 }
 
 const BUCKET_FORMAT: Record<TrendGranularity, string> = {
-  hour: "yyyy-MM-dd'T'HH:00",
+  hour: 'yyyy-MM-dd\'T\'HH:00',
   day: 'yyyy-MM-dd',
   week: 'yyyy-MM-dd',
   month: 'yyyy-MM'
@@ -269,10 +272,13 @@ export const getBucketStatus = (
   now: Date = new Date()
 ): BucketStatus => {
   const start = DateTime.fromFormat(bucket, BUCKET_FORMAT[granularity], { zone: timezone })
+
   if (!start.isValid) return 'closed'
   const end = start.plus({ [`${granularity}s`]: 1 })
   const nowMs = now.getTime()
+
   if (nowMs < start.toMillis()) return 'future'
+
   return nowMs < end.toMillis() ? 'open' : 'closed'
 }
 
@@ -294,7 +300,9 @@ export const getBucketStatus = (
  */
 export const toStoredUtcFormat = (isoUtc: string): string => {
   const dt = DateTime.fromISO(isoUtc, { zone: 'utc' })
+
   if (!dt.isValid) return isoUtc
+
   return dt.toUTC().toFormat('yyyy-MM-dd HH:mm:ss.SSS') + ' +00:00'
 }
 
@@ -315,6 +323,7 @@ export const getBucketKey = (
   timezone: string
 ): string | null => {
   let dt: DateTime
+
   if (isoUtc instanceof Date) {
     dt = DateTime.fromJSDate(isoUtc, { zone: timezone })
   } else {
@@ -322,6 +331,7 @@ export const getBucketKey = (
     // (`2026-10-03 21:10:15.988 +00:00`). Normalize the space separator and the
     // ` +00:00` suffix so Luxon parses either reliably.
     const normalized = String(isoUtc).trim().replace(' ', 'T').replace(' +00:00', 'Z')
+
     dt = DateTime.fromISO(normalized, { zone: 'utc' }).setZone(timezone)
   }
 
@@ -329,7 +339,7 @@ export const getBucketKey = (
 
   switch (granularity) {
     case 'hour':
-      return dt.startOf('hour').toFormat("yyyy-MM-dd'T'HH:00")
+      return dt.startOf('hour').toFormat('yyyy-MM-dd\'T\'HH:00')
     case 'week':
       return dt.startOf('week').toFormat('yyyy-MM-dd')
     case 'month':
@@ -337,6 +347,40 @@ export const getBucketKey = (
     case 'day':
     default:
       return dt.startOf('day').toFormat('yyyy-MM-dd')
+  }
+}
+
+/**
+ * {@link getBucketKey} for many instants. The timezone is resolved once per bucket: instants inside the
+ * last resolved bucket reuse its key (events come in time order, thousands per bucket). Same keys as
+ * calling getBucketKey for each instant, DST changes included.
+ *
+ * @param granularity - Bucketing unit.
+ * @param timezone - IANA business timezone.
+ * @returns Resolver from epoch ms to bucket key (null when the instant is invalid).
+ */
+export const createBucketKeyResolver = (
+  granularity: TrendGranularity,
+  timezone: string
+): ((instantMs: number) => string | null) => {
+  // Hourly series are short (a week at most), and a half-hour DST change (Lord Howe) splits a local hour in two.
+  if (granularity === 'hour') return instantMs => getBucketKey(new Date(instantMs), granularity, timezone)
+
+  let fromMs = 0
+  let toMs = 0
+  let key: string | null = null
+
+  return instantMs => {
+    if (key !== null && instantMs >= fromMs && instantMs < toMs) return key
+    const start = DateTime.fromMillis(Number.isFinite(instantMs) ? instantMs : NaN, { zone: timezone }).startOf(granularity)
+
+    if (!start.isValid) return null
+    fromMs = start.toMillis()
+    // Snapped again: where the clock changes at midnight the day starts at 01:00 and the next one does not.
+    toMs = start.plus({ [granularity]: 1 }).startOf(granularity).toMillis()
+    key = getBucketKey(new Date(instantMs), granularity, timezone)
+
+    return key
   }
 }
 
@@ -359,6 +403,7 @@ export const enumerateBuckets = (
 ): string[] => {
   const start = DateTime.fromISO(range.startAt, { zone: 'utc' }).setZone(timezone)
   const end = DateTime.fromISO(range.endAt, { zone: 'utc' }).setZone(timezone)
+
   if (!start.isValid || !end.isValid) return []
 
   const unit: TrendGranularity = granularity
@@ -366,9 +411,9 @@ export const enumerateBuckets = (
   // Cap the number of buckets to avoid pathological ranges producing huge
   // arrays (e.g. an accidental multi-year hourly request).
   const MAX_BUCKETS = 400
-
   let cursor = start.startOf(unit)
   const limit = end // exclusive upper bound
+
   while (cursor < limit && keys.length < MAX_BUCKETS) {
     keys.push(cursor.toFormat(BUCKET_FORMAT[unit]))
     cursor = cursor.plus({ [`${unit}s`]: 1 })

@@ -1,9 +1,12 @@
-import { Device, PrinterProfile, PrinterReason, PrinterState } from '../domain/types'
 import { identify } from '../domain/model-profiles'
+import {
+ Device, PrinterProfile, PrinterReason, PrinterState
+} from '../domain/types'
 
 /** Compatibility view over the model registry. Never sends bytes. */
 export function classifyPrinter(device: Pick<Device, 'name' | 'description'>): 'thermal-candidate' | 'unverified' | 'non-receipt' {
   const { protocol } = identify(device)
+
   return protocol === 'escpos' ? 'thermal-candidate' : protocol === 'unknown' ? 'unverified' : 'non-receipt'
 }
 
@@ -16,7 +19,9 @@ export function parseCupsNames(output: string): string[] {
 export function parseLpoptions(output: string): Record<string, string> {
   const out: Record<string, string> = {}
   const re = /([\w-]+)=(?:'((?:[^'\\]|\\.)*)'|"((?:[^"\\]|\\.)*)"|(\S*))/g
+
   for (let m = re.exec(output); m; m = re.exec(output)) out[m[1]] = (m[2] ?? m[3] ?? m[4] ?? '').replace(/\\(.)/g, '$1')
+
   return out
 }
 
@@ -29,14 +34,17 @@ const cupsReasonMap: Array<[RegExp, PrinterReason]> = [
   [/^media-(?:empty|needed)/, 'paper-out'], [/^media-low/, 'paper-low'], [/^(?:cover|door|interlock)-open/, 'cover-open'],
   [/^media-jam/, 'jam'], [/^cutter-/, 'cutter-error'], [/^offline/, 'offline'], [/^(?:paused|stopped)/, 'paused']
 ]
+
 /** IPP printer-state-reasons → normalized reasons. Unknown keywords are kept as 'other'. */
 export function normalizeCupsReasons(value: string | undefined): PrinterReason[] {
   if (!value || value === 'none') return []
   const out = new Set<PrinterReason>()
+
   for (const raw of value.split(',').map(s => s.trim()).filter(Boolean)) {
     if (raw === 'none') continue
     out.add(cupsReasonMap.find(([re]) => re.test(raw))?.[1] ?? 'other')
   }
+
   return [...out]
 }
 
@@ -46,14 +54,17 @@ export function cupsState(options: Record<string, string>): Pick<Device, 'state'
   const reasons = normalizeCupsReasons(raw)
   const s = options['printer-state']
   const state: PrinterState = s === '5' ? 'stopped' : reasons.includes('offline') ? 'offline' : s === '4' ? 'busy' : s === '3' ? 'ready' : 'unknown'
+
   return { state, stateReason: raw, reasons }
 }
 
 export function cupsDevice(name: string, options: Record<string, string>, profile: PrinterProfile, defaultName?: string): Device {
   let uri = options['device-uri'] ?? ''
+
   try { uri = decodeURIComponent(uri) } catch { /* malformed escape: keep the raw URI as description text */ }
   const description = [options['printer-info'], options['printer-make-and-model'], uri.replace(/[?#].*$/, '')].filter(v => v && v !== name).join(' ')
   const transient = /\._(?:ipps?|printer|pdl-datastream)\._tcp\.local|^dnssd:/i.test(uri)
+
   return { name, target: name, transport: 'cups', profile, description, isDefault: name === defaultName, ...(transient ? { transient } : {}), ...cupsState(options) }
 }
 
@@ -63,7 +74,9 @@ const winError: Record<number, PrinterReason> = { 3: 'paper-low', 4: 'paper-out'
 
 export function parseWindowsPrinters(output: string, profile: PrinterProfile): Device[] {
   const data: unknown = JSON.parse(output || '[]')
+
   if (!Array.isArray(data)) throw Error('Invalid printer discovery output')
+
   return data.flatMap(item => {
     if (!item || typeof item.Name !== 'string' || !item.Name.trim()) return []
     const description = [item.DriverName, item.Comment, item.PortName].filter(v => typeof v === 'string' && v).join(' ')
@@ -72,6 +85,7 @@ export function parseWindowsPrinters(output: string, profile: PrinterProfile): D
     const state: PrinterState = item.WorkOffline === true ? 'offline' : winStatus[Number(item.PrinterStatus)] ?? 'unknown'
     // The legacy server listed ShareName: keep it as alias so stored names still resolve.
     const aliases = typeof item.ShareName === 'string' && item.ShareName && item.ShareName !== item.Name ? [item.ShareName] : undefined
+
     return [{ name: item.Name, target: item.Name, transport: 'windows' as const, profile, description, isDefault: item.Default === true, state, reasons: reason ? [reason] : [], aliases }]
   })
 }

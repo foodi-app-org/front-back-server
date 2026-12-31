@@ -1,7 +1,7 @@
 import { CategoryProductRepository } from '../../../category_products/domain/repositories/category_products.repository'
 import { Product } from '../../domain/entities/products.entity'
-import { ProductRepository } from '../../domain/repositories/products.repository'
 import { DuplicateBarcodeError } from '../../domain/errors/duplicate-barcode.error'
+import { ProductRepository } from '../../domain/repositories/products.repository'
 import { CreateProductTypeUseCase } from './create-products.usecase'
 
 describe('CreateProductTypeUseCase - unicidad de barcode por tienda', () => {
@@ -22,7 +22,6 @@ describe('CreateProductTypeUseCase - unicidad de barcode por tienda', () => {
     getAllProductSoldByPCodeRef: jest.fn(),
     getLastSkuSequence: jest.fn()
   } as unknown as jest.Mocked<ProductRepository>
-
   const categoryRepo: jest.Mocked<CategoryProductRepository> = {
     create: jest.fn(),
     getAll: jest.fn(),
@@ -30,7 +29,6 @@ describe('CreateProductTypeUseCase - unicidad de barcode por tienda', () => {
     findById: jest.fn(),
     getCatProductsWithProduct: jest.fn()
   } as unknown as jest.Mocked<CategoryProductRepository>
-
   const useCase = new CreateProductTypeUseCase(productRepo, categoryRepo)
 
   beforeEach(() => {
@@ -45,11 +43,13 @@ describe('CreateProductTypeUseCase - unicidad de barcode por tienda', () => {
 
   it('dos envíos simultáneos de la misma alta: el código o SKU que choca es el del primero y se devuelve ese producto', async () => {
     const saved = { pId: 'key-1', pName: 'Doble carne' } as Product
+
     for (const clash of ['barcode', 'sku'] as const) {
       productRepo.findByProductAndStore.mockReset().mockResolvedValueOnce(null).mockResolvedValueOnce(saved)
       productRepo.findAnyByProBarCode.mockResolvedValue(clash === 'barcode' ? saved : null)
       productRepo.findCode.mockResolvedValue(clash === 'sku' ? saved as never : null)
       const result = await useCase.execute({ createKey: 'key-1', pName: 'Doble carne', idStore: 'storeA', ProBarCode: '770', pCode: 'SKU-1' } as any)
+
       expect(result).toEqual(expect.objectContaining({ success: true, replayed: true, data: saved }))
       // Otra alta con el mismo código sí es un duplicado.
       productRepo.findByProductAndStore.mockReset().mockResolvedValue(null)
@@ -160,10 +160,12 @@ describe('CreateProductTypeUseCase - unicidad de barcode por tienda', () => {
     // Se consultó la unicidad con el idStore de la tienda.
     expect(productRepo.findAnyByProBarCode).toHaveBeenCalled()
     const [, idStoreArg] = productRepo.findAnyByProBarCode.mock.calls[0]
+
     expect(idStoreArg).toBe('storeA')
 
     // El producto creado tiene un EAN-13 autogenerado (prefijo 2, 13 dígitos).
     const created = result?.data
+
     expect(created?.ProBarCode).toMatch(/^2\d{12}$/)
   })
 
@@ -186,6 +188,7 @@ describe('CreateProductTypeUseCase - unicidad de barcode por tienda', () => {
   describe('createKey: repetir un alta sin respuesta', () => {
     const createKey = '3f0c7a52-6f0e-4a53-9d0b-0c2f7f4f9a11'
     const input = { pName: 'Gaseosa', idStore: 'storeA', carProId: 'c1', createKey } as any
+
     beforeEach(() => {
       productRepo.findAnyByProBarCode.mockResolvedValue(null)
       productRepo.findByProductAndStore.mockResolvedValue(null)
@@ -194,6 +197,7 @@ describe('CreateProductTypeUseCase - unicidad de barcode por tienda', () => {
 
     it('la primera vez guarda el producto con ese id y no pasa la clave como columna', async () => {
       const result = await useCase.execute(input)
+
       expect(result).toMatchObject({ success: true, data: { pId: createKey } })
       expect(result?.replayed).toBeUndefined()
       expect(productRepo.create.mock.calls[0][0]).not.toHaveProperty('createKey')

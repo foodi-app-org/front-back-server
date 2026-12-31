@@ -1,5 +1,6 @@
 // File: ports/IProductRepository.ts
 import { Transaction } from 'sequelize'
+
 import { ProductStockRow, type StockSourceDocument } from '../types'
 
 /**

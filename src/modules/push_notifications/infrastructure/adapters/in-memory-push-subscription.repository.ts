@@ -21,7 +21,6 @@ export class InMemoryPushSubscriptionRepository implements PushSubscriptionRepos
   async save(subscription: PushSubscription): Promise<SaveSubscriptionResult> {
     const existing = this.findByEndpoint(subscription.endpoint)
     const id = existing?.id ?? randomUUID()
-
     const record: StoredPushSubscription = {
       id,
       subscription,
@@ -29,6 +28,7 @@ export class InMemoryPushSubscriptionRepository implements PushSubscriptionRepos
     }
 
     this.store.set(id, record)
+
     return { record, created: !existing }
   }
 
@@ -46,6 +46,7 @@ export class InMemoryPushSubscriptionRepository implements PushSubscriptionRepos
         return record
       }
     }
+
     return undefined
   }
 }

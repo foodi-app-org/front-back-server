@@ -1,4 +1,4 @@
-import { deliveryTermsFromMinor, type DeliveryFinancialTerms } from 'exact-cart-totals'
+import { type DeliveryFinancialTerms,deliveryTermsFromMinor } from 'exact-cart-totals'
 
 import { DeliveryError } from '../domain/services/delivery-error'
 import { DeliveryServicesTenantFactory } from '../main/factories/delivery-services.factory'
@@ -15,6 +15,7 @@ export interface SaleDeliveryTermsResult {
 export async function readSaleDeliveryTerms (idStore: string, saleReference: string, saleId: unknown): Promise<SaleDeliveryTermsResult> {
   try {
     const snapshot = await DeliveryServicesTenantFactory(idStore).getSaleDelivery.execute(saleReference)
+
     if (!snapshot) return { deliveryTerms: null }
     if (snapshot.saleId !== saleId || snapshot.idStore !== idStore || snapshot.saleReference !== saleReference) {
       return { deliveryTerms: null, deliverySnapshotIssue: 'DELIVERY_SNAPSHOT_REFERENCE_MISMATCH' }
@@ -26,6 +27,7 @@ export async function readSaleDeliveryTerms (idStore: string, saleReference: str
     }
   } catch (error) {
     if (!(error instanceof DeliveryError) || error.code !== 'INVALID_DELIVERY') throw error
+
     return { deliveryTerms: null, deliverySnapshotIssue: 'DELIVERY_SNAPSHOT_INVALID' }
   }
 }

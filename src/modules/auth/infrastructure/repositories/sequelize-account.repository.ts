@@ -1,4 +1,6 @@
-import { fn, col, where, UniqueConstraintError } from 'sequelize'
+import {
+ col, fn, UniqueConstraintError,where
+} from 'sequelize'
 import { v4 as uuidv4 } from 'uuid'
 
 import { models } from '../../../../shared/infrastructure/db/sequelize/orm/models'
@@ -24,7 +26,9 @@ export class SequelizeAccountRepository implements AccountRepository {
 
   async findByEmail (email: string): Promise<AccountRecord | null> {
     const normalized = email.trim().toLowerCase()
+
     if (!normalized) return null
+
     return toAccount(await this.model().findOne({
       where: where(fn('lower', col('email')), normalized),
       raw: true
@@ -34,7 +38,9 @@ export class SequelizeAccountRepository implements AccountRepository {
   async create ({ name, email, passwordHash }: { name: string, email: string, passwordHash: string }): Promise<AccountRecord> {
     const now = new Date()
     const id = uuidv4()
+
     await this.model().create({ id, name, email: email.trim().toLowerCase(), password: passwordHash, createdAt: now, updatedAt: now } as never)
+
     return { id, name, email: email.trim().toLowerCase(), password: passwordHash }
   }
 
@@ -50,16 +56,19 @@ export class SequelizeIdentityRepository implements IdentityRepository {
 
   async findBySubject (provider: string, subject: string): Promise<IdentityLink | null> {
     const row = await this.model().findOne({ where: { provider, subject }, raw: true }) as IdentityLink | null
+
     return row ? { userId: row.userId, provider: row.provider, subject: row.subject } : null
   }
 
   async link (input: IdentityLink & { email: string | null }): Promise<IdentityLink> {
     try {
       await this.model().create(input as never)
+
       return { userId: input.userId, provider: input.provider, subject: input.subject }
     } catch (error) {
       if (error instanceof UniqueConstraintError) {
         const existing = await this.findBySubject(input.provider, input.subject)
+
         if (existing) return existing
       }
       throw error

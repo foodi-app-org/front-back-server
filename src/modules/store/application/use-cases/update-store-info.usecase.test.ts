@@ -1,21 +1,21 @@
-import { UpdateStoreInfoUseCase, type CategoryLookupPort, type LocationLookupPort } from './update-store-info.usecase'
+import {
+ type CategoryLookupPort, type LocationLookupPort,UpdateStoreInfoUseCase
+} from './update-store-info.usecase'
 
 const makeRepo = () => ({ update: jest.fn().mockResolvedValue({ idStore: 's1' }) })
-
 const locations: LocationLookupPort = {
   country: async (cId) => (cId === 'co' ? { cId: 'co' } : null),
   department: async (dId) => (dId === 'ant' ? { dId: 'uuid-ant', code_dId: 'ant', cId: 'co' } : dId === 'other' ? { dId: 'other', code_dId: 'other', cId: 'mx' } : null),
   city: async (ctId) => (ctId === 'med' ? { ctId: 'med', dId: 'ant' } : null)
 }
-
 const categories: CategoryLookupPort = {
   execute: async (id) => (id === 'pizza' ? { cState: 1 } : id === 'old' ? { cState: 0 } : null)
 }
-
 const setup = () => {
   const tenant = makeRepo()
   const publicRepo = makeRepo()
   const useCase = new UpdateStoreInfoUseCase(tenant as never, publicRepo as never, locations, categories)
+
   return { tenant, publicRepo, useCase }
 }
 
@@ -26,6 +26,7 @@ describe('UpdateStoreInfoUseCase', () => {
 
     expect(result.success).toBe(true)
     const expected = { storeName: 'Remo comidas', storePhone: '+57 301 4548087', siteWeb: null }
+
     expect(tenant.update).toHaveBeenCalledWith('s1', expected)
     expect(publicRepo.update).toHaveBeenCalledWith('s1', expected)
   })
@@ -43,6 +44,7 @@ describe('UpdateStoreInfoUseCase', () => {
 
   it('accepts a consistent location and rejects a city from another department', async () => {
     const { useCase, tenant } = setup()
+
     await expect(useCase.execute('s1', { cId: 'co', dId: 'ant', ctId: 'med' })).resolves.toMatchObject({ success: true })
     expect(tenant.update).toHaveBeenCalledWith('s1', { cId: 'co', dId: 'ant', ctId: 'med' })
 
@@ -52,6 +54,7 @@ describe('UpdateStoreInfoUseCase', () => {
 
   it('changes the category in both copies and rejects unknown, inactive or empty ones', async () => {
     const { useCase, tenant, publicRepo } = setup()
+
     await expect(useCase.execute('s1', { catStore: 'pizza' })).resolves.toMatchObject({ success: true })
     expect(tenant.update).toHaveBeenCalledWith('s1', { catStore: 'pizza' })
     expect(publicRepo.update).toHaveBeenCalledWith('s1', { catStore: 'pizza' })
@@ -65,12 +68,14 @@ describe('UpdateStoreInfoUseCase', () => {
 
   it('requires an active store and at least one change', async () => {
     const { useCase } = setup()
+
     await expect(useCase.execute('', { storeName: 'Remo' })).resolves.toMatchObject({ success: false })
     await expect(useCase.execute('s1', {})).resolves.toMatchObject({ success: false, message: 'No hay cambios para guardar.' })
   })
 
   it('a repository failure is reported, not thrown', async () => {
     const { tenant, useCase } = setup()
+
     tenant.update.mockRejectedValueOnce(new Error('db down'))
     await expect(useCase.execute('s1', { storeName: 'Remo comidas' })).resolves.toMatchObject({ success: false })
   })

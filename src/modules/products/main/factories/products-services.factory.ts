@@ -2,24 +2,20 @@ import { GetProductsSaleByPCodeRefUseCase } from '@modules/products/application/
 
 import { MigrationFolder } from '../../../../shared/infrastructure/db/sequelize/migrations/umzug.config'
 import { getTenantName } from '../../../../shared/utils/tenant.utils'
-
 import { SequelizeCategoryProductRepository } from '../../../category_products/infrastructure/repositories/sequelize-category-products.controller.repository'
-
 import { RegisterAvailableProductUseCase } from '../../application/use-cases/create-available-product.usecase'
-import { GetAvailableProductsUseCase } from '../../application/use-cases/get-available-products.usecase'
-import { UpdateAvailableProductUseCase } from '../../application/use-cases/update-available-product.usecase'
 import { CreateProductTypeUseCase } from '../../application/use-cases/create-products.usecase'
 import { EditProductUseCase } from '../../application/use-cases/edit-products.usecase'
-import { FindProductByBarcodeUseCase } from '../../application/use-cases/find-products-by-ProBarCode.usecase'
 import { FindProductByIdUseCase } from '../../application/use-cases/find-products-by-id.usecase'
+import { FindProductByBarcodeUseCase } from '../../application/use-cases/find-products-by-ProBarCode.usecase'
 import { GetAllProductsAllUseCase } from '../../application/use-cases/get-all-products-all.usecase'
 import { GetAllProductsByCategoryIdUseCase } from '../../application/use-cases/get-all-products-by-category.usecase'
+import { GetAvailableProductsUseCase } from '../../application/use-cases/get-available-products.usecase'
+import { UpdateAvailableProductUseCase } from '../../application/use-cases/update-available-product.usecase'
 import { UpdateStatusProductUseCase } from '../../application/use-cases/update-status-product.usecase'
-
 import { SequelizeProductRepository } from '../../infrastructure/repositories/sequelize.controller.repository'
 
 const productRepository = new SequelizeProductRepository(MigrationFolder.Public)
-
 const categoryProductsRepository =
   new SequelizeCategoryProductRepository(MigrationFolder.Public)
 
@@ -34,9 +30,7 @@ export const ProductServices = {
 
 export const ProductServicesTenantFactory = (tenant: string) => {
   const tenantSchema = getTenantName(tenant)
-
   const productRepository = new SequelizeProductRepository(tenantSchema)
-
   const categoryProductsRepository =
     new SequelizeCategoryProductRepository(tenantSchema)
 
@@ -58,7 +52,6 @@ export const ProductServicesTenantFactory = (tenant: string) => {
     getAllProductsByCategoryId: new GetAllProductsByCategoryIdUseCase(
       productRepository
     ),
-
 
     registerAvailableProduct: new RegisterAvailableProductUseCase(
       productRepository

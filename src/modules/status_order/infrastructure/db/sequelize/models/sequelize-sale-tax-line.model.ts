@@ -29,18 +29,31 @@ export interface ISaleTaxLineAttributes {
 
 export class SequelizeSaleTaxLineModel extends Model<ISaleTaxLineAttributes> {
   declare id: string
+
   declare idStore: string
+
   declare saleId: string
+
   declare pCodeRef: string
+
   declare taxCode: string
+
   declare taxKind: string
+
   declare rate: number | string
+
   declare base: number | string
+
   declare tax: number | string
+
   declare lineCount: number
+
   declare eaId: string | null
+
   declare family: string | null
+
   declare dianCode: string | null
+
   declare createdAt: Date
 }
 

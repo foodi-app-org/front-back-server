@@ -4,7 +4,6 @@ import { ReportTable } from '../../domain/types'
 
 /** Mirrors the '#,##0.00' cell format so column widths fit the displayed amount. */
 const CURRENCY_WIDTH_FORMAT = new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
-
 /**
  * Sanitizes an Excel sheet name: strips invalid characters and clamps to the
  * 31-char limit. Falls back to a generic name when empty.
@@ -16,9 +15,9 @@ const CURRENCY_WIDTH_FORMAT = new Intl.NumberFormat('en-US', { minimumFractionDi
 const safeSheetName = (name: string, index: number): string => {
   const cleaned = (name || `Hoja ${index + 1}`).replace(/[\\/?*[\]:]/g, ' ').trim()
   const clamped = cleaned.slice(0, 28)
+
   return clamped || `Hoja ${index + 1}`
 }
-
 /**
  * Neutralizes formula injection for string cells in Excel.
  */
@@ -52,6 +51,7 @@ export class XlsxExportService {
       }
 
       const headerRowIndex = aoa.length
+
       aoa.push(table.columns.map((c) => c.label))
 
       // Dense worksheets avoid allocating an address string for every cell.
@@ -66,9 +66,11 @@ export class XlsxExportService {
       const currencyColumns = table.columns.flatMap((column, index) => column.type === 'currency' ? [index] : [])
       const invalidNumbers = new Map<string, number>()
       const batchSize = 2048
+
       for (let offset = 0; offset < table.rows.length; offset += batchSize) {
         const batch = table.rows.slice(offset, offset + batchSize).map(row => table.columns.map((column, index) => {
           const raw = row[column.key]
+
           if (raw === null || raw === undefined) return ''
           if (column.type === 'number' || column.type === 'currency') {
             const value = Number(raw)
@@ -90,13 +92,16 @@ export class XlsxExportService {
 
           widths[index] = Math.max(widths[index], String(raw).length)
           if (column.type === 'boolean') return raw ? 'Sí' : 'No'
+
           return neutralize(String(raw))
         }))
         const rowStart = headerRowIndex + 1 + offset
+
         xlsx.utils.sheet_add_aoa(sheet, batch, { origin: { r: rowStart, c: 0 } })
         for (let row = rowStart; row < rowStart + batch.length; row++) {
           for (const column of currencyColumns) {
             const cell = denseRows[row]?.[column]
+
             if (cell?.t === 'n') cell.z = '#,##0.00'
           }
         }
@@ -115,12 +120,14 @@ export class XlsxExportService {
       // Freeze the header row and enable autofilter over the data block.
       sheet['!freeze'] = { xSplit: 0, ySplit: headerRowIndex + 1 }
       const ref = sheet['!ref']
+
       if (ref) {
         sheet['!autofilter'] = { ref }
       }
 
       let name = safeSheetName(table.name, index)
       let suffix = 1
+
       while (usedNames.has(name)) {
         name = `${safeSheetName(table.name, index).slice(0, 25)} ${++suffix}`
       }

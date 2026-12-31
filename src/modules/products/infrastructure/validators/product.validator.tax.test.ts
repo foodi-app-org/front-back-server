@@ -13,9 +13,10 @@ describe('productSchema: campos fiscales', () => {
     expect(productSchema.validate({ ...base, taxCode: 'IVA_16' }).error?.details[0].path).toEqual(['taxCode'])
   })
 
-  it("H8: '' o blancos se normalizan a null (heredar), igual que el cliente; omitido sigue omitido", () => {
+  it('H8: \'\' o blancos se normalizan a null (heredar), igual que el cliente; omitido sigue omitido', () => {
     for (const taxCode of ['', '   ']) {
       const { error, value } = productSchema.validate({ ...base, taxCode })
+
       expect(error).toBeUndefined()
       expect(value.taxCode).toBeNull()
     }

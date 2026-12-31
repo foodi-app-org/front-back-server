@@ -1,5 +1,3 @@
-
-
 import { DashboardComponentsRepository } from '../../domain/repositories/dashboard-components.repository'
 
 /**
@@ -12,6 +10,7 @@ export class GetLocalBackendIpUseCase {
 
   async execute(): Promise<string | null> {
     const updated = await this.dashboardComponentsRepository.getLocalBackendIp() as string | null
+
     return updated ?? null
   }
 }

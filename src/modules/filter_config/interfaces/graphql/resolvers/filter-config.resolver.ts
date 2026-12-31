@@ -1,8 +1,9 @@
-import { GraphQLResolveInfo } from 'graphql'
+import { GraphQLError, GraphQLResolveInfo } from 'graphql'
+
 import { GraphQLContext } from '../../../../../shared/types/context'
 import { CategoryProductRepositoryServicesTenantFactory } from '../../../../category_products/main/factories/category_products-services.factory'
-import { Services } from '../../../infrastructure/services'
 import { FilterConfig } from '../../../domain/entities/filter-config.entity'
+import { Services } from '../../../infrastructure/services'
 
 type FilterValue = {
   id?: string
@@ -47,6 +48,7 @@ async function loadProductCategoryValues(
       pName?: string
       ProImage?: string
     }>
+
     return data
       .filter((c) => c?.carProId && c?.pName)
       .map((c) => ({
@@ -72,7 +74,6 @@ async function hydrateDynamicGroups(
   const categoryGroup = tabs
     .flatMap((t) => t.filterGroups ?? [])
     .find((g) => g.source === 'PRODUCT_CATEGORIES')
-
   const categoryValues = categoryGroup
     ? await loadProductCategoryValues(restaurant, categoryGroup.icon)
     : []
@@ -83,6 +84,7 @@ async function hydrateDynamicGroups(
       if (group.source === 'PRODUCT_CATEGORIES') {
         return { ...group, values: categoryValues }
       }
+
       return group
     })
   }))
@@ -97,6 +99,7 @@ async function toOutput(
 ): Promise<FilterConfig> {
   const tabs = (config.filterTabs ?? []) as unknown as FilterTab[]
   const hydrated = await hydrateDynamicGroups(tabs, restaurant)
+
   return { ...config, filterTabs: hydrated as unknown as FilterConfig['filterTabs'] }
 }
 
@@ -104,11 +107,13 @@ export const filterConfigResolvers = {
   Query: {
     filterConfigs: async (
       _: GraphQLResolveInfo,
-      args: { idStore?: string | null },
+      _args: { idStore?: string | null },
       context: GraphQLContext
     ) => {
-      const configs = await Services.getAll.execute(args.idStore ?? null)
-      const restaurant = context?.restaurant ?? args.idStore ?? undefined
+      // The argument stays for older clients; only the active store counts.
+      const restaurant = context?.restaurant ?? undefined
+      const configs = await Services.getAll.execute(restaurant ?? null)
+
       return Promise.all(configs.map((c) => toOutput(c, restaurant)))
     },
 
@@ -118,7 +123,9 @@ export const filterConfigResolvers = {
       context: GraphQLContext
     ) => {
       const config = await Services.getOne.execute(args.id)
-      if (!config) return null
+
+      if (!config || (config.idStore && config.idStore !== context?.restaurant)) return null
+
       return toOutput(config, context?.restaurant ?? undefined)
     }
   },
@@ -133,10 +140,16 @@ export const filterConfigResolvers = {
           active?: boolean
           priority?: number
         }
-      }
+      },
+      context: GraphQLContext
     ) => {
+      const idStore = context?.restaurant
+
+      // Without a store it would become the default of every store on this server.
+      if (!idStore || (args.input.idStore && args.input.idStore !== idStore)) throw new GraphQLError('No tienes acceso a este comercio', { extensions: { code: 'FORBIDDEN' } })
+
       return Services.create.execute({
-        idStore: args.input.idStore ?? null,
+        idStore,
         filterTabs: args.input.filterTabs,
         active: args.input.active,
         priority: args.input.priority

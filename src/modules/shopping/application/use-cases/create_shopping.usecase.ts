@@ -1,4 +1,3 @@
-
 import { Transaction } from 'sequelize'
 
 import { ProductRepository } from '../../../products/domain'
@@ -33,6 +32,7 @@ export class CreateIShoppingCartTypeUseCase {
    */
   async execute(input: CreateIShoppingCartDTO, transaction?: Transaction): Promise<ResponseOrderStatusType | null> {
     const product = await this.productRepository.findById(input.pId)
+
     if (!product) {
       return {
         success: false,
@@ -56,7 +56,6 @@ export class CreateIShoppingCartTypeUseCase {
       : (Number.isFinite(Number(input.priceProduct))
         ? Number(input.priceProduct)
         : (product.ProPrice ?? 0))
-
     // sum price of product by cantProducts
     const newIShoppingCart = new ShoppingCart({
       ...input,

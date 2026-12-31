@@ -1,5 +1,7 @@
+import {
+ type MoveOrderBoardCommand,OrderBoardError, type OrderBoardRepository
+} from '../../domain/repositories/order-board.repository'
 import { MoveOrderBoardStatusUseCase } from './move_order_board_status.usecase'
-import { OrderBoardError, type OrderBoardRepository, type MoveOrderBoardCommand } from '../../domain/repositories/order-board.repository'
 
 const valid: MoveOrderBoardCommand = {
   storeId: 'store-a', actorId: 'user-a',
@@ -16,6 +18,7 @@ const repository: OrderBoardRepository = {
 describe('MoveOrderBoardStatusUseCase', () => {
   it('returns persisted movement', async () => {
     const result = await new MoveOrderBoardStatusUseCase(repository).execute(valid)
+
     expect(result.toStatusId).toBe('after')
     expect(result.changed).toBe(true)
   })
@@ -29,6 +32,7 @@ describe('MoveOrderBoardStatusUseCase', () => {
   })
   it('trims order code before persistence', async () => {
     const output = await new MoveOrderBoardStatusUseCase(repository).execute({ ...valid, pCodeRef: ' T-12345678 ' })
+
     expect(output.pCodeRef).toBe('T-12345678')
   })
 })

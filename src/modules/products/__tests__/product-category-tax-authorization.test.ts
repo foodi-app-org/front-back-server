@@ -3,6 +3,7 @@ const findById = jest.fn()
 const edit = jest.fn(async () => ({ success: true, message: 'ok', data: {} }))
 const getOne = jest.fn()
 const taxProfile = { taxEnabled: true }
+
 jest.mock('@modules/taxes/infrastructure/load-tax-profile', () => ({ loadTaxProfile: jest.fn(async () => ({ ...taxProfile })) }))
 jest.mock('../main/factories/products-services.factory', () => ({
   ProductServicesTenantFactory: () => ({ findById: { execute: findById }, edit: { execute: edit } }),
@@ -22,7 +23,6 @@ const ctx = (isOwner: boolean, permissions: Record<string, string[]>) => ({ rest
 const owner = ctx(true, { settings: ['update'], products: ['update'] })
 const employee = ctx(false, { products: ['update'], categories: ['update'] })
 const Mutation = productResolvers.Mutation as unknown as Record<string, (...args: unknown[]) => Promise<any>>
-
 const CATEGORIES: Record<string, { carProId: string, taxCode: string | null, eaId: string | null }> = {
   plain: { carProId: 'plain', taxCode: null, eaId: null },
   plain2: { carProId: 'plain2', taxCode: '  ', eaId: null },

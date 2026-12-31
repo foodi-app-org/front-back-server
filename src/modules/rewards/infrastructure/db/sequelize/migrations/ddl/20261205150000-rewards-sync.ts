@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+
 import { DataTypes, type QueryInterface } from 'sequelize'
 
 /**
@@ -17,6 +18,7 @@ export async function up(qi: QueryInterface, schema: string): Promise<void> {
   const S = (n: number, allowNull = false) => ({ type: DataTypes.STRING(n), allowNull })
   const INT = (allowNull = false) => ({ type: DataTypes.INTEGER, allowNull })
   const TEXT = (allowNull = false) => ({ type: DataTypes.TEXT, allowNull })
+
   await qi.sequelize.transaction(async transaction => {
     // Installation side.
     await qi.createTable(t('rewards_sync_sale_state'), {

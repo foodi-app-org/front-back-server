@@ -1,4 +1,3 @@
-
 import { TagProductEntity } from '../../domain/entities/tags.entity'
 import { TagProductRepository } from '../../domain/repositories/tags.repository'
 
@@ -33,6 +32,7 @@ export class GetOneTagUseCase {
       return await this.tagRepository.findByIdOrName(idStore, tgId, nameTag)
     } catch (error) {
       console.error('Error in GetOneTagUseCase:', error)
+
       return null
     }
   }

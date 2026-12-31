@@ -3,8 +3,8 @@
  * R5.04 (MUL-3/MUL-4): reporte fiscal por actividad con SQL real sobre SQLite en memoria (misma convención
  * `"tenant.tabla"` que tax-report.query.test.ts). Ventas sin `eaId` (históricas) → "Sin actividad".
  */
-import { up as freezeTaxFamily } from '@modules/status_order/infrastructure/db/sequelize/migrations/ddl/20261201165000-freeze-tax-family'
 import { Sequelize } from 'sequelize'
+import { up as freezeTaxFamily } from '@modules/status_order/infrastructure/db/sequelize/migrations/ddl/20261201165000-freeze-tax-family'
 
 import { NO_ACTIVITY_LABEL } from '../domain/tax-report'
 import { queryTaxReport, queryTaxReportByActivity } from './tax-report.query'
@@ -43,6 +43,7 @@ beforeAll(async () => {
     ['S4', 'store1', 'concluded', '2026-12-01T06:00:00.000Z'], // fuera del rango civil de Bogotá
     ['S5', 'other', 'concluded', '2026-11-12T15:00:00.000Z']
   ]
+
   for (const [id, store, status, at] of sales) {
     await db.query(`INSERT INTO "${T}.orders_statuses" VALUES (?, ?, ?, ?, ?, NULL, NULL)`, { replacements: [id, store, `REF-${id}`, status, stored(at)] })
   }
@@ -56,6 +57,7 @@ beforeAll(async () => {
     ['p7', 'S4', 'ea-4711', 'IVA_19', 'PERCENT', 19, 1000, 190],
     ['p8', 'S5', 'ea-4711', 'IVA_19', 'PERCENT', 19, 7000, 1330]
   ]
+
   for (const [pId, sale, eaId, code, kind, rate, base, tax] of lines) {
     await db.query(`INSERT INTO "${T}.product_models_sold" VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, { replacements: [pId, `REF-${sale}`, eaId, code, kind, rate, base, tax] })
   }
@@ -69,6 +71,7 @@ describe('R5.04 taxReport.byActivity (SQL real)', () => {
   it('agrupa por actividad y tarifa; sin eaId → "Sin actividad"; excluye anuladas, fuera de rango, otra tienda y líneas sin snapshot', async () => {
     const lookup = jest.fn(async () => ACTIVITIES)
     const rows = await queryTaxReportByActivity(db, T, 'store1', '2026-11-01', '2026-11-30', lookup, TABLES)
+
     expect(lookup).toHaveBeenCalledWith(expect.arrayContaining(['ea-5611', 'ea-4711']))
     expect(rows).toEqual([
       { concept: 'ACTIVITY', eaId: 'ea-4711', activityCode: '4711', activityName: 'Comercio al por menor en supermercados', taxCode: 'IVA_19', label: 'IVA 19%', family: 'IVA', rate: 19, salesBase: 10000, salesTax: 1900, saleCount: 1 },
@@ -82,12 +85,14 @@ describe('R5.04 taxReport.byActivity (SQL real)', () => {
   it('sin ventas con actividad no consulta el catálogo de actividades', async () => {
     const lookup = jest.fn(async () => ACTIVITIES)
     const rows = await queryTaxReportByActivity(db, T, 'store1', '2026-11-11', '2026-11-11', lookup, TABLES)
+
     expect(lookup).not.toHaveBeenCalled()
     expect(rows).toEqual([expect.objectContaining({ eaId: null, activityName: 'Sin actividad', salesBase: 5000, salesTax: 950 })])
   })
 
   it('H3: Σ byActivity (mercancía + domicilio + devoluciones negativas) = totals del reporte', async () => {
     const T2 = 'tenant_store2'
+
     await db.query(`CREATE TABLE "${T2}.orders_statuses_types" ("idStatus" TEXT PRIMARY KEY, "state" INTEGER)`)
     await db.query(`INSERT INTO "${T2}.orders_statuses_types" VALUES ('concluded', 4), ('annulled', 5)`)
     await db.query(`CREATE TABLE "${T2}.orders_statuses" ("stPId" TEXT PRIMARY KEY, "idStore" TEXT, "pCodeRef" TEXT, "idStatus" TEXT, "createdAt" TEXT,
@@ -107,6 +112,7 @@ describe('R5.04 taxReport.byActivity (SQL real)', () => {
     await freezeTaxFamily(db.getQueryInterface(), T2)
     const report = await queryTaxReport(db, T2, 'store2', '2026-11-01', '2026-11-30', TABLES)
     const rows = await queryTaxReportByActivity(db, T2, 'store2', '2026-11-01', '2026-11-30', async () => ACTIVITIES, TABLES)
+
     expect(rows.map(r => [r.concept, r.activityName, r.salesBase, r.salesTax])).toEqual([
       ['ACTIVITY', 'Comercio al por menor en supermercados', 10000, 1900],
       ['DELIVERY', 'Domicilio', 4201.68, 798.32],
@@ -114,11 +120,13 @@ describe('R5.04 taxReport.byActivity (SQL real)', () => {
     ])
     expect([report.totals.netBase, report.totals.netTax]).toEqual([10868.35, 2064.99])
     const sum = (pick: (r: typeof rows[number]) => number) => rows.reduce((acc, r) => acc + Math.round(pick(r) * 100), 0) / 100
+
     expect([sum(r => r.salesBase), sum(r => r.salesTax)]).toEqual([report.totals.netBase, report.totals.netTax])
   })
 
   it('H9: el domicilio casa la mercancía por (venta, código) aunque la tarifa del snapshot no coincida (NULL/escala) y con bolsa PER_UNIT', async () => {
     const T3 = 'tenant_store3'
+
     await db.query(`CREATE TABLE "${T3}.orders_statuses_types" ("idStatus" TEXT PRIMARY KEY, "state" INTEGER)`)
     await db.query(`INSERT INTO "${T3}.orders_statuses_types" VALUES ('concluded', 4)`)
     await db.query(`CREATE TABLE "${T3}.orders_statuses" ("stPId" TEXT PRIMARY KEY, "idStore" TEXT, "pCodeRef" TEXT, "idStatus" TEXT, "createdAt" TEXT,
@@ -135,8 +143,10 @@ describe('R5.04 taxReport.byActivity (SQL real)', () => {
     await freezeTaxFamily(db.getQueryInterface(), T3)
     const report = await queryTaxReport(db, T3, 'store3', '2026-11-01', '2026-11-30', TABLES)
     const rows = await queryTaxReportByActivity(db, T3, 'store3', '2026-11-01', '2026-11-30', async () => ACTIVITIES, TABLES)
+
     expect(rows.filter(r => r.concept === 'DELIVERY').map(r => [r.taxCode, r.salesBase, r.salesTax])).toEqual([['IVA_19', 4201.68, 798.32]])
     const sum = (pick: (r: typeof rows[number]) => number) => rows.reduce((acc, r) => acc + Math.round(pick(r) * 100), 0) / 100
+
     expect([sum(r => r.salesBase), sum(r => r.salesTax)]).toEqual([report.totals.netBase, report.totals.netTax])
     expect([report.totals.netBase, report.totals.netTax]).toEqual([14201.68, 2771.32])
   })

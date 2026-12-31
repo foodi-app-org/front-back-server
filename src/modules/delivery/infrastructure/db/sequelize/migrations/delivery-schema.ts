@@ -3,21 +3,26 @@ import { DELIVERY_MODES } from '../../../../domain/entities/delivery-method.enti
 export type DeliveryDialect = 'postgres' | 'sqlite'
 export function dialectOf(value: string): DeliveryDialect {
   if (value !== 'postgres' && value !== 'sqlite') throw new Error('Delivery supports PostgreSQL and SQLite only')
+
   return value
 }
 export function validateSchema(schema: string) {
   if (!/^(public|tenant_[a-zA-Z0-9_-]{1,36})$/.test(schema)) throw new Error('Invalid delivery schema')
+
   return schema
 }
 const q = (value: string) => `"${value.replace(/"/g, '""')}"`
+
 export const table = (dialect: DeliveryDialect, schema: string, name: string) => dialect === 'sqlite' ? q(`${validateSchema(schema)}.${name}`) : `${q(validateSchema(schema))}.${q(name)}`
 const index = (dialect: DeliveryDialect, schema: string, name: string) => q(dialect === 'sqlite' ? `${validateSchema(schema)}.${name}` : name)
 const modes = DELIVERY_MODES.map(mode => `'${mode}'`).join(', ')
 const max = '9007199254740991'
 const money = (dialect: DeliveryDialect, name: string, nullable = false) => {
   const col = q(name), integer = dialect === 'sqlite' ? `typeof(${col}) = 'integer' AND ` : ''
+
   return `${col} BIGINT ${nullable ? '' : 'NOT NULL '}CHECK (${nullable ? `${col} IS NULL OR (` : ''}${integer}${col} BETWEEN 0 AND ${max}${nullable ? ')' : ''})`
 }
+
 export function ddl(dialect: DeliveryDialect, schema: string): string[] {
   const methods = table(dialect, schema, 'delivery_methods'), sales = table(dialect, schema, 'sale_deliveries'), orders = table(dialect, schema, 'orders_statuses')
   const date = dialect === 'postgres' ? 'TIMESTAMPTZ' : 'DATETIME'
@@ -48,6 +53,7 @@ export function ddl(dialect: DeliveryDialect, schema: string): string[] {
     CHECK ("customerFeeMinor" = "posChargeMinor" + "externalChargeMinor"), CHECK ("posChargeMinor" = "merchantRevenueMinor" + "thirdPartyPayableMinor"),
     FOREIGN KEY ("methodId","idStore") REFERENCES ${methods}("id","idStore") ON DELETE RESTRICT${orderFk}
   )`
+
   return [methodSql, snapshotSql,
     `CREATE INDEX IF NOT EXISTS ${index(dialect,schema,'delivery_methods_active_idx')} ON ${methods}("idStore","active")`,
     `CREATE INDEX IF NOT EXISTS ${index(dialect,schema,'sale_deliveries_status_idx')} ON ${sales}("idStore","deliveryStatus","createdAt")`,

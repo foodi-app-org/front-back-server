@@ -12,7 +12,6 @@ export const numberFormat = (value, options = {
     USD: 'en-US',
     EUR: 'de-DE'
   }
-
   let numericValue = value
 
   if (typeof value === 'string') {
@@ -23,8 +22,8 @@ export const numberFormat = (value, options = {
   if (!isNaN(numericValue)) {
     const settings = { ...options }
     const currencyLocale = typeof locale[options.currency] === 'string' ? locale[options.currency] : 'es-CO'
-    // @ts-ignore
-    return new Intl.NumberFormat(currencyLocale, settings).format(numericValue)
+
+    return new Intl.NumberFormat(currencyLocale, settings as Intl.NumberFormatOptions).format(numericValue)
   }
 
   return value

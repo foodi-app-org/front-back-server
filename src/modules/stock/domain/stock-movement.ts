@@ -23,6 +23,7 @@ const parseMeta = (meta: unknown): Record<string, unknown> => {
     return {}
   }
 }
+
 /** Motivos del ajuste que deja el interruptor de control de inventario; los lotes los usan para reponer lo que el apagado vació. */
 export const STOCK_SWITCH_ON = 'manage-stock-enabled'
 export const STOCK_SWITCH_OFF = 'manage-stock-disabled'
@@ -39,9 +40,9 @@ const ADJUST_REASONS: Record<string, string> = {
 const adjustReason = (reason: string | null, note: unknown): string | null => {
   if (typeof note === 'string' && note.trim()) return note.trim()
   if (!reason) return null
+
   return ADJUST_REASONS[reason] ?? (/^[A-Z0-9]+(_[A-Z0-9]+)+$/.test(reason) ? null : reason)
 }
-
 const ENTRY_ORIGINS: Record<string, string> = {
   COUNT: 'Sobrante de conteo',
   OPENING: 'Inventario inicial',

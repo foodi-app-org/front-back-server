@@ -29,6 +29,7 @@ describe('N17: errores de merchant-legal', () => {
   it('error inesperado (BD) → mensaje genérico y LogDanger con tienda y operación', async () => {
     service.execute.mockRejectedValueOnce(Object.assign(new Error('relation "store_tax_profile_versions" does not exist'), { name: 'SequelizeDatabaseError' }))
     const result = await updateStoreLegalProfile(null, { input: {} as never }, context)
+
     expect(result).toMatchObject({ success: false, message: 'No se pudo actualizar el perfil fiscal' })
     expect(result.message).not.toMatch(/relation/)
     expect(LogDanger).toHaveBeenCalledWith(expect.stringMatching(/updateStoreLegalProfile store=store-1: SequelizeDatabaseError/))

@@ -1,8 +1,5 @@
-
 import { StatusOrder } from '../../domain/entities/status_order.entity'
 import { StatusOrderRepository } from '../../domain/repositories/status_order.repository'
-
-
 
 interface ResponseOrderStatusType {
     success: boolean
@@ -26,6 +23,7 @@ export class GetOneByCodeRefTypeUseCase {
 
         try {
             const order = await this.statusOrderRepository.findCodeRef(pCodeRef)
+
             if (!order) {
                 return {
                     success: false,
@@ -33,6 +31,7 @@ export class GetOneByCodeRefTypeUseCase {
                     data: null
                 }
             }
+
             return {
                 success: true,
                 message: 'Order status found successfully',

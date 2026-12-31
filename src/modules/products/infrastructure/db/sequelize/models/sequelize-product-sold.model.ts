@@ -76,7 +76,6 @@ SequelizeProductSold.init(columnsProductSold, {
   timestamps: false
 })
 
-
 // SequelizeProductSold.hasMany(SequelizeProductExtraSold, {
 //   as: 'dataExtra',
 //   foreignKey: 'pId',
@@ -88,5 +87,3 @@ SequelizeProductSold.init(columnsProductSold, {
 //   foreignKey: 'pId',
 //   targetKey: 'pId'
 // })
-
-

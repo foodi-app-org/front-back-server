@@ -1,6 +1,7 @@
 /** @jest-environment node */
 const mockTimezone = jest.fn()
 const mockByDay = jest.fn()
+
 jest.mock('@modules/app_configurations/infrastructure/store-timezone.reader', () => ({
   loadStoreTimezoneSetting: (...args: unknown[]) => mockTimezone(...args)
 }))

@@ -60,38 +60,71 @@ export type IStoreCreationAttributes = Optional<IStoreAttributes, 'idStore' | 'c
  */
 export class SequelizeStoreModel extends Model<IStoreAttributes, IStoreCreationAttributes> implements IStoreAttributes {
   declare idStore: string
+
   declare cId?: string
+
   declare id?: string
+
   declare dId?: string
+
   declare ctId?: string
+
   declare catStore?: string
+
   declare deliveryTimeMinutes: number
+
   declare neighborhoodStore?: string
+
   declare Viaprincipal?: string
+
   declare scheduleOpenAll?: boolean
+
   declare secVia?: string
+
   declare storeOwner?: string
+
   declare storeName: string
+
   declare emailStore: string
+
   declare storePhone: string
+
   declare socialRaz?: string
+
   declare dailyGoal?: number
+
   declare Image?: string
+
   declare ImageName?: string
+
   declare banner?: string
+
   declare documentIdentifier?: string
+
   declare uPhoNum?: string
+
   declare ULocation?: string
+
   declare upLat?: string
+
   declare upLon?: string
+
   declare uState?: number
+
   declare siteWeb?: string
+
   declare description?: string
+
   declare NitStore?: string
+
   declare typeRegiments?: string
+
   declare typeContribute?: string
+
   declare addressStore?: string
+
   declare createdAt?: Date
+
   declare updatedAt?: Date
 }
 export const StoreColumns = {

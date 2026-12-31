@@ -23,6 +23,7 @@ const missingTable = (error: unknown): boolean =>
 export async function up (qi: QueryInterface, schemaName: string): Promise<void> {
   if (schemaName === 'public' || qi.sequelize.getDialect() !== 'postgres') return
   let columns: Record<string, { type?: unknown }>
+
   try {
     columns = await qi.describeTable({ tableName: STATUS_ORDER_MODEL, schema: schemaName }) as Record<string, { type?: unknown }>
   } catch (error) {
@@ -30,8 +31,10 @@ export async function up (qi: QueryInterface, schemaName: string): Promise<void>
     throw error
   }
   const pending = MONEY_COLUMNS.filter(column => column in columns && !/NUMERIC|DECIMAL/i.test(String(columns[column].type ?? '')))
+
   if (pending.length === 0) return
   const alters = pending.map(column => `ALTER COLUMN "${column}" TYPE NUMERIC(14,2) USING "${column}"::numeric(14,2)`).join(', ')
+
   await qi.sequelize.query(`ALTER TABLE "${schemaName}"."${STATUS_ORDER_MODEL}" ${alters}`)
 }
 

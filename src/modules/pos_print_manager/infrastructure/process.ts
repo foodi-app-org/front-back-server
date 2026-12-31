@@ -1,5 +1,7 @@
 import { spawn } from 'node:child_process'
+
 import { childEnv } from '@shared/utils/child-env'
+
 import { PrintError } from '../domain/types'
 
 /**
@@ -23,6 +25,7 @@ export async function run(command: string, args: string[], input?: Buffer, timeo
       child.kill()
       finish(new PrintError(504, 'DRIVER_TIMEOUT', printing ? 'Driver timed out; delivery is uncertain' : 'Driver timed out', printing))
     }, timeout)
+
     child.stdout.on('data', (b: Buffer) => {
       size += b.length
       if (size > 1024 * 1024) { child.kill(); finish(new PrintError(502, 'DRIVER_OUTPUT_LIMIT', 'Driver output too large', printing)) } else out.push(b)

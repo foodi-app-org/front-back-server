@@ -1,4 +1,6 @@
-import { CategoryTaxInput, ProductTaxInput, resolveLineTax, TaxResolutionError } from './resolve-line-tax'
+import {
+ CategoryTaxInput, ProductTaxInput, resolveLineTax, TaxResolutionError
+} from './resolve-line-tax'
 import { buildTaxProfile, TaxProfile } from './tax-profile'
 
 /** R10.03 (PRF-12): sin impuestos activos el producto no causa nada; código inválido o sin tasa → INVALID. */
@@ -29,10 +31,11 @@ const effectiveCode = (product: ProductTaxInput, category: CategoryTaxInput | nu
     throw error
   }
 }
-
 const counts = (codes: string[]): TaxCodeCount[] => {
   const map = new Map<string, number>()
+
   for (const code of codes) map.set(code, (map.get(code) ?? 0) + 1)
+
   return [...map.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([code, count]) => ({ code, count }))
 }
 
@@ -46,10 +49,13 @@ export function simulateTaxProfileImpact (input: {
 }): TaxProfileImpact {
   const before: string[] = []
   const after: string[] = []
+
   for (const product of input.products) {
     const category = product.carProId ? input.categories.get(product.carProId) ?? null : null
+
     before.push(effectiveCode(product, category, input.before, input.at))
     after.push(effectiveCode(product, category, input.after, input.at))
   }
+
   return { total: input.products.length, changed: before.filter((code, i) => code !== after[i]).length, before: counts(before), after: counts(after) }
 }

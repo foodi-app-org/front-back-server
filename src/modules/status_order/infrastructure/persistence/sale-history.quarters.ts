@@ -1,5 +1,7 @@
 import { partitionKeyOf, partitionRange } from '@shared/domain/partitioning/partition-key'
-import type { PartitionRegistry, PartitionRouter, SqlPort } from '@shared/infrastructure/persistence/partitioning'
+import type {
+ PartitionRegistry, PartitionRouter, SqlPort
+} from '@shared/infrastructure/persistence/partitioning'
 
 import { SALE_HISTORY_GROUP } from './sale-history.partitions'
 
@@ -21,7 +23,6 @@ import { SALE_HISTORY_GROUP } from './sale-history.partitions'
 interface Child { logical: string, scope: (sale: string, saleNos: string) => string }
 
 const ALL = 'ALL'
-
 /** Rows of each table that belong to the sales whose numbers `saleNos` selects (from ALL). */
 const TABLES: readonly Child[] = [
   { logical: 'sale', scope: (_all, saleNos) => `"saleNo" IN (${saleNos})` },
@@ -35,7 +36,6 @@ const TABLES: readonly Child[] = [
   { logical: 'sale_tax', scope: (_all, saleNos) => `"saleNo" IN (${saleNos})` },
   { logical: 'sale_board_history', scope: (_all, saleNos) => `"saleNo" IN (${saleNos})` }
 ]
-
 /** Count and money checked per logical table, as exact text computed by SQLite over every partition. */
 const money = (expr: string): string => `printf('%.4f', COALESCE(SUM(${expr}), 0))`
 const FACTS: Record<string, string> = {
@@ -59,9 +59,11 @@ export class SaleHistoryQuarterError extends Error {
 
 async function facts (sql: SqlPort, router: PartitionRouter): Promise<Record<string, string>> {
   const out: Record<string, string> = {}
+
   for (const { logical } of TABLES) {
     const parts = await router.forRange(sql, logical, null, null)
     const rows = parts.map(table => `SELECT * FROM ${table}`).join(' UNION ALL ')
+
     out[logical] = String((await sql.query<{ v: string }>(`SELECT ${FACTS[logical]} AS "v" FROM (${rows})`))[0].v)
   }
 
@@ -74,6 +76,7 @@ const columnsOf = async (sql: SqlPort, physical: string): Promise<string[]> =>
 export async function splitSaleHistoryByQuarter (sql: SqlPort, registry: PartitionRegistry, router: PartitionRouter, now: Date = new Date()): Promise<QuarterSplit> {
   if (sql.dialect === 'postgres') throw new SaleHistoryQuarterError('La partición trimestral de ventas solo está implementada para SQLite')
   const policy = await registry.policy(sql, SALE_HISTORY_GROUP)
+
   if (policy.granularity === 'QUARTER') return { activated: false, activeFrom: policy.activeFrom?.toISOString() ?? '', moved: {} }
   if (policy.granularity !== 'NONE') throw new SaleHistoryQuarterError(`El historial de ventas ya está partido por ${policy.granularity}`)
 
@@ -85,9 +88,11 @@ export async function splitSaleHistoryByQuarter (sql: SqlPort, registry: Partiti
 
   await registry.activate(sql, SALE_HISTORY_GROUP, 'QUARTER', activeFrom, now)
   const moved: Record<string, number> = {}
+
   if (!allSale || !before) return { activated: true, activeFrom: activeFrom.toISOString(), moved }
 
   const source: Record<string, string> = {}
+
   for (const { logical } of TABLES) source[logical] = String(await router.forKey(sql, logical, ALL))
   const allPattern = String(source.sale).replace(/sale_p_all"$/, '{t}_p_all"')
   const quarters = await sql.query<{ ms: number }>(`SELECT DISTINCT "createdAtMs" AS "ms" FROM ${allSale}`)
@@ -96,16 +101,21 @@ export async function splitSaleHistoryByQuarter (sql: SqlPort, registry: Partiti
   for (const key of keys) {
     const range = partitionRange(key)
     const target = await router.forWrite(sql, SALE_HISTORY_GROUP, range.start as Date, now)
+
     if (target.partitionKey !== key) throw new SaleHistoryQuarterError(`La venta del trimestre ${key} se enrutaría a ${target.partitionKey}`)
     const saleNos = `SELECT "saleNo" FROM ${source.sale} WHERE "createdAtMs" >= ${range.start?.getTime()} AND "createdAtMs" < ${range.end?.getTime()}`
+
     for (const { logical, scope } of TABLES) {
       const from = source[logical]; const to = String(target[logical])
       const columns = await columnsOf(sql, from)
+
       if (columns.join(',') !== (await columnsOf(sql, to)).join(',')) throw new SaleHistoryQuarterError(`Columnas distintas entre ${from} y ${to}: plantillas de versión distinta`)
       const list = columns.map(c => `"${c}"`).join(',')
+
       await sql.exec(`INSERT INTO ${to} (${list}) SELECT ${list} FROM ${from} WHERE ${scope(allPattern, saleNos)}`)
     }
     const [{ n }] = await sql.query<{ n: number }>(`SELECT COUNT(*) AS "n" FROM ${source.sale} WHERE "saleNo" IN (${saleNos})`)
+
     moved[key] = Number(n)
     await sql.exec(`UPDATE ${sql.table('sale_index')} SET "partitionKey" = :key WHERE "partitionKey" = :all AND "saleNo" IN (${saleNos})`, { key, all: ALL })
     // Children first: their foreign keys point at the rows being removed.
@@ -113,12 +123,15 @@ export async function splitSaleHistoryByQuarter (sql: SqlPort, registry: Partiti
   }
 
   const after = await facts(sql, router)
+
   for (const { logical } of TABLES) {
     if (after[logical] !== before[logical]) throw new SaleHistoryQuarterError(`${logical}: antes ${before[logical]}, después ${after[logical]}`)
   }
   const [left] = await sql.query<{ n: number }>(`SELECT COUNT(*) AS "n" FROM ${allSale}`)
+
   if (Number(left.n) !== 0) throw new SaleHistoryQuarterError(`Quedaron ${left.n} ventas en la partición única`)
   const [stale] = await sql.query<{ n: number }>(`SELECT COUNT(*) AS "n" FROM ${sql.table('sale_index')} WHERE "partitionKey" = :all`, { all: ALL })
+
   if (Number(stale.n) !== 0) throw new SaleHistoryQuarterError(`sale_index aún apunta ${stale.n} ventas a la partición única`)
 
   return { activated: true, activeFrom: activeFrom.toISOString(), moved }

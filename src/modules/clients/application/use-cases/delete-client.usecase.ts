@@ -1,6 +1,8 @@
 import { CLIENT_STATUS, isDefaultClient } from '../../domain/entities/clients.entity'
 import { ClientsRepository } from '../../domain/repositories/clients.repository'
-import { ClientResult, fail, ok } from './client-result'
+import {
+ ClientResult, fail, ok
+} from './client-result'
 
 /**
  * Eliminación lógica (clState = DELETED). Solo se permite si el cliente no tiene ventas,
@@ -14,6 +16,7 @@ export class DeleteClientUseCase {
     if (!cliId) return fail('VALIDATION', 'Identificador de cliente requerido')
 
     const current = await this.clientsRepository.findAnyById(cliId)
+
     if (!current || current.idStore !== idStore || current.clState === CLIENT_STATUS.DELETED) {
       return fail('NOT_FOUND', 'Cliente no encontrado')
     }
@@ -23,6 +26,7 @@ export class DeleteClientUseCase {
     }
 
     const outcome = await this.clientsRepository.deleteIfUnreferenced(cliId, idStore)
+
     if (outcome === 'has-history') {
       return fail(
         'HAS_HISTORY',

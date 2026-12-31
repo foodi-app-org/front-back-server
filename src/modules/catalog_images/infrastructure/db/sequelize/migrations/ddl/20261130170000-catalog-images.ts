@@ -6,16 +6,15 @@ import { CATALOG_IMAGE_MODEL, catalogImageColumns } from '../../models/sequelize
 /** Postgres: "schema"."table"; SQLite tenants are tables named "schema.table". */
 const tenantTable = (queryInterface: QueryInterface, schemaName: string, tableName: string): string =>
   queryInterface.sequelize.getDialect() === 'postgres' ? `"${schemaName}"."${tableName}"` : `"${schemaName}.${tableName}"`
-
 const tableExists = async (queryInterface: QueryInterface, schemaName: string, tableName: string): Promise<boolean> => {
   try {
     await queryInterface.describeTable({ tableName, schema: schemaName })
+
     return true
   } catch {
     return false
   }
 }
-
 /** Legacy single-image columns copied into the gallery as each item's cover. */
 const LEGACY_SOURCES = [
   { entityType: 'PRODUCT', table: 'product_models', idColumn: 'pId', imageColumn: 'ProImage' },
@@ -47,6 +46,7 @@ export const up = async (
   for (const source of LEGACY_SOURCES) {
     if (!(await tableExists(queryInterface, schemaName, source.table))) continue
     const columns = await queryInterface.describeTable({ tableName: source.table, schema: schemaName })
+
     if (!Object.prototype.hasOwnProperty.call(columns, source.imageColumn)) continue
 
     const rows = await queryInterface.sequelize.query<{ id: string, image: string }>(
@@ -57,6 +57,7 @@ export const up = async (
 
     for (const row of rows) {
       const image = String(row.image).trim()
+
       // Only stored file names: skip placeholders ("/images/…"), URLs and paths.
       if (!image || /[\\/]/.test(image) || image === 'null' || image === 'undefined') continue
 
@@ -64,6 +65,7 @@ export const up = async (
         `SELECT COUNT(*) AS total FROM ${target} WHERE "entityType" = :entityType AND "entityId" = :entityId`,
         { type: QueryTypes.SELECT, replacements: { entityType: source.entityType, entityId: row.id } }
       )
+
       if (Number(existing[0]?.total ?? 0) > 0) continue
 
       await queryInterface.bulkInsert(table, [{

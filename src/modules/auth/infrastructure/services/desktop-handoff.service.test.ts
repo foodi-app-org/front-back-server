@@ -12,6 +12,7 @@ describe('DesktopHandoffService', () => {
   it('canjea el código una sola vez', () => {
     const svc = service()
     const { code, expiresInSeconds } = svc.issue(user)
+
     expect(expiresInSeconds).toBe(HANDOFF_TTL_SECONDS)
     expect(svc.redeem(code)).toEqual(user)
     expect(svc.redeem(code)).toBeNull()
@@ -20,12 +21,14 @@ describe('DesktopHandoffService', () => {
   it('vence a los 60 segundos', () => {
     const svc = service()
     const { code } = svc.issue(user)
+
     time += HANDOFF_TTL_SECONDS * 1000
     expect(svc.redeem(code)).toBeNull()
   })
 
   it('rechaza formatos inválidos y códigos desconocidos sin lanzar', () => {
     const svc = service()
+
     for (const value of [undefined, null, 42, '', 'corto', 'x'.repeat(44), `${'a'.repeat(42)}!`]) {
       expect(svc.redeem(value)).toBeNull()
     }
@@ -35,6 +38,7 @@ describe('DesktopHandoffService', () => {
   it('un código vencido o inválido tampoco sobrevive a un segundo intento', () => {
     const svc = service()
     const { code } = svc.issue(user)
+
     time += 61_000
     expect(svc.redeem(code)).toBeNull()
     time = 1_000_000
@@ -43,7 +47,10 @@ describe('DesktopHandoffService', () => {
 
   it('limita los códigos activos por usuario descartando los más antiguos', () => {
     const svc = service()
-    const codes = Array.from({ length: 6 }, () => { time += 1; return svc.issue(user).code })
+    const codes = Array.from({ length: 6 }, () => { time += 1
+
+ return svc.issue(user).code })
+
     expect(svc.redeem(codes[0])).toBeNull()
     expect(svc.redeem(codes[5])).toEqual(user)
   })
@@ -52,6 +59,7 @@ describe('DesktopHandoffService', () => {
     const svc = service()
     const { code } = svc.issue(user)
     const keys = [...(svc as unknown as { entries: Map<string, unknown> }).entries.keys()]
+
     expect(keys).not.toContain(code)
     expect(keys[0]).toMatch(/^[0-9a-f]{64}$/)
   })

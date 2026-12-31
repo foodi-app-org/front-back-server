@@ -1,14 +1,14 @@
-import path from 'node:path'
 import fs from 'node:fs'
 import os from 'node:os'
-import Sequelize from 'sequelize'
+import path from 'node:path'
+
 import dotenv from 'dotenv'
+import Sequelize from 'sequelize'
 
 // Configurar dotenv
 dotenv.config({
   path: path.join(__dirname, '../../../../.env')
 })
-
 
 let sequelize = null
 
@@ -31,7 +31,6 @@ function getWritablePath () {
 
 const userDataPath = getWritablePath()
 const sqliteDatabasePath = path.join(userDataPath, 'database.sqlite')
-
 // Configuración de conexión para Sequelize
 const connectConfig = useSQLITE
   ? {

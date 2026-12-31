@@ -24,6 +24,7 @@ describe('OrderBoardHistoryItem.actor', () => {
   it('oculta el perfil sin employees.read pero conserva rol y estado', async () => {
     ;(requirePermission as jest.Mock).mockImplementation((_c, resource: string) => {
       if (resource === 'employees') throw new Error('forbidden')
+
       return { idStore: 'store-1' }
     })
     await expect(orderBoardHistoryResolvers.actor(item, {}, context)).resolves.toEqual({ ...standing, employeeId: null })

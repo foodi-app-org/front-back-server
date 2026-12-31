@@ -1,5 +1,5 @@
-import { ConfigurationScope } from './entities/app-configuration.entity'
 import { assertValidConfigurationValue } from './configuration-schema'
+import { ConfigurationScope } from './entities/app-configuration.entity'
 
 const check = (scope: ConfigurationScope, componentName: string, key: string, value: unknown) => () =>
   assertValidConfigurationValue({ scope, componentName, key, value })

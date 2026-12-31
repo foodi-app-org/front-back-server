@@ -1,19 +1,20 @@
-import { MigrationFolder } from '../../../../shared/infrastructure/db/sequelize/migrations/umzug.config'
 import { randomUUID } from 'node:crypto'
-import { QueryTypes } from 'sequelize'
-import { PENDING_SCHEMA_DROPS_TABLE } from '../db/sequelize/migrations/public/ddl/20261201120000-create-pending-schema-drops'
 
-import connect from '../../../../shared/infrastructure/db/sequelize/sequelize.connect'
+import { QueryTypes } from 'sequelize'
+
+import { MigrationFolder } from '../../../../shared/infrastructure/db/sequelize/migrations/umzug.config'
 import { models } from '../../../../shared/infrastructure/db/sequelize/orm/models'
+import connect from '../../../../shared/infrastructure/db/sequelize/sequelize.connect'
 import { getTenantName } from '../../../../shared/utils/tenant.utils'
-import { SequelizeUserModel } from '../../../user/infrastructure/db/sequelize/models/sequelize-user.model'
 import { SequelizeTemporarySessionModel } from '../../../auth/infrastructure/db/sequelize/models/sequelize-session-audit.models'
 import { forgetTemporarySession } from '../../../auth/infrastructure/services/temporary-session.guard'
 import { SequelizeEmployeeAccessCodeModel } from '../../../employees/infrastructure/db/sequelize/models/sequelize-employee-access.model'
 import { SequelizePendingInvitationModel } from '../../../employees/infrastructure/db/sequelize/models/sequelize-pending-invitation.model'
 import { SequelizeStoreMembershipModel } from '../../../employees/infrastructure/db/sequelize/models/sequelize-store-membership.model'
+import { SequelizeUserModel } from '../../../user/infrastructure/db/sequelize/models/sequelize-user.model'
 import { Store } from '../../domain/entities/store.entity'
 import { StoreRepository } from '../../domain/repositories/store.repository'
+import { PENDING_SCHEMA_DROPS_TABLE } from '../db/sequelize/migrations/public/ddl/20261201120000-create-pending-schema-drops'
 
 export class SequelizeStoreRepository implements StoreRepository {
   private readonly tenant: string = MigrationFolder.Public
@@ -28,6 +29,7 @@ export class SequelizeStoreRepository implements StoreRepository {
         ...store,
         createdAt: new Date()
       })
+
       return created
     } catch (e) {
       if (e instanceof Error) {
@@ -36,6 +38,7 @@ export class SequelizeStoreRepository implements StoreRepository {
       throw new Error(String(e))
     }
   }
+
   /**
    * Finds a store by its email.
    *
@@ -57,6 +60,7 @@ export class SequelizeStoreRepository implements StoreRepository {
       throw new Error(String(e))
     }
   }
+
   /**
  * Finds a store by its email.
  *
@@ -82,6 +86,7 @@ export class SequelizeStoreRepository implements StoreRepository {
     const store = await models.Store.schema(this.tenant).findOne({
       where: { id }
     })
+
     return store ? store as Store : null
   }
 
@@ -95,6 +100,7 @@ export class SequelizeStoreRepository implements StoreRepository {
       const [updated] = await models.Store.schema(this.tenant).update(updateData, {
         where: { idStore: id }
       })
+
       return updated === 1 ? (await this.findById(id)) : null
     } catch (e) {
       if (e instanceof Error) {
@@ -140,6 +146,7 @@ export class SequelizeStoreRepository implements StoreRepository {
         { deliveryTimeMinutes: minutes },
         { where: { idStore: id } }
       )
+
       return updated ? (await this.findById(id)) : null
     } catch (e) {
       if (e instanceof Error) {
@@ -155,6 +162,7 @@ export class SequelizeStoreRepository implements StoreRepository {
         { dailyGoal },
         { where: { idStore: id } }
       )
+
       return updated ? (await this.findById(id)) : null
     } catch (e) {
       if (e instanceof Error) {
@@ -204,7 +212,6 @@ export class SequelizeStoreRepository implements StoreRepository {
       const temporarySessionIds = (await SequelizeTemporarySessionModel.schema(MigrationFolder.Public).findAll({
         attributes: ['id'], where: { idStore }, raw: true
       }).catch(() => []) as Array<{ id: string }>).map(row => row.id)
-
       // Dependents first (foreign keys), the store row last.
       const storesDeleted = await sequelize.transaction(async (transaction) => {
         await SequelizeUserModel.schema(MigrationFolder.Public).update(
@@ -233,6 +240,7 @@ export class SequelizeStoreRepository implements StoreRepository {
         // D6: la tienda ya no existe (commit hecho); el schema huérfano queda registrado en
         // public.pending_schema_drops para reintentar el DROP. No se propaga como error al usuario.
         await recordPendingSchemaDrop(sequelize, tenantName, idStore, cause)
+
         return { storesDeleted, usersDeleted: 0, schemaDropPending: true }
       }
 
@@ -258,18 +266,20 @@ const recordPendingSchemaDrop = async (
 ): Promise<void> => {
   const lastError = (cause instanceof Error ? cause.message : String(cause)).slice(0, 2000)
   const table = { tableName: PENDING_SCHEMA_DROPS_TABLE, schema: MigrationFolder.Public }
+
   try {
     await sequelize.transaction(async transaction => {
       const qi = sequelize.getQueryInterface()
+
       await qi.bulkDelete(table, { tenantName }, { transaction })
       const now = new Date()
+
       await qi.bulkInsert(table, [{ id: randomUUID(), tenantName, idStore, lastError, attempts: 1, createdAt: now, updatedAt: now }], { transaction })
     })
   } catch (error) {
     console.error('[store] pending schema drop not recorded', { tenantName, idStore, lastError, error: error instanceof Error ? error.message : String(error) })
   }
 }
-
 /**
  * Drops a tenant. Postgres: the schema (CASCADE). SQLite has no schemas; the
  * tenant lives in tables named `<tenant>.<table>`, dropped one by one.
@@ -277,18 +287,19 @@ const recordPendingSchemaDrop = async (
 const dropTenant = async (sequelize: ReturnType<typeof connect>, tenantName: string): Promise<void> => {
   if (sequelize.getDialect() !== 'sqlite') {
     await sequelize.dropSchema(tenantName, { cascade: true, logging: false } as never)
+
     return
   }
 
   const [tables] = await sequelize.query(
-    "SELECT name FROM sqlite_master WHERE type = 'table' AND substr(name, 1, :length) = :prefix",
+    'SELECT name FROM sqlite_master WHERE type = \'table\' AND substr(name, 1, :length) = :prefix',
     { replacements: { prefix: `${tenantName}.`, length: tenantName.length + 1 }, logging: false }
   ) as [Array<{ name: string }>, unknown]
-
   // Tenant tables reference each other: drop them with FK checks paused
   // (PRAGMA foreign_keys cannot change inside a transaction, none is open).
   const [pragma] = await sequelize.query<{ foreign_keys: number }>('PRAGMA foreign_keys', { type: QueryTypes.SELECT, logging: false })
   const previous = Number(pragma?.foreign_keys ?? 0) === 1 ? 'ON' : 'OFF'
+
   await sequelize.query('PRAGMA foreign_keys = OFF', { logging: false })
   try {
     for (const { name } of tables) {

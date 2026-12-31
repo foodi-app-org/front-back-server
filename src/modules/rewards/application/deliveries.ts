@@ -34,6 +34,7 @@ const safeError = (error: unknown): string => (error instanceof Error ? error.me
  */
 export class RewardsDeliveries {
   private readonly wallet: RewardsCoinWallet
+
   constructor(private readonly repository: CashRepository, private readonly provider: DeliveryProvider | null, private readonly clock: () => Date = () => new Date()) {
     this.wallet = new RewardsCoinWallet(repository, provider?.name ?? null)
   }
@@ -43,6 +44,7 @@ export class RewardsDeliveries {
   list(): Promise<Delivery[]> {
     const work = (tx: TransactionPort) => tx.query<Delivery>(`SELECT "redemptionId","provider","sku","status","attempts","nextAttemptAt","providerReference","lastError","createdAt","updatedAt","deliveredAt","reconciledAt"
       FROM ${tx.table('rewards_deliveries')} WHERE "idStore"=:store ORDER BY "createdAt" DESC LIMIT 100`, { store: this.store })
+
     return this.repository.read ? this.repository.read(work) : this.repository.transaction(work)
   }
 
@@ -50,13 +52,16 @@ export class RewardsDeliveries {
   async retry(actorId: string, redemptionId: string): Promise<boolean> {
     if (!actorId || typeof redemptionId !== 'string' || redemptionId.length > 36) throw new Error('REWARDS_INVALID_INPUT')
     const now = this.clock().toISOString()
+
     return this.repository.transaction(async tx => {
       await this.wallet.lockBalance(tx)
       const [row] = await tx.query<{ status: string }>(`SELECT "status" FROM ${tx.table('rewards_deliveries')} WHERE "idStore"=:store AND "redemptionId"=:id`, { store: this.store, id: redemptionId })
+
       if (!row) throw new Error('REWARDS_DELIVERY_NOT_FOUND')
       if (row.status !== 'FAILED') throw new Error('REWARDS_DELIVERY_STATE')
       await tx.exec(`UPDATE ${tx.table('rewards_deliveries')} SET "status"=CASE WHEN "providerReference" IS NULL THEN 'QUEUED' ELSE 'SUBMITTED' END,
           "attempts"=0,"nextAttemptAt"=:now,"lastError"=NULL,"updatedAt"=:now WHERE "idStore"=:store AND "redemptionId"=:id`, { store: this.store, id: redemptionId, now })
+
       return true
     })
   }
@@ -64,6 +69,7 @@ export class RewardsDeliveries {
   /** One pass over due jobs. */
   async run(limit = 20): Promise<{ delivered: number; pending: number; failed: number; reconciled: number }> {
     const result = { delivered: 0, pending: 0, failed: 0, reconciled: 0 }
+
     if (!this.provider) return result
     const now = this.clock().toISOString()
     const leased = await this.repository.transaction(async tx => {
@@ -71,64 +77,82 @@ export class RewardsDeliveries {
       const due = await tx.query<Delivery>(`SELECT * FROM ${tx.table('rewards_deliveries')} WHERE "idStore"=:store
           AND (("status" IN ('QUEUED','SUBMITTED','SUBMITTING') AND "nextAttemptAt"<=:now) OR ("status"='DELIVERED' AND "reconciledAt" IS NULL AND "nextAttemptAt"<=:now))
         ORDER BY "nextAttemptAt" LIMIT :limit`, { store: this.store, now, limit })
+
       for (const job of due) {
         const status = job.status === 'QUEUED' ? 'SUBMITTING' : job.status
+
         await tx.exec(`UPDATE ${tx.table('rewards_deliveries')} SET "status"=:status,"attempts"="attempts"+1,"nextAttemptAt"=:lease,"updatedAt"=:now
           WHERE "idStore"=:store AND "redemptionId"=:id`, { store: this.store, id: job.redemptionId, status, lease: plus(now, LEASE_MS), now })
       }
+
       return due.map(job => ({ ...job, attempts: Number(job.attempts) + 1, status: job.status === 'QUEUED' ? 'SUBMITTING' as const : job.status }))
     })
 
     for (const job of leased) {
       let outcome: DeliveryOutcome | null = null
       let error: string | null = null
+
       try {
         outcome = job.providerReference
           ? await this.provider.check(job.providerReference)
           : await this.provider.submit({ idempotencyKey: job.redemptionId, merchantId: this.store, redemptionId: job.redemptionId, sku: job.sku })
       } catch (e) { error = safeError(e) }
       const applied = await this.apply(job, outcome, error)
+
       result[applied]++
     }
+
     return result
   }
 
   private async apply(job: Delivery, outcome: DeliveryOutcome | null, error: string | null): Promise<'delivered' | 'pending' | 'failed' | 'reconciled'> {
     const now = this.clock().toISOString()
+
     return this.repository.transaction(async tx => {
       const balance = await this.wallet.lockBalance(tx)
       const set = (fields: string, params: Record<string, unknown>) => tx.exec(`UPDATE ${tx.table('rewards_deliveries')} SET ${fields},"updatedAt"=:now
         WHERE "idStore"=:store AND "redemptionId"=:id`, { store: this.store, id: job.redemptionId, now, ...params })
       const [current] = await tx.query<{ status: string }>(`SELECT "status" FROM ${tx.table('rewards_deliveries')} WHERE "idStore"=:store AND "redemptionId"=:id`, { store: this.store, id: job.redemptionId })
+
       if (!current || current.status === 'CANCELLED') return 'failed'
 
       if (job.status === 'DELIVERED') {
         // Reconciliation of an already fulfilled redemption: confirm or flag for an operator.
-        if (outcome?.status === 'DELIVERED') { await set(`"reconciledAt"=:now,"nextAttemptAt"=:now`, {}); return 'reconciled' }
+        if (outcome?.status === 'DELIVERED') { await set('"reconciledAt"=:now,"nextAttemptAt"=:now', {})
+
+ return 'reconciled' }
         const mismatch = error ? null : `RECONCILE_MISMATCH:${outcome?.status ?? 'UNKNOWN'}`
-        await set(`"lastError"=:err,"nextAttemptAt"=:next,"reconciledAt"=CASE WHEN :final THEN :now ELSE NULL END`,
+
+        await set('"lastError"=:err,"nextAttemptAt"=:next,"reconciledAt"=CASE WHEN :final THEN :now ELSE NULL END',
           { err: mismatch ?? error, next: plus(now, backoff(job.attempts)), final: mismatch ? 1 : 0 })
+
         return 'pending'
       }
       if (outcome?.status === 'DELIVERED') {
         const reference = (outcome.reference ?? job.providerReference ?? job.redemptionId).slice(0, 100)
-        await set(`"status"='DELIVERED',"providerReference"=:ref,"deliveredAt"=:now,"lastError"=NULL,"attempts"=0,"nextAttemptAt"=:next`, { ref: reference, next: plus(now, 60_000) })
+
+        await set('"status"=\'DELIVERED\',"providerReference"=:ref,"deliveredAt"=:now,"lastError"=NULL,"attempts"=0,"nextAttemptAt"=:next', { ref: reference, next: plus(now, 60_000) })
         await this.wallet.resolveWithin(tx, balance, SYSTEM, job.redemptionId, 'FULFILLED', reference)
+
         return 'delivered'
       }
       if (outcome?.status === 'PENDING') {
-        await set(`"status"='SUBMITTED',"providerReference"=COALESCE(:ref,"providerReference"),"lastError"=NULL,"nextAttemptAt"=:next`,
+        await set('"status"=\'SUBMITTED\',"providerReference"=COALESCE(:ref,"providerReference"),"lastError"=NULL,"nextAttemptAt"=:next',
           { ref: outcome.reference?.slice(0, 120) ?? null, next: plus(now, backoff(job.attempts)) })
+
         return 'pending'
       }
       // Rejected by the provider, or too many transport failures: an operator retries or cancels (refund).
       const reason = outcome?.status === 'REJECTED' ? `REJECTED:${(outcome.reason ?? '').slice(0, 100)}` : error ?? 'UNKNOWN'
+
       if (outcome?.status === 'REJECTED' || job.attempts >= MAX_ATTEMPTS) {
-        await set(`"status"='FAILED',"lastError"=:err,"nextAttemptAt"=:now`, { err: reason.slice(0, 120) })
+        await set('"status"=\'FAILED\',"lastError"=:err,"nextAttemptAt"=:now', { err: reason.slice(0, 120) })
+
         return 'failed'
       }
-      await set(`"status"=:status,"lastError"=:err,"nextAttemptAt"=:next`,
+      await set('"status"=:status,"lastError"=:err,"nextAttemptAt"=:next',
         { status: job.providerReference ? 'SUBMITTED' : 'QUEUED', err: reason.slice(0, 120), next: plus(now, backoff(job.attempts)) })
+
       return 'pending'
     })
   }

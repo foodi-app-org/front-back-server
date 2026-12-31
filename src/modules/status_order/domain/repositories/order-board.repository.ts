@@ -49,7 +49,7 @@ export type OrderBoardErrorCode =
   | 'REQUIRES_PAID_CANCELLATION'
   /** Rejecting an order without collection: the client must run the unpaid cancellation flow. */
   | 'REQUIRES_UNPAID_CANCELLATION'
-  /** The sale was fully refunded: it lives in the derived REFUNDED column and does not move. */
+  /** The sale was fully refunded: it lives in a derived column (REFUNDED, or CORRECTED when a correction replaced it) and does not move. */
   | 'SALE_REFUNDED'
   /** Store workflow: the current internal status is final. */
   | 'WORKFLOW_STATUS_LOCKED'

@@ -1,6 +1,7 @@
 /** @jest-environment node */
 const mockListStoreIds = jest.fn()
 const mockUp = jest.fn()
+
 jest.mock('../../store-ids', () => ({ listStoreIds: () => mockListStoreIds() }))
 jest.mock('../umzug.config', () => ({ createUmzugMigrator: jest.fn(async () => ({ up: () => mockUp() })) }))
 jest.mock('@shared/utils/logger.utils', () => ({ LogInfo: jest.fn(), LogWarning: jest.fn(), LogDanger: jest.fn() }))
@@ -11,6 +12,7 @@ import { runTenantMigrations } from '../tenant-runner'
 /** H8/H9: el CLI falla si alguna tienda falla e ignora la bandera de arranque; el arranque sigue tolerante. */
 describe('tenant migrations CLI', () => {
   const flag = process.env.RUN_TENANT_MIGRATIONS_ON_BOOT
+
   beforeEach(() => {
     mockListStoreIds.mockResolvedValue(['st-1', 'st-2'])
     mockUp.mockReset().mockResolvedValue([])

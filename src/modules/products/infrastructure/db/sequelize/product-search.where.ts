@@ -1,7 +1,8 @@
-import { literal, Op, type Sequelize, type WhereOptions } from 'sequelize'
+import {
+ literal, Op, type Sequelize, type WhereOptions
+} from 'sequelize'
 
 import type { ProductSearchPlan } from '../../../domain/services/product-search.service'
-
 import { hasProductSearchIndex, productSearchFtsTable } from './product-search-index'
 
 const quote = (identifier: string): string => `"${identifier.replace(/"/g, '""')}"`
@@ -33,12 +34,13 @@ export async function buildProductSearchWhere (
   const nameMatches = { pName: { [Op.substring]: plan.term } }
   // `pId` is a uuid column in PostgreSQL: comparing it with arbitrary text raises an error there.
   const exactCodes = [...(UUID.test(plan.term) ? [{ pId: plan.term }] : []), { pCode: plan.term }, { ProBarCode: plan.term }]
-
   const useFts = plan.kind === 'partial' && db.getDialect() === 'sqlite' && productSearchFtsEnabled() && await hasProductSearchIndex(db, schemaName)
+
   if (!useFts) return { [Op.or]: [nameMatches, ...exactCodes] }
 
   const fts = quote(productSearchFtsTable(schemaName))
   const pattern = db.escape(`%${plan.term}%`)
+
   return {
     [Op.or]: [
       { [Op.and]: [literal(`rowid IN (SELECT rowid FROM ${fts} WHERE "pName" LIKE ${pattern})`), nameMatches] },

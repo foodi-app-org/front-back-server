@@ -15,7 +15,7 @@ jest.setTimeout(180_000)
 describe('report_jobs y comercios eliminados — integración SQLite', () => {
   const load = () => require('../infrastructure/repositories/sequelize-report-job.repository') as typeof import('../infrastructure/repositories/sequelize-report-job.repository')
   const tables = async (prefix: string): Promise<string[]> =>
-    (await sandbox.db.connect().query("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE :like", {
+    (await sandbox.db.connect().query('SELECT name FROM sqlite_master WHERE type = \'table\' AND name LIKE :like', {
       type: QueryTypes.SELECT, replacements: { like: `${prefix}.%` }
     }) as Array<{ name: string }>).map(row => row.name)
 
@@ -35,6 +35,7 @@ describe('report_jobs y comercios eliminados — integración SQLite', () => {
   it('sigue recreando la tabla de un comercio existente que no la tiene', async () => {
     const { SequelizeReportJobRepository } = load()
     const tenant = sandbox.db.tenant
+
     await sandbox.db.connect().query(`DROP TABLE IF EXISTS "${tenant}.report_jobs"`)
     expect(await tables(tenant)).not.toContain(`${tenant}.report_jobs`)
 

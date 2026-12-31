@@ -1,11 +1,13 @@
 import {
-  Clients,
   ClientListStatus,
+  Clients,
   ClientSortKey,
   ClientStatusCounts
 } from '../../domain/entities/clients.entity'
 import { ClientsRepository } from '../../domain/repositories/clients.repository'
-import { ClientResult, fail, ok } from './client-result'
+import {
+ ClientResult, fail, ok
+} from './client-result'
 
 export interface ListClientsInput {
   idStore: string
@@ -33,10 +35,10 @@ const MAX_PAGE_SIZE = 100
 const MAX_SEARCH_LENGTH = 100
 const STATUSES: ClientListStatus[] = ['active', 'inactive']
 const SORTS: ClientSortKey[] = ['newest', 'oldest', 'name']
-
 const parseDate = (value: Date | string | null | undefined): Date | null | 'INVALID' => {
   if (value === null || value === undefined || value === '') return null
   const date = value instanceof Date ? value : new Date(value)
+
   return Number.isNaN(date.getTime()) ? 'INVALID' : date
 }
 
@@ -49,22 +51,26 @@ export class ListClientsUseCase {
 
   async execute(input: ListClientsInput): Promise<ClientResult<ListClientsData>> {
     const status = (input.status ?? 'active') as ClientListStatus
+
     if (!STATUSES.includes(status)) {
       return fail('VALIDATION', 'Estado de listado no válido')
     }
 
     const sort = (input.sort ?? 'newest') as ClientSortKey
+
     if (!SORTS.includes(sort)) {
       return fail('VALIDATION', 'Ordenamiento no válido')
     }
 
     const search = (input.search ?? '').replace(/\s+/g, ' ').trim()
+
     if (search.length > MAX_SEARCH_LENGTH) {
       return fail('VALIDATION', `La búsqueda no puede superar ${MAX_SEARCH_LENGTH} caracteres`)
     }
 
     const fromDate = parseDate(input.fromDate)
     const toDate = parseDate(input.toDate)
+
     if (fromDate === 'INVALID' || toDate === 'INVALID') {
       return fail('VALIDATION', 'Fecha de filtro no válida')
     }
@@ -77,7 +83,6 @@ export class ListClientsUseCase {
 
     const page = Math.max(1, Math.floor(input.page ?? 1))
     const pageSize = Math.min(MAX_PAGE_SIZE, Math.max(1, Math.floor(input.pageSize ?? DEFAULT_PAGE_SIZE)))
-
     const [result, counts] = await Promise.all([
       this.clientsRepository.list({
         idStore: input.idStore,

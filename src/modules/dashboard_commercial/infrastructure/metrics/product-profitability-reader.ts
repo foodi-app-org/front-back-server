@@ -1,16 +1,17 @@
 import { computeLineTax, formatMinor, minor } from 'exact-cart-totals'
-import { Op } from 'sequelize'
-
 import { cents } from '@modules/status_order/application/sale-pricing-policy'
-import { resolveLineTax, type ResolvedLineTax } from '@modules/taxes/domain/resolve-line-tax'
+import { type ResolvedLineTax,resolveLineTax } from '@modules/taxes/domain/resolve-line-tax'
 import { getTaxCategory } from '@modules/taxes/domain/tax-catalog'
 import { loadCategoryTaxes } from '@modules/taxes/infrastructure/load-category-taxes'
 import { loadTaxProfile } from '@modules/taxes/infrastructure/load-tax-profile'
 import { models } from '@shared/infrastructure/db/sequelize/orm/models'
+import { Op } from 'sequelize'
 
 import { assessProductProfitability, type PricingRule } from '../../domain/metrics/profitability-engine'
 import type { ProductProfitabilityView } from '../../domain/types'
-import { computeProfitability, isStockManaged, type ProfitabilityDeps } from './profitability-reader'
+import {
+ computeProfitability, isStockManaged, type ProfitabilityDeps
+} from './profitability-reader'
 
 const money = (value: bigint | null): number | null => (value === null ? null : Number(value) / 100)
 const big = (value: unknown): bigint | null => (value === null || value === undefined || value === '' ? null : BigInt(String(value).split('.')[0]))
@@ -20,7 +21,6 @@ interface ProductRow { pId: string, pName: string | null, ProPrice: string | num
 /** Regla de precio ↔ base con el mismo motor de cobro (`computeLineTax`); sin impuesto, base = precio. */
 const taxSpec = (tax: ResolvedLineTax): Parameters<typeof computeLineTax>[1] =>
   ({ code: tax.code, kind: tax.kind, rate: tax.rate, amountPerUnit: tax.amountPerUnit ?? null, included: tax.included })
-
 const pricingRule = (tax: ResolvedLineTax | null): PricingRule => {
   if (!tax) return { baseOf: price => price, guessPrice: base => base }
   const spec = taxSpec(tax)
@@ -84,7 +84,6 @@ export async function readProductProfitability (
 
   try {
     const category = product.carProId ? categoryTaxes.get(product.carProId) ?? null : null
-
     // Con `raw: true` SQLite entrega 1/0 y el motor de cobro solo acepta booleanos.
     const priceIncludesTax = product.priceIncludesTax == null ? null : Boolean(product.priceIncludesTax)
 
@@ -103,7 +102,6 @@ export async function readProductProfitability (
     try { taxMinor = tax ? computeLineTax(formatMinor(priceMinor), taxSpec(tax), 1).amountMinor : 0n } catch { taxMinor = null }
   }
   const stockManaged = isStockManaged(product.manageStock)
-
   const row = computation.rows.find(item => item.key === productId) ?? null
   const supplierLink = links[0] ?? null
   const assessment = assessProductProfitability({

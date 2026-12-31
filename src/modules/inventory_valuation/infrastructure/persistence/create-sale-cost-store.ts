@@ -1,6 +1,5 @@
-import type { Transaction } from 'sequelize'
-
 import connect from '@shared/infrastructure/db/sequelize/sequelize.connect'
+import type { Transaction } from 'sequelize'
 
 import type { SaleCostStore } from '../../application/sale-cost-store'
 import { PartitionedSaleCostStore } from './partitioned-sale-cost-store'

@@ -51,11 +51,17 @@ export class SequelizeTableModel
   implements ITableAttributes
 {
   declare tableId: string
+
   declare tableName: string
+
   declare seats: number
+
   declare section: string
+
   declare tableState: TableStateEnum
+
   declare readonly createdAt: Date
+
   declare readonly updatedAt: Date
 }
 

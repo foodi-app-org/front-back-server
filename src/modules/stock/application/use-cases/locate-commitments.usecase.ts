@@ -22,6 +22,7 @@ export interface CommitmentLocatorView {
   available: number
   /** Units set aside from sale in a lot (damage, expiry). */
   held: number
+  collecting: number
   managed: boolean
   /** Committed units exceed physical stock (INCONSISTENT_RESERVED_STOCK): administrative review. */
   inconsistent: boolean
@@ -50,23 +51,26 @@ const iso = (value: unknown): string => value instanceof Date ? value.toISOStrin
 const optionalTimestamp = (value: unknown): string | null => {
   if (value == null) return null
   const date = value instanceof Date ? value : new Date(String(value))
+
   return Number.isFinite(date.getTime()) ? date.toISOString() : null
 }
 const isManaged = (value: unknown): boolean => value === null || value === undefined ? true : value === true || Number(value) === 1
 const logger = new ConsoleLogger()
-
 /**
  * Display names of handlers (public users). Only the name: emails of colleagues are never sent.
  * Failure to resolve names never hides the location.
  */
 const handlerNames = async (ids: string[]): Promise<Map<string, string | null>> => {
   const valid = ids.filter(id => USER_ID.test(id))
+
   if (valid.length === 0) return new Map()
   try {
     const users = await models.User.schema('public').findAll({ attributes: ['id', 'name'], where: { id: valid }, raw: true }) as unknown as Array<{ id: string; name: string | null }>
+
     return new Map(users.map(user => [String(user.id), typeof user.name === 'string' && user.name.trim() !== '' ? user.name.trim() : null]))
   } catch (error) {
     logger.warn(`LocateCommitments: handler names unavailable (${error instanceof Error ? error.name : 'unknown error'})`)
+
     return new Map()
   }
 }
@@ -92,8 +96,9 @@ export const loadCommitmentRows = async (tx: TransactionPort, storeId: string, u
          LEFT JOIN ${tx.table('clients')} AS c ON c."cliId"=s."clientId" AND c."idStore"=r."idStore"
          LEFT JOIN ${tx.table('pending_sales')} AS p ON p."id"=r."sessionId" AND p."idStore"=r."idStore" AND r."sourceType"='PENDING_SALE_LINE'
         WHERE r."idStore"=:store AND r."status"='ACTIVE' AND r."unitType"=:unitType AND r."unitId"=:unitId
-          AND r."sourceType"<>'LOT_HOLD' AND (r."quantity"-r."consumedQty"-r."releasedQty")>0
+          AND r."sourceType" NOT IN ('LOT_HOLD','WALLET_CHECKOUT_LINE') AND (r."quantity"-r."consumedQty"-r."releasedQty")>0
         ORDER BY r."createdAt",r."sessionId"`, { store: storeId, unitType, unitId })
+
   return rows.map((row): CommitmentRow => ({
       sessionId: String(row.sessionId),
       sourceType: String(row.sourceType),
@@ -197,9 +202,10 @@ export class LocateCommitmentsUseCase {
   async execute (input: { unitType: string; unitId: string }, viewer: CommitmentViewer & { isOwner?: boolean }): Promise<CommitmentLocatorView> {
     const unitType: InventoryUnitType = input.unitType === 'EXTRA' ? 'EXTRA' : 'PRODUCT'
     const unitId = String(input.unitId ?? '').trim()
+
     if (!UNIT_ID.test(unitId)) throw new CommitmentLocatorError('INVALID_UNIT', 'Producto no válido.')
 
-    const { rows, stock, held } = await this.read(async tx => {
+    const { rows, stock, held, collecting } = await this.read(async tx => {
       const [stock] = unitType === 'PRODUCT'
         ? await tx.query<Row>(`SELECT "stock","manageStock" FROM ${tx.table('product_models')} WHERE "pId"=:unitId`, { unitId })
         : await tx.query<Row>(`SELECT "stock","manageStock" FROM ${tx.table('products_extras')} WHERE "exPid"=:unitId`, { unitId })
@@ -207,14 +213,14 @@ export class LocateCommitmentsUseCase {
       const rows = unitType === 'PRODUCT' && stock !== undefined && !isManaged(stock.manageStock)
         ? await loadOpenOrderRows(tx, this.storeId, unitId)
         : await loadCommitmentRows(tx, this.storeId, unitType, unitId)
-      // Unidades apartadas de un lote (daño, vencimiento): no son de ninguna cuenta, pero tampoco se pueden vender.
-      const [hold] = await tx.query<Row>(`SELECT COALESCE(SUM("quantity"-"consumedQty"-"releasedQty"),0) AS "held" FROM ${tx.table('inventory_reservations')}
-        WHERE "idStore"=:store AND "status"='ACTIVE' AND "sourceType"='LOT_HOLD' AND "unitType"=:unitType AND "unitId"=:unitId`, { store: this.storeId, unitType, unitId })
-      return { rows, stock, held: Number(hold?.held ?? 0) }
+      // Unidades apartadas de un lote (daño, vencimiento): no son de ninguna cuenta, pero tampoco se pueden vender. Aparte, las de ventas que esperan el pago de su QR.
+      const [hold] = await tx.query<Row>(`SELECT COALESCE(SUM(CASE WHEN "sourceType"='LOT_HOLD' THEN "quantity"-"consumedQty"-"releasedQty" ELSE 0 END),0) AS "held",
+          COALESCE(SUM(CASE WHEN "sourceType"='WALLET_CHECKOUT_LINE' THEN "quantity"-"consumedQty"-"releasedQty" ELSE 0 END),0) AS "collecting" FROM ${tx.table('inventory_reservations')}
+        WHERE "idStore"=:store AND "status"='ACTIVE' AND "unitType"=:unitType AND "unitId"=:unitId`, { store: this.storeId, unitType, unitId })
+
+      return { rows, stock, held: Number(hold?.held ?? 0), collecting: Number(hold?.collecting ?? 0) }
     })
-
     const entries = locateCommitments(rows, viewer)
-
     // Names only for what the viewer may see.
     const names = await handlerNames([...new Set(entries.flatMap(entry => entry.detail?.handlerIds ?? []))])
     const totalOutstanding = entries.reduce((sum, entry) => sum + entry.outstanding, 0)
@@ -227,7 +233,8 @@ export class LocateCommitmentsUseCase {
       onHand,
       reserved: totalOutstanding,
       held,
-      available: onHand - totalOutstanding - held,
+      collecting,
+      available: onHand - totalOutstanding - held - collecting,
       managed,
       inconsistent: managed && totalOutstanding > onHand,
       totalOutstanding,

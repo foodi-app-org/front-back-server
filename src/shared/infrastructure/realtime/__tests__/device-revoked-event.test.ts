@@ -20,6 +20,7 @@ describe('accessChanged: dispositivo revocado', () => {
 
     expect((await pairedNext).value.accessChanged).toMatchObject({ reason: 'DEVICE_REVOKED', idStore: 'store-employer' })
     const timeout = new Promise(resolve => { setTimeout(() => { resolve('nothing') }, 50) })
+
     expect(await Promise.race([otherNext, timeout])).toBe('nothing')
     await otherBrowser.return?.()
     await pairedBrowser.return?.()

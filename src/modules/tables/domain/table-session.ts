@@ -148,6 +148,7 @@ export const optionalText = (value: unknown, field: string, max = 500): string |
   if (value == null) return null
   if (typeof value !== 'string') return failSession('TABLE_SESSION_INVALID_INPUT', `${field} inválido`)
   const trimmed = value.trim()
+
   if (trimmed.length > max) failSession('TABLE_SESSION_INVALID_INPUT', `${field} supera ${max} caracteres`)
 
   return trimmed === '' ? null : trimmed
@@ -200,6 +201,7 @@ export function sameConsumption (
 ): boolean {
   const tally = (entries: Array<[string, number]>) => {
     const map = new Map<string, number>()
+
     for (const [key, quantity] of entries) map.set(key, (map.get(key) ?? 0) + quantity)
 
     return map
@@ -212,12 +214,12 @@ export function sameConsumption (
     [`p:${line.pId}`, line.quantity] as [string, number],
     ...line.extras.map(extra => [`e:${line.pId}:${extra.exPid}`, extra.quantity] as [string, number])
   ]))
+
   if (session.size !== sale.size) return false
   for (const [key, quantity] of session) if (sale.get(key) !== quantity) return false
 
   return true
 }
-
 
 /* ------------------------- unificar / separar -------------------------- */
 

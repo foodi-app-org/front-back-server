@@ -1,4 +1,6 @@
-import { nitCheckDigit, profileAt, validateTaxProfile, validateThirdParty, type ThirdPartyInput } from './third-party'
+import {
+ nitCheckDigit, profileAt, type ThirdPartyInput,validateTaxProfile, validateThirdParty
+} from './third-party'
 
 const base: ThirdPartyInput = { kind: 'JURIDICA', docType: 'NIT', docNumber: '800.197.268', name: 'Proveedor S.A.S.', isSupplier: true, isCustomer: false }
 
@@ -32,12 +34,14 @@ describe('third-party domain', () => {
 
   it('perfil: SIMPLE excluye gran contribuyente; la versión vigente se elige por fecha', () => {
     const flags = { vatResponsible: true, incResponsible: false, largeTaxpayer: true, selfWithholder: false, simpleRegime: true, invoicingObligation: true }
+
     expect(() => validateTaxProfile({ ...flags, validFrom: '2026-01-01', reason: 'RUT' })).toThrow(expect.objectContaining({ code: 'THIRD_PARTY_PROFILE_CONFLICT' }))
     expect(() => validateTaxProfile({ ...flags, simpleRegime: false, validFrom: '2026-02-30', reason: 'RUT' })).toThrow(expect.objectContaining({ code: 'THIRD_PARTY_PROFILE_DATE_INVALID' }))
     const versions = [
       { id: 'a', validFrom: '2026-01-01', validTo: '2026-07-01' },
       { id: 'b', validFrom: '2026-07-01', validTo: null }
     ]
+
     expect(profileAt(versions, '2025-12-31')).toBeNull()
     expect(profileAt(versions, '2026-06-30')?.id).toBe('a')
     expect(profileAt(versions, '2026-07-01')?.id).toBe('b')

@@ -10,6 +10,7 @@ const added = Object.keys(settlementColumns)
 
 describe('Migración: rastro de la liquidación de pagos', () => {
   let db: Sequelize
+
   beforeEach(() => { db = new Sequelize({ dialect: 'sqlite', storage: ':memory:', logging: false }) })
   afterEach(async () => { await db.close() })
   const qi = () => db.getQueryInterface()
@@ -24,10 +25,12 @@ describe('Migración: rastro de la liquidación de pagos', () => {
     expect(await columns()).toEqual(expect.arrayContaining(added))
     expect((await qi().showIndex(table) as Array<{ name: string }>).filter(index => index.name.endsWith('_sp_settle'))).toHaveLength(1)
     const [rows] = await db.query('SELECT "amountMinor", "appliedMinor", "resolution", "debtMinor", "advanceReason", "settlementId" FROM "tenant_x.supplier_payments"')
+
     expect(rows).toEqual([{ amountMinor: 100, appliedMinor: 60, resolution: null, debtMinor: null, advanceReason: null, settlementId: null }])
     await down(qi(), SCHEMA)
     expect((await columns()).filter(name => added.includes(name))).toEqual([])
     const [kept] = await db.query('SELECT "amountMinor", "status" FROM "tenant_x.supplier_payments"')
+
     expect(kept).toEqual([{ amountMinor: 100, status: 'POSTED' }])
   })
 

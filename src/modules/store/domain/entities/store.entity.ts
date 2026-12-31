@@ -30,7 +30,6 @@ export interface Store {
   dailyGoal?: number
 }
 
-
 /**
  * AuthPayload interface representing the response of a user login.
  */

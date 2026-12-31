@@ -1,13 +1,16 @@
-import type { SupplyType } from '@modules/products/domain/supply-type'
 import { createHash } from 'node:crypto'
 
-import { buildImportReport, type ImportReport } from './import-report'
-import { purchaseLineOf } from './purchase-lines'
-import type { ImportJobRecord, ImportRowRecord, RowSelection } from './product-import.service'
+import type { SupplyType } from '@modules/products/domain/supply-type'
+
+import { parseSupplyType } from '../domain/normalize-row'
 import {
   foldName, type ImportDocument, type ImportField, type ImportJobContext, type JobStatus, PROCESS_BATCH, ProductImportError, type RowResult, type RowState
 } from '../domain/product-import'
-import { parseSupplyType } from '../domain/normalize-row'
+import { buildImportReport, type ImportReport } from './import-report'
+import type {
+ ImportJobRecord, ImportRowRecord, RowSelection
+} from './product-import.service'
+import { purchaseLineOf } from './purchase-lines'
 
 export interface RowMark {
   id: string
@@ -110,6 +113,7 @@ export const DEFAULT_LEASE_MS = 30_000
 /** Id determinista del producto de una fila: reanudar o reintentar nunca crea un segundo producto. */
 export function productIdOf (operationKey: string): string {
   const hex = createHash('sha256').update(`product-import:${operationKey}`).digest('hex')
+
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`
 }
 
@@ -126,9 +130,11 @@ export function failureMessage (error: unknown): string {
   const known = error as { code?: unknown, message?: unknown, name?: unknown } | null
   const code = typeof known?.code === 'string' ? known.code : ''
   const message = typeof known?.message === 'string' ? known.message : ''
+
   if (code.startsWith('ACCOUNTING_')) return `Pendiente de configuración contable: ${message}. No se movió el inventario de esta fila.`
   if (known?.name === 'SequelizeUniqueConstraintError') return 'Ya existe un producto con ese código de barras o esa referencia.'
   if (code !== '' && message !== '') return message
+
   return 'No se pudo procesar la fila por un error inesperado. Inténtalo de nuevo.'
 }
 
@@ -144,6 +150,7 @@ class Crash extends Error {}
  */
 export class ProductImportProcessor {
   private readonly categories = new Map<string, string>()
+
   private units = 0
 
   constructor (private readonly store: ProcessingStore, private readonly writer: ImportWriter, private readonly options: ProcessorOptions = {}) {}
@@ -151,14 +158,17 @@ export class ProductImportProcessor {
   /** null si otro procesador tiene el trabajo o no está en cola. */
   async run (jobId: string): Promise<ImportJobRecord | null> {
     const job = await this.store.claim(jobId, this.options.leaseMs ?? DEFAULT_LEASE_MS)
+
     if (!job) return null
     try {
       if (!job.context) throw new ProductImportError('PRODUCT_IMPORT_CONTEXT_MISSING', 'El trabajo no tiene datos de confirmación')
       if (await this.catalogPhase(job, job.context)) await this.purchasePhase(job, job.context)
+
       return await this.finalize(jobId, null)
     } catch (error) {
       if (error instanceof Crash) return await this.store.getJob(jobId)
       this.options.log?.(`[product-import] job ${jobId}: ${error instanceof Error ? error.stack ?? error.message : String(error)}`)
+
       return await this.finalize(jobId, 'La importación se detuvo por un error inesperado. Lo ya procesado quedó registrado; puedes reintentar las filas pendientes.')
     } finally {
       this.writer.flush()
@@ -167,6 +177,7 @@ export class ProductImportProcessor {
 
   private async active (jobId: string): Promise<boolean> {
     if (this.options.crashBefore?.(this.units)) throw new Crash()
+
     return (await this.store.getJob(jobId))?.status === 'PROCESSING'
   }
 
@@ -174,8 +185,10 @@ export class ProductImportProcessor {
   private async catalogPhase (job: ImportJobRecord, context: ImportJobContext): Promise<boolean> {
     const batch = this.options.batch ?? PROCESS_BATCH
     let after = 0
+
     for (;;) {
       const rows = await this.store.rowsAfter(job.id, after, batch, { states: ['READY', 'PROCESSING'] })
+
       if (rows.length === 0) return true
       after = rows[rows.length - 1].rowNumber
       for (const row of rows) {
@@ -195,13 +208,17 @@ export class ProductImportProcessor {
     const { evaluation } = row
     const result = { ...emptyResult(), ...(row.result ?? {}) }
     let productId: string | null = row.productId
+
     try {
       let categoryId = evaluation.categoryId
+
       if (evaluation.createCategory && row.row.category !== null) {
         const key = foldName(row.row.category)
         let known = this.categories.get(key)
+
         if (known === undefined) {
           const ensured = await this.writer.ensureCategory(row.row.category, context.actorId)
+
           known = ensured.id
           this.categories.set(key, known)
           result.categoryCreated = result.categoryCreated || ensured.created
@@ -212,16 +229,17 @@ export class ProductImportProcessor {
       if (evaluation.action === 'CREATE') {
         if (row.row.name === null) throw new ProductImportError('PRODUCT_IMPORT_ROW_INVALID', 'Falta el nombre del producto.')
         const id = productId ?? productIdOf(row.operationKey)
+
         await this.writer.ensureProduct({ id, name: row.row.name, barcode: row.row.barcode, sku: row.row.sku, categoryId, salePrice: row.row.salePrice, taxCode: row.row.taxCode,
           // Sin tipo en el archivo, una fila que entra con factura de compra es un producto comprado.
-          supplyType: parseSupplyType(row.raw.supplyType) ?? (evaluation.stockMode === 'PURCHASE' ? 'PURCHASED' : null)
-        }, context.actorId)
+          supplyType: parseSupplyType(row.raw.supplyType) ?? (evaluation.stockMode === 'PURCHASE' ? 'PURCHASED' : null) }, context.actorId)
         productId = id
         result.created = true
       } else {
         productId = evaluation.matchProductId
         if (productId === null) throw new ProductImportError('PRODUCT_IMPORT_ROW_INVALID', 'La fila no tiene un producto del catálogo para actualizar.')
         const fields = this.fields(row, evaluation.updateFields, categoryId)
+
         if (fields !== null) {
           await this.writer.updateProduct(productId, fields, { id: context.actorId, canEditTax: context.capabilities.manageTax })
           result.updated = true
@@ -234,9 +252,11 @@ export class ProductImportProcessor {
       if (evaluation.stockMode === 'PURCHASE') {
         // La mercancía entra con la factura completa, al final: la fila queda en espera con su producto listo.
         await this.store.markRows(job.id, [{ id: row.id, state: 'PROCESSING', productId, result }])
+
         return
       }
       const quantity = row.row.quantity
+
       await this.writer.settle({
         jobId: job.id,
         row,
@@ -256,23 +276,28 @@ export class ProductImportProcessor {
 
   private fields (row: ImportRowRecord, updateFields: readonly ImportField[], categoryId: string | null): ProductFields | null {
     const fields: ProductFields = {}
+
     if (updateFields.includes('NAME') && row.row.name !== null) fields.name = row.row.name
     if (updateFields.includes('SALE_PRICE') && row.row.salePrice !== null) fields.salePrice = row.row.salePrice
     if (updateFields.includes('CATEGORY') && categoryId !== null) fields.categoryId = categoryId
     if (updateFields.includes('TAX') && row.row.taxCode !== null) fields.taxCode = row.row.taxCode
     if (updateFields.includes('BARCODE') && row.row.barcode !== null) fields.barcode = row.row.barcode
+
     return Object.keys(fields).length > 0 ? fields : null
   }
 
   /** Una compra por factura con todas sus líneas; si una fila de la factura falló, la factura completa no se registra. */
   private async purchasePhase (job: ImportJobRecord, context: ImportJobContext): Promise<void> {
     const waiting = await this.all(job.id, { states: ['PROCESSING'], stockMode: 'PURCHASE' })
+
     if (waiting.length === 0) return
     const broken = new Set((await this.all(job.id, { states: ['FAILED'], stockMode: 'PURCHASE' })).map(row => row.evaluation.documentKey))
     const documents = new Map(job.documents.map(document => [document.key, document]))
     const groups = new Map<string, ImportRowRecord[]>()
+
     for (const row of waiting) {
       const key = row.evaluation.documentKey ?? ''
+
       groups.set(key, [...(groups.get(key) ?? []), row])
     }
     for (const [documentKey, rows] of groups) {
@@ -280,16 +305,21 @@ export class ProductImportProcessor {
       const failAll = async (error: string): Promise<void> =>
         await this.store.markRows(job.id, rows.map(row => ({ id: row.id, state: 'FAILED' as const, error, attempt: true })))
       const document = documents.get(documentKey)
+
       if (!document) { await failAll(`Faltan los datos de la factura «${documentKey}».`); continue }
       const label = `${document.docPrefix ?? ''}${document.docNumber}`
+
       if (broken.has(documentKey)) { await failAll(`La compra de la factura ${label} no se registró porque otra de sus filas falló. Corrígela y reintenta.`); continue }
       try {
         const lines = rows.map(row => {
           const productId = row.productId ?? row.evaluation.matchProductId
+
           if (productId === null || row.row.unitCost === null || row.evaluation.unitsIn < 1) throw new ProductImportError('PRODUCT_IMPORT_ROW_INVALID', `La fila ${row.rowNumber} no tiene producto, costo o cantidad para la compra.`)
+
           return { productId, qty: row.evaluation.unitsIn, ...purchaseLineOf(row.row, row.decisions, row.evaluation.unitsIn, document.issueDate) }
         })
         const outcome = await this.writer.purchase({ jobId: job.id, key: purchaseKeyOf(job.id, documentKey), document, lines, actorId: context.actorId })
+
         // Kardex y asientos son del documento: se anotan en su primera fila para que la suma del trabajo cuadre.
         await this.store.markRows(job.id, rows.map((row, index) => ({
           id: row.id,
@@ -313,8 +343,10 @@ export class ProductImportProcessor {
 
   private async all (jobId: string, selection: RowSelection): Promise<ImportRowRecord[]> {
     const rows: ImportRowRecord[] = []
+
     for (let after = 0; ;) {
       const page = await this.store.rowsAfter(jobId, after, 500, selection)
+
       rows.push(...page)
       if (page.length < 500) return rows
       after = page[page.length - 1].rowNumber
@@ -327,7 +359,9 @@ export class ProductImportProcessor {
     // Un trabajo cancelado conserva su estado; el reporte dice qué alcanzó a hacerse.
     const status: JobStatus = job.status === 'CANCELLED' ? 'CANCELLED' : fatal !== null ? 'FAILED' : report.failed > 0 ? 'COMPLETED_WITH_ERRORS' : 'COMPLETED'
     const finished = await this.store.finish(jobId, { status, report, error: fatal })
+
     this.options.onProgress?.(finished)
+
     return finished
   }
 }

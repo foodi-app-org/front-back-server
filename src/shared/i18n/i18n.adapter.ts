@@ -10,6 +10,7 @@ export class I18nAdapter implements I18nPort {
 
   t(key: string, params: Record<string, unknown> = {}): string {
     const template = this.translations[key] || key
+
     return Object.entries(params).reduce(
       (acc, [k, v]) => acc.replace(`{{${k}}}`, String(v)),
       template

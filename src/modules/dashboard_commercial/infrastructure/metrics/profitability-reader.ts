@@ -1,5 +1,4 @@
 import { QueryTypes, type Sequelize } from 'sequelize'
-
 import { partitionRegistry, partitionRouter } from '@modules/partitioning/main/partition-catalog'
 import { sequelizeStockHistoryProbe, tableHasColumns } from '@modules/stock/infrastructure/stock-history-source'
 import { models } from '@shared/infrastructure/db/sequelize/orm/models'
@@ -8,12 +7,16 @@ import { sequelizeSqlPort } from '@shared/infrastructure/persistence/partitionin
 import type { SaleCostStore } from '../../../inventory_valuation/application/sale-cost-store'
 import { createSaleCostStore } from '../../../inventory_valuation/infrastructure/persistence/create-sale-cost-store'
 import { SALE_COST_LINE } from '../../../inventory_valuation/infrastructure/persistence/sale-cost-line.partition'
-import { rollupCategories, rollupProducts, rollupSlots } from '../../../sales/infrastructure/persistence/sale-rollup'
+import {
+ rollupCategories, rollupProducts, rollupSlots
+} from '../../../sales/infrastructure/persistence/sale-rollup'
 import { perPartitionSql, salePartitionKeys } from '../../../status_order/infrastructure/persistence/sale-history.views'
 import {
- amountCoverage, calculateRows, type DimensionFacts, type ProfitRowCalc, sortRows 
+ amountCoverage, calculateRows, type DimensionFacts, type ProfitRowCalc, sortRows
 } from '../../domain/metrics/profitability'
-import type { MetricCoverage, ProfitabilityDimension, ProfitabilityPage, ProfitabilityQuery, ProfitabilityRow } from '../../domain/types'
+import type {
+ MetricCoverage, ProfitabilityDimension, ProfitabilityPage, ProfitabilityQuery, ProfitabilityRow
+} from '../../domain/types'
 
 type Port = { query: (sql: string, params?: Record<string, unknown>) => Promise<never[]>, table: (name: string) => string }
 
@@ -66,6 +69,7 @@ async function refundFacts (deps: ProfitabilityDeps, dimension: ProfitabilityDim
     `SELECT "key", SUM("units") AS "units", SUM("amount") AS "amount", SUM("tax") AS "tax" FROM (${union}) u GROUP BY "key"`,
     { type: QueryTypes.SELECT, replacements: { concluded: ORDER_STATE_CONCLUDED, startAt, endAt, ...(productId ? { productId } : {}) } })
   const out = new Map<string, { units: number, exTax: bigint }>()
+
   for (const row of rows) out.set(String(row.key ?? ''), { units: Number(row.units ?? 0), exTax: big(row.amount) - big(row.tax) })
 
   return out
@@ -175,28 +179,36 @@ export async function computeProfitability (deps: ProfitabilityDeps, range: { st
   const facts = new Map<string, DimensionFacts>()
   const fact = (key: string): DimensionFacts => {
     const existing = facts.get(key)
+
     if (existing) return existing
     const created: DimensionFacts = { key, saleNetMinor: 0n, saleUnits: 0, refundUnits: 0, refundExTaxMinor: 0n, saleCostMinor: 0n, saleUnknownQty: 0, returnCostMinor: 0n, returnUnknownQty: 0, extraSaleCostMinor: 0n, extraSaleUnknownQty: 0 }
+
     facts.set(key, created)
 
     return created
   }
+
   for (const row of revenue) {
     const f = fact('productId' in row ? row.productId : row.categoryId)
+
     f.saleNetMinor += row.netMinor
     f.saleUnits += row.units
   }
-  for (const [key, value] of refunds) { const f = fact(key); f.refundUnits += value.units; f.refundExTaxMinor += value.exTax }
+  for (const [key, value] of refunds) { const f = fact(key)
+
+ f.refundUnits += value.units; f.refundExTaxMinor += value.exTax }
   let unattributedQty = 0
   let soldQty = 0
   let unknownQty = 0
   const addCost = (key: string, kind: 'SALE' | 'RETURN', costMinor: bigint, unknown: number): void => {
     const f = fact(key)
+
     if (kind === 'SALE') { f.saleCostMinor += costMinor; f.saleUnknownQty += unknown } else { f.returnCostMinor += costMinor; f.returnUnknownQty += unknown }
   }
   const costedQty = new Map<string, number>()
   const addMissing = (f: DimensionFacts, units: number): void => { f.saleUnknownQty += units; soldQty += units; unknownQty += units }
   const owners = await extraOwners(deps, [...new Set(costUnits.filter(row => row.unitType !== 'PRODUCT').map(row => row.unitId))])
+
   for (const row of costUnits) {
     const isExtra = row.unitType !== 'PRODUCT'
     const owner = isExtra ? owners.get(row.unitId) : row.unitId
@@ -260,6 +272,7 @@ export async function readProfitability (deps: ProfitabilityDeps, range: { start
     verdict: row.verdict
   }))
   const notes: string[] = []
+
   if (salesTax !== 0n) notes.push('El periodo tiene impuestos recaudados: el resumen de ventas por producto/categoría no guarda el impuesto de cada línea, así que el ingreso sin impuestos por fila no es exacto y no se estima (ingreso, utilidad, margen y markup quedan vacíos). El costo sí se informa.')
   if (all.some(row => row.cost === null)) notes.push('Hay productos o categorías con unidades vendidas sin costo conocido: su costo neto, utilidad, margen y markup no se calculan (no se completan con ceros).')
   if (unattributedQty > 0) notes.push(`Hay costo de complementos (extras) por ${Math.round(unattributedQty)} unidades cuyo producto ya no está en el catálogo y no se atribuye a ninguno: la utilidad por producto puede estar sobrestimada en esa parte.`)

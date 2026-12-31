@@ -45,13 +45,21 @@ export type IStatusOrderStoreCreationAttributes = Optional<IStatusOrderStoreAttr
  */
 export class SequelizeProductAvailableModel extends Model<IStatusOrderStoreAttributes, IStatusOrderStoreCreationAttributes> implements IStatusOrderStoreAttributes {
   declare pId: string
+
   declare idStore: string
+
   availableProductId?: string
+
   declare dayAvailable: number
+
   declare startDate: string
+
   declare endDate: string
+
   declare state: StateProductAvailable
+
   declare readonly createdAt: Date
+
   declare updatedAt?: Date
 }
 
@@ -112,4 +120,4 @@ SequelizeProductAvailableModel.init(
   }
 )
 
-export default  SequelizeProductAvailableModel
+export default SequelizeProductAvailableModel

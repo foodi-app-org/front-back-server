@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto'
 
 import { insert } from '@modules/cash_management/application/use-cases/cash-operations'
-import { bogotaDate } from '@modules/third_parties/domain/third-party'
 import type { CashRepository } from '@modules/cash_management/domain/repositories/cash.repository'
+import { bogotaDate } from '@modules/third_parties/domain/third-party'
 
 import { availability, type InventoryUnitRef } from '../../domain/inventory-reservation'
 import { InventoryLedger } from '../../infrastructure/reservations/inventory-ledger'
@@ -46,16 +46,20 @@ export class AdjustInventoryUseCase {
 
   async execute (input: AdjustInventoryInput, actor: { id: string; canApprove: boolean }): Promise<AdjustInventoryResult> {
     const reason = typeof input.reason === 'string' ? input.reason.trim() : ''
+
     if (reason === '' || reason.length > 500) throw new InventoryAdjustmentError('INVENTORY_REASON_REQUIRED', 'Indica el motivo del ajuste (conteo físico, merma, daño…)')
     const target = Number(input.targetStock)
+
     if (!Number.isSafeInteger(target) || target < 0) throw new InventoryAdjustmentError('INVENTORY_INVALID_TARGET', 'La cantidad debe ser un entero mayor o igual a 0')
     const unit: InventoryUnitRef = { unitType: input.unitType === 'EXTRA' ? 'EXTRA' : 'PRODUCT', unitId: String(input.unitId) }
 
     return this.repository.transaction(async tx => {
       const ledger = new InventoryLedger(tx, this.storeId)
+
       await ledger.lock([unit])
       const key = `${unit.unitType}:${unit.unitId}`
       const row = (await ledger.stock([unit])).get(key)
+
       if (!row) throw new InventoryAdjustmentError('INVENTORY_UNIT_NOT_FOUND', 'El producto no existe')
       if (!row.managed) throw new InventoryAdjustmentError('INVENTORY_UNMANAGED', 'Este producto no controla inventario')
       if (input.expectedStock != null && Number(input.expectedStock) !== row.onHand) {
@@ -76,14 +80,17 @@ export class AdjustInventoryUseCase {
       // Solo una cuenta puede quedar sin sus unidades; lo apartado por daño o vencimiento no lo espera nadie.
       const accounts = Math.max(0, reserved - blocked)
       const short = accounts > 0 && target < reserved
+
       if (short && !actor.canApprove) {
         const aside = blocked > 0 ? ` y ${blocked} ${blocked === 1 ? 'apartada' : 'apartadas'} por daño o vencimiento` : ''
+
         throw new InventoryAdjustmentError('INVENTORY_BELOW_COMMITTED',
           `Quedarían ${target} unidades y hay ${accounts} comprometidas en mesas o pedidos en espera${aside}. Se necesita autorización para este ajuste.`,
           { onHand: row.onHand, reserved, blocked, target })
       }
 
       const [table, pk] = unit.unitType === 'PRODUCT' ? ['product_models', 'pId'] : ['products_extras', 'exPid']
+
       await tx.exec(`UPDATE ${tx.table(table)} SET "stock"=:target,"previousStock"=:previous WHERE "${pk}"=:id`,
         { target, previous: row.onHand, id: unit.unitId })
       const at = new Date().toISOString()
@@ -94,6 +101,7 @@ export class AdjustInventoryUseCase {
         ? await new (require('@modules/inventory_valuation/application/sale-costing') as typeof import('@modules/inventory_valuation/application/sale-costing')).SaleCosting(this.storeId, tx.transaction as never)
           .writeOff(tx, { unit, qty: row.onHand - target, stockAfter: target, adjustmentId, reason, actorId: actor.id, accountingDate: bogotaDate() })
         : null
+
       await insert(tx, 'stock_history', {
         id: adjustmentId, pId: unit.unitId, delta: target - row.onHand, type: 'ADJUST',
         meta: JSON.stringify({

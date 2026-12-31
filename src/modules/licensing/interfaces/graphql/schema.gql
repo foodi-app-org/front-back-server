@@ -63,15 +63,29 @@ type LicenseCheckoutAttempt {
   renewalError: String
 }
 
+"Every period is paid by hand: canceling the renewal stops nothing already paid and charges nothing."
+type LicenseRenewal {
+  "false: the owner said the plan will not be renewed."
+  renews: Boolean!
+  "Paid until. Null when nothing has been paid yet."
+  coverageEndsAt: String
+  "The store may sell until then."
+  accessEndsAt: String
+}
+
 type Query {
   licenseStatus: LicenseStatus!
   "Published POS plans (owner)."
   licensePlans: [LicensePlanPrice!]!
   licenseCheckoutAttempt(attemptId: ID!): LicenseCheckoutAttempt!
+  "Owner only. Read from billing on every call."
+  licenseRenewal: LicenseRenewal!
 }
 
 type Mutation {
   "Starts the payment of a plan (owner). The amount always comes from billing."
   startLicenseCheckout(priceId: ID!, idempotencyKey: String!): LicenseCheckout!
+  "Owner only. Returns the state billing has after the change."
+  setLicenseRenewal(renew: Boolean!, idempotencyKey: String!): LicenseRenewal!
   refreshLicense: LicenseStatus!
 }

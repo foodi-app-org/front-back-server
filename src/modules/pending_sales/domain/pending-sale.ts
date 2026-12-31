@@ -20,7 +20,6 @@
  */
 import { parseStockOrigin } from '@modules/stock/domain/inventory-lots'
 
-
 export type PendingSaleStatus = 'PENDING' | 'IN_PROGRESS' | 'COMPLETED' | 'CANCELLED'
 
 export const ACTIVE_STATUSES: readonly PendingSaleStatus[] = ['PENDING', 'IN_PROGRESS']
@@ -79,6 +78,7 @@ export type PendingSaleErrorCode =
   | 'INVALID_INPUT'
   | 'NOT_FOUND'
   | 'LOCKED'
+  | 'CHARGING'
   | 'CLOSED'
   /** Otra venta ya cobró la orden: nunca es seguro cobrar el mismo carrito como venta nueva sin confirmarlo. */
   | 'ALREADY_CHARGED'
@@ -98,10 +98,10 @@ export class PendingSaleError extends Error {
 const ID = /^[A-Za-z0-9_-]{6,36}$/
 const TICKET = /^[A-Za-z0-9-]{3,40}$/
 const DECIMAL = /^\d{1,13}(\.\d{1,2})?$/
-
 const clean = (value: unknown, max: number): string | null => {
   if (value === null || value === undefined) return null
   const text = String(value).trim().slice(0, max)
+
   return text === '' ? null : text
 }
 
@@ -113,11 +113,13 @@ const clean = (value: unknown, max: number): string | null => {
  */
 export const snapshotDiscount = (snapshot: string): { hasFree: boolean, discount: { type: 'PERCENT' | 'AMOUNT', value: number } | null } => {
   let parsed: { products?: unknown, discountType?: unknown, discountPercent?: unknown, discountAmount?: unknown } | null = null
+
   try { parsed = JSON.parse(snapshot) } catch { return { hasFree: false, discount: null } }
   const products = Array.isArray(parsed?.products) ? parsed.products as Array<{ free?: unknown } | null> : []
   const hasFree = products.some(item => item?.free === true)
   const type = String(parsed?.discountType ?? 'PERCENT').toUpperCase() === 'AMOUNT' ? 'AMOUNT' : 'PERCENT'
   const value = Number(type === 'AMOUNT' ? parsed?.discountAmount : parsed?.discountPercent)
+
   return { hasFree, discount: Number.isFinite(value) && value > 0 ? { type, value } : null }
 }
 
@@ -128,10 +130,12 @@ export const snapshotDiscount = (snapshot: string): { hasFree: boolean, discount
  */
 const assertCartQuantities = (cart: unknown): void => {
   const products = (cart as { products?: unknown }).products
+
   if (!Array.isArray(products)) return
   for (const raw of products) {
     const product = (raw ?? {}) as { pName?: unknown, ProQuantity?: unknown, dataExtra?: unknown }
     const name = typeof product.pName === 'string' && product.pName.trim() ? `«${product.pName.trim().slice(0, 80)}»` : 'un producto'
+
     if (positiveInt(product.ProQuantity) === 0) {
       throw new PendingSaleError('INVALID_INPUT', `La cantidad de ${name} debe ser un número entero mayor que cero.`)
     }
@@ -142,7 +146,6 @@ const assertCartQuantities = (cart: unknown): void => {
     }
   }
 }
-
 /**
  * El total de la lista debe salir del carrito: importe neto de cada línea (`ProPrice`) y de sus adicionales
  * (`newExtraPrice`), más el impuesto que se suma aparte (`taxAdded`). Un equipo anterior no envía ese impuesto:
@@ -153,8 +156,10 @@ const assertCartQuantities = (cart: unknown): void => {
  */
 const assertCartTotal = (cart: unknown, total: string): void => {
   const { products, taxAdded } = cart as { products?: unknown, taxAdded?: unknown }
+
   if (!Array.isArray(products) || products.length === 0) return
   const amounts: unknown[] = []
+
   for (const product of products as Array<{ unitPrice?: unknown, ProPrice?: unknown, dataExtra?: unknown } | null>) {
     if (product?.unitPrice == null) return
     amounts.push(product.ProPrice)
@@ -164,7 +169,9 @@ const assertCartTotal = (cart: unknown, total: string): void => {
   }
   const cents = (value: unknown): bigint => {
     const amount = Number(value)
+
     if (!Number.isFinite(amount) || amount < 0 || amount > 1e13) throw new PendingSaleError('INVALID_INPUT', 'El carrito tiene un importe que no es válido.')
+
     return BigInt(Math.round(amount * 100))
   }
   const net = amounts.reduce<bigint>((sum, value) => sum + cents(value), BigInt(0))
@@ -173,6 +180,7 @@ const assertCartTotal = (cart: unknown, total: string): void => {
   // Un centavo por importe: cada línea del carrito ya viene redondeada.
   const tolerance = BigInt(amounts.length)
   const difference = declared - net - (taxAdded == null ? BigInt(0) : cents(taxAdded))
+
   if (difference < -tolerance || (taxAdded != null && difference > tolerance)) {
     throw new PendingSaleError('INVALID_INPUT', 'El total de la orden no coincide con sus productos. Revisa el carrito y vuelve a guardarla.')
   }
@@ -189,18 +197,22 @@ export const normalizeSaveInput = (input: SavePendingSaleInput): Required<Omit<S
   if (!TICKET.test(String(input.ticket ?? ''))) throw new PendingSaleError('INVALID_INPUT', 'El ticket de la orden no es válido.')
 
   const total = String(input.total ?? '').trim()
+
   if (!DECIMAL.test(total)) throw new PendingSaleError('INVALID_INPUT', 'El total de la orden no es válido.')
 
   const itemCount = Number(input.itemCount)
+
   if (!Number.isInteger(itemCount) || itemCount < 1) {
     throw new PendingSaleError('INVALID_INPUT', 'No puedes enviar una venta vacía a la lista de espera.')
   }
 
   const snapshot = String(input.snapshot ?? '')
+
   if (Buffer.byteLength(snapshot, 'utf8') > MAX_SNAPSHOT_BYTES) {
     throw new PendingSaleError('INVALID_INPUT', 'La orden es demasiado grande para guardarse en espera.')
   }
   let cart: unknown
+
   try {
     cart = JSON.parse(snapshot)
     if (!cart || typeof cart !== 'object') throw new Error('not an object')
@@ -237,6 +249,7 @@ export const canClaim = (sale: PendingSale, actorId: string, now = Date.now()): 
   if (sale.status === 'PENDING') return true
   if (sale.status !== 'IN_PROGRESS') return false
   if (sale.claimedBy === actorId) return true
+
   return now - new Date(sale.updatedAt).getTime() >= STALE_CLAIM_MS
 }
 
@@ -267,6 +280,7 @@ export interface ReservationLine {
 
 const positiveInt = (value: unknown): number => {
   const parsed = Number(value)
+
   return Number.isInteger(parsed) && parsed > 0 ? parsed : 0
 }
 
@@ -281,24 +295,29 @@ export const reservationLines = (snapshot: string): ReservationLine[] => {
   const parsed = JSON.parse(snapshot) as { products?: unknown[] }
   const products = Array.isArray(parsed?.products) ? parsed.products : []
   const lines: ReservationLine[] = []
+
   for (const raw of products) {
     const product = (raw ?? {}) as { pId?: unknown, stockOrigin?: unknown, ProQuantity?: unknown, dataExtra?: unknown[] }
     const pId = typeof product.pId === 'string' ? product.pId : ''
     const quantity = positiveInt(product.ProQuantity)
+
     if (!pId || quantity === 0) continue
     const extras = (Array.isArray(product.dataExtra) ? product.dataExtra : [])
       .map(extra => extra as { exPid?: unknown, quantity?: unknown })
       .filter(extra => typeof extra.exPid === 'string' && positiveInt(extra.quantity) > 0)
       .map(extra => ({ exPid: String(extra.exPid), quantity: positiveInt(extra.quantity) }))
     const stockOrigin = parseStockOrigin(product.stockOrigin)
+
     lines.push({ pId, quantity, extras, ...(stockOrigin ? { stockOrigin } : {}) })
   }
+
   return lines
 }
 
 /** Productos (con su cantidad) de un pedido en espera. Uno ilegible no se puede cobrar: no cuenta. */
 export const pendingOrderProducts = (snapshot: unknown): Map<string, number> => {
   const units = new Map<string, number>()
+
   try {
     for (const line of reservationLines(String(snapshot ?? ''))) units.set(line.pId, (units.get(line.pId) ?? 0) + line.quantity)
   } catch { /* snapshot ilegible */ }

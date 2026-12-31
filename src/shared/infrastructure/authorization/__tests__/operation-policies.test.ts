@@ -3,7 +3,9 @@ import { buildASTSchema, GraphQLObjectType } from 'graphql'
 
 import { typeDefs } from '../../graphql/typeDefs'
 import { MUTATION_POLICIES, QUERY_POLICIES } from '../operation-policies'
-import { fullPermissions, isActionAllowedForView, normalizePermissionMap, PERMISSION_VIEWS } from '../permission-catalog'
+import {
+ fullPermissions, isActionAllowedForView, normalizePermissionMap, PERMISSION_VIEWS
+} from '../permission-catalog'
 
 const fieldsOf = (type: GraphQLObjectType | null | undefined): string[] =>
   type ? Object.keys(type.getFields()) : []
@@ -13,16 +15,19 @@ describe('Tabla de políticas RBAC', () => {
 
   it('toda Query del schema tiene política explícita (denegación por defecto)', () => {
     const missing = fieldsOf(schema.getQueryType()).filter(name => !(name in QUERY_POLICIES))
+
     expect(missing).toEqual([])
   })
 
   it('toda Mutation del schema tiene política explícita', () => {
     const missing = fieldsOf(schema.getMutationType()).filter(name => !(name in MUTATION_POLICIES))
+
     expect(missing).toEqual([])
   })
 
   it('las políticas solo referencian vistas y acciones del catálogo', () => {
     const invalid: string[] = []
+
     for (const [name, policy] of Object.entries({ ...QUERY_POLICIES, ...MUTATION_POLICIES })) {
       if (policy.kind !== 'permission') continue
       for (const [view, action] of policy.anyOf) {
@@ -35,6 +40,13 @@ describe('Tabla de políticas RBAC', () => {
   it('el resumen de órdenes exige el mismo permiso de lectura que la lista', () => {
     expect(QUERY_POLICIES.purchaseOrderSummary).toEqual({ kind: 'permission', anyOf: [['purchases', 'read']] })
     expect(QUERY_POLICIES.purchaseOrderSummary).toEqual(QUERY_POLICIES.purchaseOrders)
+  })
+
+  it('portada y SKU por lote: también el tablero (rentabilidad) y finanzas (detalle de factura)', () => {
+    expect(QUERY_POLICIES.catalogUnitCards).toEqual({
+      kind: 'permission',
+      anyOf: [['products', 'read'], ['purchases', 'read'], ['suppliers', 'read'], ['inventory', 'read'], ['orders', 'read'], ['dashboard', 'read'], ['finance', 'read']]
+    })
   })
 
   it('las operaciones críticas no son públicas', () => {
@@ -68,6 +80,7 @@ describe('Catálogo de permisos', () => {
       __proto__: ['read'],
       unknown: ['read']
     })
+
     expect(normalized).toEqual({ orders: ['read', 'create'] })
     expect(Object.getPrototypeOf(normalized)).toBe(Object.prototype)
   })
@@ -80,6 +93,7 @@ describe('Catálogo de permisos', () => {
 
   it('el propietario recibe todas las acciones de todas las vistas', () => {
     const full = fullPermissions()
+
     for (const definition of PERMISSION_VIEWS) {
       expect(full[definition.view]).toEqual([...definition.actions])
     }

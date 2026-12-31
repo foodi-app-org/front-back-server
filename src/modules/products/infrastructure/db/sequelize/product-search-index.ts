@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
-import { QueryTypes, type Sequelize } from 'sequelize'
 
 import { LogWarning } from '@shared/utils/logger.utils'
+import { QueryTypes, type Sequelize } from 'sequelize'
 
 import { PRODUCT_MODEL } from './models/sequelize-product.model'
 
@@ -29,7 +29,6 @@ import { PRODUCT_MODEL } from './models/sequelize-product.model'
  */
 const FTS_SUFFIX = 'product_name_fts'
 const TRIGGERS = ['ai', 'ad', 'au'] as const
-
 const quote = (identifier: string): string => `"${identifier.replace(/"/g, '""')}"`
 const isTenant = (schemaName: string): boolean => schemaName !== 'public'
 
@@ -47,14 +46,13 @@ const sqliteTableExists = async (db: Sequelize, name: string): Promise<boolean> 
     'SELECT "name" FROM sqlite_master WHERE "type" = \'table\' AND "name" = :name',
     { type: QueryTypes.SELECT, replacements: { name } }
   )).length > 0
-
 const message = (error: unknown): string => (error instanceof Error ? error.message : String(error))
 /** FTS5 o el tokenizador trigram ausentes en el SQLite enlazado (trigram requiere 3.34+). */
 const UNSUPPORTED = /no such module: fts5|no such tokenizer|parse error in tokenize directive/i
-
 const sqliteTriggers = (schemaName: string): string[] => {
   const fts = quote(productSearchFtsTable(schemaName))
   const table = quote(productTable(schemaName))
+
   return [
     `CREATE TRIGGER IF NOT EXISTS ${quote(triggerName(schemaName, 'ai'))} AFTER INSERT ON ${table} BEGIN
       INSERT INTO ${fts}(rowid, "pName") VALUES (new.rowid, new."pName");
@@ -73,6 +71,7 @@ async function installSqlite (db: Sequelize, schemaName: string): Promise<boolea
   if (!await sqliteTableExists(db, productTable(schemaName))) return false
   const fts = productSearchFtsTable(schemaName)
   const created = !await sqliteTableExists(db, fts)
+
   try {
     // Una transacción: tabla, triggers y carga inicial quedan todos o ninguno.
     await db.transaction(async transaction => {
@@ -85,27 +84,31 @@ async function installSqlite (db: Sequelize, schemaName: string): Promise<boolea
       for (const sql of sqliteTriggers(schemaName)) await db.query(sql, { transaction })
       if (created) await db.query(`INSERT INTO ${quote(fts)}(${quote(fts)}) VALUES ('rebuild')`, { transaction })
     })
+
     return true
   } catch (error) {
     if (!UNSUPPORTED.test(message(error))) throw error
     LogWarning(`[product-search] ${schemaName}: FTS5 trigram no disponible (${message(error)}); la búsqueda parcial usa LIKE`)
+
     return false
   }
 }
 
 const pgTrgmSchema = async (db: Sequelize): Promise<string | null> =>
   (await db.query<{ schema: string }>(
-    `SELECT n.nspname AS "schema" FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace WHERE e.extname = 'pg_trgm'`,
+    'SELECT n.nspname AS "schema" FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace WHERE e.extname = \'pg_trgm\'',
     { type: QueryTypes.SELECT }
   ))[0]?.schema ?? null
 
 async function installPostgres (db: Sequelize, schemaName: string): Promise<boolean> {
   let extensionSchema = await pgTrgmSchema(db)
+
   if (!extensionSchema) {
     try {
       await db.query('CREATE EXTENSION IF NOT EXISTS pg_trgm')
     } catch (error) {
       LogWarning(`[product-search] ${schemaName}: no se pudo crear pg_trgm (${message(error)}); la búsqueda parcial queda sin índice`)
+
       return false
     }
     extensionSchema = await pgTrgmSchema(db)
@@ -114,6 +117,7 @@ async function installPostgres (db: Sequelize, schemaName: string): Promise<bool
   await db.query(
     `CREATE INDEX IF NOT EXISTS ${quote(productSearchPgIndex(schemaName))} ON ${quote(schemaName)}.${quote(PRODUCT_MODEL)} USING gin ("pName" ${quote(extensionSchema)}.gin_trgm_ops)`
   )
+
   return true
 }
 
@@ -124,7 +128,9 @@ async function installPostgres (db: Sequelize, schemaName: string): Promise<bool
 export async function installProductSearchIndex (db: Sequelize, schemaName: string): Promise<boolean> {
   if (!isTenant(schemaName)) return false
   const ready = db.getDialect() === 'sqlite' ? await installSqlite(db, schemaName) : db.getDialect() === 'postgres' ? await installPostgres(db, schemaName) : false
+
   forgetProductSearchIndex(schemaName)
+
   return ready
 }
 
@@ -147,12 +153,15 @@ export async function rebuildProductSearchIndex (db: Sequelize, schemaName: stri
   if (db.getDialect() === 'postgres') {
     if (!await hasProductSearchIndex(db, schemaName)) return installProductSearchIndex(db, schemaName)
     await db.query(`REINDEX INDEX ${quote(schemaName)}.${quote(productSearchPgIndex(schemaName))}`)
+
     return true
   }
   if (db.getDialect() !== 'sqlite') return false
   const fts = quote(productSearchFtsTable(schemaName))
+
   if (!await sqliteTableExists(db, productSearchFtsTable(schemaName))) return installProductSearchIndex(db, schemaName)
   await db.query(`INSERT INTO ${fts}(${fts}) VALUES ('rebuild')`)
+
   return true
 }
 
@@ -163,8 +172,10 @@ export async function rebuildProductSearchIndex (db: Sequelize, schemaName: stri
 export async function checkProductSearchIndex (db: Sequelize, schemaName: string): Promise<{ ok: boolean, detail?: string }> {
   if (db.getDialect() !== 'sqlite') return { ok: await hasProductSearchIndex(db, schemaName) }
   const fts = quote(productSearchFtsTable(schemaName))
+
   try {
     await db.query(`INSERT INTO ${fts}(${fts}, rank) VALUES ('integrity-check', 1)`)
+
     return { ok: true }
   } catch (error) {
     return { ok: false, detail: message(error) }
@@ -182,8 +193,10 @@ export function forgetProductSearchIndex (schemaName: string): void {
 /** ¿El comercio tiene su índice de texto? Consulta el catálogo del motor una vez por proceso. */
 export async function hasProductSearchIndex (db: Sequelize, schemaName: string): Promise<boolean> {
   const cached = availability.get(schemaName)
+
   if (cached && (cached.ready || Date.now() - cached.at < NEGATIVE_TTL_MS)) return cached.ready
   let ready = false
+
   if (db.getDialect() === 'sqlite') {
     ready = await sqliteTableExists(db, productSearchFtsTable(schemaName))
   } else if (db.getDialect() === 'postgres') {
@@ -193,5 +206,6 @@ export async function hasProductSearchIndex (db: Sequelize, schemaName: string):
     )).length > 0
   }
   availability.set(schemaName, { ready, at: Date.now() })
+
   return ready
 }

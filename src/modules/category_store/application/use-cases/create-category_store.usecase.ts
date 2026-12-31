@@ -1,4 +1,3 @@
-
 import { CategoryStore } from '../../domain/entities/category_store.entity'
 import { CategoryStoreRepository } from '../../domain/repositories/category_store.repository'
 import { CategoryStoreStatus } from '../../interfaces/enums/category_store_enum'
@@ -33,7 +32,6 @@ export class CreateCategoryStoreUseCase {
       cState,
       cPathImage
     } = input
-   
     const categoryStore = {
       catStore: '',
       cName,
@@ -43,7 +41,6 @@ export class CreateCategoryStoreUseCase {
       createdAt: new Date(),
       updatedAt: new Date()
     }
-
     const created = await this.categoryStoreRepository.create(categoryStore)
 
     return created

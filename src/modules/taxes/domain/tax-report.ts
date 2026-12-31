@@ -3,7 +3,9 @@
  * (ventas concluidas en el rango) y, cuando existan, de las devoluciones por taxCode/rate.
  * Nunca recalcula desde el catálogo: el catálogo solo aporta etiqueta y familia.
  */
-import { TAX_CATALOG, colombiaCivilDate, isTaxCode, type TaxCategory, type TaxFamily } from './tax-catalog'
+import {
+ colombiaCivilDate, isTaxCode, TAX_CATALOG, type TaxCategory, type TaxFamily
+} from './tax-catalog'
 
 /**
  * R3.03 (RPT-11): familia del REPORTE. El catálogo agrupa la bolsa (tributo DIAN 22) con el INC de
@@ -21,6 +23,7 @@ export interface FrozenTaxFamily {
   dianCode?: string | null
 }
 const blank = (value: unknown): boolean => value == null || String(value).trim() === ''
+
 /** Familia del reporte: la congelada al vender si existe; si no, la del catálogo vigente (ventas viejas). */
 export const frozenReportFamily = (row: { taxCode: unknown } & FrozenTaxFamily): TaxReportFamily =>
   !blank(row.family)
@@ -179,6 +182,7 @@ export function reconcileTaxReport (
     const timingMinor = timing == null
       ? null
       : timing.filter(row => families.includes(frozenReportFamily(row))).reduce((sum, row) => sum + cents(row.tax), 0)
+
     return {
       concept,
       accountCode: movement?.accountCode ?? null,
@@ -194,6 +198,7 @@ export function reconcileTaxReport (
   // C4: dos conceptos mapeados a la misma cuenta reciben cada uno el movimiento total de esa cuenta.
   const codes = lines.map(l => l.accountCode).filter((code): code is string => code != null)
   const warning = new Set(codes).size < codes.length ? TAX_RECONCILIATION_SHARED_ACCOUNT_WARNING : null
+
   return { lines, balanced, explanation: balanced ? null : TAX_RECONCILIATION_EXPLANATION, warning }
 }
 
@@ -202,7 +207,9 @@ const cents = (value: unknown): number => {
   // NULL (SUM sin filas) = 0; cualquier otro valor no numérico es un dato corrupto: falla en vez de reportar 0.
   if (value == null) return 0
   const n = typeof value === 'string' && value.trim() === '' ? NaN : Number(value)
+
   if (!Number.isFinite(n)) throw new Error(`TAX_REPORT_INVALID_AMOUNT: ${String(value)}`)
+
   return Math.round(n * 100)
 }
 const money = (c: number): number => c / 100
@@ -220,7 +227,9 @@ export const taxReportDays = (from: Date, to: Date): { fromDate: string, toDate:
   }
   const fromDate = colombiaCivilDate(from)
   const toDate = colombiaCivilDate(to)
+
   if (toDate < fromDate) throw new Error('La fecha final es anterior a la inicial')
+
   return { fromDate, toDate }
 }
 
@@ -234,20 +243,25 @@ export function buildTaxReport (input: {
   const slot = (row: TaxAggregateRow) => {
     const key = keyOf(row)
     let entry = acc.get(key)
+
     if (!entry) {
       entry = { code: String(row.taxCode), kind: String(row.taxKind), rate: Number(row.rate), family: frozenReportFamily(row), sb: 0, st: 0, rb: 0, rt: 0, count: 0 }
       acc.set(key, entry)
     }
+
     return entry
   }
+
   for (const row of input.sales) {
     const entry = slot(row)
+
     entry.sb += cents(row.base)
     entry.st += cents(row.tax)
     entry.count += Number(row.saleCount ?? 0) || 0
   }
   for (const row of input.refunds ?? []) {
     const entry = slot(row)
+
     entry.rb += cents(row.base)
     entry.rt += cents(row.tax)
   }
@@ -256,6 +270,7 @@ export function buildTaxReport (input: {
     .sort((a, b) => a.code.localeCompare(b.code) || a.rate - b.rate || a.kind.localeCompare(b.kind) || a.family.localeCompare(b.family))
     .map(e => {
       const category = isTaxCode(e.code) ? TAX_CATALOG[e.code] : null
+
       return {
         taxCode: e.code,
         label: category?.label ?? e.code,
@@ -271,17 +286,19 @@ export function buildTaxReport (input: {
         saleCount: e.count
       }
     })
-
   const byFamily = new Map<string, number>()
   let netBase = 0
   let netTax = 0
+
   for (const r of rows) {
     const nb = Math.round(r.netBase * 100)
     const nt = Math.round(r.netTax * 100)
+
     netBase += nb
     netTax += nt
     byFamily.set(r.family, (byFamily.get(r.family) ?? 0) + nt)
   }
+
   return {
     from: input.from,
     to: input.to,
@@ -299,6 +316,7 @@ export function buildTaxReport (input: {
 const conceptRows = (rows: readonly TaxAggregateRow[] | undefined, concept: 'DELIVERY' | 'REFUND', activityName: string, sign: 1 | -1): TaxActivityRow[] =>
   (rows ?? []).filter(row => cents(row.base) !== 0 || cents(row.tax) !== 0).map(row => {
     const category = isTaxCode(row.taxCode) ? TAX_CATALOG[row.taxCode] : null
+
     return {
       concept,
       eaId: null,
@@ -326,6 +344,7 @@ export const buildActivityRows = (
   const eaId = row.eaId ?? null
   const activity = eaId ? activities.get(eaId) ?? null : null
   const category = isTaxCode(row.taxCode) ? TAX_CATALOG[row.taxCode] : null
+
   return {
     concept: 'ACTIVITY',
     eaId,

@@ -1,5 +1,5 @@
-import type { FloorLayout } from '../floor-layout'
 import { Table } from '../entities/tables.entity'
+import type { FloorLayout } from '../floor-layout'
 
 /** Throws when a name is taken by the tables that exist right now. */
 export type AssertNamesFree = (existing: ReadonlyArray<{ tableId: string; tableName: string }>) => void

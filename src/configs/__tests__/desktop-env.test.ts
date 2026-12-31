@@ -3,7 +3,6 @@ import path from 'node:path'
 import { parse } from 'dotenv'
 
 import { buildLicensingPorts } from '../../modules/licensing/main/licensing.factory'
-
 import { desktopEnvPath, loadDesktopEnv } from '../desktop-env'
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports -- script CommonJS de empaquetado

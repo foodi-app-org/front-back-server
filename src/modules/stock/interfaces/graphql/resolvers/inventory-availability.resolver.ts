@@ -1,33 +1,48 @@
 import { GraphQLError } from 'graphql'
-
-import { hasPermission } from '@shared/infrastructure/authorization/permission-catalog'
-import { requirePermission } from '@shared/infrastructure/authorization/authorize'
-import { handlesTab, handlesWaitlistOrder, releaseAnomaliesAccess, visibilityScopes } from '@shared/infrastructure/authorization/visibility-scope'
-
+import { AccountingError } from '@modules/accounting/domain/journal'
 import { SequelizeCashRepository } from '@modules/cash_management/infrastructure/repositories/sequelize-cash.repository'
 import { sessionActor } from '@modules/cash_management/infrastructure/validators/cash-access'
-import type { GraphQLContext } from '@shared/types/context'
-import { AccountingError } from '@modules/accounting/domain/journal'
 import { ValuationError } from '@modules/inventory_valuation/domain/valuation'
+import { requirePermission } from '@shared/infrastructure/authorization/authorize'
+import { hasPermission } from '@shared/infrastructure/authorization/permission-catalog'
+import { handlesTab, handlesWaitlistOrder, releaseAnomaliesAccess, visibilityScopes } from '@shared/infrastructure/authorization/visibility-scope'
+import type { GraphQLContext } from '@shared/types/context'
 
+import {
+ type AdjustInventoryInput,AdjustInventoryUseCase, InventoryAdjustmentError
+} from '../../../application/use-cases/adjust-inventory.usecase'
+import {
+ DisableProductError, type DisableProductInput,DisableProductInventoryUseCase
+} from '../../../application/use-cases/disable-product-inventory.usecase'
+import {
+ type HoldInventoryLotInput,HoldInventoryLotUseCase, InventoryLotChangedError
+} from '../../../application/use-cases/hold-inventory-lot.usecase'
 import { CommitmentLocatorError, LocateCommitmentsUseCase } from '../../../application/use-cases/locate-commitments.usecase'
-import { ReleaseAnomaliesError, ReleaseAnomalousCommitmentsUseCase, type ReleaseAnomaliesInput } from '../../../application/use-cases/release-anomalous-commitments.usecase'
-import { DisableProductError, DisableProductInventoryUseCase, type DisableProductInput } from '../../../application/use-cases/disable-product-inventory.usecase'
-import { AdjustInventoryUseCase, InventoryAdjustmentError, type AdjustInventoryInput } from '../../../application/use-cases/adjust-inventory.usecase'
-import { RegisterInventoryEntryUseCase, type RegisterInventoryEntryInput } from '../../../application/use-cases/register-inventory-entry.usecase'
-import { storeToday } from '../../../infrastructure/lots/store-today'
-import { InventoryLotError } from '../../../domain/inventory-lots'
+import { type RegisterInventoryEntryInput,RegisterInventoryEntryUseCase } from '../../../application/use-cases/register-inventory-entry.usecase'
+import {
+ ReleaseAnomaliesError, type ReleaseAnomaliesInput,ReleaseAnomalousCommitmentsUseCase
+} from '../../../application/use-cases/release-anomalous-commitments.usecase'
 import { InventoryEntryError } from '../../../domain/inventory-entry'
+import { InventoryLotError } from '../../../domain/inventory-lots'
 import type { InventoryUnitRef, InventoryUnitType } from '../../../domain/inventory-reservation'
-import { HoldInventoryLotUseCase, InventoryLotChangedError, type HoldInventoryLotInput } from '../../../application/use-cases/hold-inventory-lot.usecase'
+import {
+ aggregateMovementsByMonth, describeStockMovement, type StockMovementView
+} from '../../../domain/stock-movement'
 import { InventoryLotReader } from '../../../infrastructure/lots/inventory-lot.reader'
-import { aggregateMovementsByMonth, describeStockMovement, type StockMovementView } from '../../../domain/stock-movement'
+import { storeToday } from '../../../infrastructure/lots/store-today'
 import { publishInventoryRemoval, scheduleInventoryFlush } from '../../../infrastructure/outbox/inventory-outbox.relay'
-import { InventoryMovementError } from '../../../infrastructure/valued-movement'
-import { availabilityOf, blockedOf, openOrderUnitsOf } from '../../../infrastructure/reservations/availability.loader'
-import { STOCK_RECONCILIATION_REPLACEMENTS, stockReconciliationQuery, toStockReconciliationRow, type StockReconciliationRow } from '../../../infrastructure/repositories/stock-reconciliation-sql'
-import { kardexMonthsOf, kardexMovementsBetween, recentKardexMovements } from '../../../infrastructure/repositories/stock-history.queries'
 import { hasKardexRollup } from '../../../infrastructure/persistence/kardex-rollup'
+import { heldInventoryOf, inactiveInventoryOf } from '../../../infrastructure/repositories/inactive-inventory.queries'
+import {
+ kardexMonthsOf, kardexMovementsBetween, recentKardexMovements
+} from '../../../infrastructure/repositories/stock-history.queries'
+import {
+ STOCK_RECONCILIATION_REPLACEMENTS, stockReconciliationQuery, type StockReconciliationRow,toStockReconciliationRow
+} from '../../../infrastructure/repositories/stock-reconciliation-sql'
+import {
+ availabilityOf, blockedOf, openOrderUnitsOf
+} from '../../../infrastructure/reservations/availability.loader'
+import { InventoryMovementError } from '../../../infrastructure/valued-movement'
 
 type ProductParent = { pId?: string; stock?: unknown; manageStock?: unknown; dataValues?: { pId?: string; stock?: unknown; manageStock?: unknown } }
 type ExtraParent = { exPid?: string; stock?: unknown; manageStock?: unknown; dataValues?: { exPid?: string; stock?: unknown; manageStock?: unknown } }
@@ -42,14 +57,18 @@ const extra = (parent: ExtraParent, context: GraphQLContext) => {
 
   return availabilityOf(context, 'EXTRA', source?.exPid, source ?? {})
 }
-
 /** El costo y el proveedor se muestran con el mismo permiso que la valoración de inventario. */
+/** Los costos exigen compras, inventario o finanzas. */
+const seesCosts = (context: GraphQLContext, storeId: string): boolean => {
+  const access = context.access
+
+  return Boolean(access && access.idStore === storeId &&
+    (access.isOwner || (['purchases', 'inventory', 'finance'] as const).some(view => hasPermission(access.permissions, view, 'read'))))
+}
 const lotReader = (context: GraphQLContext): InventoryLotReader => {
   const { storeId } = sessionActor(context)
-  const access = context.access
-  const showCosts = Boolean(access && access.idStore === storeId &&
-    (access.isOwner || (['purchases', 'inventory', 'finance'] as const).some(view => hasPermission(access.permissions, view, 'read'))))
-  return new InventoryLotReader(storeId, showCosts)
+
+  return new InventoryLotReader(storeId, seesCosts(context, storeId))
 }
 const unitRef = (args: { unitType?: string | null, unitId: string }): InventoryUnitRef => ({ unitType: args.unitType === 'EXTRA' ? 'EXTRA' : 'PRODUCT', unitId: String(args.unitId) })
 const lotRead = async <T>(run: () => Promise<T>): Promise<T> => {
@@ -83,9 +102,11 @@ export const inventoryAvailabilityResolvers = {
       const access = context.access
       const allowed = (view: string, action: string): boolean => Boolean(access && access.idStore === actor.storeId &&
         (access.isOwner || ((access.permissions as Record<string, string[]>)?.[view] ?? []).includes(action)))
+
       try {
         const result = await new RegisterInventoryEntryUseCase(actor.storeId)
           .execute(args.input, { id: actor.id, canOpen: allowed('finance', 'approve'), canAdjust: allowed('inventory', 'update') })
+
         scheduleInventoryFlush(actor.storeId)
 
         return { success: true, code: null, message: `Entrada registrada: ${result.units === 1 ? '1 unidad' : `${result.units} unidades`}. Quedan ${result.stock}.`, ...result }
@@ -101,9 +122,11 @@ export const inventoryAvailabilityResolvers = {
       const access = context.access
       const canApprove = Boolean(access && access.idStore === actor.storeId &&
         (access.isOwner || ((access.permissions as Record<string, string[]>)?.inventory ?? []).includes('approve')))
+
       try {
         const result = await new AdjustInventoryUseCase(actor.storeId, new SequelizeCashRepository(actor.storeId))
           .execute(args.input, { id: actor.id, canApprove })
+
         scheduleInventoryFlush(actor.storeId)
 
         return {
@@ -125,9 +148,12 @@ export const inventoryAvailabilityResolvers = {
       const actor = sessionActor(context)
       const access = context.access
       const canApprove = Boolean(access && access.idStore === actor.storeId && (access.isOwner || hasPermission(access.permissions, 'inventory', 'approve')))
+
       try {
         const result = await new HoldInventoryLotUseCase(actor.storeId).execute(args.input, { id: actor.id, canApprove })
+
         scheduleInventoryFlush(actor.storeId)
+
         return { success: true, message: result.blockedQty > 0 ? `${result.blockedQty} unidades apartadas de la venta` : 'Las unidades vuelven a estar disponibles', code: null, blockedQty: result.blockedQty }
       } catch (error) {
         if (error instanceof InventoryLotError) return { success: false, message: error.message, code: error.code, blockedQty: error instanceof InventoryLotChangedError ? error.blockedQty : null }
@@ -139,6 +165,7 @@ export const inventoryAvailabilityResolvers = {
       const access = context.access
       const canApprove = Boolean(access && access.idStore === actor.storeId &&
         (access.isOwner || ((access.permissions as Record<string, string[]>)?.inventory ?? []).includes('approve')))
+
       try {
         // Dar de baja stock es una operación de inventario: exige su permiso además del de productos.
         if (args.input?.inventory === 'WRITE_OFF') {
@@ -150,12 +177,12 @@ export const inventoryAvailabilityResolvers = {
         }
         const result = await new DisableProductInventoryUseCase(actor.storeId, new SequelizeCashRepository(actor.storeId))
           .execute(args.input, { id: actor.id, canApprove })
+
         scheduleInventoryFlush(actor.storeId)
         // Los POS y la edición dejan de ofrecer el producto y sus extras al instante.
         if (result.stateChanged) publishInventoryRemoval(actor.storeId, result.affected)
         const writtenOffUnits = result.writtenOff.reduce((sum, unit) => sum + unit.units, 0)
-
-        const state = result.stateChanged ? 'Producto desactivado.' : 'El producto ya estaba desactivado.'
+        const state = result.stateChanged ? 'Producto desactivado.' : 'El producto sigue desactivado.'
         const committed = result.committedUnits > 0 ? ` Quedan ${result.committedUnits} unidades comprometidas en cuentas o pedidos.` : ''
         const message = result.mode === 'WRITE_OFF'
           ? writtenOffUnits > 0
@@ -180,9 +207,11 @@ export const inventoryAvailabilityResolvers = {
     },
     releaseAnomalousCommitments: async (_: unknown, args: { input: ReleaseAnomaliesInput }, context: GraphQLContext) => {
       const actor = sessionActor(context)
+
       try {
         const result = await new ReleaseAnomalousCommitmentsUseCase(actor.storeId, new SequelizeCashRepository(actor.storeId))
           .execute(args.input ?? { unitType: '', unitId: '' }, { id: actor.id, canRelease: releaseAnomaliesAccess(context.access, actor.storeId) })
+
         if (!result.dryRun && result.released > 0) scheduleInventoryFlush(actor.storeId)
         const message = result.origins.length === 0
           ? 'No hay reservas anómalas para liberar.'
@@ -205,19 +234,31 @@ export const inventoryAvailabilityResolvers = {
     saleInventoryLots: async (_: unknown, args: { saleReference: string }, context: GraphQLContext) => await lotReader(context).sale(String(args.saleReference)),
     inventoryOriginReport: async (_: unknown, args: { from: string, to: string }, context: GraphQLContext) => {
       const [from, to] = [Date.parse(args.from), Date.parse(args.to)]
+
       if (Number.isNaN(from) || Number.isNaN(to) || from >= to) throw new GraphQLError('El periodo no es válido', { extensions: { code: 'BAD_USER_INPUT' } })
+
       return await lotReader(context).report(from, to)
     },
     inventoryEntryContext: async (_: unknown, args: { unitType?: string | null, unitId: string }, context: GraphQLContext) =>
       await new RegisterInventoryEntryUseCase(sessionActor(context).storeId).context(args.unitType, args.unitId),
     productDisableImpact: async (_: unknown, args: { pId: string }, context: GraphQLContext) => {
       const { storeId } = sessionActor(context)
+
       try {
-        return await new DisableProductInventoryUseCase(storeId, new SequelizeCashRepository(storeId)).impact(args.pId)
+        const cash = new SequelizeCashRepository(storeId)
+        const impact = await new DisableProductInventoryUseCase(storeId, cash).impact(args.pId)
+
+        return { ...impact, held: await cash.read(async tx => await heldInventoryOf(tx, storeId, impact.pId, seesCosts(context, storeId))) }
       } catch (error) {
         if (error instanceof DisableProductError) throw new GraphQLError(error.message, { extensions: { code: 'BAD_USER_INPUT', reason: error.code } })
         throw error
       }
+    },
+    inactiveInventory: async (_: unknown, args: { pIds: string[] }, context: GraphQLContext) => {
+      const { storeId } = sessionActor(context)
+      const cash = new SequelizeCashRepository(storeId)
+
+      return await cash.read(async tx => await inactiveInventoryOf(tx, storeId, (args.pIds ?? []).slice(0, 100), seesCosts(context, storeId)))
     },
     productStockMovements: async (_: unknown, args: { pId: string; limit?: number | null }, context: GraphQLContext) => {
       const { storeId } = sessionActor(context)
@@ -230,9 +271,11 @@ export const inventoryAvailabilityResolvers = {
     productStockMovementsByMonth: async (_: unknown, args: { pId: string; year?: number | null; timezone?: string | null }, context: GraphQLContext) => {
       const { storeId } = sessionActor(context)
       const timezone = args.timezone || 'America/Bogota'
+
       try { new Intl.DateTimeFormat('en-US', { timeZone: timezone }) } catch { throw new Error('Zona horaria inválida.') }
       const current = Number(new Intl.DateTimeFormat('en-US', { timeZone: timezone, year: 'numeric' }).format(new Date()))
       const year = args.year ?? current
+
       if (!Number.isInteger(year) || year < 2000 || year > current + 1) throw new Error('Año inválido.')
       // Margen de un día: el mes se decide en la zona del negocio, no en UTC.
       const from = new Date(Date.UTC(year, 0, 1) - 36 * 3600 * 1000).toISOString()
@@ -241,6 +284,7 @@ export const inventoryAvailabilityResolvers = {
       const read = cash.read ? cash.read.bind(cash) : cash.transaction.bind(cash)
       // Rollup per 15-minute slot (kardex-rollup.ts): constant time whatever the movements of the year.
       const months = await read(tx => kardexMonthsOf(tx, String(args.pId), year, timezone))
+
       if (months) return months
       const rows = await read(tx => kardexMovementsBetween(tx, String(args.pId), from, to))
 
@@ -263,6 +307,7 @@ export const inventoryAvailabilityResolvers = {
       const access = context.access
       const cash = new SequelizeCashRepository(actor.storeId)
       const read = (cash.read ? cash.read.bind(cash) : cash.transaction.bind(cash)) as ConstructorParameters<typeof LocateCommitmentsUseCase>[1]
+
       try {
         return await new LocateCommitmentsUseCase(actor.storeId, read).execute(args, {
           userId: actor.id,
@@ -288,9 +333,8 @@ export const inventoryAvailabilityResolvers = {
            LEFT JOIN ${tx.table('store_tables')} AS t ON t."tableId"=r."tableId"
            LEFT JOIN ${tx.table('table_sessions')} AS s ON s."sessionId"=r."sessionId" AND r."sourceType"<>'PENDING_SALE_LINE'
            LEFT JOIN ${tx.table('pending_sales')} AS p ON p."id"=r."sessionId" AND r."sourceType"='PENDING_SALE_LINE'
-          WHERE r."idStore"=:store AND r."status"='ACTIVE' AND r."unitType"=:unitType AND r."unitId"=:unitId AND r."sourceType"<>'LOT_HOLD'
+          WHERE r."idStore"=:store AND r."status"='ACTIVE' AND r."unitType"=:unitType AND r."unitId"=:unitId AND r."sourceType" NOT IN ('LOT_HOLD','WALLET_CHECKOUT_LINE')
           ORDER BY r."createdAt"`, { store: storeId, unitType, unitId: args.unitId }))
-
       // Same visibility policy as the locator: OWN only lists the origins it handles (the aggregate
       // units of the rest stay available through reservedStock/availableStock).
       const text = (value: unknown): string | null => value === null || value === undefined ? null : String(value)
